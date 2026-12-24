@@ -8,7 +8,7 @@
 //!
 //! **Reset** has three levels, each with a backup first:
 //!
-//! - `conversation`: the conversation, and nothing else.
+//! - `conversation`: the main chat and every side chat, and nothing else.
 //! - `agent`: its mind as well: memory, goals, schedules and what it made.
 //!   Your API keys, sign-ins, security keys and codes stay.
 //! - `everything`: the lot, your keys in the vault included. Security keys
@@ -67,7 +67,7 @@ static LAST_BACKUP: OnceLock<Option<u64>> = OnceLock::new();
 /// How deep a reset goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
-    /// The conversation alone.
+    /// The conversations alone: the main chat's and every side chat's.
     Conversation,
     /// The conversation and the agent's mind.
     Agent,
@@ -90,10 +90,10 @@ impl Level {
     const fn takes(self) -> &'static str {
         match self {
             Self::Conversation => {
-                "This clears the conversation. Memory, goals, schedules and your keys stay."
+                "This clears the main chat and every side chat. Memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
-                "This clears the conversation, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
+                "This clears the main chat and every side chat, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
             }
             Self::Everything => {
                 "This erases everything: the agent's data, and your API keys and sign-ins in the vault. Security keys aren't changed, and work again once you register them."
@@ -1364,6 +1364,85 @@ mod tests {
         assert_eq!(part_of("artifacts"), Part::Mind);
         // The files the agent handed over go with what it made.
         assert_eq!(part_of("library"), Part::Mind);
+    }
+
+    /// `reset conversation` clears every chat, and says so (WO-078). A backup
+    /// made before brings each back, as it was, for the broker to serve.
+    #[test]
+    fn a_reset_clears_every_side_chat_and_a_backup_brings_them_back() {
+        use crate::conversation_store::side::SideChats;
+        use crate::conversation_store::{ConversationStore, Resumed};
+        use hatchling_core::conversation::{ChatExchange, Conversation};
+        for level in [Level::Conversation, Level::Agent] {
+            assert!(
+                level
+                    .takes()
+                    .starts_with("This clears the main chat and every side chat")
+            );
+        }
+        let (mut config, scratch, key) = crate::conversation_store::tests::kept("side-reset");
+        let keys = (key, b"ring".to_vec());
+        let key = &keys.0;
+        config.vault.root = scratch.0.join("vault");
+        fs::create_dir_all(&config.vault.root).unwrap();
+        let said = |words: &str| Conversation {
+            earlier: Vec::new(),
+            exchanges: vec![ChatExchange {
+                user: words.to_owned(),
+                assistant: String::from("yes"),
+            }],
+        };
+        let store = ConversationStore::of(&config, key).unwrap();
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let keep = |chat: Option<&str>, words: &str| {
+            let of = ConversationStore::of(&config, key).unwrap();
+            let of = of.in_chat(chat.map(str::to_owned));
+            assert!(of.keep_if(|| true, &said(words), None, None, None).unwrap());
+        };
+        let chats = SideChats::at_start(&config, key, &hub);
+        let (one, two) = (chats.open("One").unwrap().id, chats.open("Two").unwrap().id);
+        keep(None, "in main");
+        keep(Some(&one), "in one");
+        keep(Some(&two), "in two");
+        let before = store.side_chats().unwrap();
+        let file = scratch.0.join("made.backup");
+        make_backup(&config, &keys, Some(&file)).unwrap();
+
+        clear_for(&config, Level::Conversation).unwrap();
+        let kept = fs::read_dir(&config.scheduler.conversation).unwrap();
+        let kept = kept.map(|entry| entry.unwrap().file_name());
+        assert!(
+            kept.into_iter()
+                .all(|name| name.to_string_lossy().starts_with('.')),
+            "something of a chat is left"
+        );
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert_eq!(SideChats::at_start(&config, key, &hub).all().len(), 0);
+
+        let all = places(&config).unwrap();
+        let by_name: BTreeMap<&str, &Place> = all
+            .iter()
+            .map(|place| (place.name.as_str(), place))
+            .collect();
+        let mut opened = fs::File::open(&file).unwrap();
+        assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
+        let mut reader = ArchiveReader::new(opened, &keys.0, b"ring").unwrap();
+        let staging = scratch.0.join("staging");
+        fresh_staging(&staging).unwrap();
+        stage(&mut reader, &by_name, &staging).unwrap();
+        swap_in_for(&config, &backed_up(places(&config).unwrap()), &staging).unwrap();
+        assert!(store.side_chats().unwrap() == before, "the list isn't back");
+        let main = store.resume().unwrap();
+        assert!(main == said("in main"), "the main chat isn't back");
+        let served = SideChats::at_start(&config, key, &hub).all();
+        for (side, (id, words)) in served.iter().zip([(one, "in one"), (two, "in two")]) {
+            assert_eq!(side.id, id);
+            assert!(
+                side.start.resumed == Resumed::Kept(said(words)),
+                "a side chat isn't back"
+            );
+        }
+        assert_eq!(served.len(), 2);
     }
 
     /// A backup brought back over changes gives the state it was taken of,

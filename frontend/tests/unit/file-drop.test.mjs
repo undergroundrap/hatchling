@@ -44,6 +44,17 @@ test('files dropped on the chat are taken together, and a folder is said to be n
     fire(view, 'drop', { dataTransfer: dragged(item('folder', true)) });
     assert.deepEqual([taken, folders.length], [[['c.txt']], 2]);
 });
+test('where no files are taken, that’s said once, whatever was dropped or pasted', () => {
+    for (const items of [[item('a.txt')], [item('folder', true)], [item('folder', true), item('c.txt')]]) {
+        const view = new FakeNode();
+        let said = 0;
+        takeDrops(view, 'Files go in the main chat', null, () => { said++; });
+        fire(view, 'drop', { dataTransfer: dragged(...items) });
+        assert.equal(said, 1);
+        fire(view, 'paste', { clipboardData: clipboard(['Files'], '', ...items) });
+        assert.equal(said, 2);
+    }
+});
 test('words dragged over the chat are left to the browser', () => {
     const { view, taken } = chat();
     assert.deepEqual(['dragover', 'drop'].map(name => fire(view, name, { dataTransfer: dragged() }).defaultPrevented), [false, false]);

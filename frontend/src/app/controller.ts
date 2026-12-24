@@ -453,8 +453,8 @@ export class App implements AppContext {
         // What's typed next isn't meant for the chat that's there now.
         if (gone.some(chat => chat.wasOpen) && document.activeElement?.id === 'message-input')
             document.getElementById('main')?.focus({ preventScroll: true });
-        for (const { title, unsent } of gone)
-            deletedElsewhere(this, title, unsent);
+        for (const { title, unsent, isOwn } of gone)
+            deletedElsewhere(this, title, unsent, isOwn);
     };
     /** The chat that was last on the page. */
     private shownChat = '';
@@ -462,13 +462,14 @@ export class App implements AppContext {
     private mayBeThere(chatId: string): boolean {
         return this.state.chats.some(chat => chat.id === chatId) || this.sideChats?.mayHave(chatId) === true;
     }
-    /** Lets go of the chats that were deleted on another device, the open one for the main chat, and gives what the owner hadn't sent in each. */
+    /** Lets go of the chats that aren't there any more, the open one for the main chat, and gives what the owner hadn't sent in each. */
     private letGo(): readonly {
         readonly title: string;
         readonly unsent: string;
         readonly wasOpen: boolean;
+        readonly isOwn: boolean;
     }[] {
-        return (this.sideChats?.gone() ?? []).map(({ id, title }) => {
+        return (this.sideChats?.gone() ?? []).map(({ id, title, isOwn }) => {
             const wasOpen = this.ui.chatId === id;
             const sent = this.delivery.entries(id).flatMap(item => item.phase !== 'accepted' && item.command.type === 'chat.send' ? [item.command.text] : []);
             const unsent = [...sent, wasOpen ? this.ui.draft : this.drafts.read(id).text].filter(text => text.trim() !== '').join('\n\n');
@@ -478,7 +479,7 @@ export class App implements AppContext {
                 if (this.ui.route === 'chat')
                     writeRouteHash('#chat/main', true);
             }
-            return { title, unsent, wasOpen };
+            return { title, unsent, wasOpen, isOwn };
         });
     }
     forgetChat = (chatId: string): void => {
@@ -523,7 +524,7 @@ export class App implements AppContext {
         if (route === 'chat' && (previousRoute !== 'chat' || previousChat !== this.ui.chatId))
             document.getElementById('chat-navigation-toggle')?.focus({ preventScroll: true });
     };
-    run = async (command: Command, silent = false): Promise<CommandResult> => {
+    run = async (command: Command, silent = false, failed: (why: string) => void = why => this.toast(why, true)): Promise<CommandResult> => {
         const loadingToken = command.type === 'feed.generate' ? this.contentLoading.begin('feed', this.state.posts.length > 0) : null;
         if (command.type === 'feed.generate' && loadingToken === null)
             return { ok: false, message: 'Feed generation is already in progress.' };
@@ -533,8 +534,10 @@ export class App implements AppContext {
             this.frame.flush();
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, result.ok, result.message);
-            if (!result.ok || (!silent && result.message))
-                this.toast(result.message, !result.ok);
+            if (!result.ok)
+                failed(result.message);
+            else if (!silent)
+                this.toast(result.message);
             if (result.ok && result.download)
                 this.download(result.download);
             return result;
@@ -543,7 +546,7 @@ export class App implements AppContext {
             const message = 'That action could not finish. Your last saved state is still available.';
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, false, message);
-            this.toast(message, true);
+            failed(message);
             return { ok: false, message };
         }
     };

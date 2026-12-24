@@ -529,6 +529,48 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
     let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
 }
 
+/// An item that can't be read holds up nothing else of a deleted chat's: it
+/// keeps its place, and the log names it by its id alone.
+#[test]
+fn an_item_that_cant_be_read_is_left_and_the_rest_goes() {
+    let (root, scheduler) = store("chat-goes-damaged");
+    let key = MasterKey::generate().unwrap();
+    let asks = |words: &str, chat: &str| {
+        let cited = [format!("chat:{chat}")];
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(words, &cited)
+        };
+        queued(propose(&scheduler, &key, &asked, at(T0)).unwrap())
+    };
+    let first = asks("tea", "a");
+    let damaged = asks("a private thing", "b");
+    let last = asks("milk", "a");
+    let files = || -> Vec<String> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let at_disk = |id: &str| files().into_iter().find(|name| name.contains(id));
+    let spoilt = root.0.join(at_disk(&damaged).unwrap());
+    std::fs::write(&spoilt, b"unread").unwrap();
+    let logged = crate::test_log::captured(|| {
+        let_go_of_chat(&scheduler, &key, "a").unwrap();
+    });
+    assert!(at_disk(&first).is_none() && at_disk(&last).is_none());
+    assert_eq!(std::fs::read(&spoilt).unwrap(), b"unread");
+    let index: Vec<String> = read_json(&vault(&scheduler, &key).unwrap(), INDEX)
+        .unwrap()
+        .unwrap();
+    assert!(
+        index == [damaged.clone()],
+        "the damaged item's place is lost"
+    );
+    assert!(logged.contains(&damaged), "the log doesn't name the item");
+    assert!(!logged.contains("private"), "the log has its words");
+}
+
 /// Who asked is read from an item's handles as they were written: a chat's
 /// run is the one right before it, and any other is a background run's own.
 /// An item from before there was more than one asker has its one.

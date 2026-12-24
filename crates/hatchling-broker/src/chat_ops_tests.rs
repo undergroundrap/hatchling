@@ -20,7 +20,7 @@ use crate::conversation_store::ConversationStore;
 use crate::conversation_store::tests::kept;
 use crate::schedule_ops::{SealedScheduleStore, held_grants};
 use crate::skills::Skills;
-use crate::trace_store::tests::{Stuck, names, recorded};
+use crate::trace_store::tests::{Stuck, names, recorded, spoil_the_index};
 use crate::trace_store::{TraceStore, run_name};
 use hatchling_channel::LocalHub;
 
@@ -1176,6 +1176,113 @@ fn a_deleted_chats_waiting_memories_go_with_it() {
     });
 }
 
+/// What doesn't read holds up no deleted chat: a damaged item on the Memory
+/// page, which was another chat's, and a damaged list of traces. The log says
+/// so, and names no chat by its title.
+#[test]
+fn what_doesnt_read_holds_up_no_deleted_chat() {
+    use hatchling_core::ui::ReviewKind;
+    world_set("ops-damaged", tracing, |world| {
+        let (id, other) = (world.open("Zanzibar"), world.open("Other"));
+        let _runs = traced(world.config, world.key, &id);
+        let scheduler = &world.config.scheduler;
+        for chat in [&id, &other] {
+            let asked = crate::review_queue::Proposal {
+                proposed_by: "chat",
+                kind: ReviewKind::Remember,
+                target: None,
+                change: chat,
+                why: "it was asked",
+                evidence: &[crate::review_queue::asked_in(chat)],
+            };
+            crate::review_queue::propose(scheduler, world.key, &asked, Timestamp::now()).unwrap();
+        }
+        let waiting = crate::review_queue::list(scheduler, world.key).unwrap();
+        let of_other = waiting.iter().find(|item| item.change == other).unwrap();
+        let entries = std::fs::read_dir(&scheduler.root).unwrap();
+        let mut entries = entries.map(|entry| entry.unwrap().path());
+        let item = entries.find(|path| path.to_string_lossy().contains(&of_other.item_id));
+        std::fs::write(item.unwrap(), b"unread").unwrap();
+        spoil_the_index(world.config);
+        let logged = crate::test_log::captured(|| {
+            world.delete(&id);
+            world.sides.finish(&id);
+        });
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let listed = store.side_chats().unwrap();
+        assert!(
+            matches!(&listed[..], [one] if one.id == other),
+            "the deleted chat still has its line"
+        );
+        assert_eq!(world.said(), []);
+        assert!(logged.contains("traces"), "the log doesn't say so");
+        assert!(!logged.contains("Zanzibar"), "the log has the title");
+    });
+}
+
+/// With tracing off, what it left and can't go holds up only a chat that has
+/// something in it: one with no trace there goes, and nothing is said.
+#[test]
+fn what_tracing_left_holds_up_only_a_chat_thats_in_it() {
+    world_set("ops-traces-none", tracing, |world| {
+        let traced_chat = world.open("Traced");
+        let _runs = traced(world.config, world.key, &traced_chat);
+        let within = world.config.scheduler.trace.join("artifacts");
+        std::fs::create_dir(&within).unwrap();
+        let mut held = untraced(world.config);
+        held.artifacts.root.clone_from(&within);
+        let sides = SideChats::at_start(&held, world.key, world.hub);
+        let since = sides.open("Since").unwrap().id;
+        for id in [&since, &traced_chat] {
+            sides.remove(id).unwrap();
+            sides.finish(id);
+        }
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let listed = store.side_chats().unwrap();
+        assert!(
+            matches!(&listed[..], [one] if one.id == traced_chat && one.going),
+            "the wrong chats still have a line"
+        );
+        assert_eq!(world.said().len(), 1, "said of the one with traces alone");
+        assert!(is_traced(world.config));
+        // Nor does one hold up the other once the list there doesn't read.
+        spoil_the_index(world.config);
+        assert_eq!(
+            SideChats::at_start(&held, world.key, world.hub).all().len(),
+            0
+        );
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert!(is_traced(world.config));
+    });
+}
+
+/// Chats still being removed don't count towards the 32 there may be. They're
+/// bounded all the same, and then what's said isn't that there are 32.
+#[test]
+fn chats_being_removed_leave_room_up_to_a_bound() {
+    world("ops-room", |world| {
+        let open = |title: &str| SideChatOp::Open {
+            title: title.to_owned(),
+        };
+        let going: Vec<String> = (0..32).map(|_| world.open("Going")).collect();
+        for id in &going {
+            world.delete(id);
+        }
+        let stays: Vec<String> = (0..32).map(|_| world.open("Stays")).collect();
+        assert_eq!(world.listed().len(), 32);
+        assert_eq!(world.why_not(open("x")).0, SideChatRefusal::Full);
+        world.delete(stays.first().unwrap());
+        let (reason, said) = world.why_not(open("x"));
+        assert_eq!(reason, SideChatRefusal::Failed);
+        assert_eq!(
+            said,
+            "Too many chats you deleted are still being removed, so no other can be opened. Hatchling tries again when it next starts, and its log says why."
+        );
+        world.sides.finish(going.first().unwrap());
+        world.open("x");
+    });
+}
+
 /// A deleted chat whose traces can't all be removed keeps its line, marked to
 /// go, and is shown and served no more: each next start tries again, until
 /// they're gone, and the line with them.
@@ -1265,6 +1372,41 @@ fn daily(id: &str) -> Schedule {
         Timestamp::now(),
     )
     .unwrap()
+}
+
+/// A schedule the owner approved is never there without the chat it was asked
+/// in, whichever of its writes fails: so one deleted right then is named.
+#[test]
+fn an_approved_schedule_is_kept_with_its_chat_in_one_write() {
+    use hatchling_vault::fault::{Step, fail_nth};
+    world("ops-schedule-write", |world| {
+        let id = world.open("Taxes");
+        let daily = ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        };
+        for write in 0..5 {
+            fail_nth(Step::TempWrite, write);
+            let _made = crate::schedule_proposals::create(
+                (world.config, world.key),
+                &daily,
+                "Look at the news.",
+                &[posts()],
+                Some(&id),
+                Timestamp::now(),
+            );
+        }
+        fail_nth(Step::TempWrite, usize::MAX);
+        let kept = world.schedules();
+        assert!(kept.len() >= 3, "those whose writes went ahead");
+        assert!(
+            kept.iter().all(|schedule| schedule
+                .asked_in
+                .as_ref()
+                .is_some_and(|asked| asked.chat_id == id)),
+            "a schedule is there without its chat"
+        );
+    });
 }
 
 /// What was scheduled in a chat goes on once it's deleted, and its answers

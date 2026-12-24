@@ -203,7 +203,7 @@ test('a chat deleted on another device goes with all that was said in it, and is
     live.status('working', { chat_id: 'chat-taxes' });
     live.said('chat-taxes', 'm5', { run: 'run-b' });
     assert.deepEqual([live.state().turn, live.state().messages.length, live.adapter.ideas.current === undefined], ['idle', 1, false]);
-    assert.deepEqual(live.port.gone(), [{ id: 'chat-taxes', title: 'Taxes' }]);
+    assert.deepEqual(live.port.gone(), [{ id: 'chat-taxes', title: 'Taxes', isOwn: false }]);
     assert.deepEqual(live.port.gone(), []);
     const sent = live.transport.sent.length;
     const outcome = await live.adapter.chatSession.send({ id: 's1', command: { type: 'chat.send', chatId: 'chat-taxes', text: 'Hello' } });
@@ -323,6 +323,93 @@ test('a decision made in a side chat is that chat’s', async () => {
     await live.result(live.last('list_decisions'), { result: 'decisions', decisions: [record('a'), record('b', { chat_id: 'chat-taxes' })] });
     assert.deepEqual(live.adapter.taskApprovals.getSnapshot().map(({ chatId }) => chatId).sort(), ['chat-taxes', 'main']);
 });
+const back = async (live) => { live.transport.handlers.closed('Gone.'); live.adapter.chatSession.reconnect(); live.transport.open({ kept_to: 1 }); await flush(); };
+test('a chat opened or named here takes nothing from one the app doesn’t know yet', async () => {
+    const live = await stand();
+    const kept = () => live.state().messages.map(({ id }) => id);
+    live.said('chat-taxes', 't1', { author: 'user' });
+    await live.result(live.asked('list').at(-1), { result: 'refused', reason: 'unavailable' });
+    await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
+    live.changed();
+    await live.list(TAXES, GARDEN);
+    assert.deepEqual([titles(live), kept()], [['Main', 'Garden', 'Taxes'], ['t1']]);
+    // Another device opens one while this one names another.
+    const naming = live.adapter.execute({ type: 'chat.rename', id: 'chat-garden', title: 'Plants' });
+    await flush();
+    live.said('chat-new', 'n1', { author: 'user' });
+    await live.outcome(live.asked('rename').at(-1), { result: 'renamed', chat: { ...GARDEN, title: 'Plants' } });
+    await naming;
+    live.changed();
+    const all = [TAXES, { ...GARDEN, title: 'Plants' }, { chat_id: 'chat-new', title: 'New', opened_at: 1790000200 }];
+    await live.list(...all);
+    assert.deepEqual(kept(), ['t1', 'n1']);
+    // Deleted here, only that one goes: another may have been opened just then too.
+    const deleting = live.adapter.execute({ type: 'chat.delete', id: 'chat-taxes' });
+    await flush();
+    live.said('chat-newer', 'n2', { author: 'user' });
+    await live.outcome(live.asked('delete').at(-1), { result: 'deleted', chat_id: 'chat-taxes' });
+    assert.equal((await deleting).ok, true);
+    live.changed();
+    await live.list(...all.slice(1), { chat_id: 'chat-newer', title: 'Newer', opened_at: 1790000300 });
+    assert.deepEqual([kept(), live.port.gone()], [['n1', 'n2'], []]);
+});
+test('what was said in a chat deleted here is let go of then, not only out of sight', async () => {
+    const live = await stand(TAXES);
+    live.said('chat-taxes', 't1', { author: 'user' });
+    await live.do({ type: 'chat.delete', id: 'chat-taxes' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-taxes' }));
+    // Even a list that names it again, as after a backup was restored, brings none of it back.
+    live.changed();
+    await live.list(TAXES);
+    assert.deepEqual([titles(live), live.state().messages.length], [['Main', 'Taxes'], 0]);
+});
+test('a delete whose answer was lost with the connection is the owner’s own', async () => {
+    const live = await stand(TAXES, GARDEN);
+    const lose = async (id) => { const deleting = live.adapter.execute({ type: 'chat.delete', id }); await flush(); await back(live); return (await deleting).ok; };
+    assert.equal(await lose('chat-taxes'), false);
+    await live.list(GARDEN);
+    assert.deepEqual(live.port.gone(), [{ id: 'chat-taxes', title: 'Taxes', isOwn: true }]);
+    // It never got there: when that chat goes later, another device did it.
+    assert.equal(await lose('chat-garden'), false);
+    await live.list(GARDEN);
+    live.changed();
+    await live.list();
+    assert.deepEqual(live.port.gone(), [{ id: 'chat-garden', title: 'Garden', isOwn: false }]);
+});
+test('a delete is told by its answer, though the list says it first', async () => {
+    const live = await stand(TAXES, GARDEN);
+    const first = async (id, ...left) => {
+        const deleting = live.adapter.execute({ type: 'chat.delete', id });
+        await flush();
+        live.changed();
+        await live.list(...left);
+        assert.deepEqual(live.port.gone(), [], 'its answer is still to come');
+        return { deleting, asked: live.asked('delete').at(-1) };
+    };
+    const one = await first('chat-taxes', GARDEN);
+    await live.outcome(one.asked, { result: 'deleted', chat_id: 'chat-taxes' });
+    assert.equal((await one.deleting).ok, true);
+    assert.deepEqual(live.port.gone(), []);
+    // Gone already as it was asked: another device was first.
+    const two = await first('chat-garden');
+    await live.outcome(two.asked, { result: 'refused', reason: 'unknown', said: 'That chat isn’t there any more.' });
+    assert.equal((await two.deleting).ok, false);
+    assert.deepEqual(live.port.gone(), [{ id: 'chat-garden', title: 'Garden', isOwn: false }]);
+});
+test('why a message waits is known again after a reconnect, once the run it waits for is heard of', async () => {
+    const live = await stand(TAXES);
+    live.said('local', 'm1', { author: 'user' });
+    live.status('working');
+    live.said('chat-taxes', 'm2', { author: 'user' });
+    live.status('working', { chat_id: 'chat-taxes', waits_for: 'local' });
+    await back(live);
+    await live.list(TAXES);
+    const at = () => [live.port.turn('main'), live.port.turn('chat-taxes'), live.port.waitsFor('chat-taxes')];
+    assert.deepEqual(at(), ['idle', 'idle', null], 'Hatchling may have started again since');
+    live.event({ kind: 'agent_step', tokens: 4 });
+    assert.deepEqual(at(), ['working', 'working', 'main']);
+    live.status('working', { chat_id: 'chat-taxes' });
+    assert.deepEqual(at().slice(1), ['working', null]);
+});
 test('after a reconnect a chat that worked may still, until it’s heard of', () => {
     const work = new ChatWork();
     work.status('chat-a', 'working', null);
@@ -332,9 +419,26 @@ test('after a reconnect a chat that worked may still, until it’s heard of', ()
     assert.deepEqual([work.turn('chat-a'), work.waitsFor('chat-b'), work.mayWork('chat-a'), work.mayWork('main')], ['idle', null, true, false]);
     work.step('chat-a');
     assert.deepEqual([work.turn('chat-a'), work.turn('main')], ['working', 'idle'], 'only a run that’s on takes a step');
+    assert.deepEqual([work.turn('chat-b'), work.waitsFor('chat-b')], ['working', 'chat-a'], 'the end of a wait would have been said');
     work.status('chat-a', 'awaiting_approval', null);
     work.step('chat-a');
     assert.equal(work.turn('chat-a'), 'awaiting', 'a status heard since counts for more than a step');
     work.step(null);
     assert.equal(work.turn('main'), 'working');
+    // The connection goes twice before the run is heard of, by its status this time.
+    work.reopened();
+    work.reopened();
+    work.status('chat-a', 'working', null);
+    assert.equal(work.waitsFor('chat-b'), 'chat-a');
+    // That run is over: whatever runs there next isn't what was waited for.
+    work.reopened();
+    work.status('chat-a', 'idle', null);
+    work.status('chat-a', 'working', null);
+    assert.deepEqual([work.turn('chat-b'), work.waitsFor('chat-b')], ['idle', null]);
+    // What was said of the chat itself since counts.
+    work.status('chat-b', 'working', 'chat-a');
+    work.reopened();
+    work.status('chat-b', 'working', null);
+    work.step('chat-a');
+    assert.equal(work.waitsFor('chat-b'), null);
 });

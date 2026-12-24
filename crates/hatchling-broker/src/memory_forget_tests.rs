@@ -1866,6 +1866,10 @@ fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
         let asked = propose_in(&config, Some(&key), "task-l", &bike, from.clone(), clean);
         nothing_came_of_it(&asked);
     }
+    // Nor is it told what else is known, as that these words are kept already.
+    let known = Asking::about_owner(PARKING);
+    let asked = propose_in(&config, Some(&key), "task-l", &known, from.clone(), true);
+    nothing_came_of_it(&asked);
     let cell = "run-forget-late";
     crate::conversation_taint::began(cell, false, false);
     let asked = forget_asked(&config, Some(&key), (cell, true), &parking, &from, &given);

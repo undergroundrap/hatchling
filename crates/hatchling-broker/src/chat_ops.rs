@@ -97,6 +97,12 @@ fn why(refused: &Refused) -> (SideChatRefusal, String) {
                 "You have {MOST} side chats, as many as there can be. Delete one to open another."
             ),
         ),
+        Refused::Going => (
+            SideChatRefusal::Failed,
+            String::from(
+                "Too many chats you deleted are still being removed, so no other can be opened. Hatchling tries again when it next starts, and its log says why.",
+            ),
+        ),
         Refused::Unknown => (
             SideChatRefusal::Unknown,
             String::from("That chat isn't there any more."),

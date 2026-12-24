@@ -185,6 +185,33 @@ fn a_memory_kept_in_a_side_chat_is_told_there() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A chat deleted while its run's memory was looked at, after the first look
+/// at whether it's there: nothing is kept, and nothing told.
+#[test]
+fn a_chat_deleted_right_before_the_write_keeps_nothing() {
+    let (config, dir) = broker("side-chat-late");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    let board = board(&config);
+    board.attach(Arc::clone(&bus));
+    let id = format!("chat-{}", "0b".repeat(32));
+    board.chat_opened(&id);
+    let from = ProposedIn {
+        chat: Some(id.clone()),
+        ..in_chat()
+    };
+    let words = Asked::about_owner("Their cat is Pip.");
+    let checked = crate::memory_proposal::check(&words, now()).unwrap();
+    board.forget_chat(&id);
+    let late = super::keep_at_once(&config, &checked, &from, now());
+    assert!(
+        matches!(&late, MemoryResult::Unasked { reason } if reason == super::CHAT_DELETED),
+        "the run isn't told that its chat is gone"
+    );
+    assert!(listed(&config).is_empty(), "it was kept");
+    assert_eq!(told(&bus), [""; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A memory kept automatically with a description: the owner is told what
 /// later runs see in its place in their index, as they approve nothing of
 /// it (#1107). So is one that replaces another. A correction whose words

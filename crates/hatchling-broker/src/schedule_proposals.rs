@@ -21,7 +21,6 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::approval_board::board;
 use crate::approvals::Refusal;
-use crate::schedule_ops::SealedScheduleStore;
 
 /// The channel a proposed schedule delivers to: the owner's chat.
 pub const CHANNEL: &str = "local";
@@ -219,14 +218,10 @@ pub fn create(
         grants: grants.to_vec(),
         channel: String::from(CHANNEL),
     };
-    let created = crate::schedule_ops::handle_schedule_op(config, key, &op, now, Creator::Owner);
-    if let ScheduleResult::Created { id } = &created {
-        if let Some(chat) = asked_in {
-            let store = SealedScheduleStore::new(&config.scheduler.root, key);
-            if let Err(error) = store.keep_asked_in(id, chat) {
-                tracing::warn!(schedule = %id, %error, "which chat a schedule was asked in wasn't kept");
-            }
-        }
+    let mut asked = config.clone();
+    asked.scheduler.asked_in = asked_in.map(str::to_owned);
+    let created = crate::schedule_ops::handle_schedule_op(&asked, key, &op, now, Creator::Owner);
+    if matches!(created, ScheduleResult::Created { .. }) {
         return Ok(format!(
             "Scheduled: “{task}”, {}. It's in Schedule, where you can remove it.",
             crate::schedule_cli::describe(when)

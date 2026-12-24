@@ -76,8 +76,12 @@ impl Stayed {
     }
 }
 
-/// The most side chats there are, one being removed among them.
+/// The most side chats there are, less those being removed.
 pub const MOST: usize = 32;
+
+/// The most lines the list has, those being removed among them: past it none
+/// is opened, however few there are.
+const MOST_LISTED: usize = 2 * MOST;
 
 /// The most characters a side chat's title has.
 pub const MOST_TITLE_CHARS: usize = 60;
@@ -121,6 +125,8 @@ pub enum Refused {
     Title,
     /// There are [`MOST`] already.
     Full,
+    /// So many are still being removed that the list has no room for more.
+    Going,
     /// There's no such side chat.
     Unknown,
     /// The store couldn't, for the reason given: never with a title in it.
@@ -282,14 +288,44 @@ impl<'k> SideChats<'k> {
     /// no store there are none.
     #[must_use]
     pub fn at_start(config: &'k Config, keys: &'k dyn OpensStores, main: &LocalHub) -> Self {
+        let (chats, listed) = Self::read(config, keys, main.clone());
+        for chat in listed {
+            if let Some(store) = chats.store() {
+                let start = AtStart::read(&store.in_chat(Some(chat.id.clone())), config);
+                chats.serve(chat.id, start);
+            }
+        }
+        chats
+    }
+
+    /// The side chats a broker starts with: [`Self::at_start`], beside the
+    /// `main` chat's hub. With none, no chat is answered here, and none is
+    /// served: one a stop left half removed goes all the same.
+    #[must_use]
+    pub fn starting(
+        config: &'k Config,
+        keys: &'k dyn OpensStores,
+        main: Option<&LocalHub>,
+    ) -> Option<Self> {
+        let Some(main) = main else {
+            let none = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let _not_served = Self::read(config, keys, none);
+            return None;
+        };
+        Some(Self::at_start(config, keys, main))
+    }
+
+    /// The side chats the list has, none served yet, those left half removed
+    /// gone by now, and doctor told whether it could be read.
+    fn read(config: &'k Config, keys: &'k dyn OpensStores, main: LocalHub) -> (Self, Vec<Listed>) {
         let mut chats = Self {
             config,
             keys,
-            main: main.clone(),
+            main,
             sides: Mutex::default(),
             unread: false,
         };
-        let listed = chats.store().map_or_else(Vec::new, |store| {
+        let mut listed = chats.store().map_or_else(Vec::new, |store| {
             store.side_chats().unwrap_or_else(|error| {
                 tracing::error!(%error, "the side chats can't be read: none is shown, and none is removed");
                 chats.unread = true;
@@ -297,16 +333,12 @@ impl<'k> SideChats<'k> {
             })
         });
         chats.tell_doctor();
-        for chat in listed {
-            if chat.going {
-                // Said when it was deleted, and logged each time since.
-                let _stay = chats.let_go(&chat.id);
-            } else if let Some(store) = chats.store() {
-                let start = AtStart::read(&store.in_chat(Some(chat.id.clone())), config);
-                chats.serve(chat.id, start);
-            }
+        for chat in listed.iter().filter(|chat| chat.going) {
+            // Said when it was deleted, and logged each time since.
+            let _stay = chats.let_go(&chat.id);
         }
-        chats
+        listed.retain(|chat| !chat.going);
+        (chats, listed)
     }
 
     /// Keeps for doctor whether the list could be read: a file that's there
@@ -429,8 +461,11 @@ impl<'k> SideChats<'k> {
             going: false,
         };
         self.listed()?.change_list(|chats| {
-            if chats.len() >= MOST {
+            if chats.iter().filter(|chat| !chat.going).count() >= MOST {
                 return Err(Refused::Full);
+            }
+            if chats.len() >= MOST_LISTED {
+                return Err(Refused::Going);
             }
             chats.push(listed.clone());
             Ok(())
@@ -515,7 +550,7 @@ impl<'k> SideChats<'k> {
                 .and_then(|store| Ok(store.remove_side_chat()?));
             let scheduler = &self.config.scheduler;
             let waiting = crate::review_queue::let_go_of_chat(scheduler, self.keys, id);
-            let traces = crate::trace_store::forget_chat(self.config, self.keys, id, i64::MAX);
+            let traces = crate::trace_store::forget_deleted_chat(self.config, self.keys, id);
             stayed = Stayed {
                 name: true,
                 messages: entries.is_err(),

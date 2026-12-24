@@ -6,7 +6,7 @@ Hatchling is yours to copy, bring back, and wipe. All of this runs on the machin
 
 Hatchling keeps two kinds of thing apart, and changing one doesn't touch the other:
 
-- **What the agent has:** its conversation, memory, goals, schedules and what it made. `reset` clears this.
+- **What the agent has:** its conversations (the main chat and every side chat), memory, goals, schedules and what it made. `reset` clears this.
 - **Who can open the vault:** your security keys, backup codes and PIN. `vault-keyring` changes this: see [security keys](security-keys.md).
 
 So you can wipe the agent and keep using the same security key, or change your keys and lose nothing the agent knows. Only `reset everything` crosses the two.
@@ -51,8 +51,8 @@ Each level asks you to confirm, and takes a backup first:
 
 | Command | Clears | Keeps |
 | --- | --- | --- |
-| `reset conversation` | The conversation; the agent's computer's room disk is closed, and keeps its files | Everything else |
-| `reset agent` | The conversation, memory, goals, schedules and what it made, its room disk and the files it handed you (the Library) included | Your API keys, sign-ins, security keys and backup codes |
+| `reset conversation` | The main chat and every side chat, their names too; the agent's computer's room disk is closed, and keeps its files | Everything else |
+| `reset agent` | The main chat and every side chat, memory, goals, schedules and what it made, its room disk and the files it handed you (the Library) included | Your API keys, sign-ins, security keys and backup codes |
 | `reset everything` | All of that, your API keys and sign-ins, the sites you allowed and those you blocked for good, and the keyring | Your settings. Security keys aren't changed |
 
 Use `--yes` to skip the question in a script. Use `--no-backup` if you can't open the vault to back it up, which is what to do when your keys and codes are all gone.

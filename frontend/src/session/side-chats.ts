@@ -14,10 +14,12 @@ export type SideChatList = {
     readonly kind: 'none' | 'failed';
     readonly why: string;
 };
-/** A side chat that was deleted on another device, by what it was called. */
+/** A side chat that isn't there any more, by what it was called. */
 export interface GoneChat {
     readonly id: string;
     readonly title: string;
+    /** The owner asked for it here, and the answer was lost with the connection. Any other was deleted on another device. */
+    readonly isOwn: boolean;
 }
 export interface SideChatsPort {
     list(): SideChatList;
@@ -31,6 +33,6 @@ export interface SideChatsPort {
     waitsFor(chatId: string): string | null;
     /** Stops the run of the chat `chatId`, and no other. */
     stop(chatId: string): Promise<CommandResult>;
-    /** Those deleted on another device since this was last asked, each said once. */
+    /** Those that went since this was last asked, each said once: not one whose delete was answered here. */
     gone(): readonly GoneChat[];
 }

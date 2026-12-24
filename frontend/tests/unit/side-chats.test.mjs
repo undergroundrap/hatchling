@@ -42,6 +42,8 @@ const chats = await import('../../dist/app/features/chat/side-chats.js');
 const { renderSidebar } = await import('../../dist/app/app/navigation.js');
 const { needsYou } = await import('../../dist/app/features/notifications/needs.js');
 const { agentStatus } = await import('../../dist/app/features/context/agent-status.js');
+const { renderContextPanel } = await import('../../dist/app/features/context/panel.js');
+const statusShown = ctx => words(everything(renderContextPanel(ctx)).find(one => one.getAttribute?.('class') === 'agent-status-label'));
 const CHATS = [['main', 'Main'], ['chat-taxes', 'Taxes'], ['chat-garden', 'Garden']].map(([id, title]) => ({ id, title, channelId: null, pinned: false, archived: false, unread: false }));
 const asks = (id, chatId) => ({ id, chatId, title: `Ask ${id}`, description: `Ask ${id}`, status: 'pending', detail: '', askedAt: '' });
 /** An app at `chatId`, of whose chats `more` says what they're at. */
@@ -56,7 +58,7 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [] },
         navigate: (...where) => { did.push(['navigate', ...where]); },
         toast: (...said) => { did.push(['toast', ...said]); },
-        dialogs: { confirm: (title, said, go, more) => { did.push(['confirm', title, said, more.label]); go(); }, open: (title, body) => { did.push(['open', title, words(body)]); } },
+        dialogs: { confirm: (title, said, go, more) => { did.push(['confirm', title, said, more.label]); go(); }, open: (title, body) => { did.push(['open', title, words(body)]); return { body, hold: on => { did.push(['held', on]); }, close: () => { did.push(['closed']); } }; } },
     };
 }
 test('the list says whether there are none, they’re on their way, there can’t be any, or it couldn’t be read', () => {
@@ -77,11 +79,19 @@ test('the list says whether there are none, they’re on their way, there can’
     const offers = list => { const { isShown, canOpen } = chats.offersSideChats({ ...app(), sideChats: list && { list: () => list } }); return [isShown, canOpen]; };
     assert.deepEqual([undefined, { kind: 'read' }, { kind: 'unread' }, { kind: 'failed', why: 'x' }, { kind: 'none', why: 'x' }, { kind: 'none', why: '' }].map(offers), [[true, true], [true, true], [true, true], [true, true], [true, false], [false, false]]);
 });
-test('a chat that isn’t open says in the list that it waits for the owner, or works; one that only waits its turn doesn’t', () => {
-    const marks = more => labels(renderSidebar(app(more))).filter(label => /Waiting for your answer|is working/u.test(label));
-    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), ['Hatchling is working']);
-    assert.deepEqual(marks({ turns: { 'chat-taxes': 'awaiting' }, pending: [asks('a', 'chat-taxes')] }), ['Waiting for your answer']);
+test('a chat that isn’t open says by its own button that it waits for the owner, or works; one that only waits its turn doesn’t', () => {
+    const marks = more => labels(renderSidebar(app(more))).filter(label => /Waiting for your answer|is working|Unread/u.test(label));
+    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), ['Taxes, Hatchling is working']);
+    assert.deepEqual(marks({ turns: { 'chat-taxes': 'awaiting' }, pending: [asks('a', 'chat-taxes')] }), ['Taxes, Waiting for your answer']);
     assert.deepEqual(marks({ chatId: 'chat-taxes', turns: { 'chat-taxes': 'working' } }), []);
+    // The mark is seen beside the button, and said once.
+    const unread = CHATS.map(chat => chat.id === 'chat-taxes' ? { ...chat, unread: true } : chat);
+    assert.deepEqual(marks({ sides: unread, pending: [asks('a', 'chat-taxes')] }), ['Taxes, Waiting for your answer, Unread']);
+    const waits = app({ sides: unread });
+    waits.delivery.count = id => id === 'chat-taxes' ? 2 : 0;
+    const list = renderSidebar(waits);
+    assert.deepEqual(labels(list).filter(label => label.startsWith('Taxes')), ['Taxes, 2 unsent messages, Unread']);
+    assert.equal(everything(list).filter(one => one.getAttribute?.('class') === 'unread-dot').length, 1);
 });
 test('a message says which chat it waits for, with the way to what it waits on', () => {
     const waiting = app({ waiting: { main: 'chat-taxes' } });
@@ -89,7 +99,10 @@ test('a message says which chat it waits for, with the way to what it waits on',
     assert.equal(words(line), 'Waiting for the agent to finish in “Taxes”Open that chat');
     press(line, 'Open that chat');
     assert.deepEqual(waiting.did, [['navigate', 'chat', 'chat-taxes']]);
-    assert.equal(words(chats.waitingWords(app({ pending: [asks('a', 'main')] }), 'main')), 'Waiting for your answer in the main chatReview');
+    // Asked to remember or schedule something, the owner holds nothing up: that run goes on, and only its end is waited for.
+    assert.equal(words(chats.waitingWords(app({ pending: [asks('a', 'main')], turns: { main: 'working' } }), 'main')), 'Waiting for the agent to finish in the main chat. It asks you something there too.Review');
+    assert.equal(words(chats.waitingWords(app({ pending: [asks('a', 'main')], turns: { main: 'awaiting' } }), 'main')), 'Waiting for your answer in the main chatReview');
+    assert.equal(words(chats.waitingWords(app({ turns: { main: 'awaiting' } }), 'main')), 'Waiting for the agent to finish in the main chatOpen that chat', 'the card isn’t here yet');
     // Its chat was deleted, and its run is on its way out: there's nowhere to go.
     assert.equal(words(chats.waitingWords(app(), 'chat-gone')), 'Waiting for the agent to finish in a side chat');
 });
@@ -114,13 +127,57 @@ test('what a delete takes names what wasn’t sent, and what stays', () => {
     assert.deepEqual([goes(0, false), goes(0, true), goes(1, true), goes(3, false)], ['', ', and what you’ve written and not sent', ', and the message you haven’t sent yet', ', and the 3 messages you haven’t sent yet']);
     assert.match(words(chats.deletedWords(0, false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
 });
-test('one deleted on another device is told, with what wasn’t sent in it to copy', () => {
+test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {
     const none = app(), some = app();
-    chats.deletedElsewhere(none, 'Taxes', '  \n');
+    chats.deletedElsewhere(none, 'Taxes', '  \n', false);
     assert.deepEqual(none.did, [['toast', '“Taxes” was deleted on another device.']]);
-    chats.deletedElsewhere(some, 'Taxes', 'And then');
+    let taken = null, isRefused = true;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { taken = text; return isRefused ? Promise.reject(new Error('no')) : Promise.resolve(); } } });
+    t.after(() => { delete navigator.clipboard; });
+    let body = null;
+    const { open } = some.dialogs;
+    some.dialogs.open = (title, content) => { body = content; return open(title, content); };
+    chats.deletedElsewhere(some, 'Taxes', 'And then', false);
     assert.equal(some.did[0][1], '“Taxes” was deleted');
-    assert.match(some.did[0][2], /What you hadn’t sent in it is only here now/u);
+    assert.match(some.did[0][2], /^It was deleted on another device\. What you hadn’t sent in it is only here now/u);
+    assert.deepEqual(some.did.slice(1), [['held', true]]);
+    const box = everything(body).find(one => one.tagName === 'textarea');
+    assert.deepEqual([box.value, box.getAttribute('autofocus')], ['And then', ''], 'what’s still being typed goes there, and changes nothing');
+    box.select = () => { some.did.push(['selected']); };
+    press(body, 'Copy');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([taken, ...some.did.slice(2).map(([what]) => what)], ['And then', 'selected', 'toast'], 'not copied, it stays held');
+    isRefused = false;
+    press(body, 'Copy');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(some.did.slice(4), [['selected'], ['held', false], ['toast', 'Copied']], 'the words stay in sight until the owner closes them');
+    // Copied by the owner's own keys.
+    box.handlers.get('copy')({});
+    assert.deepEqual(some.did.at(-1), ['held', false]);
+    press(body, 'Discard');
+    assert.deepEqual(some.did.at(-1), ['closed']);
+});
+test('one the owner deleted here, though nothing answered, isn’t blamed on another device', () => {
+    const none = app(), some = app();
+    chats.deletedElsewhere(none, 'Taxes', '', true);
+    assert.deepEqual(none.did, [['toast', '“Taxes” was deleted.']]);
+    chats.deletedElsewhere(some, 'Taxes', 'And then', true);
+    assert.match(some.did[0][2], /^It was deleted, as you asked\. What you hadn’t sent in it is only here now/u);
+});
+test('a side chat with nothing in it says what’s so of what Hatchling remembers', () => {
+    const [, said] = chats.SIDE_CHAT_START;
+    assert.match(said, /What you tell it about yourself here may be remembered at once\. It doesn’t look back over this chat later, so ask it to remember what matters\./u);
+    assert.doesNotMatch(said, /by itself/u);
+});
+test('while a chat’s message waits for another’s run, the panel shows the run that’s on', () => {
+    const thread = (id, chatId) => ({ id, chatId, state: 'running', name: id, title: id, subtitle: '', statusTitle: `At ${id}`, time: '', currentAction: '', nodes: [] });
+    const at = app({ turns: { main: 'working', 'chat-taxes': 'working' }, waiting: { main: 'chat-taxes' } });
+    Object.assign(at.state, { threads: [thread('waits', 'main'), thread('works', 'chat-taxes')], settings: { name: 'Hatchling' }, avatar: null, artifacts: [], jobs: [] });
+    Object.assign(at.ui, { contextTab: 'activity', contextScroll: new Map() });
+    at.approvals.requests = [];
+    assert.equal(statusShown(at), 'At works');
+    at.sideChats = undefined;
+    assert.equal(statusShown(at), 'At waits', 'the demo says the first');
 });
 test('what only the main chat takes is said, with the way there', () => {
     for (const [what, title] of [['files', 'Files go in the main chat'], ['call', 'Calls are in the main chat']]) {

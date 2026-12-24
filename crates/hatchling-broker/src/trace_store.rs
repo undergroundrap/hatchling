@@ -280,6 +280,33 @@ pub fn forget_chat(
     )
 }
 
+/// Forgets the traces of the runs of the side chat `chat`, which was deleted
+/// (WO-078), as [`forget_chat`] does.
+///
+/// What another try couldn't help is logged, and holds up nothing: a list of
+/// them that's damaged, and what tracing left that can't go, with nothing of
+/// this chat's in it.
+///
+/// # Errors
+///
+/// Why some of them are still there, for a later try.
+pub fn forget_deleted_chat(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    chat: &str,
+) -> Result<(), String> {
+    let Err(error) = forget_chat(config, keys, chat, i64::MAX) else {
+        return Ok(());
+    };
+    let left = config.scheduler.traces_left();
+    let root = left.as_deref().unwrap_or(&config.scheduler.trace);
+    if (TraceStore { root, keys }).may_hold(chat) {
+        return Err(error);
+    }
+    tracing::warn!(%error, "a deleted chat isn't held up by the runs' traces that are still there");
+    Ok(())
+}
+
 /// How long one try at removing what tracing left may take. What's still
 /// there after it goes at the next.
 const LEFT_LIMIT: Duration = Duration::from_secs(10);
@@ -716,6 +743,36 @@ impl<'k> TraceStore<'k> {
                 Ok(body.map_or(RunsResult::NotKept, |body| part_of(&body, *part)))
             }
         }
+    }
+
+    /// Whether a later try may find traces of `chat`'s runs here: some are
+    /// listed, or the list can't be looked at for now. None are found by a
+    /// list that's damaged.
+    fn may_hold(&self, chat: &str) -> bool {
+        let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(vault) = self.vault() else {
+            return true;
+        };
+        let index = match sealed_blobs::read(&vault, &index_key()) {
+            Ok(Some(bytes)) => serde_json::from_slice::<Index>(&bytes).ok(),
+            Ok(None) => Some(Index::default()),
+            Err(sealed_blobs::Failure::Vault(error))
+                if !crate::schedule_ops::damaged_entry(&error) =>
+            {
+                return true;
+            }
+            Err(_) => None,
+        };
+        let Some(index) = index else {
+            tracing::error!(
+                "the list of runs' traces is damaged: a deleted chat's may still be there, until they're reset"
+            );
+            return false;
+        };
+        index
+            .runs
+            .iter()
+            .any(|listed| listed.chat.as_deref() == Some(chat))
     }
 
     /// Forgets the traces of `chat`'s runs that started before `before`,

@@ -20,22 +20,26 @@ export class LiveSideChats {
     readonly #client: LiveClient;
     readonly #changed: () => void;
     readonly #nextId: () => string;
-    /** Told each time it's known anew which chats there are. */
-    readonly #listed: () => void;
+    /** Lets go of what was said in the chats that aren't there: of every one, as the list was read, or of `only` the one that was deleted here. */
+    readonly #letGo: (only?: string) => void;
     #chats: readonly SideChatView[] = [];
     #list: SideChatList = { kind: 'unread' };
     #gone: GoneChat[] = [];
+    /** Those the owner asked to delete here, but for the ones it was answered of: whether the answer may still come. */
+    readonly #deleting = new Map<string, boolean>();
+    /** Those that went from the list while that answer was waited for. */
+    #unsaid: readonly SideChatView[] = [];
     #ready = false;
     /** Whether it was answered on this connection. */
     #fresh = false;
     #reading: Promise<void> | null = null;
     /** What's being read may be of before a change: read again, and then only that counts. */
     #again = false;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, listed: () => void) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, letGo: (only?: string) => void) {
         this.#client = client;
         this.#changed = changed;
         this.#nextId = nextId;
-        this.#listed = listed;
+        this.#letGo = letGo;
         client.subscribe(() => this.#watch());
     }
     list(): SideChatList {
@@ -87,6 +91,7 @@ export class LiveSideChats {
                 return undefined;
             const { chat } = outcome;
             this.#know([...this.#chats.filter(other => other.chat_id !== chat.chat_id), chat]);
+            this.#changed();
             return { ok: true, message: 'Side chat opened.', id: chat.chat_id };
         });
     }
@@ -97,18 +102,33 @@ export class LiveSideChats {
                 return undefined;
             const { chat } = outcome;
             this.#know(this.#chats.map(other => other.chat_id === chat.chat_id ? chat : other));
+            this.#changed();
             return { ok: true, message: 'Chat renamed.', id: chat.chat_id };
         });
     }
     async delete(chatId: string): Promise<CommandResult> {
+        this.#deleting.set(chatId, true);
         const reply = await this.#ask({ op: 'delete', chat_id: chatId });
-        return this.#answer(reply, outcome => {
+        this.#deleting.delete(chatId);
+        const unsaid = this.#unsaid.find(chat => chat.chat_id === chatId);
+        this.#unsaid = this.#unsaid.filter(chat => chat !== unsaid);
+        const result = this.#answer(reply, outcome => {
             if (outcome.result !== 'deleted')
                 return undefined;
             // The owner did it here, so it isn't told to them.
             this.#know(this.#chats.filter(other => other.chat_id !== chatId));
+            this.#letGo(chatId);
+            this.#changed();
             return { ok: true, message: 'Side chat deleted.' };
         });
+        const isLost = reply.kind === 'unknown';
+        if (!result.ok && unsaid !== undefined) {
+            this.#gone.push({ id: chatId, title: unsaid.title, isOwn: isLost });
+            this.#changed();
+        }
+        else if (isLost)
+            this.#deleting.set(chatId, false);
+        return result;
     }
     #ask(op: SideChatOp): Promise<Reply> {
         return this.#client.request(this.#nextId(), { action: 'manage_chats', op });
@@ -140,9 +160,21 @@ export class LiveSideChats {
         const { result } = reply;
         if (result.result === 'chats' && result.outcome.result === 'listed') {
             const { chats } = result.outcome;
-            this.#gone.push(...this.#chats.filter(({ chat_id }) => !chats.some(chat => chat.chat_id === chat_id)).map(({ chat_id, title }) => ({ id: chat_id, title })));
+            for (const chat of this.#chats.filter(({ chat_id }) => !chats.some(other => other.chat_id === chat_id))) {
+                const mayBeAnswered = this.#deleting.get(chat.chat_id);
+                if (mayBeAnswered === true)
+                    this.#unsaid = [...this.#unsaid, chat];
+                else
+                    this.#gone.push({ id: chat.chat_id, title: chat.title, isOwn: mayBeAnswered === false });
+            }
+            // What was asked for on a connection before this one was done, or never got there.
+            for (const [chatId, mayBeAnswered] of this.#deleting)
+                if (!mayBeAnswered)
+                    this.#deleting.delete(chatId);
             this.#list = { kind: 'read' };
             this.#know(chats);
+            this.#letGo();
+            this.#changed();
             return;
         }
         if (result.result === 'refused' && result.reason === 'not_granted')
@@ -153,11 +185,9 @@ export class LiveSideChats {
             this.#list = { kind: 'failed', why: NOT_READ };
         this.#changed();
     }
-    /** These are the chats there are now. */
+    /** These are the chats the app knows now. Another device may have opened one that isn't among them, till the list is read again: nothing of that is let go of here. */
     #know(chats: readonly SideChatView[]): void {
         this.#chats = chats;
-        this.#listed();
-        this.#changed();
     }
     /** Read it each time the connection opens: what changed meanwhile isn't said. */
     #watch(): void {

@@ -337,6 +337,14 @@ test('back from where a line here led, the page is as it was left, at that line'
     openedNotifications(over, true);
     assert.ok(over.did.includes('happenings'));
 });
+test('what happened in a side chat opens that chat, at the message', () => {
+    const { ctx, page } = draw({ happened: [happened('h1', '2026-11-10T12:00:00Z', { opens: { page: 'chat', item: 'm1', chat: 'chat-taxes' } })] });
+    put('row-1');
+    there.get('row-1').dataset = { messageId: 'm1' };
+    ctx.did.length = 0;
+    assert.equal(press(page, 'happened-h1').at(-1), 'row-1');
+    assert.deepEqual(ctx.did, [['go', 'chat', 'chat-taxes']]);
+});
 test('the list of requests has a button that goes to the one in its chat', () => {
     const ctx = context({ approvals: [approval('a1'), approval('a2', { chatId: 'side' })] });
     document.getElementById('approval-scope-a2');

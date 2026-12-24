@@ -620,11 +620,12 @@ impl<'k> SealedScheduleStore<'k> {
     }
 
     /// Keeps that the schedule `id` was asked in the side chat `chat`
-    /// (WO-078).
+    /// (WO-078). The broker writes that as it creates it.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
+    #[cfg(test)]
     pub(crate) fn keep_asked_in(&self, id: &str, chat: &str) -> Result<(), Error> {
         let asked = self.asked_in(chat);
         self.change_each(|stored| {
@@ -954,16 +955,22 @@ fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
 
 /// Whether `error`, reading one record, is that record's own: missing, or
 /// not as it was written. Any other may be every record's.
-const fn damaged(error: &Error) -> bool {
+pub(crate) const fn damaged(error: &Error) -> bool {
+    if let Error::Vault { source } = error {
+        return damaged_entry(source);
+    }
+    matches!(error, Error::ScheduleStore { .. })
+}
+
+/// Whether `error`, reading one entry of a vault, is that entry's own: it's
+/// there, and not as it was written.
+pub(crate) const fn damaged_entry(error: &hatchling_vault::Error) -> bool {
     matches!(
         error,
-        Error::ScheduleStore { .. }
-            | Error::Vault {
-                source: hatchling_vault::Error::NotSealed { .. }
-                    | hatchling_vault::Error::Malformed { .. }
-                    | hatchling_vault::Error::DecryptFailed { .. }
-                    | hatchling_vault::Error::TooLarge { .. }
-            }
+        hatchling_vault::Error::NotSealed { .. }
+            | hatchling_vault::Error::Malformed { .. }
+            | hatchling_vault::Error::DecryptFailed { .. }
+            | hatchling_vault::Error::TooLarge { .. }
     )
 }
 
@@ -1681,7 +1688,11 @@ fn create_schedule(
     schedule.creator = creator;
     // The owner's own words, shown back to them in a listing.
     schedule.task_shown = creator == Creator::Owner;
-    match SealedScheduleStore::new(&config.scheduler.root, key).insert(&schedule) {
+    let store = SealedScheduleStore::new(&config.scheduler.root, key);
+    // With it, in the one write: the chat may be deleted right after.
+    let asked_in = config.scheduler.asked_in.as_deref();
+    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
+    match store.insert(&schedule) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {
             reason: ScheduleRefusal::Full,

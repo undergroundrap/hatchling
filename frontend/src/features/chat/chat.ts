@@ -70,7 +70,7 @@ export function renderChat(ctx: AppContext): HTMLElement {
         takeDrops(view, isLive ? 'Drop files here to give them to Hatchling' : 'Drop files here to attach them', files => isLive ? addFiles(ctx, chat.id, files) : importFiles(ctx, chat.id, files), () => ctx.toast('A folder can’t be added. Choose the files in it, or put it in an archive first.', true));
     }
     else if (isSideChat(ctx, chat.id))
-        takeDrops(view, 'Files go in the main chat', () => onlyInMain(ctx, 'files'), () => onlyInMain(ctx, 'files'));
+        takeDrops(view, 'Files go in the main chat', null, () => onlyInMain(ctx, 'files'));
     // On a call the picture is the call's own.
     if (offersAgent(ctx) && ctx.call?.current().kind !== 'on')
         view.append(floatingAgent(ctx));

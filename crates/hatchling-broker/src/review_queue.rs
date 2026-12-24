@@ -571,7 +571,9 @@ pub fn also_asked(
 /// run asked too: only this chat's asking goes from it.
 ///
 /// Each item goes before what it needs to be applied, and its place in the
-/// index last: what a stop in between leaves is removed the next time.
+/// index last: what a stop in between leaves is removed the next time. One
+/// that can't be read is logged and stays, and holds up nothing else: whose it
+/// was isn't known, and the next try would read no more of it.
 ///
 /// # Errors
 ///
@@ -591,7 +593,16 @@ pub fn let_go_of_chat(
     let mut stay = Vec::with_capacity(index.len());
     for id in &index {
         let mut goes = true;
-        if let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? {
+        let read = match read_json::<ReviewItem>(&vault, &entry(id)) {
+            // Not why: that may have its words.
+            Err(error) if crate::schedule_ops::damaged(&error) => {
+                tracing::error!(item = %id, "an item on the Memory page can't be read: it stays as a chat is deleted");
+                stay.push(id.as_str());
+                continue;
+            }
+            read => read?,
+        };
+        if let Some(mut item) = read {
             let asked = item.state == ReviewState::Waiting
                 && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
                 && item.evidence.contains(&asked_here);

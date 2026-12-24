@@ -72,6 +72,21 @@ impl Stuck {
     }
 }
 
+/// Damages the index of the store `config` gives: it's there, and doesn't
+/// read.
+pub(crate) fn spoil_the_index(config: &Config) {
+    let index = index_key();
+    let parts = std::fs::read_dir(&config.scheduler.trace).unwrap();
+    let mut spoilt = 0;
+    for part in parts.map(|entry| entry.unwrap().path()) {
+        if part.to_string_lossy().contains(&index) {
+            std::fs::write(part, b"unread").unwrap();
+            spoilt += 1;
+        }
+    }
+    assert_eq!(spoilt, 2, "its head and its one part");
+}
+
 /// The names of the runs `traces` lists.
 pub(crate) fn names(traces: &TraceStore<'_>) -> Vec<String> {
     let runs = traces.list().unwrap();
@@ -739,6 +754,34 @@ fn a_broker_that_waited_for_a_removal_holds_what_is_there_after() {
     });
 }
 
+/// A deleted chat waits for a later start only while one may find traces of
+/// its: a list that can't be looked at for now may have some, and one that's
+/// damaged, or names none of its runs, doesn't.
+#[test]
+fn a_deleted_chat_waits_only_for_traces_a_later_start_may_find() {
+    let scratch = crate::api_auth::tests::scratch("trace-may-hold");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.trace = scratch.0.join("schedules.trace");
+    let key = MasterKey::generate().unwrap();
+    let traces = TraceStore::of(&config, &key).unwrap();
+    assert!(!traces.may_hold("chat-1"), "an empty store");
+    let calls = recorded(&[("ask", Some("said"))], 10);
+    traces.keep("run-1", Some("chat-1"), 10, calls, 20).unwrap();
+    assert!(traces.may_hold("chat-1"));
+    assert!(!traces.may_hold("chat-2"), "another chat's");
+    let aside = scratch.0.join("aside");
+    std::fs::rename(&config.scheduler.trace, &aside).unwrap();
+    std::fs::write(&config.scheduler.trace, b"a file").unwrap();
+    assert!(traces.may_hold("chat-2"), "it can't be looked at now");
+    assert!(forget_deleted_chat(&config, &key, "chat-2").is_err());
+    std::fs::remove_file(&config.scheduler.trace).unwrap();
+    std::fs::rename(&aside, &config.scheduler.trace).unwrap();
+    spoil_the_index(&config);
+    assert!(!traces.may_hold("chat-1"), "a damaged list");
+    assert_eq!(forget_deleted_chat(&config, &key, "chat-1"), Ok(()));
+}
+
 /// The trace store is reached from four places alone: the session's end,
 /// which never reads one, the owner's local API, a side chat's end, which
 /// lets go of its runs' (WO-078), and the broker's start, which removes what's
@@ -812,7 +855,7 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     }
     let sides = shipped("side_chats.rs");
     assert_eq!(sides.matches("trace_store::").count(), 1);
-    assert!(sides.contains("trace_store::forget_chat("));
+    assert!(sides.contains("trace_store::forget_deleted_chat("));
     // The API forgets a conversation's traces, and reads them only for
     // the owner: in `owned`, past its refusal of anyone else. Whose are
     // forgotten is tested by what's left of them (`chat_ops_tests.rs`).

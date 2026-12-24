@@ -212,7 +212,9 @@ pub struct SchedulerConfig {
     /// For a run's own session only: the side chat it was asked in (WO-078).
     /// A chat run's is the one it answers; a scheduled run's, the one its
     /// schedule was asked in, and what it asks to do later is that chat's
-    /// too. Never parsed from the environment: only `scoped_config` sets it.
+    /// too. A schedule created under this configuration is that chat's. Never
+    /// parsed from the environment: only `scoped_config` sets it, and
+    /// [`crate::schedule_proposals::create`] for what the owner approved.
     pub asked_in: Option<String>,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and

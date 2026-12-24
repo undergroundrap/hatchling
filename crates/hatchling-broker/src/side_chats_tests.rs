@@ -369,6 +369,35 @@ fn a_removal_cut_short_is_finished_at_the_next_start() {
     }
 }
 
+/// A broker that answers no chat, as one with no chat ingress, finishes what
+/// a removal left half done as it starts, and serves no side chat. It tells
+/// doctor of a list it can't read.
+#[test]
+fn a_start_with_no_chat_finishes_a_removal_too() {
+    let (config, _scratch, key) = kept("side-no-hub");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let (gone, stays) = (chats.open("gone").unwrap(), chats.open("stays").unwrap());
+    fill(&of(&config, &key, &gone.id), "in the one gone");
+    fill(&of(&config, &key, &stays.id), "in the one that stays");
+    let kept_of = left_of(&config, &stays.id);
+    chats.remove(&gone.id).unwrap();
+    assert!(SideChats::starting(&config, &key, None).is_none());
+    assert_eq!(left_of(&config, &gone.id), [""; 0]);
+    assert_eq!(titles(&store), ["stays"]);
+    assert_eq!(left_of(&config, &stays.id), kept_of);
+    let served = SideChats::starting(&config, &key, Some(&hub())).unwrap();
+    assert_eq!(ids(&served), [stays.id]);
+    std::fs::write(config.scheduler.conversation.join("chats"), b"unread").unwrap();
+    assert!(SideChats::starting(&config, &key, None).is_none());
+    assert!(unread_in(&config.scheduler.owner_dir()).unwrap());
+    // Each way a broker starts goes through it.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/serve.rs");
+    let serve = crate::test_source::shipped(&std::fs::read_to_string(source).unwrap());
+    assert_eq!(serve.matches("SideChats::starting(").count(), 3);
+    assert_eq!(serve.matches("SideChats::at_start(").count(), 0);
+}
+
 /// A removal that can't write its last step isn't served on, and the next
 /// start does the rest. One whose mark can't be written changes nothing.
 #[test]

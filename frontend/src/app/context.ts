@@ -131,7 +131,8 @@ export interface AppContext {
     readonly dock: ArtifactDock;
     render(): void;
     navigate(route: Route, detail?: string): void;
-    run(command: Command, silent?: boolean): Promise<CommandResult>;
+    /** Does `command`, and says what came of it: `silent`, only that it failed. `failed` is told that, where it's given, as in a dialog, over which nothing else is seen. */
+    run(command: Command, silent?: boolean, failed?: (why: string) => void): Promise<CommandResult>;
     toast(message: string, error?: boolean): void;
     /** The owner opens or closes the look `look` in the chat in sight, which changes its length: what they're looking at stays where it is. */
     stayInChat(look: string): void;

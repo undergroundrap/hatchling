@@ -17,6 +17,7 @@ import { onThisMachine, throughOpenRouter, whereShort } from '../../session/mode
 import { roomDiskLines } from '../../session/room-disk.js';
 import { ago } from '../../session/setup.js';
 import { tokensShort } from '../chat/context.js';
+import { offersSideChats } from '../chat/side-chats.js';
 import { inboxSummary } from '../library/live-inbox.js';
 import { librarySummary } from '../library/live-library.js';
 import { FORGOTTEN_ID } from '../memory/memory.js';
@@ -148,7 +149,7 @@ function stores(ctx: AppContext): readonly Kept[] {
     return [
         {
             icon: 'chat', name: 'Your conversation', use: () => conversationUse(ctx),
-            keep: 'Kept until you start a new conversation, which clears it. A model is given the latest exchanges, and what you said before them.',
+            keep: `Kept until you start a new conversation, which clears it. ${offersSideChats(ctx).isShown && ctx.sideChats !== undefined ? 'Each side chat keeps its own, until you start a new conversation there or delete the chat. ' : ''}A model is given the latest exchanges, and what you said before them.`,
             link: leads(ctx, 'Open the chat', 'kept-open-chat', () => ctx.navigate('chat', 'main')),
         },
         {

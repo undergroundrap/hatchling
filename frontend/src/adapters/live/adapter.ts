@@ -171,7 +171,7 @@ export class LiveAdapter implements ProtocolAdapter {
     constructor(transport: UiTransport, name = 'hatchling-frontend', token?: string, sound?: CallSound) {
         this.#client = new LiveClient(transport, name, event => this.#observe(event), token, () => askTheHost().then(state => state === 'locked'));
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
-        this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, () => this.#letGo());
+        this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, only => this.#letGo(only));
         const [sides, { work }] = [this.#sides, this.#surfaces];
         this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone() };
         this.#chats = new ChatBook(sides);
@@ -456,9 +456,9 @@ export class LiveAdapter implements ProtocolAdapter {
         return { ok: false, message: 'Hatchling answered with something else, so the stop is not confirmed.' };
     }
     /** Which side chats there are is known anew: what's kept of any other goes, as the owner deleted it. */
-    #letGo(): void {
+    #letGo(only?: string): void {
         for (const chatId of new Set([...this.#chats.known(), ...this.#surfaces.work.chats()])) {
-            if (this.#chats.has(chatId))
+            if (this.#chats.has(chatId) || (only !== undefined && chatId !== only))
                 continue;
             this.#chats.forget(chatId);
             this.#surfaces.work.forget(chatId);

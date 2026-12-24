@@ -10,12 +10,14 @@ const TURNS: Readonly<Record<AgentState, TurnState>> = { idle: 'idle', working: 
 interface Work {
     state: AgentState;
     waitsFor: string | null;
+    /** The chat whose run it waited for before that. It does still, once that run is heard of again and nothing was said of this chat: the end of a wait is. */
+    waited: string | null;
     /** The connection was opened again since the agent was last said to be doing anything here. */
     isUnsure: boolean;
     /** It may have been working before that, and may be still. One that was idle is, till a status says otherwise: none is missed. */
     mightWork: boolean;
 }
-const idle = (): Work => ({ state: 'idle', waitsFor: null, isUnsure: false, mightWork: false });
+const idle = (): Work => ({ state: 'idle', waitsFor: null, waited: null, isUnsure: false, mightWork: false });
 export class ChatWork {
     readonly #chats = new Map([[MAIN_CHAT, idle()]]);
     #of(chatId: string): Work {
@@ -25,23 +27,43 @@ export class ChatWork {
     }
     /** The broker's status of a chat of its own naming. */
     status(wire: string | null, state: AgentState, waitsFor: string | null): void {
-        const work = this.#of(wire === null ? MAIN_CHAT : appChat(wire));
+        const chatId = wire === null ? MAIN_CHAT : appChat(wire);
+        const work = this.#of(chatId);
         work.state = state;
         work.waitsFor = waitsFor === null ? null : appChat(waitsFor);
+        work.waited = null;
         work.isUnsure = false;
+        if (work.waitsFor === null)
+            this.#heard(chatId, state !== 'idle');
     }
     /** A step of a chat's run: it's at work still, as only one that is takes any. */
     step(wire: string | null): void {
-        const work = this.#of(wire === null ? MAIN_CHAT : appChat(wire));
+        const chatId = wire === null ? MAIN_CHAT : appChat(wire);
+        const work = this.#of(chatId);
         if (work.isUnsure)
             work.state = 'working';
         work.isUnsure = false;
+        this.#heard(chatId, true);
+    }
+    /** The run of `chatId` was heard of: it's on, or it's over. Those that waited for it before the connection was lost do still, or not any more. */
+    #heard(chatId: string, isOn: boolean): void {
+        for (const work of this.#chats.values()) {
+            if (work.waited !== chatId)
+                continue;
+            work.waited = null;
+            if (!isOn)
+                continue;
+            work.state = 'working';
+            work.waitsFor = chatId;
+            work.isUnsure = false;
+        }
     }
     /** The connection is open again: what the agent was doing is taken from what's heard from now on, as a broker that started again since says nothing of a run it stopped. */
     reopened(): void {
         for (const [chatId, work] of this.#chats) {
             work.mightWork = this.mayWork(chatId);
             work.state = 'idle';
+            work.waited = work.waitsFor ?? work.waited;
             work.waitsFor = null;
             work.isUnsure = true;
         }

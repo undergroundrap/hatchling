@@ -243,8 +243,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     };
     let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
     // The owner's side chats (WO-078): read before the app or a run is
-    // served any.
-    let sides = hub.map(|hub| SideChats::at_start(config, &key, hub));
+    // served any. One left half removed goes, chat ingress or not.
+    let sides = SideChats::starting(config, &key, hub);
     let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The gate's rules borrow the keys on a thread of their own
@@ -445,7 +445,7 @@ pub fn serve_forever(
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
     let hub = ingress.map(crate::ingress::Ingress::hub);
-    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
+    let sides = SideChats::starting(config, key, hub);
     serve_agents(
         Agents::Listener(listener),
         config,
@@ -472,7 +472,7 @@ pub fn serve_cell_forever(
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
     let hub = ingress.map(crate::ingress::Ingress::hub);
-    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
+    let sides = SideChats::starting(config, key, hub);
     serve_agents(
         Agents::Cell(cell),
         config,
@@ -5853,6 +5853,74 @@ mod run_record_tests {
         let at = &config.scheduler.conversation;
         let main = crate::conversation_store::ConversationStore::at(at, key);
         main.in_flight().unwrap().is_some()
+    }
+
+    /// What the owner calls a side chat is in no line of the activity, and in
+    /// none of the log, from its opening, over a run's session, to its removal
+    /// (WO-078): there it's its id alone.
+    #[test]
+    fn a_side_chats_title_is_in_no_activity_and_no_log() {
+        use crate::conversation_store::side::SideChats;
+        let (mut config, dir, key) = crate::conversation_store::tests::kept("title-nowhere");
+        config.vault.root = dir.0.join("vault");
+        config.web.credentials = dir.0.join("sign-ins");
+        let skills = Skills::default();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let mut opened = String::new();
+        let logged = crate::test_log::captured(|| {
+            let sides = SideChats::at_start(&config, &key, &hub);
+            opened = sides.open("Zanzibar").unwrap().id;
+            sides.rename(&opened, "Zanzibar trip").unwrap();
+            let mut run = config.clone();
+            run.scheduler.root = std::path::PathBuf::new();
+            run.web.attended = true;
+            run.scheduler.side_chat = Some(opened.clone());
+            run.scheduler.asked_in = Some(opened.clone());
+            run.scheduler.followup = Some(crate::FollowupScope {
+                root: config.scheduler.root.clone(),
+                run: String::from("run-title"),
+                grants: Vec::new(),
+                channel: String::from("local"),
+                depth: 0,
+                ask: String::new(),
+            });
+            let cell_id: CellId = "run-0000000000000000000000c9".parse().unwrap();
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    assert_eq!(ask(&agent, send("unasked")), ChannelResult::Denied);
+                });
+                // On this thread, whose log is read.
+                serve_session(
+                    &broker,
+                    &run,
+                    &key,
+                    &skills,
+                    &cell_id,
+                    true,
+                    creds,
+                    None,
+                    None,
+                    &HeldHit::default(),
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+                .unwrap();
+            });
+            let _ = crate::run_record::take("run-0000000000000000000000c9");
+            sides.remove(&opened).unwrap();
+            sides.finish(&opened);
+            assert!(sides.list().unwrap().is_empty(), "the chat is still there");
+        });
+        let activity = std::fs::read_to_string(config.scheduler.activity_log()).unwrap();
+        assert!(activity.contains(&opened), "the run's line names its chat");
+        for told in [&activity, &logged] {
+            assert!(!told.contains("Zanzibar"), "the title is told");
+        }
     }
 
     /// A chat run's session keeps the run's note as it goes (WO-044): a

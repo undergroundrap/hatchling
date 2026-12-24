@@ -599,6 +599,9 @@ pub fn keep(
 
 /// Keeps `proposal` at once, by the broker's rule (WO-057), at `now` (Unix
 /// seconds): the owner is told in the chat, and the agent that it's kept.
+///
+/// Not once the chat it was asked in is deleted (WO-078): looked at again
+/// right before it's written, with nothing left to wait for.
 fn keep_at_once(
     config: &Config,
     proposal: &crate::memory_proposal::Checked,
@@ -607,7 +610,13 @@ fn keep_at_once(
 ) -> MemoryResult {
     let record = KeptRecord::automatic(from.run.clone(), from.chat.clone(), now);
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    match keep_as(config, proposal, record, now, None) {
+    let correcting = correcting();
+    if board(config).is_deleted(from.chat.as_deref()) {
+        return unasked(CHAT_DELETED);
+    }
+    let kept = keep_alone(config, proposal, record, now, None);
+    drop(correcting);
+    match kept {
         Ok(keeping) => {
             let said = said(&proposal.content, &keeping);
             // What later runs see in its place in their index, which the
@@ -1037,12 +1046,23 @@ pub(crate) fn keep_as(
     now: i64,
     as_read: Option<&hatchling_memory::MemoryItem>,
 ) -> Result<Keeping, hatchling_memory::Error> {
-    let content = proposal.content.as_str();
-    let (principal, store) = open(config)?;
-    let now_secs = u64::try_from(now).unwrap_or(0);
     // One correction at a time (#1146): a naming one takes back can't be
     // one another relies on.
     let _correcting = correcting();
+    keep_alone(config, proposal, record, now, as_read)
+}
+
+/// [`keep_as`], for a caller that holds [`correcting`].
+fn keep_alone(
+    config: &Config,
+    proposal: &crate::memory_proposal::Checked,
+    record: KeptRecord,
+    now: i64,
+    as_read: Option<&hatchling_memory::MemoryItem>,
+) -> Result<Keeping, hatchling_memory::Error> {
+    let content = proposal.content.as_str();
+    let (principal, store) = open(config)?;
+    let now_secs = u64::try_from(now).unwrap_or(0);
     // Approved while the same words were kept some other way: one copy.
     // What they correct is retired too, once the memory that says them
     // names it (#802, #1146): the outdated one isn't recalled beside it.
