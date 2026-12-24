@@ -124,8 +124,8 @@ fn a_call_answered_since_lets_it_go() {
     let other = of("answered.second.test");
     turned_away(&other, Why::Key, T0, T0);
     answered(&other, T0 + 1, T0 + 1);
-    let kept = answers();
-    assert!(kept.contains_key(&server) && kept.contains_key(&other));
+    assert!(answers().contains_key(&server));
+    assert!(answers().contains_key(&other));
 }
 
 /// A key the owner changes since lets it go, at the next look; one changed
