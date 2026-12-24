@@ -32,6 +32,9 @@ export class LiveChatSession implements ChatSessionPort {
     caughtUp(): boolean {
         return this.#wasCaughtUp;
     }
+    isAllIn(): boolean | null {
+        return this.#client.caughtUp() ? this.#client.hasKept() : null;
+    }
     /** No history-loading states yet: history arrives as events, after the connection opens. */
     getSnapshot(): ChatSessionSnapshot {
         return { connection: this.#client.connection(), histories: {} };

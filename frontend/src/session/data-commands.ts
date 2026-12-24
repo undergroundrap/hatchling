@@ -47,13 +47,16 @@ export const MORE_MODEL_COMMANDS: readonly DataCommand[] = [
         command: 'sudo hatchling-broker use-local --model <name> --add',
     },
 ];
+/** Whether it's known that no model is set up. */
+export function isWithoutModel(state: ModelState | undefined): boolean {
+    return state?.kind === 'read' && (state.model.endpoint === null || (state.model.chosen ?? state.model.configured) === null);
+}
 /** The models to set up, as Settings lists them: the first, or with one in use, more to switch between. */
 export function modelCommands(state: ModelState | undefined): {
     readonly title: string;
     readonly commands: readonly DataCommand[];
 } {
-    const none = state?.kind === 'read' && (state.model.endpoint === null || (state.model.chosen ?? state.model.configured) === null);
-    return none ? { title: 'Where your model runs', commands: MODEL_COMMANDS } : { title: 'More models to switch between', commands: MORE_MODEL_COMMANDS };
+    return isWithoutModel(state) ? { title: 'Where your model runs', commands: MODEL_COMMANDS } : { title: 'More models to switch between', commands: MORE_MODEL_COMMANDS };
 }
 /** Protecting the vault: guided, whatever's plugged in. */
 export const PROTECT_COMMAND: DataCommand = {

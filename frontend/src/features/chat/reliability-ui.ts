@@ -9,6 +9,8 @@ import { button } from '../../components/ui.js';
 import { withCommands } from '../../components/commands.js';
 import { SIDE_CHAT_START, isSideChat } from './side-chats.js';
 import { chatWords } from './code-block.js';
+import { boxed } from './delivery.js';
+import { modelAsked } from '../settings/model-asking.js';
 const connectionLabels: Record<ConnectionKind, string> = { ready: 'Connected', offline: 'Not connected', reconnecting: 'Reconnecting', restarting: 'Workspace is restarting', unavailable: 'Service is unavailable', 'sign-in-required': 'Your session needs attention', locked: 'Hatchling is locked' };
 /** That the connection isn't there, in its own words, with a way back. On a page other than the chat it has an id of its own, and may say `more`. */
 export function connectionBanner(ctx: AppContext, page: {
@@ -73,7 +75,7 @@ export function outboxRow(ctx: AppContext, item: Readonly<OutboxItem>): HTMLElem
     const unknown = item.phase === 'unconfirmed';
     const queued = item.phase === 'queued';
     const sending = item.phase === 'sending';
-    const title = sending ? 'Sending…' : failed ? 'Not sent' : unknown ? 'Delivery not confirmed' : item.phase === 'accepted' ? 'Sent · syncing conversation' : ctx.state.chats.find(chat => chat.id === item.command.chatId)?.archived ? 'Queued · chat is archived' : ctx.delivery.restoredQueue ? 'Queued · waiting for your review' : ctx.delivery.connection.kind !== 'ready' ? 'Queued · waiting for connection' : queued && ctx.tray?.stage(item.command.chatId) === 'secret' ? 'Queued · waiting for your word' : queued && isSideChat(ctx, item.command.chatId) && ctx.tray?.waits(item.command.chatId) === 'secret' ? 'Queued · waiting for your word in the main chat' : queued && ctx.tray?.waits(item.command.chatId) === 'files' ? 'Queued · waiting for a file to go in' : queued && ctx.tray?.waits(item.command.chatId) === 'telling' ? 'Queued · letting Hatchling know of a file' : queued && ctx.tray?.waits(item.command.chatId) === 'history' ? 'Queued · catching up with Hatchling' : 'Queued · waiting its turn';
+    const title = sending ? 'Sending…' : failed ? 'Not sent' : unknown ? 'Delivery not confirmed' : item.phase === 'accepted' ? 'Sent · syncing conversation' : ctx.state.chats.find(chat => chat.id === item.command.chatId)?.archived ? 'Queued · chat is archived' : ctx.delivery.restoredQueue ? 'Queued · waiting for your review' : ctx.delivery.connection.kind !== 'ready' ? 'Queued · waiting for connection' : queued && ctx.tray?.stage(item.command.chatId) === 'secret' ? 'Queued · waiting for your word' : queued && isSideChat(ctx, item.command.chatId) && ctx.tray?.waits(item.command.chatId) === 'secret' ? 'Queued · waiting for your word in the main chat' : queued && ctx.tray?.waits(item.command.chatId) === 'files' ? 'Queued · waiting for a file to go in' : queued && ctx.tray?.waits(item.command.chatId) === 'telling' ? 'Queued · letting Hatchling know of a file' : queued && ctx.tray?.waits(item.command.chatId) === 'history' ? 'Queued · catching up with Hatchling' : queued && modelAsked(ctx.model) !== null ? 'Queued · waiting for the model to change' : 'Queued · waiting its turn';
     const glyph: IconName = sending ? 'refresh' : failed || unknown ? 'warning' : item.phase === 'accepted' ? 'check' : 'clock';
     const bubble = item.command.type === 'chat.send' ? h('div', { class: 'bubble user-bubble' }, chatWords(ctx, item.command.text)) : h('div', { class: 'bubble user-bubble outbox-file' }, icon('file', 21), h('span', {}, ctx.state.artifacts.find(artifact => item.command.type === 'chat.attach' && artifact.id === item.command.artifactId)?.title ?? 'Attached file'));
     const row = h('article', { class: `message-row user outbox-row delivery-${item.phase}`, 'data-outbox-id': item.id, id: `outbox-${item.id}`, 'aria-label': `${item.command.type === 'chat.attach' ? 'Attachment' : 'Message'}: ${title}`, tabindex: -1 }, bubble, h('div', { class: 'delivery-status', role: 'status' }, h('span', { class: sending || item.checking ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 13)), h('span', {}, title)));
@@ -89,8 +91,7 @@ export function outboxRow(ctx: AppContext, item: Readonly<OutboxItem>): HTMLElem
             const held = ctx.delivery.edit(item.id);
             if (!held.length)
                 return;
-            const text = held.flatMap(entry => entry.command.type === 'chat.send' ? [entry.command.text] : []).join('\n\n');
-            const files = held.flatMap(entry => entry.command.type === 'chat.attach' ? [entry.command.artifactId] : []);
+            const { text, files } = boxed(held);
             ctx.recoverComposer(item.command.chatId, text, files);
             document.getElementById('message-input')?.focus({ preventScroll: true });
         }, { variant: 'ghost', id: `edit-${item.id}` }));

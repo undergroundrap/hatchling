@@ -3,6 +3,7 @@
 // counts are the broker's, never this app's guess: until it answers there are
 // none. The owner's limits are set here, and answered with the usage as it
 // then stands.
+import { refusalOf } from '../../session/refusal.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { ActivityEvent, AgentState, ChatMessage, ConfirmationRequest, UsageReport } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
@@ -210,7 +211,7 @@ export class LiveUsage implements UsagePort {
         else if (reply.result.result === 'usage')
             this.#state = { kind: 'read', usage: usageOf(reply.result.usage) };
         else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? REFUSED : UNEXPECTED };
+            this.#state = reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
         this.#changed();
     }
     async setLimits(limits: UsageLimits): Promise<CommandResult> {

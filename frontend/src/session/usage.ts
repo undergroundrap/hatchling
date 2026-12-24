@@ -3,6 +3,7 @@
 // place of a plan's quota. The counts are read, never written: nothing the app
 // does changes what was counted. The limits are the owner's to set, and the
 // broker enforces them before every model call.
+import type { ReadRefusal } from './refusal.js';
 import type { CommandResult } from '../protocol/models.js';
 export interface UsageDay {
     /** `YYYY-MM-DD` on the machine's clock. */
@@ -97,6 +98,8 @@ export type UsageState = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+    /** Set when Hatchling answered, and refused. */
+    readonly refused?: ReadRefusal;
 } | {
     readonly kind: 'read';
     readonly usage: Usage;

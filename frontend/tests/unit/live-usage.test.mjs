@@ -71,9 +71,9 @@ test('limits, or a count toward them, that couldn\'t be read are said, and nothi
     const read = usageOf(REPORT);
     assert.equal(unreadNote(read), null);
     const limits = unreadNote({ ...read, limitsUnread: true });
-    assert.equal(limits, 'Your limits couldn’t be read, so Hatchling makes no model call until they can: its log says why. Saving limits below sets all four as you write them, and one left empty is no limit.');
+    assert.equal(limits, 'Your limits couldn’t be read, so Hatchling makes no model call until they can: its log says why. Saving limits sets all four as you write them, and one left empty is no limit.');
     const spent = unreadNote({ ...read, spentUnread: true });
-    assert.equal(spent, 'What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the days below may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
+    assert.equal(spent, 'What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the last days may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
     assert.equal(unreadNote({ ...read, limitsUnread: true, spentUnread: true }), `${limits} ${spent}`);
 });
 test('how much came from the cache is said only where some did, and never rounded up (#814)', () => {
@@ -166,7 +166,7 @@ test('a read that fails says why', async () => {
     await live.refresh();
     assert.deepEqual(live.current(), { kind: 'failed', detail: 'Not connected.' });
     await live.refresh();
-    assert.deepEqual(live.current(), { kind: 'failed', detail: 'This connection may not read the usage.' });
+    assert.deepEqual(live.current(), { kind: 'failed', detail: 'This connection may not read the usage.', refused: 'may-not' });
     await live.refresh();
     assert.deepEqual(live.current(), { kind: 'failed', detail: 'Hatchling answered with something else.' });
 });

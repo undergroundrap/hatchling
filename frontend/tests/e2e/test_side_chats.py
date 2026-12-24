@@ -18,7 +18,7 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000;
+    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
@@ -45,8 +45,12 @@ BROKER = """(() => {
         chats.splice(at, 1);
         return { result: 'deleted', chat_id: op.chat_id };
     };
-    const answer = action => {
+    const answer = (action, id) => {
         switch (action.action) {
+            case 'read_model': return model === null ? { result: 'refused', reason: 'unavailable' } : { result: 'model', model };
+            case 'set_model':
+                choice = { id, name: action.name };
+                return null;
             case 'manage_chats':
                 if (action.op.op !== 'list')
                     asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? '']);
@@ -70,6 +74,16 @@ BROKER = """(() => {
     window.__broker = {
         asked, chats, chat, status,
         list: now => { list = now; },
+        // It has two models to choose from, which the app reads as its window comes back into view. A choice waits till it's said whether it's taken.
+        models: () => {
+            model = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], server: 'first', servers: [] };
+            window.dispatchEvent(new Event('focus'));
+        },
+        chosen: isTaken => {
+            model = isTaken ? { ...model, chosen: choice.name } : model;
+            say({ type: 'action_result', request_id: choice.id, result: isTaken ? { result: 'model', model } : { result: 'refused', reason: 'unavailable' } });
+        },
+        choosing: () => choice !== null,
         // Hours go by at Hatchling.
         later: hours => { clock += hours * 3600000; },
         // What another device did.
@@ -93,8 +107,11 @@ BROKER = """(() => {
             setTimeout(() => {
                 if (frame.type === 'hello')
                     say(welcome);
-                else if (frame.type === 'action')
-                    say({ type: 'action_result', request_id: frame.request_id, result: answer(frame.action) });
+                else if (frame.type === 'action') {
+                    const result = answer(frame.action, frame.request_id);
+                    if (result !== null)
+                        say({ type: 'action_result', request_id: frame.request_id, result });
+                }
             });
         }
         close() { }
@@ -522,6 +539,79 @@ class SideChatTests(unittest.TestCase):
         self.page.evaluate("() => { location.hash = '#chat/chat-garden'; }")
         expect(self.page.locator('.toast').last).to_contain_text('That conversation is no longer available.')
         self.page.wait_for_function("() => location.hash === '#chat/main'")
+
+    def choose_a_model(self):
+        self.broker('broker.models();')
+        self.page.locator('#model-menu-trigger').click()
+        self.page.locator('#model-menu').get_by_text('qwen3.5:9b', exact=True).click()
+        self.page.wait_for_function('() => window.__broker.choosing()')
+
+    def test_a_message_that_waits_for_a_model_is_back_in_its_own_chat_or_goes_there(self):
+        for is_taken in (False, True):
+            self.open(TAXES, GARDEN)
+            self.go('Taxes')
+            self.choose_a_model()
+            self.send('Sort these')
+            expect(self.page.locator('.outbox-row')).to_contain_text('Queued · waiting for the model to change')
+            self.go('Main chat')
+            self.box.fill('For the main one')
+            self.broker(f"broker.chosen({'true' if is_taken else 'false'});")
+            if is_taken:
+                self.page.wait_for_function('() => window.__broker.asked.length === 1')
+                self.assertEqual(self.asked(), [['send', 'chat-taxes', 'Sort these']])
+            else:
+                expect(self.page.locator('.toast').last).to_contain_text('Your message wasn’t sent. It’s in its message box again, in “Taxes”, with why.')
+            expect(self.box).to_have_value('For the main one')
+            self.go('Taxes')
+            expect(self.box).to_have_value('' if is_taken else 'Sort these')
+            if not is_taken:
+                expect(self.page.locator('#sent-back')).to_contain_text('Your message is back here, unsent: your change of model wasn’t confirmed.')
+                self.assertEqual(self.asked(), [])
+            self.go('Garden')
+            expect(self.box).to_have_value('')
+            expect(self.page.locator('#sent-back')).to_have_count(0)
+
+    def test_a_message_back_from_a_model_as_its_chat_is_deleted_is_given_to_the_owner(self):
+        for is_open in (False, True):
+            self.open(TAXES, GARDEN)
+            self.go('Taxes')
+            self.choose_a_model()
+            self.send('Sort these')
+            self.box.fill('And then')
+            if not is_open:
+                self.go('Garden')
+            # The page isn't drawn while the owner presses something: the chat is gone, and still on it, as the message comes back.
+            self.page.evaluate("""async () => {
+                const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setTimeout(resolve)); };
+                document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                window.__broker.elsewhere(chats => chats.splice(0, 1));
+                await turns();
+                window.__broker.chosen(false);
+                await turns();
+                document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+            }""")
+            expect(self.dialog).to_contain_text('“Taxes” was deleted')
+            expect(self.dialog.get_by_role('textbox')).to_have_value('Sort these\n\nAnd then')
+            self.assertEqual(self.asked(), [])
+            for toast in self.page.locator('.toast').all_text_contents():
+                self.assertNotIn('in its message box again', toast)
+            self.settle()
+            self.dialog.get_by_role('button', name='Discard').click()
+            expect(self.dialog).to_have_count(0)
+            expect(self.box).to_have_value('')
+
+    def test_settings_says_which_model_answers_a_message_that_waits_for_another_chat(self):
+        self.open(TAXES)
+        self.broker("broker.models(); broker.status('working', 'local');")
+        self.page.locator('#model-menu-trigger').click()
+        self.page.locator('#model-menu').get_by_text('Model settings', exact=True).click()
+        expect(self.page.locator('#use-this-model')).to_have_count(1)
+        waits = self.page.locator('#model-waits')
+        expect(waits).to_have_count(0)
+        self.broker("broker.status('working', 'chat-taxes', 'local');")
+        expect(waits).to_have_text('What you sent in “Taxes” waits its turn. The model in use then answers it.')
+        self.broker("broker.status('idle', 'local'); broker.status('working', 'chat-taxes');")
+        expect(waits).to_have_count(0)
 
     def test_a_list_that_cannot_be_read_gives_up_no_chat(self):
         self.open(TAXES, first="window.__broker.list('unreadable');")

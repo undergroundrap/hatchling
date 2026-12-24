@@ -22,6 +22,10 @@ export function chatTurn(ctx: Chats, chatId: string): TurnState {
 export function waitsFor(ctx: Chats, chatId: string): string | null {
     return ctx.sideChats?.waitsFor(chatId) ?? null;
 }
+/** The chats whose message waits for another chat's run. */
+export function waitingChats(ctx: Chats): readonly string[] {
+    return ctx.sideChats === undefined ? [] : ctx.state.chats.map(chat => chat.id).filter(chatId => waitsFor(ctx, chatId) !== null);
+}
 /** Whether `chatId` is one of the owner's side chats, in an app connected to Hatchling. */
 export function isSideChat(ctx: Chats, chatId: string): boolean {
     return ctx.sideChats !== undefined && chatId !== MAIN && ctx.state.chats.some(chat => chat.id === chatId && chat.channelId === null);

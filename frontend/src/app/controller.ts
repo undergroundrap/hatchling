@@ -38,7 +38,7 @@ import { ChatPlaces } from './chat-place.js';
 import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
-import { deletedElsewhere, holdsUnsent } from '../features/chat/side-chats.js';
+import { chatName, deletedElsewhere, holdsUnsent } from '../features/chat/side-chats.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
 import { animateChatNavigation } from '../features/chat/navigation-motion.js';
 import { openBrowserSession } from '../features/browser/session.js';
@@ -52,8 +52,9 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
-import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
+import { growBefore, h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
+import { conversationsFor, waitForModel } from '../features/chat/model-wait.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
@@ -101,15 +102,7 @@ export class App implements AppContext {
     }
     get conversations(): ConversationPort | undefined {
         const port = this.adapter.conversations;
-        if (port === undefined)
-            return undefined;
-        return {
-            start: (chatId, idea) => {
-                // A message still waiting for its files was written in the one that ends.
-                this.tray?.moved(chatId);
-                return port.start(chatId, idea);
-            },
-        };
+        return port === undefined ? undefined : conversationsFor(this, port);
     }
     get sideChats(): SideChatsPort | undefined {
         return this.adapter.sideChats;
@@ -181,6 +174,8 @@ export class App implements AppContext {
     /** Tells when the page is given another width with nothing drawn, as the list beside it is dragged. */
     private readonly callSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.layCall(); }) : null;
     private readonly waiting = new WaitingCards();
+    /** Says that a choice of a model is on its way, to who hears the page. */
+    private readonly modelSaid = h('div', { id: 'model-said', class: 'sr-only', role: 'status' });
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
@@ -208,7 +203,7 @@ export class App implements AppContext {
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
-        dialogRoot.after(this.callRoot, this.waiting.root);
+        dialogRoot.after(this.callRoot, this.waiting.root, this.modelSaid);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -222,7 +217,7 @@ export class App implements AppContext {
         this.disposeMenus = installFloatingMenus();
         const stopHearing = adapter.subscribe(this.frame.soon);
         const step = (): void => this.tray?.step();
-        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window)];
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window), waitForModel(this, this.modelSaid, this.frame.soon)];
         this.unsubscribe = () => {
             stopHearing();
             for (const stop of stopSteps)
@@ -617,12 +612,16 @@ export class App implements AppContext {
         const recovered = this.drafts.recover(chatId, text, attachments);
         this.delivery.saveDraft(chatId, recovered.text, recovered.attachments);
         if (chatId === this.ui.chatId) {
+            // The caret stays by the letters it's at, though words go before them.
+            const input = document.getElementById('message-input');
+            if (input instanceof HTMLTextAreaElement)
+                growBefore(input, recovered.text);
             this.ui.draft = recovered.text;
             this.ui.attachmentNames = [...recovered.attachments];
             this.render();
         }
         else {
-            this.toast('Your unsent message is back in its original chat.');
+            this.toast(`Your message wasn’t sent. It’s in its message box again, in ${chatName(this, chatId)}, with why.`, true);
         }
     };
     openBrowser = (id: string): void => { openBrowserSession(this, id); };
@@ -1008,6 +1007,7 @@ export class App implements AppContext {
         window.removeEventListener('keydown', this.onStopSpeaking, true);
         this.callRoot.remove();
         this.waiting.root.remove();
+        this.modelSaid.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll(true);
     }

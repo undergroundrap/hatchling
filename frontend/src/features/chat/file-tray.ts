@@ -16,6 +16,7 @@
 // said was in, or wasn't. A message waits in its box, or in the outbox, and
 // goes by that word; anything else is refused, and asked for again (`stops`).
 import type { FileSend, FileWord, GivenFile, InboxPort } from '../../session/inbox.js';
+import type { WrittenFor } from '../../session/conversations.js';
 import { isStoppable } from '../../session/inbox.js';
 /** A file chosen, not sent yet. */
 export interface StagedFile {
@@ -36,10 +37,10 @@ export type TrayStage = 'connection' | 'files' | 'secret' | 'telling' | 'answer'
 /**
  * Why a message with files didn't go: a file didn't arrive; the connection
  * was lost once one had; the message was changed; the file with a secret was
- * taken out, or let go of; a new conversation was started; the owner's word
- * on another file is waited for first; or it can't be sent now.
+ * taken out, or let go of; the owner's word on another file is waited for
+ * first; or it can't be sent now.
  */
-export type TrayStop = 'failed' | 'lost' | 'changed' | 'removed' | 'dismissed' | 'conversation' | 'asked' | 'blocked';
+export type TrayStop = 'failed' | 'lost' | 'changed' | 'removed' | 'dismissed' | 'asked' | 'blocked';
 /** What waits for the owner's word: a message in its box; one in the outbox; the call that's on; or something pressed that starts the agent, which is pressed again. */
 export type TrayAsker = 'message' | 'outbox' | 'call' | 'press';
 /** Why nothing may start the agent now: the owner's word on a file; the broker isn't told of that word yet; a file still going; or what was missed isn't in yet. */
@@ -64,10 +65,12 @@ export interface TrayNeeds {
     taken(chatId: string): number;
     /** Whether a message already sent from the box waits in the outbox. */
     queued(chatId: string): boolean;
-    /** Where the chat's open conversation starts: another answer, another conversation. */
-    conversation(chatId: string): string;
-    /** Sends the message, and empties its box: whether it could. */
-    deliver(chatId: string, text: string): boolean;
+    /** The conversation a message sent in the chat now is for. */
+    writtenFor(chatId: string): WrittenFor;
+    /** Whether a choice of a model is on its way. */
+    choosing(): boolean;
+    /** Hands the message to the outbox, which says whether it still goes, and empties its box: whether it could. */
+    deliver(message: Pick<Batch, 'chatId' | 'text' | 'written' | 'isForChoice'>): boolean;
     /** What waits in the outbox may go on. */
     resume(): void;
     /** Something of the tray's changed. */
@@ -86,14 +89,16 @@ interface Batch {
     readonly chatId: string;
     readonly text: string;
     readonly asker: TrayAsker;
-    /** Where the conversation it's to go into starts: not known until what was missed is in, as an old one is told again with that. */
-    conversation: string | null;
+    /** The conversation it's for, as Send was pressed. */
+    readonly written: WrittenFor;
     ids: readonly string[];
     stage: TrayStage;
     /** The files the owner was asked about. */
     asked: readonly string[];
     /** The owner has it go without waiting for the agent. */
     isNow: boolean;
+    /** Sent while a choice of a model was on its way, which still is: it's meant for that model, however long it waits here. */
+    isForChoice: boolean;
 }
 /** A file that's in, with no message after it yet. */
 interface Kept {
@@ -279,7 +284,7 @@ export class FileTray {
             this.#stopped(chatId, this.#batch.stage === 'secret' ? 'asked' : 'blocked', text !== '');
             return true;
         }
-        this.#batch = { chatId, text, asker: 'message', conversation: null, ids: [], stage: 'connection', asked: [], isNow: false };
+        this.#batch = { chatId, text, asker: 'message', written: this.#needs.writtenFor(chatId), ids: [], stage: 'connection', asked: [], isNow: false, isForChoice: this.#needs.choosing() };
         this.step();
         this.#needs.changed();
         return true;
@@ -310,10 +315,34 @@ export class FileTray {
         this.step();
         this.#needs.changed();
     }
-    /** A new conversation was asked for in the chat: a message still in its box doesn't go into it. */
-    moved(chatId: string): void {
-        if (this.holdsBox(chatId))
-            this.#end('conversation');
+    /** The choice of a model that was on its way is settled. Not taken, a message sent for it isn't sent: it's still in its box, and its files that aren't in are beside it again. That message, then. */
+    choiceEnded(isTaken: boolean): {
+        readonly chatId: string;
+        readonly text: string;
+    } | null {
+        const batch = this.#batch;
+        if (batch?.isForChoice !== true)
+            return null;
+        batch.isForChoice = false;
+        return isTaken ? null : this.#back(batch);
+    }
+    /** New is pressed in the chat: a message still in its box was written before it, and isn't sent. That message, then. */
+    newAsked(chatId: string): Pick<Batch, 'chatId' | 'text'> | null {
+        return this.#batch === null || !this.holdsBox(chatId) ? null : this.#back(this.#batch);
+    }
+    /** Words are about to be put in the chat's box: what's on its way from there isn't sent, or it would be another message. Whether something was. */
+    makeRoom(chatId: string): boolean {
+        if (!this.holdsBox(chatId))
+            return false;
+        this.hold();
+        return true;
+    }
+    /** Files alone start nothing: they go on. */
+    #back(batch: Batch): Batch | null {
+        if (batch.text === '')
+            return null;
+        this.hold();
+        return batch;
     }
     /** Goes on, if it can: asked each time the app hears anything. */
     step(): void {
@@ -333,16 +362,6 @@ export class FileTray {
     }
     #step(batch: Batch): void {
         const { chatId, text } = batch;
-        if (this.#needs.caughtUp()) {
-            const now = this.#needs.conversation(chatId);
-            if (batch.conversation !== null && batch.conversation !== now) {
-                this.#end('conversation');
-                return;
-            }
-            batch.conversation = now;
-        }
-        else
-            batch.conversation = null;
         if (this.#needs.draft(chatId) !== text) {
             this.#end('changed');
             return;
@@ -377,7 +396,7 @@ export class FileTray {
             this.#at(batch, 'answer');
         else {
             this.#done();
-            if (!this.#needs.deliver(chatId, text))
+            if (!this.#needs.deliver(batch))
                 this.#stopped(chatId, 'blocked', true);
         }
     }
@@ -391,7 +410,7 @@ export class FileTray {
         return this.#needs.queued(chatId) || this.#needs.calling(chatId);
     }
     #question(chatId: string, asker: TrayAsker): void {
-        this.#batch = { chatId, text: '', asker, conversation: null, ids: [], stage: 'files', asked: [], isNow: false };
+        this.#batch = { chatId, text: '', asker, written: this.#needs.writtenFor(chatId), ids: [], stage: 'files', asked: [], isNow: false, isForChoice: false };
         this.#ask(this.#batch);
     }
     #stepOther(batch: Batch): void {

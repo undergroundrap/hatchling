@@ -11,6 +11,7 @@
 // The agent never resumes on a stale page. Handing back records the newest
 // frame the user saw; a resume counts only with a newer frame, one the agent
 // captured after the handback. Until then the session stays switching.
+import { siteShown } from '../../session/site.js';
 import type { ActivityRow, ActivityThread, BrowserTask, BrowserTaskState, Message } from '../../protocol/models.js';
 import type { Actor, BrowserAction, BrowserFrame, BrowserSession, BrowserState, CodeState, Control, Handoff } from './protocol/generated.js';
 import { imageUrl } from './artifacts.js';
@@ -138,7 +139,7 @@ export class BrowserDesk {
             const task: BrowserTask = {
                 id: session.session_id,
                 title: session.title,
-                site: session.site,
+                site: siteShown(session.site),
                 step,
                 statusTitle: moving ? 'Switching control' : desk.control === 'user' ? 'You have control' : 'Working',
                 state: STATES[session.state],
@@ -153,7 +154,7 @@ export class BrowserDesk {
                 lastConfirmedState: session.last_confirmed,
                 ...(typeof session.chat_id === 'string' ? { chatId: appChat(session.chat_id) } : {}),
             };
-            const asked = desk.code !== null && !ENDED.has(session.state) ? { ...task, codeRequest: { ...desk.code } } : task;
+            const asked = desk.code !== null && !ENDED.has(session.state) ? { ...task, codeRequest: { id: desk.code.id, origin: siteShown(desk.code.origin) } } : task;
             const frame = desk.frame;
             return frame === null ? asked : { ...asked, frame: { sequence: frame.sequence, page: 'home', title: frame.title, query: '', capturedAt: frame.captured_at, image: frame.image ? imageUrl(frame.image) : null } };
         });

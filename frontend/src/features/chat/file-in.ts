@@ -12,7 +12,6 @@ import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { revealedText, revealedValue } from '../approvals/fields.js';
-import { NEW_CONVERSATION } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
@@ -113,7 +112,6 @@ const STOPPED: Readonly<Record<TrayStop, string>> = {
     changed: 'Your message changed while its files were going, so it hasn’t been sent.',
     removed: 'The file is out of the agent’s inbox. Your message hasn’t been sent.',
     dismissed: 'You took the file away, so your message hasn’t been sent. It’s still here.',
-    conversation: 'A new conversation was started, so your message hasn’t been sent. It’s still here.',
     asked: 'Your message hasn’t been sent, and is still here. Answer the question above the message box first.',
     blocked: 'Your message can’t be sent right now. It’s still here.',
 };
@@ -174,9 +172,10 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
         // A message in a side chat waits for the same word, asked for in this one.
         queued: chatId => !app.delivery.restoredQueue && [chatId, ...app.state.chats.map(chat => chat.id).filter(id => !inbox.takes(id))].some(id => app.delivery.entries(id).some(item => item.phase === 'queued')),
-        conversation: chatId => app.state.messages.findLast(message => message.chatId === chatId && message.kind === 'notice' && message.text.startsWith(NEW_CONVERSATION))?.id ?? '',
-        deliver: (chatId, text) => {
-            if (!app.delivery.enqueue(chatId, text, []))
+        writtenFor: chatId => app.delivery.writtenFor(chatId),
+        choosing: () => app.delivery.choosing(),
+        deliver: ({ chatId, text, written, isForChoice }) => {
+            if (!app.delivery.enqueue(chatId, text, [], undefined, { written, isForChoice }))
                 return false;
             app.completeQueuedDraft(chatId, text, []);
             if (app.ui.chatId === chatId)
@@ -203,6 +202,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
     });
     app.delivery.waits = chatId => tray.waits(chatId) !== null;
+    app.delivery.boxEnded = isTaken => tray.choiceEnded(isTaken);
     inbox.guard((chatId, isSound) => {
         const why = tray.stops(chatId, isSound);
         return why === null ? '' : why === 'secret' && !inbox.takes(chatId) ? HELD_ELSEWHERE : HELD[why];

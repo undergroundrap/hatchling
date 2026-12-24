@@ -17,11 +17,17 @@ class FakeElement extends FakeNode {
     classList = { toggle() { } };
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     fire(name) { return this.listeners.get(name)?.({ preventDefault() { } }); }
 }
 globalThis.Node = FakeNode;
+/** What each select in the form holds: what was picked, else the option it came with. */
+globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get() { const [select] = all(this.form, 'select'); return select.value ?? all(select, 'option').find(option => option.getAttribute('selected') === '').getAttribute('value'); }
+};
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { pauseNote, pauseOf, pauseSwitch, pauseHatchling, resumeHatchling, setAway } = await import('../../dist/app/app/pause-note.js');
 const { HIDDEN_TASK } = await import('../../dist/app/session/attention.js');
@@ -193,7 +199,7 @@ test('Settings offers when Hatchling pauses itself while the owner is away, and 
     const shown = pauseSwitch(ctx, () => { refreshed += 1; });
     assert.match(text(shown), /Pause by itself when I’ve been away/u);
     assert.match(text(shown), /Reading a page doesn’t, nor does a channel’s message/u);
-    const [select] = all(shown, 'select');
+    const [select] = all(shown, 'select'), [form] = all(shown, 'form');
     const options = all(select, 'option');
     assert.deepEqual(options.map(option => option.getAttribute('value')), ['1', '3', '7', '14', '30', '90', 'never']);
     assert.deepEqual(options.filter(option => option.getAttribute('selected') === '').map(option => option.getAttribute('value')), ['14']);
@@ -201,19 +207,20 @@ test('Settings offers when Hatchling pauses itself while the owner is away, and 
     assert.equal(all(shown, 'p').find(p => p.getAttribute('id') === 'away-after-says') !== undefined, true, 'what counts is what the choice is described by');
     // Picking saves nothing: stepping through the choices by keyboard sets none of them.
     select.value = '1';
-    select.fire('change');
+    form.fire('input');
     select.value = 'never';
-    select.fire('change');
+    form.fire('input');
     await settle();
     assert.deepEqual(setup.asked, []);
     const save = all(shown, 'button').find(found => text(found) === 'Save');
     select.value = '30';
-    save.fire('click');
-    save.fire('click');
+    assert.equal(save.getAttribute('type'), 'submit');
+    form.fire('submit');
+    form.fire('submit');
     await settle();
     assert.deepEqual(setup.asked, [30], 'a second save while one is in flight asks nothing');
     select.value = 'never';
-    save.fire('click');
+    form.fire('submit');
     await settle();
     assert.deepEqual(setup.asked, [30, 'never']);
     assert.equal(refreshed, 2);
@@ -225,17 +232,17 @@ test('Settings offers when Hatchling pauses itself while the owner is away, and 
 });
 test('an away setting that didn\'t take is said, and one that may have is said as unconfirmed (WO-070)', async () => {
     const failed = context(port(null, { away: { kind: 'failed', detail: 'Scheduling is off.' } }, 14));
-    await setAway(failed, 3);
+    assert.equal(await setAway(failed, 3), false);
     assert.deepEqual(failed.opened, [{ title: 'The setting didn’t change', said: 'Scheduling is off.' }]);
     const unsure = context(port(null, { away: { kind: 'uncertain', detail: 'No answer.' } }, 14));
-    await setAway(unsure, 3);
+    assert.equal(await setAway(unsure, 3), false);
     assert.equal(unsure.opened[0].title, 'Not confirmed');
     assert.equal(unsure.opened[0].said, 'No answer. Settings shows the setting as Hatchling has it now.');
     const done = context(port(null, {}, 14));
-    await setAway(done, 3);
+    assert.equal(await setAway(done, 3), true);
     assert.deepEqual(done.opened, []);
     assert.equal(done.renders(), 1);
-    await setAway(context(undefined), 3);
+    assert.equal(await setAway(context(undefined), 3), false);
 });
 test('a schedule card offers to keep it running while the owner is away, or to pause it, and only for one they can mark (WO-070)', async () => {
     const marked = new Map([['sch-mine', false], ['sch-kept', true]]);

@@ -54,8 +54,8 @@ export type Reply = {
 } | {
     readonly kind: 'unsent';
     readonly detail: string;
-    /** The app held it back, for what `detail` says: the connection is there. */
-    readonly held?: true;
+    /** The app held it back, for what `detail` says: till the owner's word on a file, or for a choice of a model that wasn't taken. */
+    readonly held?: 'file' | 'choice';
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
@@ -90,6 +90,7 @@ const REPEATED = 'Hatchling repeated its handshake in the middle of the session,
 const TOO_BIG = 'Hatchling’s answer was too long to send here. If you asked it to change something, it may have: check before you try again.';
 const UNANSWERED = 'The connection closed before Hatchling answered. It may still have been received.';
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
+const NOT_CHOSEN = 'Nothing was started, as your change of model wasn’t confirmed. Check the model, then try again.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
 /** What the owner is told of an action for a side chat that was deleted, and of one only the main chat takes (WO-078). */
 const NO_SUCH_CHAT = 'This chat was deleted, so nothing was done.';
@@ -103,6 +104,12 @@ function reply(result: UiActionResult): Reply {
     if (result.reason === 'no_such_chat' || result.reason === 'main_chat_only')
         return { kind: 'unsent', detail: result.reason === 'no_such_chat' ? NO_SUCH_CHAT : MAIN_CHAT_ONLY };
     return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
+}
+/** What waits for a choice of a model to be settled, as it was asked for. */
+interface Waiting {
+    readonly requestId: string;
+    readonly action: UiAction;
+    readonly answer: (reply: Reply) => void;
 }
 /** What Hatchling's host says of the vault: nothing, on a page it didn't serve. */
 export type HostState = 'locked' | 'unlocked' | 'no-host';
@@ -134,6 +141,8 @@ export class LiveClient {
     readonly #listeners = new Set<() => void>();
     readonly #replies = new Map<string, Promise<Reply>>();
     readonly #settlers = new Map<string, (reply: Reply) => void>();
+    /** While a choice of a model is on its way, what waits for it, in the order it was asked for; else null. */
+    #choice: Waiting[] | null = null;
     /** What has come of each answer too long for one frame. */
     readonly #parts = new Map<string, UiActionResult[]>();
     #phase: 'idle' | 'greeting' | 'open' | 'ended' = 'idle';
@@ -286,6 +295,37 @@ export class LiveClient {
         return STARTS[action.action] === 'starts' ? this.#guard('chat_id' in action ? action.chat_id ?? null : null, false) : '';
     }
     /**
+     * A choice of a model is on its way: what would start the agent, and what's
+     * said in a call, waits until what this returns is called, or the connection
+     * is lost. Then it goes in the order it was asked for. Where the choice
+     * wasn't taken, nothing's started on a model the owner didn't mean; what
+     * they said in a call that's on goes all the same, as it's nowhere else.
+     */
+    hold(): (isTaken: boolean) => void {
+        this.#letGo(false);
+        const held: Waiting[] = [];
+        this.#choice = held;
+        return isTaken => {
+            if (this.#choice === held)
+                this.#letGo(isTaken);
+        };
+    }
+    #letGo(isTaken: boolean): void {
+        const held = this.#choice ?? [];
+        this.#choice = null;
+        for (const { requestId, action, answer } of held) {
+            this.#replies.delete(requestId);
+            if (isTaken || STARTS[action.action] !== 'starts')
+                void this.request(requestId, action).then(answer);
+            else
+                answer({ kind: 'unsent', detail: NOT_CHOSEN, held: 'choice' });
+        }
+    }
+    /** Whether `action` waits for the choice that's on its way. A call's end does after what was said in it, and a new conversation after what was asked for in the one it ends. */
+    #waits(action: UiAction): boolean {
+        return STARTS[action.action] !== 'no' || (action.action === 'new_conversation' && this.#choice?.length !== 0) || (action.action === 'end_call' && this.#choice?.some(held => held.action.action === 'call_sound') === true);
+    }
+    /**
      * Send an action under the caller's request id. While one is waiting, the
      * same id gets the same answer and nothing is sent twice. One that would
      * start the agent isn't sent while the app has a reason not to, and what's
@@ -299,8 +339,14 @@ export class LiveClient {
             return Promise.resolve({ kind: 'unsent', detail: NOT_CONNECTED });
         const why = this.held(action);
         if (why !== '')
-            return Promise.resolve({ kind: 'unsent', detail: why, held: true });
+            return Promise.resolve({ kind: 'unsent', detail: why, held: 'file' });
         const asked = action.action === 'call_sound' && this.#guard(null, true) !== '' ? { ...action, data: silence(action.data) } : action;
+        const choice = this.#choice;
+        if (choice !== null && this.#waits(action)) {
+            const settled = new Promise<Reply>(answer => { choice.push({ requestId, action: asked, answer }); });
+            this.#replies.set(requestId, settled);
+            return settled;
+        }
         const reply = new Promise<Reply>(resolve => { this.#settlers.set(requestId, resolve); });
         this.#replies.set(requestId, reply);
         this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action: asked }));
@@ -312,7 +358,7 @@ export class LiveClient {
     }
     /** How many actions aren't answered yet. The broker takes them in order. */
     waiting(): number {
-        return this.#settlers.size;
+        return this.#settlers.size + (this.#choice?.length ?? 0);
     }
     /** Close for good. */
     dispose(): void {
@@ -434,6 +480,7 @@ export class LiveClient {
         this.#phase = phase;
         for (const requestId of [...this.#settlers.keys()])
             this.#settle(requestId, { kind: 'unknown', detail: UNANSWERED });
+        this.#letGo(false);
         this.#update(connection);
     }
     /** Answer a waiting request once; an answer for no waiting request is dropped. */

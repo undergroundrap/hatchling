@@ -2,6 +2,7 @@
 // from in Settings. The servers, where the owner's words go, are the operator's
 // to set up: when they set up two, a local one and a hosted one say, the owner
 // switches between them here.
+import type { ReadRefusal } from './refusal.js';
 import type { CommandResult } from '../protocol/models.js';
 /** The model, as the broker last said. */
 export interface ModelView {
@@ -60,6 +61,8 @@ export type ModelState = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+    /** Set when Hatchling answered, and refused. */
+    readonly refused?: ReadRefusal;
 } | {
     readonly kind: 'read';
     readonly model: ModelView;
@@ -68,6 +71,10 @@ export interface ModelPort {
     current(): ModelState;
     /** Read it again from the broker: the server's list, and the model's window and fit. */
     refresh(): Promise<void>;
+    /** Read it again before a choice is sent, and say what came: what was read before stays when it can't be. */
+    check(): Promise<ModelState>;
+    /** A choice sets out: what would start the agent waits until what this returns is called, with whether the choice was taken. */
+    settling(): (isTaken: boolean) => void;
     /** Use `name` from the next run on; null goes back to the installed model. */
     choose(name: string | null): Promise<CommandResult>;
     /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */
@@ -91,6 +98,26 @@ export function hostOf(endpoint: string): string {
 /** Whether `endpoint` is OpenRouter's: it passes what it's sent on to the company that runs the model. */
 export function throughOpenRouter(endpoint: string | null): boolean {
     return endpoint !== null && /(^|\.)openrouter\.ai$/u.test(hostOf(endpoint));
+}
+/** Whose server a hosted one is, by its own name and port over HTTPS: none when that doesn't say. */
+function companyOf(address: URL): string | null {
+    if (address.protocol !== 'https:' || address.port !== '')
+        return null;
+    const host = address.hostname;
+    return host === 'openrouter.ai' ? 'OpenRouter' : host === 'api.openai.com' || host.endsWith('.api.openai.com') ? 'OpenAI' : host === 'api.anthropic.com' ? 'Anthropic' : null;
+}
+/**
+ * Who answers `model`, in a few words, and nothing that isn't known. A server
+ * here is called Ollama at Ollama's own port once it has said, as only Ollama
+ * does, what the model it loaded takes; any other is its host and port.
+ */
+export function whoAnswers(model: Pick<ModelView, 'endpoint' | 'size'>): string {
+    if (model.endpoint === null || !URL.canParse(model.endpoint))
+        return model.endpoint ?? 'No server';
+    const address = new URL(model.endpoint);
+    if (!onThisMachine(model.endpoint))
+        return companyOf(address) ?? address.host;
+    return `${address.port === '11434' && model.size !== null ? 'Ollama' : address.host} on this machine`;
 }
 /** Where a model at `endpoint` answers, in a few words. */
 export function whereShort(endpoint: string | null): string {

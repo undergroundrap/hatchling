@@ -75,7 +75,7 @@ function install(overrides = {}) {
                 measure: () => { asked.push('memory'); return Promise.resolve(); },
             },
             setup: {
-                current: () => keeps.disk === undefined ? { kind: 'unread' } : { kind: 'read', setup: { tier: keeps.tier, windowsSetup: keeps.windows, lastBackup: keeps.lastBackup, roomDisk: keeps.disk } },
+                current: () => keeps.disk === undefined ? { kind: 'unread' } : { kind: 'read', setup: { tier: keeps.tier, keys: 0, codes: 0, codesUnconfirmed: false, windowsSetup: keeps.windows, lastBackup: keeps.lastBackup, roomDisk: keeps.disk } },
                 refresh: () => { asked.push('setup'); return Promise.resolve(); },
             },
             model: { current: () => keeps.endpoint === undefined ? { kind: 'unread' } : { kind: 'read', model: { endpoint: keeps.endpoint } } },
@@ -319,7 +319,7 @@ test('the privacy note is true of the model in use and the vault’s protection'
     all(root, element => element.tagName === 'button' && text(element) === 'Learn more')[0].fire('click');
     const [note] = made.dialogs;
     assert.equal(note.title, 'Your privacy');
-    assert.match(text(note.content), /Your model is on this machine\..*opens with authenticator codes, so a stolen disk still opens it/u);
+    assert.match(text(note.content), /Your model is on this machine\..*a code from your authenticator app opens your vault, and no backup codes are left\. What makes the app’s codes is on the same disk, so a stolen disk still opens it/u);
     all(note.content, element => element.tagName === 'button')[0].fire('click');
     assert.deepEqual(made.went, [['closed'], ['settings', 'security']]);
 });

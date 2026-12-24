@@ -190,14 +190,15 @@ test('settings with nothing in them say what comes there; Permissions lists only
     const rows = findAll(permissionsTab(context(), nav), element => /permission-navigation/u.test(element.getAttribute('class') ?? '')).map(text);
     assert.deepEqual(rows, ['Websites0', 'Signed-in sites0', 'Scheduled tasks0']);
     const site = lastUsed => text(permissionsTab(context({}, { signedInSites: [{ id: 'p1', sites: ['a.example:443'], signedIn: true, lastUsed, signIns: [] }] }), { ...nav, detail: 'signed-in' }));
-    assert.match(site('2026-12-20T12:00:00Z'), /a\.example:443Signed in · last used Dec 20, 2026/u);
+    assert.match(site('2026-12-20T12:00:00Z'), /a\.exampleSigned in · last used Dec 20, 2026/u);
     assert.match(site('some time'), /last used some time/u, 'what isn\'t a time is shown as given');
 });
 test('the memory setting is said to be read only while it is', () => {
-    const said = (mode, listed) => text(liveMemoryMode(context({ memoryDetails: { mode: () => mode, listed: () => listed } }), () => { }));
+    const said = (mode, listed, quiet) => text(liveMemoryMode(context({ memoryDetails: { mode: () => mode, listed: () => listed } }), () => { }, quiet));
     assert.match(said('unread', 'unread'), /Reading your memory setting…/u);
     assert.match(said('unread', 'failed'), /couldn’t read your memory setting just now/u);
     assert.match(said('off', 'off'), /keeps no memory on this install/u);
+    assert.equal(said('unread', 'failed', true), 'MemoryIt shows here once it’s read.', 'why is said over the page');
 });
 test('the setup reminder gives way while something waits for a yes, and hands the keyboard on when it goes', () => {
     const setup = { current: () => ({ kind: 'read', setup: SETUP }), remembers: () => false, remember() { } };

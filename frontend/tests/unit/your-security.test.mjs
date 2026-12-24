@@ -22,8 +22,11 @@ test('the page never says antivirus, and its limits are the same size as its cla
 });
 test('the page says only what is true of this install', () => {
     const read = (tier) => ({ kind: 'read', setup: { tier, keys: 0, codes: 0, codesUnconfirmed: false, lastBackup: null, windowsSetup: false } });
-    assert.match(onThisInstall(read('hardware_key')), /security key or a backup code/u);
-    assert.match(onThisInstall(read('totp')), /stolen disk still opens/u);
+    const keyed = more => { const { setup } = read('hardware_key'); return onThisInstall({ kind: 'read', setup: { ...setup, keys: 2, codes: 8, ...more } }); };
+    assert.equal(keyed({}), 'On this install, 2 security keys open your vault, with 8 backup codes to fall back on.');
+    assert.equal(keyed({ keys: 1, codes: 0 }), 'On this install, 1 security key opens your vault, and no backup codes are left.');
+    assert.match(keyed({ codesUnconfirmed: true }), /backup codes were never confirmed saved\.$/u);
+    assert.equal(onThisInstall(read('totp')), 'On this install, a code from your authenticator app opens your vault, and no backup codes are left. What makes the app’s codes is on the same disk, so a stolen disk still opens it.');
     assert.match(onThisInstall(read('file')), /same disk.*Protect your vault/u);
     assert.doesNotMatch(onThisInstall(read('file')), /security key/u);
     for (const unknown of [undefined, { kind: 'unread' }, { kind: 'failed', detail: 'x' }]) {
