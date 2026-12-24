@@ -13,11 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
+use hatchling_scheduler::dispatcher::PAUSED_BEFORE_START;
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence, OccurrenceState,
-    Parked, Pause, Run, RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp,
-    WaitNotice, validate, validate_followup, validate_space_task,
+    Parked, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo, Services,
+    Store, TickReport, Timestamp, WaitNotice, validate, validate_followup, validate_space_task,
 };
 
 /// An in-memory store.
@@ -299,6 +300,10 @@ struct FakeLauncher {
     requests: RefCell<Vec<RunRequest>>,
     runs: RefCell<Vec<FakeRun>>,
     refuse: bool,
+    /// The approved scripts it was asked to run, by their hash.
+    scripts: RefCell<Vec<String>>,
+    /// Whether the computer that runs scripts is in use.
+    busy: bool,
 }
 
 impl Launcher for FakeLauncher {
@@ -309,6 +314,17 @@ impl Launcher for FakeLauncher {
         if self.refuse {
             return Err(String::from("no cell available"));
         }
+        let run = FakeRun::default();
+        self.runs.borrow_mut().push(run.clone());
+        Ok(run)
+    }
+
+    fn script_may_start(&self) -> bool {
+        !self.busy
+    }
+
+    fn launch_script(&self, _: RunRequest, script: &ScheduledScript) -> Result<FakeRun, String> {
+        self.scripts.borrow_mut().push(script.sha256.clone());
         let run = FakeRun::default();
         self.runs.borrow_mut().push(run.clone());
         Ok(run)
@@ -902,6 +918,213 @@ fn only_due_schedules_fire_and_a_cancel_mid_run_is_respected() {
     assert_eq!(world.tick("2026-09-21T13:05:00Z").delivered, ["hourly"]);
     assert_eq!(world.tick("2026-09-21T14:00:00Z"), TickReport::default());
     assert!(world.next_due("hourly").is_none());
+}
+
+/// Stores `s`, due every hour, which runs a script that has failed
+/// `failures` times in a row.
+fn scripted(world: &World, failures: u32) {
+    let hourly = cron("0 * * * *", "UTC");
+    let mut made = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+    made.task_shown = true;
+    made.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        path: String::from("/workspace/rain.py"),
+        sha256: String::from("abc"),
+        bytes: 3,
+        limit_secs: 120,
+        failures,
+        ..ScheduledScript::default()
+    });
+    let mut schedules = world.store.schedules.borrow_mut();
+    schedules.insert(String::from("s"), made);
+}
+
+/// A schedule that's a script's runs that script, and never an agent with
+/// its name as a task. What it printed is delivered; nothing is, when it
+/// printed nothing (WO-079).
+#[test]
+fn a_scripts_schedule_runs_the_script_and_no_agent() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let report = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(report.launched, [(String::from("s"), false)]);
+    assert_eq!(*world.launcher.scripts.borrow(), ["abc"]);
+    assert!(world.requests().is_empty(), "an agent was given its name");
+    world.launcher.run(0).finish(Ok("dry"));
+    assert_eq!(world.tick("2026-09-21T13:01:00Z").delivered, ["s"]);
+    assert_eq!(world.delivery.delivered.borrow().len(), 1);
+    // The next one prints nothing: it's over, and the chat hears nothing.
+    let _ = world.tick("2026-09-21T14:00:00Z");
+    world.launcher.run(1).finish(Ok(""));
+    let _ = world.tick("2026-09-21T14:01:00Z");
+    assert_eq!(world.delivery.delivered.borrow().len(), 1, "it was told");
+    assert_eq!(world.dispatcher.active(), 0);
+    assert!(fire_of(&world, "s").is_none(), "its fire isn't over");
+    assert!(world.store.parked.borrow().is_empty(), "it was kept");
+}
+
+/// Its owner is told of a script by its name, when it had to wait for memory
+/// and when its run failed: never by what its record has for a task (WO-079).
+#[test]
+fn a_script_is_told_of_by_its_name() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    world.memory_low = true;
+    let waits = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(waits.waiting, ["s"]);
+    for minute in 1..=25 {
+        world.memory_low = minute < 25;
+        let _ = world.tick(&format!("2026-09-21T13:{minute:02}:00Z"));
+    }
+    let name = Some(String::from("Rain check"));
+    let told: Vec<_> = {
+        let waits = world.delivery.waits.borrow();
+        waits.iter().map(|(_, told)| told.task.clone()).collect()
+    };
+    assert_eq!(told, std::slice::from_ref(&name), "its wait");
+    *world.launcher.run(0).ending.borrow_mut() = Some(Ending::Paused);
+    world.launcher.run(0).finish(Err(PAUSED_BEFORE_START));
+    let _ = world.tick("2026-09-21T13:26:00Z");
+    let told: Vec<_> = {
+        let failures = world.delivery.failures.borrow();
+        failures.iter().map(|told| told.task.clone()).collect()
+    };
+    assert_eq!(told, [name], "its failure");
+}
+
+/// An agent's run that ends with nothing to say is delivered as before.
+#[test]
+fn an_agents_empty_answer_is_still_delivered() {
+    let mut world = World::new();
+    let hourly = cron("0 * * * *", "UTC");
+    schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+    let _ = world.tick("2026-09-21T13:00:00Z");
+    world.launcher.run(0).finish(Ok(""));
+    let _ = world.tick("2026-09-21T13:01:00Z");
+    assert_eq!(world.delivery.delivered.borrow().len(), 1);
+}
+
+/// While the computer is in use a due script isn't claimed, and holds
+/// nothing else back; then it runs, once, and its run is told it's late.
+#[test]
+fn a_due_script_waits_unclaimed_for_the_computer() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let hourly = cron("0 * * * *", "UTC");
+    schedule(&world.store, "other", hourly, "2026-09-21T12:00:00Z");
+    world.launcher.busy = true;
+    let report = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(report.launched, [(String::from("other"), false)]);
+    assert_eq!(world.next_due("s").as_deref(), Some("2026-09-21T13:00:00Z"));
+    assert!(fire_of(&world, "s").is_none(), "it was claimed");
+    world.launcher.busy = false;
+    let report = world.tick("2026-09-21T13:01:00Z");
+    assert_eq!(report.launched, [(String::from("s"), true)]);
+    assert_eq!(world.launcher.scripts.borrow().len(), 1);
+    assert_eq!(world.next_due("s").as_deref(), Some("2026-09-21T14:00:00Z"));
+}
+
+/// Three failures in a row, and it's due no more; two, and it is.
+#[test]
+fn a_script_that_keeps_failing_is_due_no_more() {
+    let mut world = World::new();
+    scripted(&world, SCRIPT_FAILURES);
+    assert_eq!(world.next_due("s"), None);
+    assert!(world.tick("2026-09-21T15:00:00Z").launched.is_empty());
+    scripted(&world, SCRIPT_FAILURES - 1);
+    assert_eq!(world.tick("2026-09-21T15:00:00Z").launched.len(), 1);
+}
+
+/// A broker that dies under a script holds it, of unknown outcome: it's never
+/// run a second time by itself, at that time or a later one, until its owner
+/// says so.
+#[test]
+fn a_script_left_in_flight_is_held_and_never_run_again_by_itself() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let _ = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(world.launcher.scripts.borrow().len(), 1, "it never ran");
+    world.dispatcher = Dispatcher::default();
+    assert_eq!(world.store.hold_in_flight(None).unwrap().held, ["s"]);
+    assert_eq!(
+        fire_of(&world, "s").map(|fire| fire.state),
+        Some(OccurrenceState::Unknown { started: true })
+    );
+    let early = world.tick("2026-09-21T13:01:00Z");
+    assert!(early.launched.is_empty(), "it's run again by itself");
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert!(
+        report.launched.is_empty(),
+        "it's run again at its next time"
+    );
+    assert_eq!(report.held, ["s"], "that time isn't held");
+    assert_eq!(world.launcher.scripts.borrow().len(), 1);
+    assert!(world.requests().is_empty(), "an agent was given its name");
+}
+
+/// A script that was to run once goes with its run, and a notice that it
+/// failed says that. One that's due again says nothing of it, and neither
+/// does an agent's work (WO-079).
+#[test]
+fn a_failed_scripts_notice_says_whether_that_was_its_last() {
+    let once = || ScheduleSpec::Once {
+        at: String::from("2026-09-21T13:00"),
+        tz: String::from("UTC"),
+    };
+    for (name, is_script, when, last) in [
+        ("a script once", true, once(), true),
+        ("a script each hour", true, cron("0 * * * *", "UTC"), false),
+        ("an agent's once", false, once(), false),
+    ] {
+        let mut world = World::new();
+        let mut made = schedule(&world.store, "s", when, "2026-09-21T12:00:00Z");
+        made.script = is_script.then(ScheduledScript::default);
+        world
+            .store
+            .schedules
+            .borrow_mut()
+            .insert(String::from("s"), made);
+        let _ = world.tick("2026-09-21T13:00:00Z");
+        *world.launcher.run(0).ending.borrow_mut() = Some(Ending::Paused);
+        world.launcher.run(0).finish(Err(PAUSED_BEFORE_START));
+        let _ = world.tick("2026-09-21T13:01:00Z");
+        let failures = world.delivery.failures.borrow();
+        let told: Vec<_> = failures
+            .iter()
+            .map(|told| (told.started, told.last, told.lost_script))
+            .collect();
+        assert_eq!(told, [(false, last, false)], "{name}");
+    }
+}
+
+/// A launcher that knows no scripts refuses one, rather than give an agent
+/// its name.
+#[test]
+fn a_launcher_without_scripts_refuses_one() {
+    struct Agents;
+    impl Launcher for Agents {
+        type Run = FakeRun;
+        fn launch(&self, _: RunRequest) -> Result<FakeRun, String> {
+            unreachable!("an agent was given its name")
+        }
+    }
+    let mut world = World::new();
+    scripted(&world, 0);
+    let services = Services {
+        store: &world.store,
+        launcher: &Agents,
+        delivery: &world.delivery,
+        held: &world.held,
+        events: &[],
+        authenticated: &world.authenticated,
+        paused: Pause::Off,
+        pauses: 0,
+        memory_low: false,
+        model: ModelHold::Off,
+    };
+    let report = world.dispatcher.tick(ts("2026-09-21T13:00:00Z"), &services);
+    assert!(report.unwrap().launched.is_empty(), "something started");
+    assert_eq!(world.delivery.failures.borrow().len(), 1, "it isn't told");
 }
 
 fn message(channel: &str) -> HookSource {
@@ -2649,6 +2872,30 @@ fn a_feed_does_not_wait_for_the_model() {
     }
     world.model = ModelHold::On;
     assert_eq!(world.ticks(60, 62), [(60, String::from("sch-1"))]);
+}
+
+/// An approved script calls no model, so it runs on its time while the model
+/// can't be called, and is never the one try (WO-079, #1444).
+#[test]
+fn a_script_does_not_wait_for_the_model() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let hourly = cron("0 * * * *", "UTC");
+    schedule(&world.store, "other", hourly, "2026-09-21T12:00:00Z");
+    world.model = ModelHold::On;
+    let report = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(report.launched, [(String::from("s"), false)]);
+    assert_eq!(report.model_waits, ["other"]);
+    world.launcher.run(0).finish(Ok(""));
+    let _ = world.tick("2026-09-21T13:01:00Z");
+    world.model = ModelHold::OneTry;
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert_eq!(world.launcher.scripts.borrow().len(), 2);
+    assert_eq!(
+        report.tried.as_deref(),
+        Some("other"),
+        "a script was the try"
+    );
 }
 
 /// Time for a try, the one due longest that can start is let through, alone,

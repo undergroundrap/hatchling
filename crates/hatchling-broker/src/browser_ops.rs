@@ -1488,6 +1488,7 @@ impl BrowserSession {
                 label: String::from("Typed on this page"),
                 value: format!("into the {spoken} the page calls \"{name}\": {text}"),
                 source: FieldSource::Agent,
+                code: false,
             });
         }
         fields.push(broker_field(
@@ -2305,6 +2306,7 @@ fn broker_field(label: &str, value: &str) -> ConfirmationField {
         label: label.to_owned(),
         value: value.to_owned(),
         source: FieldSource::Broker,
+        code: false,
     }
 }
 
@@ -2315,6 +2317,7 @@ fn page_field(label: &str, value: &str) -> ConfirmationField {
         label: label.to_owned(),
         value: value.to_owned(),
         source: FieldSource::Agent,
+        code: false,
     }
 }
 

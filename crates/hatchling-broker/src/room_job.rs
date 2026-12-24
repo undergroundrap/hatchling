@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use hatchling_core::room::{Ask, NotStarted, WORKSPACE, check_argv, check_dir};
 pub use hatchling_core::room::{Captured, End, Ended, JobId, STDIN_BYTES, Stream};
+use hatchling_sys::room_skills::APPROVED_PATH;
 use serde::{Deserialize, Serialize};
 
 /// How long a job may run when its caller names no limit, in seconds.
@@ -64,6 +65,30 @@ impl RoomRun {
             wait_secs: JOB_CEILING_SECS,
         }
     }
+}
+
+/// The run of the script a schedule's owner approved, as the job `job`
+/// (WO-079): the one command there is for one.
+///
+/// It reads the copy the spawner lays where the Room can only read it.
+/// Python runs it isolated (`-I`), so neither the script's folder nor the
+/// workspace is looked in for a module, and leaves no compiled files behind
+/// (`-B`). What it prints is had as it prints it (`-u`), so one that is
+/// stopped at its limit keeps what it said until then. It starts in the
+/// workspace, with no input and no arguments, for at most
+/// [`JOB_DEFAULT_SECS`].
+#[must_use]
+pub(crate) fn approved_run(job: JobId) -> RoomRun {
+    RoomRun::new(job, approved_command())
+}
+
+/// The command [`approved_run`] runs, for the owner to be shown and their
+/// yes to be bound to.
+#[must_use]
+pub(crate) fn approved_command() -> Vec<String> {
+    ["python3", "-I", "-B", "-u", APPROVED_PATH]
+        .map(String::from)
+        .to_vec()
 }
 
 /// A [`RoomRun`] that may be asked of the Room: where it starts, and its

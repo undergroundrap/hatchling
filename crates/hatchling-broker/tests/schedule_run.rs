@@ -374,6 +374,7 @@ fn a_stored_schedule_naming_a_vault_grant_runs_without_it() {
         keeps_running: false,
         asked_by: None,
         asked_in: None,
+        script: None,
         ledger: hatchling_scheduler::Ledger::default(),
     };
     assert!(
@@ -1285,6 +1286,61 @@ fn a_conversation_started_anew_before_the_loop_runs_is_still_read() {
         })
     );
     assert_eq!(store.for_loop().unwrap(), Vec::new(), "read, and let go");
+}
+
+/// #1458, in real cells: on a night when one conversation read from outside
+/// and is still open, what the owner said in another is kept, and what they
+/// said in that one waits, found by a run right after.
+#[test]
+fn a_night_keeps_from_the_clean_conversation_and_waits_with_the_other() {
+    use hatchling_broker::memory_apply::{Applied, state};
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome, Run as _};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (_base, config, key) = seat_broker("memory-seat-night", "My dog is called Rook.");
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    store.start_new(|| {}).unwrap();
+    let other = hatchling_core::conversation::Conversation {
+        earlier: Vec::new(),
+        exchanges: vec![hatchling_core::conversation::ChatExchange {
+            user: String::from("My cat is called Pepper."),
+            assistant: String::from("The page says so too."),
+        }],
+    };
+    assert!(store.keep_if(|| true, &other, None, None, None).unwrap());
+    assert!(store.taint_if(|| true).unwrap());
+    let runs = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        [(); 2].map(|()| {
+            let mut run = launcher.start("memory", false).unwrap();
+            (ended(&mut run), run.applied(), run.more())
+        })
+    });
+    let kept = Applied {
+        kept: 1,
+        ..Applied::default()
+    };
+    let waiting = Applied {
+        waiting: 1,
+        ..Applied::default()
+    };
+    assert_eq!(
+        runs,
+        [
+            (Outcome::Done, Some(kept), true),
+            (Outcome::Done, Some(waiting), false)
+        ]
+    );
+    // The page tells of both.
+    let after = state(&config.scheduler, &key).unwrap();
+    assert_eq!((after.applied.kept, after.applied.waiting), (1, 1));
+    assert_eq!((after.read_to, after.waiting), (Some(1), Vec::new()));
 }
 
 /// #799, in a real cell: a window whose output is refused run after run is

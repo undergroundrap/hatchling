@@ -15,6 +15,10 @@ use crate::Error;
 /// path; a peer speaking anything else is a protocol violation, not a
 /// negotiation.
 ///
+/// v47 lets a proposal of scheduled work name a Python file, which the
+/// broker then runs by itself, with no agent (`ScheduleOp::Propose`'s
+/// `script`, WO-079), and a listing says what an approved one is and how it
+/// has gone (`ScheduleSummary`'s `script`).
 /// v46 retires the vault session (#1282): a cell asks for nothing in the
 /// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
 /// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an
@@ -152,7 +156,7 @@ use crate::Error;
 /// (`EgressOp` / `EgressResult`). v2 adds the post-handshake vault
 /// session (`VaultOp` / `VaultResult`). v1 peers fail closed at the
 /// version check, in both directions.
-pub const PROTOCOL_VERSION: u16 = 46;
+pub const PROTOCOL_VERSION: u16 = 47;
 
 /// Largest single frame accepted, in bytes. Bounds allocation against a
 /// malicious or broken peer before any heap grows.

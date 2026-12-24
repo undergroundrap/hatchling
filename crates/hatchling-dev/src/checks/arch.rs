@@ -188,10 +188,11 @@ pub const ADAPTER_CRATE: &str = "hatchling-host";
 pub const API_ADAPTER: &str = "crates/hatchling-broker/src/api.rs";
 
 /// What the frontend host may depend on: the wire contract and its
-/// serialization, errors and logs, and the two pieces of the WebSocket
-/// opening handshake's accept key (`sha1`, `base64`; WO-021). Anything
-/// more is a reviewed change to this list, not drift.
-const ADAPTER_DEPENDENCIES: [&str; 7] = [
+/// serialization, errors and logs, the two pieces of the WebSocket
+/// opening handshake's accept key (`sha1`, `base64`; WO-021), and what
+/// wipes a frame it has passed on (`zeroize`), which decides nothing.
+/// Anything more is a reviewed change to this list, not drift.
+const ADAPTER_DEPENDENCIES: [&str; 8] = [
     "hatchling-core",
     "serde",
     "serde_json",
@@ -199,6 +200,7 @@ const ADAPTER_DEPENDENCIES: [&str; 7] = [
     "tracing",
     "sha1",
     "base64",
+    "zeroize",
 ];
 
 /// Words that name authorization. In the frontend host, code that uses
@@ -854,7 +856,7 @@ mod tests {
         let root = synthetic_root("host-thin");
         host(
             &root,
-            "hatchling-core = \"0.1\"\nserde = \"1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nsha1 = \"0.10\"\nbase64 = \"0.22\"\n",
+            "hatchling-core = \"0.1\"\nserde = \"1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nsha1 = \"0.10\"\nbase64 = \"0.22\"\nzeroize = \"1\"\n",
             "// No authorization here: the broker decides.\npub fn relay(frame: &[u8]) -> Vec<u8> { frame.to_vec() }\npub const ORACLE: u8 = 1;\npub const HEAD: &str = \"\\r\\nPermissions-Policy: microphone=(self)\\r\\n\";\n",
         );
         assert!(adapter_findings(&root).is_empty());

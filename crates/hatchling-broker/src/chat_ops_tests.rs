@@ -1647,6 +1647,87 @@ fn daily(id: &str) -> Schedule {
     .unwrap()
 }
 
+/// A script asked for in a side chat (WO-079): its card says that it answers
+/// in the main chat, right under when it runs and above its text, and its
+/// schedule keeps which chat asked. One asked for in the main chat says
+/// neither.
+#[test]
+fn a_script_keeps_the_chat_it_was_asked_in() {
+    world("ops-script", |world| {
+        let id = world.open("Taxes");
+        let script = |path: &str| {
+            let text = b"print('dry')\n".to_vec();
+            crate::approved_script::ProposedScript::read(path, text).unwrap()
+        };
+        let (mine, theirs) = (script("/workspace/a.py"), script("/workspace/b.py"));
+        let when = daily("sch-when").when;
+        let asks = |script, task: &str| {
+            let ask = crate::approval_board::ScriptAsk {
+                script,
+                when: &when,
+                words: "every day at 9:00",
+                name: "Rain check",
+                before: None,
+                replaced: &[],
+            };
+            let asked = board(world.config).propose_script(&ask, task, now());
+            asked.unwrap().id
+        };
+        let of_side = board(world.config).of_chat("side-task", &id);
+        let asked = [asks(&mine, "side-task"), asks(&theirs, "main-task")];
+        drop(of_side);
+        let labels = |card: &ConfirmationRequest| -> Vec<String> {
+            let labels = card.fields.iter().map(|field| field.label.clone());
+            labels.take(3).collect()
+        };
+        let shown: Vec<_> = world
+            .cards()
+            .iter()
+            .map(|card| (card.chat_id.clone().unwrap(), labels(card)))
+            .collect();
+        let rest = ["What it may do", "What can't be promised"];
+        let side = ["When", "Where it answers", "What it may do"];
+        assert_eq!(
+            shown,
+            [
+                (id.clone(), side.map(String::from).to_vec()),
+                (
+                    String::from(LOCAL_CHAT),
+                    std::iter::once("When")
+                        .chain(rest)
+                        .map(String::from)
+                        .collect()
+                ),
+            ]
+        );
+        for asked in &asked {
+            world.approves(asked);
+            assert!(world.works().unwrap().starts_with("Scheduled: "));
+        }
+        world.delete(&id);
+        world.sides.finish(&id);
+        let mut kept: Vec<_> = world
+            .schedules()
+            .into_iter()
+            .map(|schedule| {
+                let asked = schedule
+                    .asked_in
+                    .map(|asked| (asked.chat_id, asked.deleted));
+                (schedule.script.unwrap().path, asked)
+            })
+            .collect();
+        kept.sort();
+        let named = Some((id, Some(String::from("Taxes"))));
+        assert_eq!(
+            kept,
+            [
+                (String::from("/workspace/a.py"), named),
+                (String::from("/workspace/b.py"), None),
+            ]
+        );
+    });
+}
+
 /// A schedule the owner approved is never there without the chat it was asked
 /// in, whichever of its writes fails: so one deleted right then is named.
 #[test]

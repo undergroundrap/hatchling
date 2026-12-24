@@ -214,7 +214,11 @@ pub use surfaces::{
 /// one; the event `chats_changed`; the chat an `agent_status`, an
 /// `agent_step` and a `messages_joined` are of, and the one a status waits
 /// for; `list_decisions` with `side_chats`, and the chat a decision was asked
-/// in; and the refusals `no_such_chat` and `main_chat_only`.
+/// in; and the refusals `no_such_chat` and `main_chat_only`. A
+/// schedule that is an approved script's says so, with how its last run
+/// went, `script`; a confirmation's field that is a program's text, `code`;
+/// the action `read_schedule_script`, answered `schedule_script`; and the
+/// activity event `script_ran` (WO-079).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -580,6 +584,14 @@ pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
             ..
         }
         | SubagentEvent::Called { .. } => ActivityState::Success,
+        SubagentEvent::ScriptRan { ran, .. } => match ran.end {
+            crate::ScriptEnd::Done => ActivityState::Success,
+            crate::ScriptEnd::Busy | crate::ScriptEnd::Lost => ActivityState::Interrupted,
+            crate::ScriptEnd::Exited { .. }
+            | crate::ScriptEnd::Signaled { .. }
+            | crate::ScriptEnd::OutOfTime
+            | crate::ScriptEnd::NotStarted => ActivityState::Failed,
+        },
         SubagentEvent::Finished {
             verdict: ChildVerdict::Partial,
             ..
@@ -719,7 +731,9 @@ pub enum ScheduleNotice {
         /// The schedule.
         schedule_id: String,
     },
-    /// A scheduled run finished.
+    /// A scheduled run finished. A script's (WO-079) may have failed, or not
+    /// have run: its `script_ran` event says how it went, and so does
+    /// `last` in its schedule's listing.
     Completed {
         /// The schedule.
         schedule_id: String,
@@ -1214,6 +1228,10 @@ pub struct ConfirmationField {
     pub value: String,
     /// Who stated the value.
     pub source: FieldSource,
+    /// Whether the value is a program's text (v50, WO-079): shown line by
+    /// line, as it's written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
 }
 
 /// Who stated a confirmation field's value.
@@ -2366,8 +2384,41 @@ pub struct Kept {
     pub loop_asked: Option<String>,
 }
 
+/// What the memory loop found and didn't keep, by why (v50, #1458): counts,
+/// never what it was.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct LoopDropped {
+    /// It rested on none of the owner's own messages.
+    pub not_theirs: u32,
+    /// The owner's words it quoted don't say it.
+    pub unsaid: u32,
+    /// A memory already says it.
+    pub known: u32,
+    /// The owner had said no to it.
+    pub refused: u32,
+    /// It held a secret kept in the vault.
+    pub secret: u32,
+    /// Its words aren't what a memory may be: too long, or about a day
+    /// without saying which.
+    pub unfit: u32,
+    /// A tidying that would have lost something the owner's memory says, or
+    /// one more than a night's.
+    pub tidying: u32,
+}
+
+impl LoopDropped {
+    /// Whether nothing was dropped.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
-/// counts of its last run that applied, never what it read or wrote.
+/// counts of its last run that applied, with those it followed, never what
+/// it read or wrote.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LoopReport {
@@ -2398,6 +2449,13 @@ pub struct LoopReport {
     /// Whether the owner lets it give that server any message (v40).
     #[serde(default)]
     pub reads_all: bool,
+    /// What it found and didn't keep, by why (v50, #1458).
+    #[serde(default, skip_serializing_if = "LoopDropped::is_none")]
+    pub dropped: LoopDropped,
+    /// Whether it left something it may read (v50, #1458): a run right
+    /// after it reads that, or the one after the next chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// Where a memory listed without it came from.
@@ -2836,6 +2894,25 @@ pub enum CodeRefusal {
     TooLong,
 }
 
+/// The script a schedule runs, as the owner's to read back (v50, WO-079).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum ScheduleScript {
+    /// It.
+    Script {
+        /// The approved copy, whole: what the next run runs.
+        text: String,
+    },
+    /// No schedule has that id, or it's no script's.
+    NotFound,
+    /// The copy kept isn't the one the owner approved, so it isn't shown,
+    /// and it doesn't run.
+    Changed,
+    /// The broker couldn't read it, and its log says why.
+    Failed,
+}
+
 /// What the owner may change of a schedule (v50, WO-076): all three of
 /// them, always, so a change is one step and says what it was made from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2973,6 +3050,12 @@ pub enum UiAction {
         was: Box<SchedulePlan>,
         /// The plan as the owner wants it.
         to: Box<SchedulePlan>,
+    },
+    /// Read back the script a schedule runs, as the owner approved it (v50,
+    /// WO-079): the owner's alone. No session has it.
+    ReadScheduleScript {
+        /// The schedule.
+        id: String,
     },
     /// Invoke a skill.
     InvokeSkill {
@@ -3343,6 +3426,11 @@ pub enum UiActionResult {
     ScheduleChange {
         /// The result.
         outcome: ScheduleChange,
+    },
+    /// The answer to a [`UiAction::ReadScheduleScript`] (v50).
+    ScheduleScript {
+        /// The result.
+        outcome: ScheduleScript,
     },
     /// A standing grants operation's result.
     Grants {
@@ -4091,6 +4179,72 @@ mod tests {
         );
     }
 
+    /// A script's run is activity by its schedule, its hash and how it went
+    /// (v50, WO-079): nothing of what it is or printed.
+    #[test]
+    fn a_scripts_run_is_activity_by_its_hash_and_how_it_went() {
+        use crate::ScriptEnd::{Busy, Done, Exited, Lost, NotStarted, OutOfTime, Signaled};
+
+        let ran = |end| SubagentEvent::ScriptRan {
+            schedule_id: s("sch-1"),
+            sha256: s("ab"),
+            ran: crate::ScriptRan {
+                at: 1_790_000_000,
+                end,
+                ran_ms: 1_200,
+                printed: 40,
+            },
+        };
+        for (end, wire, state, failed) in [
+            (Done, json!({"how": "done"}), ActivityState::Success, false),
+            (
+                Exited { code: 1 },
+                json!({"how": "exited", "code": 1}),
+                ActivityState::Failed,
+                true,
+            ),
+            (
+                Signaled { signal: 9 },
+                json!({"how": "signaled", "signal": 9}),
+                ActivityState::Failed,
+                true,
+            ),
+            (
+                OutOfTime,
+                json!({"how": "out-of-time"}),
+                ActivityState::Failed,
+                true,
+            ),
+            (
+                Lost,
+                json!({"how": "lost"}),
+                ActivityState::Interrupted,
+                true,
+            ),
+            (
+                NotStarted,
+                json!({"how": "not-started"}),
+                ActivityState::Failed,
+                true,
+            ),
+            (
+                Busy,
+                json!({"how": "busy"}),
+                ActivityState::Interrupted,
+                false,
+            ),
+        ] {
+            pinned(
+                &event(ran(end)),
+                &json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z", "run_id": "run-1",
+                    "event": "script_ran", "schedule_id": "sch-1", "sha256": "ab",
+                    "ran": {"at": 1_790_000_000, "end": wire, "ran_ms": 1200, "printed": 40}}),
+            );
+            assert_eq!(activity_state(&ran(end)), state, "its place in the feed");
+            assert_eq!(end.failed(), failed, "whether it counts as a failure");
+        }
+    }
+
     /// Each decision approves for its own scope, and a denial for none
     /// (WO-036): what a card's scopes are checked against.
     #[test]
@@ -4181,6 +4335,7 @@ mod tests {
             label: label.to_owned(),
             value: value.to_owned(),
             source,
+            code: false,
         };
         let card = ConfirmationRequest {
             confirmation_id: s("k1"),
@@ -4786,11 +4941,13 @@ mod tests {
                             label: String::from("To"),
                             value: String::from("pat@example.com"),
                             source: FieldSource::Broker,
+                            code: false,
                         },
                         ConfirmationField {
                             label: String::from("Text"),
                             value: String::from("Hello"),
                             source: FieldSource::Agent,
+                            code: false,
                         },
                     ],
                     grant_key: None,
@@ -6652,7 +6809,64 @@ mod tests {
         assert!(reads(
             json!({"kind": "schedule", "op": "cancel", "id": "sch-1"})
         ));
-        assert_eq!(PROTOCOL_VERSION, 46);
+        assert_eq!(PROTOCOL_VERSION, 47);
+    }
+
+    /// v50 (WO-079): the owner reads a schedule's script back whole, and each
+    /// answer has a word. The longest there is fits one frame, each byte of
+    /// it one that's written as two. No session can ask for it.
+    #[test]
+    fn a_schedules_script_travels_whole() {
+        pinned(
+            &UiAction::ReadScheduleScript { id: s("sch-1") },
+            &json!({"action": "read_schedule_script", "id": "sch-1"}),
+        );
+        for (outcome, wire) in [
+            (
+                ScheduleScript::Script {
+                    text: s("print(1)\n"),
+                },
+                json!({"result": "script", "text": "print(1)\n"}),
+            ),
+            (ScheduleScript::NotFound, json!({"result": "not_found"})),
+            (ScheduleScript::Changed, json!({"result": "changed"})),
+            (ScheduleScript::Failed, json!({"result": "failed"})),
+        ] {
+            pinned(
+                &UiActionResult::ScheduleScript { outcome },
+                &json!({"result": "schedule_script", "outcome": wire}),
+            );
+        }
+        assert!(crate::fits_one_frame(&UiActionResult::ScheduleScript {
+            outcome: ScheduleScript::Script {
+                text: "\n".repeat(16_384),
+            },
+        }));
+        for kind in ["schedule", "read_schedule_script"] {
+            let asked = json!({"kind": kind, "op": "read_schedule_script", "id": "sch-1"});
+            assert!(
+                serde_json::from_value::<crate::messages::SessionRequest>(asked).is_err(),
+                "a session can ask for a script's text"
+            );
+        }
+    }
+
+    /// v50 (WO-079): a field that is a program's text says so, and any other
+    /// is written as before.
+    #[test]
+    fn a_field_says_whether_it_is_code() {
+        let mut field = ConfirmationField {
+            label: s("The script"),
+            value: s("print(1)\n"),
+            source: FieldSource::Broker,
+            code: false,
+        };
+        let plain = json!({"label": "The script", "value": "print(1)\n", "source": "broker"});
+        pinned(&field, &plain);
+        field.code = true;
+        let mut code = plain;
+        code.as_object_mut().unwrap().insert(s("code"), json!(true));
+        pinned(&field, &code);
     }
 
     /// v50: a goal's category, its own word of a closed list; an op or a
@@ -6865,8 +7079,7 @@ mod tests {
     }
 
     /// v21 (WO-058 slice 3): what the memory loop did and whether it runs,
-    /// the owner's switch for it, and a memory it kept or merged; a
-    /// listing from before says it kept and merged none.
+    /// and the owner's switch for it.
     #[test]
     fn the_memory_loop_is_on_the_wire() {
         pinned(
@@ -6928,15 +7141,34 @@ mod tests {
                         elsewhere: Some(4),
                         server: Some(s("openrouter.ai:443")),
                         reads_all: true,
+                        dropped: LoopDropped {
+                            not_theirs: 1,
+                            unsaid: 2,
+                            known: 3,
+                            refused: 4,
+                            secret: 5,
+                            unfit: 6,
+                            tidying: 7,
+                        },
+                        more: true,
                     },
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
                 "on": true, "last_run": 1_795_000_000_u64, "merged": 2, "corrected": 1,
                 "kept": 3, "asked": 1, "waiting": 0, "elsewhere": 4,
-                "server": "openrouter.ai:443", "reads_all": true
+                "server": "openrouter.ai:443", "reads_all": true,
+                "dropped": {"not_theirs": 1, "unsaid": 2, "known": 3, "refused": 4,
+                            "secret": 5, "unfit": 6, "tidying": 7},
+                "more": true
             }}}),
         );
+    }
+
+    /// One that never ran, and one from before v40 and v50; a memory from
+    /// before v21, and one a run merged.
+    #[test]
+    fn a_loop_that_never_ran_and_what_it_merged_are_on_the_wire() {
         pinned(
             &UiActionResult::Memory {
                 outcome: KeptResult::Loop {
@@ -7185,6 +7417,7 @@ mod tests {
                         label: s("What it would remember"),
                         value: s("Their cat is Biscuit."),
                         source: FieldSource::Agent,
+                        code: false,
                     }],
                     decision: Decision::Approve,
                     decided_at: s("2026-11-03T12:00:00Z"),
@@ -7254,7 +7487,7 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<SuggestionState>("\"retired\"").is_err());
-        assert_eq!(PROTOCOL_VERSION, 46);
+        assert_eq!(PROTOCOL_VERSION, 47);
     }
 
     /// v30: a chat answer says when its run ran out of steps, and is
@@ -7322,7 +7555,7 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
-        assert_eq!(PROTOCOL_VERSION, 46);
+        assert_eq!(PROTOCOL_VERSION, 47);
     }
 
     /// v50: an answered card says which run answered it and where; one

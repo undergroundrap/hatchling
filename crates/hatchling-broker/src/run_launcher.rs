@@ -807,6 +807,20 @@ fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
         .collect()
 }
 
+/// The schedule `id` is gone: the run of its script that waits for the
+/// computer, or goes on in it, is ended there and then (WO-079).
+///
+/// Such a run is known here by its schedule's id, from before it first reads
+/// what it's to run. So one that read that before the schedule went is ended
+/// by this, and one that reads it after finds nothing.
+pub(crate) fn end_removed(id: &str) {
+    let board = pausable();
+    let of_it = board.runs.iter().filter(|(_, run, _, _)| run == id);
+    let runs: Vec<HeldHit> = of_it.map(|(_, _, hit, _)| hit.clone()).collect();
+    drop(board);
+    runs.iter().for_each(HeldHit::stop);
+}
+
 /// How many times the owner of the store at `root` has paused since this
 /// broker started (WO-070).
 pub(crate) fn pauses_of(root: &Path) -> u64 {
@@ -1711,8 +1725,14 @@ pub fn dispatch_forever<'scope, 'env>(
         config,
         key,
     );
-    let launcher =
-        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env));
+    // A script its owner approved is the broker's to run too (WO-079).
+    let launcher = crate::script_run::ScriptLauncher::new(
+        scope,
+        config,
+        key,
+        hub,
+        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
+    );
     let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart
@@ -1970,7 +1990,10 @@ fn hand_over_connection(handoff: &UnixStream, connection: Option<UnixStream>) ->
 }
 
 #[cfg(test)]
-#[allow(clippy::redundant_pub_crate)] // a run to wait on, shared with the memory seat's tests
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "rustc's `unreachable_pub` asks for the opposite"
+)]
 pub(crate) mod tests {
     use hatchling_isolation::IsolationBackend as _;
 
@@ -2852,6 +2875,8 @@ pub(crate) mod tests {
             std::env::temp_dir().join(format!("hatchling-launch-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         config.scheduler.root = root.join("schedules");
+        // Going to a model that costs money sets a limit there.
+        config.scheduler.usage = root.join("schedules.usage");
         config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
         config.scheduler.model_name = Some(String::from("m"));
         config.scheduler.other_models = vec![crate::config::OtherModel {
@@ -3024,6 +3049,16 @@ pub(crate) mod tests {
             model: None,
             memory_kills: crate::memory_kills::MemoryKills::default(),
         }
+    }
+
+    /// A run whose helper says `said`, one line, and ends well.
+    pub(crate) fn run_that_says<'scope>(tag: &str, said: &str) -> CellRun<'scope> {
+        let dir = helper_dir(tag);
+        let script = dir.join("says");
+        let text = format!("#!/bin/sh\ncat <<'SAID'\n{said}\nSAID\n");
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        helper_run(&script, &dir, Duration::from_secs(30))
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the

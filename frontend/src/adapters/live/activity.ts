@@ -27,8 +27,9 @@
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
 import { MAIN_CHAT, appChat } from './chat-id.js';
-import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
+import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
+import { endWords, hasFailed, hasRun } from './scripts.js';
 import { between, clockTime, count, quoted } from './text.js';
 interface Ending {
     readonly status: Verdict;
@@ -143,6 +144,16 @@ interface Called {
     readonly startedAt: string;
     lastAt: string;
     readonly seconds: number;
+}
+/** One run of a script the owner approved for a schedule (WO-079): never what it printed. */
+interface Scripted {
+    readonly kind: 'script';
+    readonly id: string;
+    /** When it was over: that's when it was written. */
+    readonly startedAt: string;
+    lastAt: string;
+    readonly sha256: string;
+    readonly ran: ScriptRan;
 }
 /** The files sent into the agent's inbox, one thread per run id. */
 interface Crossings {
@@ -749,6 +760,35 @@ function projectCalled(called: Called): ActivityThread {
         pendingSteps: [],
     };
 }
+/** A script that never started, busy or not, is told as that. A wait for the computer that came to nothing is no failure, and no success. */
+function projectScripted(script: Scripted): ActivityThread {
+    const laneId = `${script.id}:script`;
+    const { end, printed } = script.ran;
+    const failed = hasFailed(end);
+    const ran = hasRun(end);
+    const status = failed ? 'failed' : ran ? 'success' : 'interrupted';
+    const subtitle = endWords(script.ran);
+    const summary = ran
+        ? `Hatchling ran a script you approved for a schedule, by itself and with no AI. ${subtitle}.${printed === 0 ? '' : ' What it printed is in your chat.'} The copy that ran has the SHA-256 ${script.sha256}.`
+        : `A script you approved for a schedule was due. ${subtitle}. The copy you approved has the SHA-256 ${script.sha256}.`;
+    const row: ActivityRow = { id: script.id, workId: script.id, laneId, title: ran ? 'The script’s run was over' : 'The script didn’t run', subtitle, icon: status === 'success' ? 'check' : 'warning', report: summary, startedAt: script.startedAt, endedAt: script.startedAt, durationMs: script.ran.ran_ms, outputFailed: failed, status, phase: 'action' };
+    return {
+        id: laneId,
+        name: 'A script on a schedule',
+        subtitle,
+        statusTitle: !ran ? 'Script didn’t run' : failed ? 'Script failed' : 'Script ran',
+        state: status === 'success' ? 'completed' : status,
+        verdict: null,
+        summary,
+        finishMessage: summary,
+        time: clockTime(script.lastAt),
+        startedAt: script.startedAt,
+        endedAt: script.startedAt,
+        evidenceArtifactId: null,
+        lanes: [{ id: laneId, name: 'The script', parentId: null, rows: [row] }],
+        pendingSteps: [],
+    };
+}
 function projectCrossings(crossings: Crossings): ActivityThread {
     const all = crossings.crossings;
     const placed = all.filter(crossing => crossing.ended === 'placed').length;
@@ -772,7 +812,7 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Trail): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Trail): ActivityThread {
     switch (thread.kind) {
         case 'trail':
             return projectTrail(thread);
@@ -790,6 +830,8 @@ function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopp
             return projectStopped(thread);
         case 'called':
             return projectCalled(thread);
+        case 'script':
+            return projectScripted(thread);
     }
 }
 /** What was asked in one chat, and what the agent does of it. */
@@ -811,6 +853,7 @@ export class ActivityBook {
     readonly #handed = new Map<string, Handed>();
     readonly #stopped = new Map<string, Stopped>();
     readonly #called = new Map<string, Called>();
+    readonly #scripts = new Map<string, Scripted>();
     readonly #harnessed = new Map<string, Harnessed>();
     readonly #tasks = new Map<string, Task>();
     readonly #trails = new Map<string, Trail>();
@@ -827,7 +870,7 @@ export class ActivityBook {
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
-    #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail)[] = [];
+    #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail)[] = [];
     /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
     cellOf(threadId: string): string | undefined {
         return this.#trails.get(threadId)?.cell;
@@ -895,6 +938,13 @@ export class ActivityBook {
             // changes nothing.
             if (!this.#stopped.has(event.event_id))
                 this.#begin<Stopped>(this.#stopped, { kind: 'stopped', id: event.event_id, startedAt: event.ts, lastAt: event.ts, lost: event.lost });
+            return;
+        }
+        if (event.event === 'script_ran') {
+            // Written once, as it was over: one seen again in a replay
+            // changes nothing.
+            if (!this.#scripts.has(event.event_id))
+                this.#begin<Scripted>(this.#scripts, { kind: 'script', id: event.event_id, startedAt: event.ts, lastAt: event.ts, sha256: event.sha256, ran: event.ran });
             return;
         }
         if (event.event === 'called') {
@@ -1042,7 +1092,7 @@ export class ActivityBook {
         asked.lastAt = ts;
     }
     /** Records a new thread under its id, in arrival order. */
-    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
+    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
         threads.set(thread.id, thread);
         this.#order.push(thread);
         return thread;

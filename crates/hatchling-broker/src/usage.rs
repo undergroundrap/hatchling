@@ -1575,6 +1575,31 @@ pub enum NotSet {
     Io(std::io::Error),
 }
 
+/// Sets a month's spend limit of `micro_usd` in `dir` when no spend limit,
+/// a day's or a month's, is set, keeping the token limits: whether it did.
+///
+/// Read and written at once, so a limit the owner sets meanwhile in the app
+/// isn't replaced.
+///
+/// # Errors
+///
+/// [`NotSet`] when it couldn't be written; none, within, when the limits
+/// there can't be read.
+pub fn limit_when_none(dir: &Path, micro_usd: u64) -> Result<bool, Option<NotSet>> {
+    let held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let limits = read_limits(dir).map_err(|Unreadable| None)?;
+    if limits.daily_spend_micro_usd.is_some() || limits.monthly_spend_micro_usd.is_some() {
+        return Ok(false);
+    }
+    let limits = UsageLimits {
+        monthly_spend_micro_usd: Some(micro_usd),
+        ..limits
+    };
+    write_limits(dir, &limits, &held)
+        .map(|()| true)
+        .map_err(Some)
+}
+
 /// Sets the owner's limits in `dir` to `limits`, replacing what was set.
 ///
 /// They're written whole beside and synced, then put in place, so a
@@ -1587,13 +1612,22 @@ pub enum NotSet {
 ///
 /// [`NotSet`] says why not.
 pub fn set_limits(dir: &Path, limits: &UsageLimits) -> Result<(), NotSet> {
+    let held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    write_limits(dir, limits, &held)
+}
+
+/// [`set_limits`], with [`WRITES`] held.
+fn write_limits(
+    dir: &Path,
+    limits: &UsageLimits,
+    _held: &std::sync::MutexGuard<'_, ()>,
+) -> Result<(), NotSet> {
     if dir.as_os_str().is_empty() {
         return Err(NotSet::Off);
     }
     if !valid(limits) {
         return Err(NotSet::Invalid);
     }
-    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let write = || -> std::io::Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         let next = dir.join(format!("{LIMITS_FILE}.next-{}", std::process::id()));

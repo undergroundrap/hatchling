@@ -850,28 +850,76 @@ pub fn run_restore(config: &Config, from: &Path) -> Result<(), Error> {
         fresh_staging(&staging)?;
         let mut reader = ArchiveReader::new(file, &key, &ring_bytes).map_err(ring::vault_error)?;
         let count = stage(&mut reader, &by_name, &staging)?;
+        let scripts = stop_scripts(&config.scheduler.root, &places, &staging, &key)?;
         close_room(&room)?;
         swap_in_for(config, &places, &staging)?;
         if let (Some(path), false) = (keyring_config.keyring.as_deref(), ring_bytes.is_empty()) {
             fs::rename(&staged_ring, path).map_err(ring::io_error)?;
         }
         drop_staging(&staging);
-        Ok::<(usize, Option<String>), Error>((count, room_after_restore(&room, &key)))
+        let said = [scripts, room_after_restore(&room, &key)];
+        let said: Vec<String> = said.into_iter().flatten().collect();
+        Ok::<(usize, Vec<String>), Error>((count, said))
     })();
     drop(alone);
     let started = service("start");
-    let (count, room_said) = restored?;
+    let (count, said) = restored?;
     started?;
     let _ = writeln!(
         std::io::stdout().lock(),
-        "Restored {count} files from {}.{}\n{}",
+        "Restored {count} files from {}.\n{}{}",
         from.display(),
-        room_said
-            .map(|said| format!("\n{said}"))
-            .unwrap_or_default(),
+        said.iter()
+            .flat_map(|said| [said.as_str(), "\n"])
+            .collect::<String>(),
         crate::windows_setup::here(after_restart(needs_a_person(&keyring_config)))
     );
     Ok(())
+}
+
+/// Stops the scripts on the schedule kept at `root`, one of `places`, whose
+/// backup is `staged`, opened by its `key`: what the owner is told of them.
+///
+/// They may have removed any of them since the backup was made, and one that
+/// was due since would run at once. So none runs until they start it
+/// (WO-079). It's done before the store is put in place: no broker ever finds
+/// one that would run.
+///
+/// # Errors
+///
+/// [`Error`] when they can't be stopped: then nothing is to be restored.
+fn stop_scripts(
+    root: &Path,
+    places: &[Place],
+    staged: &Path,
+    key: &MasterKey,
+) -> Result<Option<String>, Error> {
+    let store = places.iter().find_map(|place| {
+        let below = root.strip_prefix(&place.path).ok()?;
+        // Components, so there's no slash at the end for an empty one.
+        let store = staged
+            .join(&place.name)
+            .components()
+            .chain(below.components())
+            .collect::<PathBuf>();
+        store.is_dir().then_some(store)
+    });
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    let stopped = crate::SealedScheduleStore::new(&store, key).stop_restored()?;
+    Ok(match stopped {
+        Some(0) => None,
+        Some(1) => Some(String::from(
+            "One script on your schedule came back stopped, as you may have removed it since the backup. In Schedules, “Run again” starts it, and Remove takes it off.",
+        )),
+        Some(count) => Some(format!(
+            "{count} scripts on your schedule came back stopped, as you may have removed them since the backup. In Schedules, “Run again” starts each, and Remove takes it off."
+        )),
+        None => Some(String::from(
+            "The list of schedules in the backup couldn't be read, so look at Schedules before you count on it.",
+        )),
+    })
 }
 
 /// Closes the room disk, once the service is stopped, and confirms it's
@@ -1661,6 +1709,72 @@ mod tests {
         assert_eq!((memory.moved, moved.goals, moved.entries), (1, 1, 1));
         assert!(!scratch.0.join("memory/user").exists());
         assert!(!scratch.0.join("goals/tracking").exists());
+    }
+
+    /// The scripts of a backup are stopped in what's staged, before any of it
+    /// is put in place: its owner may have removed one since. Each is a yes
+    /// of theirs, so they're told, and an install with none hears nothing.
+    #[test]
+    fn a_backups_scripts_come_back_stopped() {
+        use hatchling_scheduler::Store as _;
+        let scratch = Scratch::new("restore-scripts");
+        let root = scratch.0.join("schedules");
+        let places = [scratch.place("schedules", Part::Mind)];
+        let key = MasterKey::generate().unwrap();
+        let staged = scratch.0.join("staged");
+        let none = stop_scripts(&root, &places, &staged, &key).unwrap();
+        assert_eq!(none, None, "a backup with no schedules has something");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.channels = vec![String::from("local")];
+        config.scheduler.root.clone_from(&root);
+        let when = hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 * * * *"),
+            tz: String::from("UTC"),
+        };
+        for (n, told) in [(1, "One script"), (2, "2 scripts")] {
+            let path = format!("/workspace/{n}.py");
+            let script =
+                crate::approved_script::ProposedScript::read(&path, b"print(1)\n".to_vec());
+            let now = hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap();
+            let made = crate::schedule_ops::script::create(
+                (&config, &key),
+                &when,
+                ("Rain", None),
+                &script.unwrap(),
+                now,
+            );
+            assert!(matches!(
+                made,
+                hatchling_core::ScheduleResult::Created { .. }
+            ));
+            // What's staged is a copy, under the name of its place.
+            let _ = fs::remove_dir_all(&staged);
+            store_dirs(&staged.join("schedules")).unwrap();
+            for entry in fs::read_dir(&root).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(
+                    entry.path(),
+                    staged.join("schedules").join(entry.file_name()),
+                )
+                .unwrap();
+            }
+            let said = stop_scripts(&root, &places, &staged, &key)
+                .unwrap()
+                .unwrap();
+            assert!(said.starts_with(told), "they aren't told how many");
+            let staged_store = staged.join("schedules");
+            let back = crate::SealedScheduleStore::new(&staged_store, &key);
+            let back = back.load().unwrap();
+            let named = back.iter().all(|back| back.called() == "Rain");
+            assert!(named, "one came back without its name");
+            let due = |root: &Path| {
+                let store = crate::SealedScheduleStore::new(root, &key);
+                let kept = store.load().unwrap();
+                kept.iter().filter(|kept| kept.due().is_some()).count()
+            };
+            assert_eq!(due(&staged_store), 0, "one of them would run");
+            assert_eq!(due(&root), n, "the store in place was changed");
+        }
     }
 
     /// Two places under one name are refused: a restore would put what's

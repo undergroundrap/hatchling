@@ -61,9 +61,10 @@ pub use messages::{
     MAX_SKILL_READ_BYTES, MediaHeader, MemoryOp, MemoryResult, ParkedSummary, QueryOp, QueryResult,
     ROOM_HEAD_BYTES, ROOM_READ_LINES, ROOM_TAIL_BYTES, ROOM_WAIT_MAX_SECS, ROOM_WAIT_SECS, RoomOp,
     RoomResult, RoomStopped, RoomText, ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal,
-    ScheduleResult, ScheduleSpec, ScheduleSummary, SessionRequest, SessionResponse, SkillEntry,
-    SkillOp, SkillResult, SpaceOp, SpaceRefusal, SpaceResult, SuggestOp, SuggestResult,
-    SuggestedFrom, SuggestionArea, SyncChange, SyncItem, WebHit, WebOp, WebResult,
+    ScheduleResult, ScheduleSpec, ScheduleSummary, ScriptEnd, ScriptRan, ScriptSummary,
+    SessionRequest, SessionResponse, SkillEntry, SkillOp, SkillResult, SpaceOp, SpaceRefusal,
+    SpaceResult, SuggestOp, SuggestResult, SuggestedFrom, SuggestionArea, SyncChange, SyncItem,
+    WebHit, WebOp, WebResult,
 };
 pub use model_api::ModelApi;
 pub use model_reasoning::ModelReasoning;

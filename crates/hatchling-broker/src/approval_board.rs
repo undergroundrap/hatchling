@@ -86,6 +86,29 @@ pub struct ScheduleCreate {
     pub task: String,
     /// What it may do: the asking session's grants.
     pub grants: Vec<hatchling_core::ScheduleGrant>,
+    /// The script it runs in place of an agent, when it's that (WO-079): the
+    /// one copy the owner was shown. `task` is only what it's called.
+    pub script: Option<crate::approved_script::ProposedScript>,
+}
+
+/// A script the agent asks to have run on a schedule (WO-079), as the owner
+/// is asked about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptAsk<'a> {
+    /// The script, checked.
+    pub script: &'a crate::approved_script::ProposedScript,
+    /// When it runs.
+    pub when: &'a hatchling_core::ScheduleSpec,
+    /// That, in words.
+    pub words: &'a str,
+    /// What the agent calls it.
+    pub name: &'a str,
+    /// What the run had read from outside before it asked: `None` when
+    /// nothing. It's on the card, and the owner's decision is bound to it.
+    pub before: Option<&'a str>,
+    /// The scripts of the same file that are on the schedule already: a yes
+    /// replaces them, and it's on the card.
+    pub replaced: &'a [hatchling_scheduler::Schedule],
 }
 
 /// What the agent asked to keep about the owner (v18), exactly as they
@@ -833,6 +856,7 @@ impl Board {
                     when: when.clone(),
                     task: task.to_owned(),
                     grants: grants.to_vec(),
+                    script: None,
                 }),
                 action: json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
                 fingerprint: json!({ "op": "schedule.create", "when": when, "task": task }),
@@ -844,46 +868,91 @@ impl Board {
             now,
         )?;
         if requested.new {
-            // Asked in a side chat (WO-078), it isn't answered there.
-            let elsewhere = self.asks_from(asking).map(|_| ConfirmationField {
-                label: String::from("Where it answers"),
-                value: String::from("In your main chat, not in this one."),
-                source: FieldSource::Broker,
-            });
-            self.publish(UiEventBody::Confirmation(ConfirmationRequest {
-                confirmation_id: requested.id.clone(),
-                revision: requested.revision,
-                chat_id: Some(String::from(CONFIRMATION_CHAT)),
-                summary: String::from("Schedule this?"),
-                expires_at: Timestamp::from_second(requested.expires_at)
-                    .ok()
-                    .map(|at| at.to_string()),
-                digest: requested.digest.clone(),
-                fields: [
-                    ConfirmationField {
-                        label: String::from("When"),
-                        value: words.to_owned(),
-                        source: FieldSource::Broker,
-                    },
-                    ConfirmationField {
-                        label: String::from("What it may do"),
-                        value: crate::schedule_proposals::grants_in_words(grants),
-                        source: FieldSource::Broker,
-                    },
-                    ConfirmationField {
-                        label: String::from("What it would do"),
-                        value: task.to_owned(),
-                        source: FieldSource::Agent,
-                    },
-                ]
-                .into_iter()
-                .chain(elsewhere)
-                .collect(),
-                grant_key: requested.grant_key.clone(),
-                scopes: requested.scopes.clone(),
-                approve: Some(String::from("Schedule it")),
-                items: Vec::new(),
-            }));
+            let fields = [
+                ConfirmationField {
+                    label: String::from("When"),
+                    value: words.to_owned(),
+                    source: FieldSource::Broker,
+                    code: false,
+                },
+                ConfirmationField {
+                    label: String::from("What it may do"),
+                    value: crate::schedule_proposals::grants_in_words(grants),
+                    source: FieldSource::Broker,
+                    code: false,
+                },
+                ConfirmationField {
+                    label: String::from("What it would do"),
+                    value: task.to_owned(),
+                    source: FieldSource::Agent,
+                    code: false,
+                },
+            ];
+            let fields = fields.into_iter().chain(self.elsewhere(asking)).collect();
+            self.publish(schedule_card(&requested, "Schedule this?", fields));
+        }
+        Ok(requested)
+    }
+
+    /// What the card of scheduled work that session task `asking` asks for
+    /// says of where it answers: nothing in the main chat, and in a side
+    /// chat (WO-078) that it isn't there.
+    fn elsewhere(&self, asking: &str) -> Option<ConfirmationField> {
+        self.asks_from(asking).map(|_| ConfirmationField {
+            label: String::from("Where it answers"),
+            value: String::from("In your main chat, not in this one."),
+            source: FieldSource::Broker,
+            code: false,
+        })
+    }
+
+    /// Puts the script `ask`, to be run on a schedule by the broker itself,
+    /// to the owner for session task `asking` at `now` (WO-079). Approved,
+    /// the worker creates exactly that, as theirs: this script, by its hash
+    /// and its length, with this command, folder, limit and time, and no
+    /// permission but to post in their chat.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`]: the owner said no to this script at this time, requests
+    /// are paused or full, or the record has no canonical form.
+    pub fn propose_script(
+        &self,
+        ask: &ScriptAsk<'_>,
+        asking: &str,
+        now: i64,
+    ) -> Result<Requested, Refusal> {
+        let grants = crate::schedule_ops::script::grants();
+        let requested = self.approvals.propose(
+            Proposal {
+                run: Approved::Schedule(ScheduleCreate {
+                    when: ask.when.clone(),
+                    task: ask.name.to_owned(),
+                    grants: grants.clone(),
+                    script: Some(ask.script.clone()),
+                }),
+                action: script_action(ask, &grants),
+                fingerprint: json!({
+                    "op": "schedule.script",
+                    "when": ask.when,
+                    "sha256": ask.script.sha256(),
+                }),
+                task: asking.to_owned(),
+                decide_secs: schedule_wait(ask.when, now),
+                scopes: vec![GrantScope::Once],
+                grant_key: None,
+            },
+            now,
+        )?;
+        if requested.new {
+            let mut fields = crate::script_proposal::fields(ask);
+            // Beside when it runs, above the script: that may be long.
+            fields.splice(1..1, self.elsewhere(asking));
+            self.publish(schedule_card(
+                &requested,
+                "Run this script on a schedule?",
+                fields,
+            ));
         }
         Ok(requested)
     }
@@ -1156,6 +1225,7 @@ impl Board {
                     fields: card
                         .fields
                         .into_iter()
+                        .map(recorded)
                         .chain(card.items.into_iter().zip(1_usize..).flat_map(|(item, n)| {
                             // One the owner skipped says so (slice 3).
                             let skipped =
@@ -1205,6 +1275,74 @@ impl Board {
     }
 }
 
+/// The card that puts scheduled work, `requested`, to the owner: what it
+/// asks, and its `fields`.
+fn schedule_card(
+    requested: &Requested,
+    summary: &str,
+    fields: Vec<ConfirmationField>,
+) -> UiEventBody {
+    UiEventBody::Confirmation(ConfirmationRequest {
+        confirmation_id: requested.id.clone(),
+        revision: requested.revision,
+        chat_id: Some(String::from(CONFIRMATION_CHAT)),
+        summary: summary.to_owned(),
+        expires_at: Timestamp::from_second(requested.expires_at)
+            .ok()
+            .map(|at| at.to_string()),
+        digest: requested.digest.clone(),
+        fields,
+        grant_key: requested.grant_key.clone(),
+        scopes: requested.scopes.clone(),
+        approve: Some(String::from("Schedule it")),
+        items: Vec::new(),
+    })
+}
+
+/// `field` as the history of decisions keeps it. A script's text isn't kept
+/// there (WO-079), but how to tell it's the same one: it's sealed with its
+/// schedule, and goes with it.
+fn recorded(field: ConfirmationField) -> ConfirmationField {
+    if !field.code {
+        return field;
+    }
+    let hash = hatchling_artifact::request::sha256_hex(field.value.as_bytes());
+    ConfirmationField {
+        label: field.label,
+        value: format!("Not kept here. Its SHA-256 is {hash}."),
+        source: FieldSource::Broker,
+        code: false,
+    }
+}
+
+/// All that a yes to `ask` is for: its script by hash and length, the command,
+/// the folder, the limit, the time, what it may do (`grants`), which schedules
+/// it replaces, and what the chat had read before it asked, when it had (the
+/// frozen form has no nulls).
+fn script_action(
+    ask: &ScriptAsk<'_>,
+    grants: &[hatchling_core::ScheduleGrant],
+) -> serde_json::Value {
+    let mut action = json!({
+        "format": 1,
+        "op": "schedule.script",
+        "when": ask.when,
+        "name": ask.name,
+        "path": ask.script.path(),
+        "sha256": ask.script.sha256(),
+        "bytes": ask.script.bytes(),
+        "command": crate::room_job::approved_command(),
+        "dir": hatchling_core::room::WORKSPACE,
+        "limit_secs": crate::schedule_ops::script::LIMIT_SECS,
+        "grants": grants,
+        "replaces": ask.replaced.iter().map(|old| old.id.as_str()).collect::<Vec<_>>(),
+    });
+    if let (Some(before), Some(fields)) = (ask.before, action.as_object_mut()) {
+        fields.insert(String::from("before"), json!(before));
+    }
+    action
+}
+
 /// How long a proposed schedule waits for the owner's answer at `now`: a
 /// day, or, for one that runs once, until its time. Approving it after
 /// that could schedule nothing.
@@ -1252,6 +1390,7 @@ fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRe
         label: label.to_owned(),
         value: value.to_owned(),
         source,
+        code: false,
     };
     ConfirmationRequest {
         confirmation_id: requested.id.clone(),
@@ -1342,6 +1481,7 @@ fn confirmation(
         label: label.to_owned(),
         value,
         source: FieldSource::Broker,
+        code: false,
     };
     let mut fields = vec![
         broker("Operation", String::from("Build an idea into an artifact")),
@@ -1371,6 +1511,7 @@ fn confirmation(
             label: format!("The text of {}", input.name),
             value: shown_text(&input.content),
             source: FieldSource::Agent,
+            code: false,
         });
     }
     fields.push(broker("Request hash", proposal.request_hash.clone()));
@@ -1378,6 +1519,7 @@ fn confirmation(
         label: String::from("What the build is for"),
         value: proposal.description.clone(),
         source: FieldSource::Agent,
+        code: false,
     });
     ConfirmationRequest {
         confirmation_id: requested.id.clone(),
@@ -1566,11 +1708,13 @@ fn memory_card(card: &MemoryKeep, requested: &Requested) -> ConfirmationRequest 
         label: String::from("What it would remember"),
         value: item.content.clone(),
         source: FieldSource::Agent,
+        code: false,
     };
     let operation = |value: &str| ConfirmationField {
         label: String::from("Operation"),
         value: String::from(value),
         source: FieldSource::Broker,
+        code: false,
     };
     let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
     let (summary, fields, items, approve) = if let [only] = items.as_slice() {
@@ -1658,6 +1802,7 @@ pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<C
         label: String::from("What it is"),
         value: String::from(kind),
         source: FieldSource::Broker,
+        code: false,
     }];
     if proposal.absence {
         fields.push(ConfirmationField {
@@ -1666,6 +1811,7 @@ pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<C
                 "This records that something isn't so: the agent takes it as settled, and doesn't work it out again.",
             ),
             source: FieldSource::Broker,
+            code: false,
         });
     }
     if let Some(replaced) = &proposal.supersedes {
@@ -1676,6 +1822,7 @@ pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<C
                 replaced.content
             ),
             source: FieldSource::Broker,
+            code: false,
         });
     }
     for (label, value) in [
@@ -1689,6 +1836,7 @@ pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<C
                 label: String::from(label),
                 value: value.clone(),
                 source: FieldSource::Agent,
+                code: false,
             });
         }
     }
@@ -1784,15 +1932,15 @@ pub fn run_approved(
         }
         Approved::Schedule(asked) => {
             let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
-            let created = crate::schedule_proposals::create(
-                (config, key),
-                &asked.when,
-                &asked.task,
-                &asked.grants,
-                board.asked_in(id).as_deref(),
-                at,
+            return settled(
+                claim,
+                crate::schedule_proposals::create_asked(
+                    (config, key),
+                    &asked,
+                    board.asked_in(id).as_deref(),
+                    at,
+                ),
             );
-            return settled(claim, created);
         }
         // Not the worker's: refused above, before the claim.
         Approved::Site(_) | Approved::Signed(_) => {

@@ -55,8 +55,9 @@ pub use hook::{Hook, Sources, validate_hook};
 pub use jiff::Timestamp;
 pub use model_hold::ModelHold;
 pub use schedule::{
-    AskedIn, Creator, FollowupParent, Ledger, MAX_FOLLOWUP_DELAY_SECS, MAX_FOLLOWUP_DEPTH,
-    MAX_GRANTS, MAX_TASK_BYTES, Occurrence, OccurrenceState, Outcome, PeriodStart, Schedule,
-    Timing, day_and_month_start, effective_grants, local_date, local_time, recent_dates,
-    stored_grants, system_zone, validate, validate_followup, validate_space_task,
+    AskedIn, Creator, FileNow, FollowupParent, Ledger, MAX_FOLLOWUP_DELAY_SECS, MAX_FOLLOWUP_DEPTH,
+    MAX_GRANTS, MAX_TASK_BYTES, Occurrence, OccurrenceState, Outcome, PeriodStart, SCRIPT_FAILURES,
+    Schedule, ScheduledScript, Timing, day_and_month_start, effective_grants, local_date,
+    local_time, recent_dates, stored_grants, system_zone, validate, validate_followup,
+    validate_space_task,
 };

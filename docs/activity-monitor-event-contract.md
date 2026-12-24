@@ -211,3 +211,28 @@ says so, and the conversation is taken to have read from outside.
 Frontend mapping: its own thread, "An answer Hatchling stopped",
 `interrupted`, with one row saying how many commands it lost and that
 nothing was run again.
+
+### `script_ran`
+
+Emitted once for each run of a script its owner approved for a schedule,
+as the run was over (v50, [WO-079](workorders/workorder-079-scripts-on-a-schedule.md)).
+The broker ran it, with no agent and no model. It never carries the
+script's text or what it printed: that is in the owner's chat alone.
+
+| Field | Type | Notes |
+|---|---|---|
+| `schedule_id` | string | The schedule it ran for. |
+| `sha256` | string | The SHA-256 of the approved copy that ran, in lowercase hex. |
+| `ran` | object | `at`, when it was over, in Unix seconds; `end`, how it ended; `ran_ms`; and `printed`, how many bytes it printed. |
+
+`end` is an object by its `how`: `done`, `exited` with a `code`,
+`signaled` with a `signal`, `out-of-time`, `lost` (the computer stopped
+under it), `not-started`, or `busy` (something else had the computer for
+an hour, which is no failure).
+
+Frontend mapping: its own thread, "A script on a schedule", with one row.
+The record is `success` for `done`, `interrupted` for `busy`, which is
+neither, and `failed` for the rest. `lost` is among those: the broker counts
+it as one of the three failures in a row that stop a schedule. `busy` and
+`not-started` are told as a script that didn't run. A run that was ended as
+the owner paused, or removed its schedule, emits none.

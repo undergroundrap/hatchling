@@ -76,6 +76,8 @@ enum Owned<'a> {
     /// A change of one of their schedules (WO-076): which, the plan as their
     /// app showed it, and as they want it.
     Edit(&'a str, &'a SchedulePlan, &'a SchedulePlan),
+    /// The script one of their schedules runs (WO-079): which.
+    Script(&'a str),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -441,12 +443,12 @@ impl<'a> Ops<'a> {
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
             UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
+            UiAction::ReadScheduleScript { id } => self.owned(owns, Owned::Script(id)),
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
             UiAction::ReadUsage {} => self.owned(owns, Owned::Usage),
-            UiAction::SetUsageLimits { .. } if !owns => refused(ActionRefusal::NotGranted),
-            UiAction::SetUsageLimits { limits } => self.set_limits(limits),
+            UiAction::SetUsageLimits { limits } => self.set_limits(owns, limits),
             UiAction::ReadSetup {} => read_setup(owns, || Upkeep::here(self.config, self.key)),
             UiAction::Pause {} => self.pause(owns),
             UiAction::Resume {} => self.resume(owns),
@@ -571,6 +573,9 @@ impl<'a> Ops<'a> {
             Owned::Edit(id, was, to) => UiActionResult::ScheduleChange {
                 outcome: change_schedule(self.config, self.key, id, was, to, Timestamp::now()),
             },
+            Owned::Script(id) => UiActionResult::ScheduleScript {
+                outcome: crate::schedule_ops::script::read(self.config, self.key, id),
+            },
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
@@ -634,8 +639,15 @@ impl<'a> Ops<'a> {
 
     /// Sets the owner's usage limits, answered with the usage as it now
     /// stands.
-    fn set_limits(&self, limits: &hatchling_core::ui::UsageLimits) -> (UiActionResult, ApiOutcome) {
+    fn set_limits(
+        &self,
+        owner: bool,
+        limits: &hatchling_core::ui::UsageLimits,
+    ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owner {
+            return refused(ActionRefusal::NotGranted);
+        }
         match crate::usage::set_limits(&self.config.scheduler.usage, limits) {
             Ok(()) => self.owned(true, Owned::Usage),
             Err(crate::usage::NotSet::Invalid) => refused(ActionRefusal::BadRequest),
@@ -688,7 +700,8 @@ impl<'a> Ops<'a> {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         let available = self.models_listed();
         match crate::model_choice::set(&self.config.scheduler, name, available.as_deref()) {
-            Ok(()) => {
+            Ok(limited) => {
+                self.tell_limited(limited);
                 crate::model_hold::let_go(&self.config.scheduler);
                 let model = crate::model_choice::state(&self.config.scheduler, available);
                 (UiActionResult::Model { model }, ApiOutcome::Served)
@@ -699,9 +712,14 @@ impl<'a> Ops<'a> {
             Err(NotSet::Off | NotSet::NotGranted | NotSet::NoModel) => {
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::NoLimit) => self.not_limited(),
             Err(NotSet::Io(error)) => {
                 tracing::warn!(error = %error, "the chosen model couldn't be kept");
                 refused(ActionRefusal::Unavailable)
+            }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the chosen model couldn't be kept");
+                self.only_limited()
             }
         }
     }
@@ -728,9 +746,10 @@ impl<'a> Ops<'a> {
                 | NotSet::NotOnServer
                 | NotSet::NoOther
                 | NotSet::NotGranted
+                | NotSet::NoLimit
                 | NotSet::Moved,
             ) => refused(ActionRefusal::BadRequest),
-            Err(NotSet::Io(error)) => {
+            Err(NotSet::Io(error) | NotSet::OnlyLimited(error)) => {
                 tracing::warn!(error = %error, "the chosen thinking effort couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
@@ -770,7 +789,8 @@ impl<'a> Ops<'a> {
             },
         );
         match switched {
-            Ok(()) => {
+            Ok(limited) => {
+                self.tell_limited(limited);
                 crate::model_hold::let_go(&self.config.scheduler);
                 tracing::info!(other, server, "the owner switched the model's server");
                 self.read_model()
@@ -786,6 +806,7 @@ impl<'a> Ops<'a> {
                 refused(ActionRefusal::BadRequest)
             }
             Err(NotSet::Off | NotSet::NoModel) => refused(ActionRefusal::Unavailable),
+            Err(NotSet::NoLimit) => self.not_limited(),
             Err(NotSet::NotGranted) => {
                 tracing::warn!(
                     other,
@@ -798,7 +819,85 @@ impl<'a> Ops<'a> {
                 tracing::warn!(error = %error, "the model's server couldn't be switched");
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the model's server couldn't be switched");
+                self.only_limited()
+            }
         }
+    }
+}
+
+/// What the chat says once choosing a model that's charged for set the
+/// default spend limit (#1465).
+fn limit_set() -> String {
+    format!(
+        "This model costs money, and you had no spending limit, so one of {} a month is set. You can change it under Settings, Usage.",
+        crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+    )
+}
+
+/// What the chat says when a model that's charged for wasn't chosen, as no
+/// spend limit could be set (#1465).
+const NO_LIMIT: &str = "Your model stays as it was. The one you chose costs money, and Hatchling couldn't set a spending limit. Set one under Settings, Usage, and choose the model again.";
+
+impl Ops<'_> {
+    /// Tells the owner, in the chat, that a spend limit was set, when one was
+    /// `limited`: whether they chose the model in the app or by a command.
+    fn tell_limited(&self, limited: bool) {
+        if limited {
+            tracing::info!("a spend limit was set, as the model chosen is charged for");
+            self.tell_in_chat(limit_set());
+        }
+    }
+
+    /// The answer when no spend limit could be set for a model that's charged
+    /// for: refused, and the chat says why.
+    fn not_limited(&self) -> (UiActionResult, ApiOutcome) {
+        tracing::warn!(
+            "a model that's charged for wasn't chosen: no spend limit could be read or set"
+        );
+        self.stays(String::from(NO_LIMIT))
+    }
+
+    /// The answer when the limit was set and the choice then couldn't be
+    /// kept: refused, and the chat says what did change.
+    fn only_limited(&self) -> (UiActionResult, ApiOutcome) {
+        self.stays(format!(
+            "Your model stays as it was: Hatchling couldn't keep your choice. The one you chose costs money, so a spending limit of {} a month was set first, and it stays. You can change it under Settings, Usage.",
+            crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+        ))
+    }
+
+    /// Refused as unavailable, with `why` in the chat.
+    fn stays(&self, why: String) -> (UiActionResult, ApiOutcome) {
+        self.tell_in_chat(why);
+        (
+            UiActionResult::Refused {
+                reason: ActionRefusal::Unavailable,
+            },
+            ApiOutcome::Refused,
+        )
+    }
+
+    /// Hatchling's own notice in the owner's chat.
+    fn tell_in_chat(&self, text: String) {
+        let Ok(message_id) = crate::approval::random_hex("msg-") else {
+            tracing::warn!("the owner was not told: no entropy for the notice's id");
+            return;
+        };
+        self.bus.push(
+            Timestamp::now().to_string(),
+            UiEventBody::ChatMessage(ChatMessage {
+                chat_id: String::from(LOCAL_CHAT),
+                message_id,
+                author: ChatAuthor::System,
+                run: None,
+                out_of_steps: false,
+                remembered: None,
+                spoken: false,
+                text,
+            }),
+        );
     }
 }
 
@@ -2827,6 +2926,7 @@ mod tests {
             keeps_running: false,
             asked_by: None,
             asked_in: None,
+            script: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
         let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
@@ -2913,6 +3013,7 @@ mod tests {
                 keeps_running: false,
                 asked_by: None,
                 asked_in: None,
+                script: None,
                 ledger,
             };
             assert!(store.insert(&made).unwrap());
@@ -4329,6 +4430,92 @@ mod tests {
         assert!(!reaches(&[], Some(&[]), "localhost:11434"));
     }
 
+    /// The chat says that a spend limit was set for a model that's charged
+    /// for, or that the model stays, as none could be; and nothing when the
+    /// choice touched no limit (#1465).
+    #[test]
+    fn the_chat_says_a_spend_limit_was_set() {
+        let dir = scratch("api-limited");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.scheduler.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.scheduler.usage = dir.0.join("usage");
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-6"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        config.egress.grants = vec![
+            String::from("openrouter.ai:443"),
+            String::from("api.anthropic.com:443"),
+        ];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let said = |action: &UiAction| {
+            let bus = Arc::new(Bus::starting_at(1));
+            let ops = Ops::new(&config, &key, &skills, None, Arc::clone(&bus));
+            let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+            let (_, outcome) = ops.handle(&caller(&held), action, &mut Replies::default());
+            (outcome, chats(&bus))
+        };
+        let choose = |name: &str| UiAction::SetModel {
+            name: Some(String::from(name)),
+        };
+        let to_other = |other| UiAction::SwitchModelServer {
+            other,
+            server: None,
+            endpoint: None,
+        };
+        let limits = config.scheduler.usage.join(crate::usage::LIMITS_FILE);
+        let set = (
+            ApiOutcome::Served,
+            vec![(
+                ChatAuthor::System,
+                String::from(
+                    "This model costs money, and you had no spending limit, so one of $100.00 a month is set. You can change it under Settings, Usage.",
+                ),
+            )],
+        );
+        let quiet = (ApiOutcome::Served, Vec::new());
+        let paid = choose("deepseek/deepseek-v4.1-flash-1214");
+        let free = choose("google/gemma-4-31b-it:free");
+        assert_eq!(said(&free), quiet);
+        assert_eq!(said(&paid), set);
+        assert_eq!(said(&free), quiet);
+        assert_eq!(said(&paid), quiet, "there's one already");
+        assert_eq!(said(&free), quiet);
+        std::fs::remove_file(&limits).unwrap();
+        assert_eq!(said(&to_other(true)), set);
+        assert_eq!(said(&to_other(false)), quiet);
+        std::fs::write(&limits, "not limits").unwrap();
+        let stays = (
+            ApiOutcome::Refused,
+            vec![(ChatAuthor::System, String::from(NO_LIMIT))],
+        );
+        assert_eq!(said(&paid), stays);
+        assert_eq!(said(&to_other(true)), stays);
+        // Set, and then the choice, or the switch, can't be put in place.
+        let owner_dir = config.scheduler.owner_dir();
+        for (action, file) in [
+            (&paid, crate::model_choice::MODEL_FILE),
+            (&to_other(true), crate::model_choice::SERVER_FILE),
+        ] {
+            std::fs::remove_file(&limits).unwrap();
+            let _ = std::fs::remove_file(owner_dir.join(file));
+            std::fs::create_dir_all(owner_dir.join(file).join("in the way")).unwrap();
+            let (outcome, told) = said(action);
+            assert_eq!(outcome, ApiOutcome::Refused);
+            assert!(
+                matches!(told.as_slice(), [(ChatAuthor::System, text)] if text.starts_with("Your model stays as it was") && text.contains("$100.00 a month was set first")),
+                "{told:?}"
+            );
+            std::fs::remove_dir_all(owner_dir.join(file)).unwrap();
+        }
+    }
+
     /// Only the owner switches the model's server; one the operator
     /// didn't set up, or egress doesn't grant, is refused.
     #[test]
@@ -4928,6 +5115,60 @@ mod tests {
             )
         );
         assert_eq!(task().as_deref(), Some("Summarize my week."));
+    }
+
+    /// A schedule's script is read back by the whole owner alone (WO-079):
+    /// a caller with all that the schedule may do is refused it.
+    #[test]
+    fn only_the_whole_owner_reads_a_schedules_script() {
+        use hatchling_core::ui::ScheduleScript;
+        let dir = scratch("read-script");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let text = b"print('dry')\n".to_vec();
+        let script = crate::approved_script::ProposedScript::read("/workspace/a.py", text).unwrap();
+        let when = ScheduleSpec::Cron {
+            expr: String::from("0 8 * * *"),
+            tz: String::from("UTC"),
+        };
+        let now = Timestamp::now();
+        let made = crate::schedule_ops::script::create(
+            (&config, &key),
+            &when,
+            ("Rain", None),
+            &script,
+            now,
+        );
+        let ScheduleResult::Created { id } = made else {
+            unreachable!("no schedule was made");
+        };
+        let read = UiAction::ReadScheduleScript { id };
+        let mut replies = Replies::default();
+        for less in [caller(&[local_send()]), caller(&[])] {
+            let refused = matches!(
+                ops.handle(&less, &read, &mut replies),
+                (
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::NotGranted
+                    },
+                    ApiOutcome::Refused
+                )
+            );
+            assert!(refused, "less than the whole owner read it");
+        }
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let shown = matches!(
+            ops.handle(&caller(&held), &read, &mut replies),
+            (
+                UiActionResult::ScheduleScript {
+                    outcome: ScheduleScript::Script { text },
+                },
+                ApiOutcome::Served,
+            ) if text == "print('dry')\n"
+        );
+        assert!(shown, "the owner wasn't shown the script");
     }
 
     /// Only the owner manages their goals.
@@ -5970,6 +6211,7 @@ mod tests {
                         label: String::from("What it would remember"),
                         value: "v".repeat(8000),
                         source: FieldSource::Agent,
+                        code: false,
                     };
                     crate::approval_board::MAX_BATCH
                 ],

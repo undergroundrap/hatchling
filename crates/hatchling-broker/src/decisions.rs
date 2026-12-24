@@ -42,6 +42,7 @@ mod tests {
                 label: String::from("What it would remember"),
                 value: format!("fact {id}"),
                 source: FieldSource::Agent,
+                code: false,
             }],
             decision,
             decided_at: String::from("2026-11-03T12:00:00Z"),

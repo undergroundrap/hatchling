@@ -21,9 +21,10 @@ import { givenThread, stoppedThread } from './activity.js';
 import { BROKER_MAIN_CHAT } from './chat-id.js';
 import { FEED_PAGE, postOf } from './feed.js';
 import { IDEAS_PAGE } from './ideas.js';
-import type { ActivityEvent, ChatMessage, FeedPost, FileOutEnded, ScheduleNotice, ScheduleSummary } from './protocol/generated.js';
+import type { ActivityEvent, ChatMessage, FeedPost, FileOutEnded, ScheduleNotice, ScheduleSummary, ScriptRan } from './protocol/generated.js';
 import type { ScheduleNames } from './schedules.js';
 import { jobOf } from './schedules.js';
+import { endWords, hasFailed, hasRun } from './scripts.js';
 import { count } from './text.js';
 /** The most the page is given of each kind of what came as an event: the oldest go first. */
 export const MAX_KEPT = 200;
@@ -89,6 +90,11 @@ interface Ended {
     readonly schedule: string;
     readonly failed: boolean;
 }
+/** A run of an approved script (WO-079), which says itself how it went. */
+interface Scripted {
+    readonly schedule: string;
+    readonly ran: ScriptRan;
+}
 interface NotGiven {
     readonly ended: Exclude<FileOutEnded, 'offered'>;
     readonly run: string;
@@ -98,6 +104,9 @@ interface Newest {
     readonly of: unknown;
     readonly at: number;
 }
+/** What a script's run is called on the page, by how it went. */
+const SCRIPT = { ran: 'A script ran', failed: 'A script failed', idle: 'A script didn’t run' } as const;
+const wentAs = ({ end }: ScriptRan): keyof typeof SCRIPT => !hasRun(end) ? 'idle' : hasFailed(end) ? 'failed' : 'ran';
 const dayAt = (at: string): string => new Date(at).toDateString();
 /** The times this browser last showed the owner, by the broker's clock. One that's later than now is now, and is kept so. An earlier version of the app kept one time for them all. */
 function remembered(): Times {
@@ -137,6 +146,9 @@ export class LiveHappenings implements HappeningsPort {
     /** Each schedule the list ever named while this page is open: one that runs once is gone from it as it ends. */
     readonly #known = new Map<string, Known>();
     readonly #ended = new Map<string, Often<Ended>>();
+    readonly #scripts = new Map<string, Often<Scripted>>();
+    /** Each schedule that ran a script while this page is open: the broker's word that such work completed says only that its run is over. */
+    readonly #scripted = new Set<string>();
     readonly #heldBack = new Map<string, Often<string>>();
     readonly #notGiven = new Map<string, Often<NotGiven>>();
     readonly #kept = new Map<string, Happening>();
@@ -165,6 +177,10 @@ export class LiveHappenings implements HappeningsPort {
             this.#said(this.#heldBack, 'held-back', event, event.event_id);
         if (event.event === 'file_out' && event.ended !== 'offered')
             this.#said(this.#notGiven, `not-given:${event.ended}`, event, { ended: event.ended, run: event.run_id });
+        if (event.event === 'script_ran') {
+            this.#scripted.add(event.schedule_id);
+            this.#said(this.#scripts, `script:${wentAs(event.ran)}:${event.schedule_id}`, event, { schedule: event.schedule_id, ran: event.ran });
+        }
     }
     /** An answer that stopped at a limit: what was asked may not be done. */
     chat(message: ChatMessage, at: string): void {
@@ -173,7 +189,7 @@ export class LiveHappenings implements HappeningsPort {
     }
     items(): readonly Happening[] {
         this.#learn();
-        return [...[...this.#kept.values()].filter(item => this.#isThere(item)), ...this.#runs(), ...this.#limited(), ...this.#lost(), ...this.#given(), ...this.#posts()]
+        return [...[...this.#kept.values()].filter(item => this.#isThere(item)), ...this.#runs(), ...this.#scriptRuns(), ...this.#limited(), ...this.#lost(), ...this.#given(), ...this.#posts()]
             .filter(item => Number.isFinite(Date.parse(item.at)))
             .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     }
@@ -252,8 +268,11 @@ export class LiveHappenings implements HappeningsPort {
         return times.reduce((newest, time) => Math.max(newest, this.#timeOf(time)), 0);
     }
     #learn(): void {
-        for (const summary of this.#sources.summaries())
+        for (const summary of this.#sources.summaries()) {
             this.#known.set(summary.id, { name: jobOf(summary).title, channel: summary.channel });
+            if (summary.script)
+                this.#scripted.add(summary.id);
+        }
     }
     #note(happening: Happening): void {
         // What's in a side chat counts for as long as the chat is there.
@@ -283,9 +302,23 @@ export class LiveHappenings implements HappeningsPort {
         if (kept.size > MAX_KEPT && oldest !== undefined)
             kept.delete(oldest);
     }
-    /** Whether a run's end is a line: the post a Feed run wrote is. */
+    /** Whether a run's end is a line: the post a Feed run wrote is, and a script's run is its own. */
     #isListed({ about }: Often<Ended>): boolean {
-        return about.failed || this.#known.get(about.schedule)?.channel !== FEED_PAGE;
+        return about.failed || (this.#known.get(about.schedule)?.channel !== FEED_PAGE && !this.#scripted.has(about.schedule));
+    }
+    /** The runs of approved scripts, each by how it went. One that said something said it in the chat; there's nothing new there of one that ran well and printed nothing. */
+    #scriptRuns(): Happening[] {
+        return [...this.#scripts].map(([id, { at, about, each }]) => {
+            const went = wentAs(about.ran);
+            return {
+                id,
+                at,
+                kind: went === 'ran' ? 'ran' : 'unfinished',
+                title: `${SCRIPT[went]}${each.size === 1 ? '' : `, ${each.size} times`}`,
+                detail: `${this.#known.get(about.schedule)?.name ?? NOT_NAMED[this.#sources.named()]} · ${endWords(about.ran)}`,
+                opens: { page: went === 'ran' && about.ran.printed === 0 ? 'schedule' : 'chat', item: '' },
+            };
+        });
     }
     #runs(): Happening[] {
         return [...this.#ended].filter(([, run]) => this.#isListed(run)).map(([id, { at, about, each }]) => {

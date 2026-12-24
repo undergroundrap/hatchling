@@ -120,6 +120,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | CLOSED |
 | [077](workorder-077-block-a-site.md) | Block a site for good | yes | CLOSED |
 | [078](workorder-078-side-chats.md) | Side chats: more than one conversation, each of its own | yes | IN-PROGRESS |
+| [079](workorder-079-scripts-on-a-schedule.md) | A schedule runs a script its owner approved | yes | IN-PROGRESS |
 
 ## Candidates
 

@@ -4,6 +4,9 @@ use serde_json::json;
 
 use super::*;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
+
 const fn no_secret(_: &str) -> bool {
     false
 }
@@ -33,6 +36,8 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
+        ideas: Some(&NO_IDEAS),
+        before: Before::default(),
     }
 }
 
@@ -390,14 +395,16 @@ fn the_seat_judges_with_the_owners_last_curation() {
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: Vec::new(),
+        reads: Reads {
+            snapshot,
+            given,
+            ..Reads::default()
+        },
         state: LoopState::default(),
-        tainted_at_start: false,
         config: &config,
         key: &key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     };
@@ -430,14 +437,16 @@ fn seat_verdicts(
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: Vec::new(),
+        reads: Reads {
+            snapshot,
+            given,
+            ..Reads::default()
+        },
         state: LoopState::default(),
-        tainted_at_start: false,
         config,
         key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     };
@@ -572,14 +581,17 @@ fn ending<'a>(
     let (snapshot, given) = one_exchange();
     MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: vec![(5, false), (6, true), (7, true)],
+        reads: Reads {
+            snapshot,
+            given,
+            unread: vec![(5, false), (6, true), (7, true)],
+            ..Reads::default()
+        },
         state,
-        tainted_at_start: false,
         config,
         key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     }
@@ -702,8 +714,11 @@ fn the_seat_tells_a_curation_from_what_the_loop_has_read() {
                 read_to,
                 ..LoopState::default()
             },
-            snapshot,
-            given,
+            reads: Reads {
+                snapshot,
+                given,
+                ..Reads::default()
+            },
             ..ending(&config, &key, LoopState::default())
         };
         run.judge_said(&finished(&joined, false), 1_800_000_000)

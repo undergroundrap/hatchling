@@ -19,8 +19,8 @@ use hatchling_scheduler::{Creator, MAX_TASK_BYTES, Timestamp, Timing};
 use hatchling_vault::OpensStores;
 
 use crate::Config;
-use crate::approval_board::board;
-use crate::approvals::Refusal;
+use crate::approval_board::{ScheduleCreate, board};
+use crate::approvals::{Refusal, Requested};
 
 /// The channel a proposed schedule delivers to: the owner's chat.
 pub const CHANNEL: &str = "local";
@@ -56,13 +56,10 @@ fn propose_at(
     now: Timestamp,
     zone: &str,
 ) -> ScheduleResult {
-    let grants: Vec<ScheduleGrant> = crate::held_grants(config).into_iter().collect();
-    let posts = grants.contains(&ScheduleGrant::ChannelSend {
-        channel: String::from(CHANNEL),
-    });
-    if !posts || !config.channels.iter().any(|channel| channel == CHANNEL) {
+    if !posts(config) {
         return ScheduleResult::Denied;
     }
+    let grants: Vec<ScheduleGrant> = crate::held_grants(config).into_iter().collect();
     let task = task.trim();
     if task.is_empty()
         || task.len() > MAX_TASK_BYTES
@@ -70,6 +67,37 @@ fn propose_at(
     {
         return unasked("the task must be some text, at most 4 KiB, with no control characters");
     }
+    let Asked { when, words } = match timed((timing, value), (now, zone)) {
+        Ok(asked) => asked,
+        Err(reason) => return unasked(&reason),
+    };
+    let now = now.as_second();
+    let put = board(config).propose_schedule(&when, task, &grants, &words, asking, now);
+    told(put, words)
+}
+
+/// Whether a run may post in the owner's chat, where scheduled work answers:
+/// only where the broker has that channel is there a grant for it.
+pub(crate) fn posts(config: &Config) -> bool {
+    crate::held_grants(config).contains(&ScheduleGrant::ChannelSend {
+        channel: String::from(CHANNEL),
+    })
+}
+
+/// When proposed work runs.
+pub(crate) struct Asked {
+    /// Its timing.
+    pub(crate) when: ScheduleSpec,
+    /// That, in words.
+    pub(crate) words: String,
+}
+
+/// The timing `timing` `value` proposes, read at `now` on the clock of
+/// `zone`, or why it can't be: what the agent is told.
+pub(crate) fn timed(
+    (timing, value): (&str, &str),
+    (now, zone): (Timestamp, &str),
+) -> Result<Asked, String> {
     let clock = hatchling_scheduler::local_time(now.as_second(), zone).unwrap_or_default();
     let value = if timing == "at" {
         dated(value, now.as_second(), zone)
@@ -79,18 +107,23 @@ fn propose_at(
     let when = match crate::schedule_cli::when(&format!("--{timing}"), &value, zone.to_owned()) {
         Ok(when) => when,
         Err(_) if timing == "at" => {
-            return unasked(&format!(
+            return Err(format!(
                 "at takes \"YYYY-MM-DD HH:MM\", \"today HH:MM\" or \"tomorrow HH:MM\"; it is now {clock} ({zone})"
             ));
         }
-        Err(reason) => return unasked(&reason.replace("--", "")),
+        Err(reason) => return Err(reason.replace("--", "")),
     };
     if let Some(reason) = never_runs(&when, now, &clock) {
-        return unasked(&reason);
+        return Err(reason);
     }
     let words = crate::schedule_cli::describe(&when);
-    let now = now.as_second();
-    match board(config).propose_schedule(&when, task, &grants, &words, asking, now) {
+    Ok(Asked { when, words })
+}
+
+/// What the agent is told of a proposal, whose timing is `words`, once it's
+/// been `put` to the owner, or wasn't.
+pub(crate) fn told(put: Result<Requested, Refusal>, words: String) -> ScheduleResult {
+    match put {
         Ok(_) => ScheduleResult::Proposed { when: words },
         Err(refusal) => unasked(match refusal {
             Refusal::Denied => "the owner said no to scheduling this",
@@ -191,10 +224,40 @@ fn why_not(created: &ScheduleResult, when: &ScheduleSpec) -> String {
     }
 }
 
-fn unasked(reason: &str) -> ScheduleResult {
+pub(crate) fn unasked(reason: &str) -> ScheduleResult {
     ScheduleResult::Unasked {
         reason: reason.to_owned(),
     }
+}
+
+/// Creates what the owner approved, `asked`, as theirs, at `now`: a script's
+/// schedule for a script (WO-079), and an agent's for anything else. What
+/// they're told. `asked_in` is the side chat it was asked in, when it was in
+/// one (WO-078).
+///
+/// # Errors
+///
+/// What they're told when the broker refused it.
+pub(crate) fn create_asked(
+    (config, key): (&Config, &dyn OpensStores),
+    asked: &ScheduleCreate,
+    asked_in: Option<&str>,
+    now: Timestamp,
+) -> Result<String, String> {
+    let ScheduleCreate {
+        when,
+        task,
+        grants,
+        script,
+    } = asked;
+    script.as_ref().map_or_else(
+        || create((config, key), when, task, grants, asked_in, now),
+        |script| {
+            let of = (task.as_str(), asked_in);
+            let created = crate::schedule_ops::script::create((config, key), when, of, script, now);
+            made(&created, when, task)
+        },
+    )
 }
 
 /// Creates the schedule the owner approved, as theirs, at `now`: what
@@ -221,6 +284,11 @@ pub fn create(
     let mut asked = config.clone();
     asked.scheduler.asked_in = asked_in.map(str::to_owned);
     let created = crate::schedule_ops::handle_schedule_op(&asked, key, &op, now, Creator::Owner);
+    made(&created, when, task)
+}
+
+/// What the owner is told of the schedule they approved, `created` or not.
+fn made(created: &ScheduleResult, when: &ScheduleSpec, task: &str) -> Result<String, String> {
     if matches!(created, ScheduleResult::Created { .. }) {
         return Ok(format!(
             "Scheduled: “{task}”, {}. It's in Schedule, where you can remove it.",
@@ -230,7 +298,7 @@ pub fn create(
     tracing::warn!(result = ?created, "an approved schedule wasn't created");
     Err(format!(
         "Approved, but it wasn't scheduled: {}.",
-        why_not(&created, when)
+        why_not(created, when)
     ))
 }
 
@@ -386,6 +454,19 @@ mod tests {
             fields.last().map(|f| (f.1, f.2)),
             Some(("Stretch for five minutes.", FieldSource::Agent))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run may post in the chat only where the broker has it: another
+    /// channel is no chat.
+    #[test]
+    fn a_run_posts_only_where_there_is_a_chat() {
+        let (mut config, dir) = config("posts", &[]);
+        assert!(posts(&config), "it may not");
+        config.channels = vec![String::from("elsewhere")];
+        assert!(!posts(&config), "another channel was taken for it");
+        config.channels.clear();
+        assert!(!posts(&config), "there's no channel at all");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

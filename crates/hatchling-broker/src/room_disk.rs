@@ -1391,6 +1391,14 @@ pub(crate) enum InboxOp {
         /// Its files: each one's path in the skill, and its bytes.
         files: Vec<(String, Vec<u8>)>,
     },
+    /// Put `script`, the copy of the script a schedule is about to run,
+    /// where the Room can only read it (WO-079).
+    ApprovedPut {
+        /// The script's bytes, as its owner approved them.
+        script: Vec<u8>,
+    },
+    /// Take that copy out, if it's there.
+    ApprovedRemove,
     /// Take the skill `name` out of the Room.
     SkillRemove {
         /// Its name.
@@ -1506,6 +1514,14 @@ fn inbox_at(mount: &Path, device: &str, op: &InboxOp) -> Result<InboxAnswer, Str
         }
         InboxOp::SkillRemove { name } => hatchling_sys::room_skills::remove(volume.as_fd(), name)
             .map(|_| InboxAnswer::Removed)
+            .map_err(|error| said(&error)),
+        InboxOp::ApprovedPut { script } => {
+            hatchling_sys::room_skills::put_approved(volume.as_fd(), script)
+                .map(|()| InboxAnswer::Removed)
+                .map_err(|error| said(&error))
+        }
+        InboxOp::ApprovedRemove => hatchling_sys::room_skills::remove_approved(volume.as_fd())
+            .map(|()| InboxAnswer::Removed)
             .map_err(|error| said(&error)),
     }
 }

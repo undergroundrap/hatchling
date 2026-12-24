@@ -467,6 +467,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "seconds"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "event": {
+                        "const": "script_ran",
+                        "type": "string"
+                    },
+                    "ran": {
+                        "$ref": "#/$defs/ScriptRan"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    },
+                    "sha256": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "event",
+                    "schedule_id",
+                    "sha256",
+                    "ran"
+                ],
+                "type": "object"
             }
         ],
         "properties": {
@@ -1621,6 +1645,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "ConfirmationField": {
         "properties": {
+            "code": {
+                "type": "boolean"
+            },
             "label": {
                 "type": "string"
             },
@@ -4268,6 +4295,39 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "LoopDropped": {
+        "properties": {
+            "known": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "not_theirs": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "refused": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "secret": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "tidying": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "unfit": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "unsaid": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "type": "object"
+    },
     "LoopReport": {
         "properties": {
             "asked": {
@@ -4277,6 +4337,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "corrected": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "dropped": {
+                "$ref": "#/$defs/LoopDropped"
             },
             "elsewhere": {
                 "minimum": 0,
@@ -4299,6 +4362,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "merged": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "more": {
+                "type": "boolean"
             },
             "on": {
                 "type": "boolean"
@@ -6004,6 +6070,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "propose",
                         "type": "string"
                     },
+                    "script": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "task": {
                         "type": "string"
                     },
@@ -6343,6 +6415,62 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "ScheduleScript": {
+        "oneOf": [
+            {
+                "properties": {
+                    "result": {
+                        "const": "script",
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "text"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_found",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "changed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "failed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            }
+        ]
+    },
     "ScheduleSpec": {
         "oneOf": [
             {
@@ -6426,6 +6554,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "next_due": {
                 "type": "integer"
             },
+            "script": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/ScriptSummary"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "task": {
                 "type": [
                     "string",
@@ -6443,6 +6581,173 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "channel",
             "grants",
             "next_due"
+        ],
+        "type": "object"
+    },
+    "ScriptEnd": {
+        "oneOf": [
+            {
+                "properties": {
+                    "how": {
+                        "const": "done",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "code": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "how": {
+                        "const": "exited",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how",
+                    "code"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "how": {
+                        "const": "signaled",
+                        "type": "string"
+                    },
+                    "signal": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "how",
+                    "signal"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "how": {
+                        "const": "out-of-time",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "how": {
+                        "const": "lost",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "how": {
+                        "const": "not-started",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "how": {
+                        "const": "busy",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "how"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "ScriptRan": {
+        "properties": {
+            "at": {
+                "type": "integer"
+            },
+            "end": {
+                "$ref": "#/$defs/ScriptEnd"
+            },
+            "printed": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "ran_ms": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "required": [
+            "at",
+            "end",
+            "ran_ms",
+            "printed"
+        ],
+        "type": "object"
+    },
+    "ScriptSummary": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "failures": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "last": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/ScriptRan"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
+            "limit_secs": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "path": {
+                "type": "string"
+            },
+            "sha256": {
+                "type": "string"
+            },
+            "stopped": {
+                "type": "boolean"
+            }
+        },
+        "required": [
+            "path",
+            "sha256",
+            "bytes",
+            "limit_secs"
         ],
         "type": "object"
     },
@@ -8368,6 +8673,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "read_schedule_script",
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "invoke_skill",
                         "type": "string"
                     },
@@ -9341,6 +9662,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "result": {
                         "const": "schedule_change",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
+                        "$ref": "#/$defs/ScheduleScript"
+                    },
+                    "result": {
+                        "const": "schedule_script",
                         "type": "string"
                     }
                 },

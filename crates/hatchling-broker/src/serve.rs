@@ -1299,12 +1299,13 @@ fn serve_session(
                     timing,
                     value,
                     task,
-                }) => SessionResponse::Schedule(crate::schedule_proposals::propose(
-                    config,
-                    web.task(),
-                    &timing,
-                    &value,
+                    script,
+                }) => SessionResponse::Schedule(proposed(
+                    (config, key),
+                    &web,
+                    (&timing, &value),
                     &task,
+                    script.as_deref(),
                 )),
                 SessionRequest::Schedule(op) => {
                     SessionResponse::Schedule(schedule_op(config, key, &op, hit))
@@ -1453,6 +1454,29 @@ fn stopped(
             tracing::warn!(%error, "the owner wasn't told of a stopped run");
         }
     }
+}
+
+/// Puts what a session asks to have scheduled to the owner: `task`, or with
+/// a `script`, the file at that path in the agent's computer, which is
+/// called `task` (WO-079).
+fn proposed(
+    (config, key): (&Config, &dyn OpensStores),
+    web: &crate::web_ops::WebSession,
+    timing: (&str, &str),
+    task: &str,
+    script: Option<&str>,
+) -> ScheduleResult {
+    let Some(path) = script else {
+        return crate::schedule_proposals::propose(config, web.task(), timing.0, timing.1, task);
+    };
+    crate::script_proposal::propose(
+        (config, key),
+        web.task(),
+        timing,
+        (task, path),
+        web.read_before().as_deref(),
+        crate::room_ops::here(),
+    )
 }
 
 /// Handles `op`, asked in a session of the run `hit` is of.
@@ -5559,6 +5583,52 @@ mod run_record_tests {
             let answer: SessionResponse = serde_json::from_slice(&answer).unwrap();
             assert_eq!(answer, refused, "{kind}");
         }
+    }
+
+    /// Only a chat can put a script on a schedule to the owner (WO-079). A
+    /// schedule's run, a hook's and a subagent hear that, as each is served,
+    /// before anything is looked for.
+    #[test]
+    fn only_a_chat_can_propose_a_script() {
+        let dir = crate::api_auth::tests::scratch("serve-script-runs");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = dir.0.join("vault");
+        config.channels = vec![String::from("local")];
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let asking = SessionRequest::Schedule(ScheduleOp::Propose {
+            timing: String::from("daily"),
+            value: String::from("07:30"),
+            task: String::from("Rain check"),
+            script: Some(String::from("rain.py")),
+        });
+        let mut chats = 0;
+        for (nth, (kind, run)) in crate::site_blocks::tests::runs_under(&config)
+            .into_iter()
+            .enumerate()
+        {
+            let cell = format!("run-0000000000000000000000000079{nth:04}");
+            let mut answer = None;
+            with_session((&run, &key, &hub), &cell, &HeldHit::default(), |agent| {
+                let request = serde_json::to_vec(&asking).unwrap();
+                answer = write_frame(agent, &request)
+                    .and_then(|()| read_frame(agent))
+                    .ok();
+            });
+            let answer = answer.expect("no answer");
+            let answer: SessionResponse = serde_json::from_slice(&answer).unwrap();
+            let why = if crate::room_ops::attended(&run) {
+                chats += 1;
+                "there's no computer here to run a script in"
+            } else {
+                "only a chat with the owner can ask for a script on a schedule"
+            };
+            let unasked = SessionResponse::Schedule(ScheduleResult::Unasked {
+                reason: String::from(why),
+            });
+            assert_eq!(answer, unasked, "{kind}");
+        }
+        assert_eq!(chats, 2, "the main chat's and a side chat's");
     }
 
     /// A chat run's configuration, with what it keeps under `dir`.

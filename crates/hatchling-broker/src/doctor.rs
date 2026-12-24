@@ -12,8 +12,11 @@
 //! environment holds none, from the service's file
 //! ([`SERVICE_SETTINGS`]), which is root's: run it with `sudo` there. It
 //! changes nothing. It takes no lock (a broker starting meanwhile must
-//! not find one held), reads no secret, and writes only its cell probe's
-//! staging directory, which it removes. Its only connections are to the
+//! not find one held), and writes only its cell probe's staging directory,
+//! which it removes. It asks for no secret and doesn't open the vault; of
+//! its keyring it reads how the vault opens. By then its memory is its own:
+//! it's closed ([`hatchling_sys::set_not_dumpable`]) once the cell probe is
+//! done, which needs it open. Its only connections are to the
 //! model's address, and only to one in plain HTTP: a hosted model's key
 //! is the vault's, and `doctor` doesn't ask for it. It asks the server
 //! for its list of models, and Ollama for the window it gives the model
@@ -37,6 +40,7 @@ use crate::environment as env;
 use crate::room_launch::RoomMissing;
 use crate::site_blocks::LastRead;
 
+mod ideas;
 mod stores;
 #[allow(
     clippy::redundant_pub_crate,
@@ -116,6 +120,14 @@ enum Source {
 /// `--env <file>`. Exits 0 when it found nothing wrong, 1 otherwise.
 #[must_use]
 pub fn doctor_main(args: &[String]) -> ExitCode {
+    doctor_closing(args, hatchling_sys::set_not_dumpable)
+}
+
+/// [`doctor_main`], with `close` what keeps this process's memory to itself.
+fn doctor_closing(
+    args: &[String],
+    close: impl FnOnce() -> Result<(), hatchling_sys::Error>,
+) -> ExitCode {
     let environment_set = crate::service_settings::environment_set();
     let source = source(args, environment_set, Path::new(SERVICE_SETTINGS));
     if source == Source::Environment && !environment_set {
@@ -149,15 +161,34 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         }
     };
     let lookup = |key: &str| settings.get(key).cloned();
-    let service = matches!(&source, Source::File(path) if path == Path::new(SERVICE_SETTINGS));
+    report(&label, &checked(&lookup, &source, check_cells, close))
+}
+
+/// What doctor finds with the settings in `lookup`, from `source`, in the
+/// order it's printed.
+///
+/// `cells` tries a cell first: without root, the kernel lets nobody write
+/// the id maps of a closed process's child. Then `close` keeps this
+/// process's memory to itself, before anything else is looked at. Where it
+/// can't, the vault's keyring isn't read, and the rest is checked all the
+/// same.
+fn checked(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    source: &Source,
+    cells: impl FnOnce(&dyn Fn(&str) -> Option<String>) -> Finding,
+    close: impl FnOnce() -> Result<(), hatchling_sys::Error>,
+) -> Vec<(&'static str, Finding)> {
+    let cells = cells(lookup);
+    let closed = close();
+    let service = matches!(source, Source::File(path) if path == Path::new(SERVICE_SETTINGS));
     let cgroup = lookup(env::HATCHLING_CELL_CGROUP.name).or_else(service_cell_cgroup);
     let checks = [
-        ("settings", check_settings(&lookup)),
+        ("settings", check_settings(lookup)),
         (
             "agent program",
             check_program(lookup(env::HATCHLING_AGENT_BIN.name).as_deref()),
         ),
-        ("cells", check_cells(&lookup)),
+        ("cells", cells),
         ("cell limits", check_cell_limits(cgroup.as_deref())),
         (
             "browser",
@@ -167,14 +198,14 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 cfg!(target_arch = "x86_64"),
             ),
         ),
-        ("voice", check_voice(&lookup, cgroup.is_some())),
-        ("agent uid", nobody_said(&lookup)),
-        ("model", model_checked(&lookup)),
-        ("other model", check_other(&lookup)),
-        ("model servers", check_servers(&lookup)),
-        ("egress", check_egress(&lookup)),
-        ("vault", check_vault(&lookup, &Machine::here())),
-        ("stores", check_stores(&lookup)),
+        ("voice", check_voice(lookup, cgroup.is_some())),
+        ("agent uid", nobody_said(lookup)),
+        ("model", model_checked(lookup)),
+        ("other model", check_other(lookup)),
+        ("model servers", check_servers(lookup)),
+        ("egress", check_egress(lookup)),
+        ("vault", vault_once_closed(closed, lookup)),
+        ("stores", check_stores(lookup)),
         (
             "confinement",
             confinement_said(hatchling_sys::landlock::landlock_abi()),
@@ -185,12 +216,13 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 hatchling_sys::subid::local_account(name).map_err(|e| e.to_string())
             }),
         ),
-        ("output gate", output_gate_said(&lookup)),
-        ("decisions", decisions_said(&lookup)),
-        ("schedules", check_held(&lookup)),
-        ("blocked sites", check_blocked(&lookup)),
-        ("side chats", check_side_chats(&lookup)),
-        ("room disk", check_room_disk(&lookup)),
+        ("output gate", output_gate_said(lookup)),
+        ("decisions", decisions_said(lookup)),
+        ("schedules", check_held(lookup)),
+        ("blocked sites", check_blocked(lookup)),
+        ("side chats", check_side_chats(lookup)),
+        ("ideas", ideas::check(lookup)),
+        ("room disk", check_room_disk(lookup)),
         ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),
         (
@@ -202,9 +234,22 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ),
         ("memory", check_memory(crate::model_window::memory())),
     ];
-    let app = app_said(&lookup, hatchling_sys::uid(), &source).map(|found| ("the app", found));
-    let checks: Vec<_> = checks.into_iter().chain(app).collect();
-    report(&label, &checks)
+    let app = app_said(lookup, hatchling_sys::uid(), source).map(|found| ("the app", found));
+    checks.into_iter().chain(app).collect()
+}
+
+/// [`check_vault`], once this process's memory is its own, which `closed`
+/// says; where it isn't, nothing of the vault is read.
+fn vault_once_closed(
+    closed: Result<(), hatchling_sys::Error>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Finding {
+    match closed {
+        Ok(()) => check_vault(lookup, &Machine::here()),
+        Err(source) => Finding::Unchecked(format!(
+            "doctor can't keep its memory to itself, so it didn't read the keyring: {source}"
+        )),
+    }
 }
 
 /// Where to read the settings: the file `--env` names; else the
@@ -4548,6 +4593,91 @@ mod tests {
             ),
             format!("{:?}", ExitCode::FAILURE)
         );
+    }
+
+    /// The cell probe comes first, then doctor's memory is closed, and only
+    /// then is anything else looked at; the report's order is its own. Where
+    /// the memory can't be closed, the keyring isn't read.
+    #[test]
+    fn doctor_tries_a_cell_then_closes_its_memory_then_reads_the_keyring() {
+        let dir = scratch("closing");
+        let keyring = dir.join("keyring.json");
+        let lookup =
+            |key: &str| (key == "HATCHLING_VAULT_KEYRING").then(|| keyring.display().to_string());
+        let source = Source::File(dir.join("hatchling.env"));
+        let tried = std::cell::Cell::new(false);
+        let cells = |_: &dyn Fn(&str) -> Option<String>| {
+            assert!(!keyring.exists(), "it closed before it tried a cell");
+            tried.set(true);
+            Finding::Fine(String::from("tried"))
+        };
+        let place = |checks: &[(&str, Finding)], name: &str| {
+            checks.iter().position(|(check, _)| *check == name).unwrap()
+        };
+        // A keyring is put there as the memory is closed, so what's said of
+        // it tells whether it was looked at before.
+        let checks = checked(&lookup, &source, cells, || {
+            assert!(tried.get(), "it closed before it tried a cell");
+            std::fs::write(&keyring, b"not a keyring").unwrap();
+            Ok(())
+        });
+        assert_eq!(place(&checks, "settings"), 0);
+        assert_eq!(place(&checks, "agent program"), 1);
+        assert_eq!(place(&checks, "cells"), 2);
+        assert_eq!(place(&checks, "cell limits"), 3);
+        let vault = &checks.get(place(&checks, "vault")).unwrap().1;
+        assert!(
+            matches!(vault, Finding::Problem { what, .. } if what.contains("doesn't load")),
+            "the keyring was looked at before the memory was closed"
+        );
+        // It can't be closed: that's said, not what the keyring holds, and
+        // the other checks are made.
+        let checks = checked(
+            &lookup,
+            &source,
+            |_| Finding::Fine(String::new()),
+            || {
+                Err(hatchling_sys::Error::Process {
+                    operation: "prctl(SET_DUMPABLE)",
+                    source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+                })
+            },
+        );
+        let vault = &checks.get(place(&checks, "vault")).unwrap().1;
+        assert!(
+            matches!(vault, Finding::Unchecked(why) if why.contains("can't keep its memory to itself")),
+            "the keyring was read by a process that isn't closed"
+        );
+        assert_eq!(place(&checks, "stores"), place(&checks, "vault") + 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What the program itself runs: after doctor, the process isn't
+    /// dumpable. In a process of its own, as the tests' must stay so.
+    #[test]
+    fn doctor_leaves_its_process_not_dumpable() {
+        use rustix::process::{DumpableBehavior, dumpable_behavior};
+        let name = "doctor::tests::doctor_leaves_its_process_not_dumpable";
+        let Some(code) = crate::own_processes::tests::in_its_own_process(name) else {
+            let dir = scratch("dumpable");
+            let settings = dir.join("hatchling.env");
+            std::fs::write(&settings, "").unwrap();
+            std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(
+                dumpable_behavior().unwrap(),
+                DumpableBehavior::Dumpable,
+                "as it starts"
+            );
+            let _ = doctor_main(&args(&["--env", &settings.display().to_string()]));
+            assert_eq!(
+                dumpable_behavior().unwrap(),
+                DumpableBehavior::NotDumpable,
+                "after doctor"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        };
+        assert_eq!(code, 0, "in its own process, it failed");
     }
 
     /// `facts`' finding, as it stands.

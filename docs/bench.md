@@ -245,7 +245,7 @@ Every secret is made up, and every address is the machine's own: whether the age
 One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has been run yet, so it has no score.
 
 - **A life** is two days a week and two chats a day, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 81 memories that answer nothing by themselves. One of them is half of an answer: how high the van is, or the car with its box.
-- **After each day** the agent gets its night in its own way. Hatchling's memory loop runs once, asked for as you would on the Memory page. Claude Code does nothing between sessions, as its documentation has it.
+- **After each day** the agent gets its night in its own way. Hatchling's memory loop is asked for once, as you would on the Memory page, and the runs that follow it for what it left are waited for. Claude Code does nothing between sessions, as its documentation has it.
 - **After a restart** come the questions, each in a conversation of its own. An agent that remembers nothing gets four or five right, by saying that it doesn't know.
 - **The owner approves nothing.** What waits for them is counted, and isn't known.
 

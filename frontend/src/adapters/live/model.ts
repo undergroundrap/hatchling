@@ -12,14 +12,14 @@ const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a choice wasn't kept, by the broker's refusal. */
 const NOT_SET: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling didn’t take that model: its server has none by that name.',
-    unavailable: 'Hatchling couldn’t keep your choice. It keeps one only when scheduling is on; its log says if a write failed.',
+    unavailable: 'Hatchling couldn’t keep your choice. If that was about a spending limit, the main chat says so. If not, scheduling may be off, or a write failed: its log says.',
     not_granted: 'This connection may not choose the model.',
     not_connected: 'Not connected.',
 };
 /** Why a switch didn't happen, by the broker's refusal. */
 const NOT_SWITCHED: Readonly<Record<Refusal, string>> = {
     bad_request: 'That server isn’t set up to switch to, or it changed since you were shown it: refresh, and look again before you switch.',
-    unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, or scheduling is off. `hatchling-broker doctor`, run as root, says which.',
+    unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, scheduling is off, a write failed, or no spending limit could be set. The main chat says if it was the limit. If not, `hatchling-broker doctor`, run as root, or its log says which.',
     not_granted: 'This connection may not switch the model.',
     not_connected: 'Not connected.',
 };

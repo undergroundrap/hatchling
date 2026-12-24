@@ -55,6 +55,16 @@
 .task-approval-field { display: grid; gap: 2px; min-width: 0; }
 .task-approval-field > dt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--muted); font-size: var(--text-xs); }
 .task-approval-field > dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A program, on its card and read back (WO-079): each line numbered and whole. A long one wraps, so none of it is off to the side. */
+.program-lines { margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-2) var(--space-2) 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; list-style: none; counter-reset: program-line; }
+.program-lines > li { display: grid; grid-template-columns: 4ch minmax(0, 1fr); gap: 1ch; counter-increment: program-line; }
+.program-lines > li::before { content: counter(program-line); color: var(--muted); text-align: right; user-select: none; }
+/* Strictly left to right: a letter that runs the other way would put the code around it in another order than Python reads it in. */
+.program-lines code { min-height: 1.5em; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; direction: ltr; unicode-bidi: bidi-override; }
+/* A letter that may be taken for a plain one: a box, not a colour. */
+.program-other { padding: 0 1px; border: 1px solid currentColor; border-radius: 2px; background: none; color: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.program-other > .sr-only { user-select: none; }
+.program-legend { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-xs); }
 .task-approval-source { padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); color: var(--text); font-size: var(--text-xs); }
 .task-approval-hidden { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--attention); }
 .approval-report .task-approval-fields { margin: 0 0 6px; }

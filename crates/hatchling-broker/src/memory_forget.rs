@@ -136,7 +136,7 @@ const QUOTE_MARKS: [&str; 8] = [
 const HEADERS: [&str; 8] = ["from", "sent", "date", "subject", "cc", "fwd", "fw", "von"];
 
 /// What starts a quoted line: a reply's `>`, or its full-width form.
-const QUOTE_STARTS: [char; 2] = ['>', '\u{FF1E}'];
+pub(crate) const QUOTE_STARTS: [char; 2] = ['>', '\u{FF1E}'];
 
 /// Whether `ask`, the owner's message, may hold words not theirs, though
 /// it's too short to be a paste: more than one line, a line that quotes

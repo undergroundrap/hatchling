@@ -57,7 +57,10 @@
 //! (`<scheduler dir>.owner/ideas`), `0600`, rewritten whole through a
 //! sibling `.next` file: the newest [`MAX_KEPT`]. What became of each
 //! idea, from when it was put on the page, is kept beside it
-//! ([`crate::idea_signals`]), once the page is written.
+//! ([`crate::idea_signals`]), once the page is written. What a card the page
+//! lets go told is kept beside it too (`ideas-let-go`, the newest
+//! [`MAX_LET_GO`]), so the memory loop knows an idea's words from the
+//! owner's after it's gone ([`ideas`]).
 
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
@@ -81,6 +84,7 @@ use crate::Config;
 use crate::api_ops::LOCAL_CHAT;
 use crate::config::GoalsAction;
 use crate::idea_signals::Event;
+use crate::idea_words::{Ideas, plain};
 
 /// How many suggestions the page keeps: the newest.
 pub const MAX_KEPT: usize = 100;
@@ -102,6 +106,30 @@ pub const MAX_TEXT_BYTES: usize = 400;
 
 /// The largest page file read.
 const MAX_FILE_BYTES: u64 = 1 << 20;
+
+/// What the page let go, beside it: what its cards told, for the memory
+/// loop (#1458), never shown.
+const LET_GO_FILE: &str = "ideas-let-go";
+
+/// What [`LET_GO_FILE`] is renamed to once it's damaged: the last one. While
+/// it's there, what the memory loop finds waits, until it has read all that
+/// was said before ([`drop_set_aside`]).
+const SET_ASIDE_FILE: &str = "ideas-let-go.damaged";
+
+/// How many cards past [`MAX_KEPT`] the owner may keep while what the page
+/// lets go can't be kept.
+const MAX_OVER: usize = 20;
+
+/// What the agent is told of an idea it has when the page is full, and what
+/// it would let go can't be kept.
+const NO_ROOM: &str = "The Ideas page is full, and Hatchling couldn't put an old card away to make room for this one: it isn't kept. Hatchling's log says why.";
+
+/// How many cards that is kept of: the newest.
+const MAX_LET_GO: usize = 1000;
+
+/// The largest file of it read: that many, each as long as may be, and
+/// written the longest way.
+const MAX_LET_GO_BYTES: u64 = 8_388_608;
 
 /// The prefix of a suggestion's id.
 const ID_PREFIX: &str = "idea-";
@@ -470,7 +498,10 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
         answered_in: None,
     };
     page.insert(0, suggested.clone());
-    trim(&mut page);
+    if let Err(error) = trim(&path, &mut page) {
+        tracing::warn!(%error, "what the Ideas page lets go couldn't be kept: an idea is refused");
+        return unasked(NO_ROOM);
+    }
     match write(&path, &page) {
         Ok(()) => {
             record_retired(&path, &retired, ground.now);
@@ -485,15 +516,25 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
 }
 
 /// Keeps the page to [`MAX_KEPT`]: what the owner set aside or started
-/// goes before what waits for them, the oldest first.
-fn trim(page: &mut Vec<Suggestion>) {
-    while page.len() > MAX_KEPT {
-        let oldest_done = page
+/// goes before what waits for them, the oldest first. What the cards it lets
+/// go told is kept beside the page at `path` first.
+///
+/// # Errors
+///
+/// That couldn't be kept: `page` is as it was, too long by a card or more.
+fn trim(path: &Path, page: &mut Vec<Suggestion>) -> std::io::Result<()> {
+    let mut trimmed = page.clone();
+    let mut gone = Vec::new();
+    while trimmed.len() > MAX_KEPT {
+        let oldest_done = trimmed
             .iter()
             .rposition(|kept| kept.state != SuggestionState::Suggested);
-        let index = oldest_done.unwrap_or(page.len() - 1);
-        page.remove(index);
+        let index = oldest_done.unwrap_or(trimmed.len() - 1);
+        gone.push(trimmed.remove(index));
     }
+    let_go(path, &gone)?;
+    *page = trimmed;
+    Ok(())
 }
 
 /// Does `op`, the owner's, on their Ideas page, retiring first what
@@ -674,6 +715,9 @@ pub(crate) fn conversation_answered(
 /// would do is the owner's own.
 pub const KEPT_TITLE: &str = "Pick up where a chat stopped";
 
+/// [`KEPT_TITLE`] as starting the card puts it before what the owner asked.
+const KEPT_TITLE_AS_STARTED: &str = "Pick up where a chat stopped: ";
+
 /// Why a card kept from a chat is on the page, in the broker's words.
 pub const KEPT_WHY: &str =
     "You asked for this in a chat, and its run stopped before it finished. You kept it for later.";
@@ -760,7 +804,15 @@ fn keep_at(
         answered_in: None,
     };
     page.insert(0, suggestion.clone());
-    trim(&mut page);
+    if let Err(error) = trim(&path, &mut page) {
+        // Theirs, so there's room past the page's end: for so many, as one
+        // too large to read would be worse.
+        let kept = page.len() <= MAX_KEPT + MAX_OVER;
+        tracing::warn!(%error, kept, "what the Ideas page lets go couldn't be kept: every card stays");
+        if !kept {
+            return SuggestionResult::Failed;
+        }
+    }
     match write(&path, &page) {
         Ok(()) => {
             hub.withdraw(run);
@@ -796,6 +848,185 @@ fn still_gone(kept: &Suggestion, open: Option<&BTreeSet<String>>) -> bool {
         .is_some_and(|id| !open.is_some_and(|open| open.contains(id)))
 }
 
+/// What `idea` puts in the owner's chat box when they start it that isn't
+/// theirs, each as [`plain`] writes it: its title and its summary, which are
+/// the agent's words, whatever it had read (#1458).
+///
+/// Of a card the owner kept from a chat, the summary is what they had asked:
+/// theirs, unless it was cut short to fit, when it may be a paste's
+/// beginning, too short to be told as one, or a line of it quotes someone.
+fn tells(idea: &Suggestion) -> Vec<String> {
+    // Kept again after it was started, it begins with the card's title.
+    let quotes =
+        |line: &str| crate::memory_loop::quotes(line.trim_start_matches(KEPT_TITLE_AS_STARTED));
+    let said = if idea.source != Some(SuggestionSource::Chat) {
+        vec![format!("{}:", plain(&idea.title)), plain(&idea.summary)]
+    } else if idea.summary.ends_with(ELLIPSIS) || idea.summary.lines().any(quotes) {
+        vec![plain(&idea.summary)]
+    } else {
+        Vec::new()
+    };
+    said.into_iter()
+        .filter(|phrase| !matches!(phrase.as_str(), "" | ":"))
+        .collect()
+}
+
+/// The words of the agent's ideas (#1458): of each card on the page, and of
+/// those it let go, what starting one puts in the owner's chat box that isn't
+/// theirs.
+///
+/// # Errors
+///
+/// The page, or what it let go, couldn't be read: which, and why, without a
+/// word of it.
+pub(crate) fn ideas(scheduler: &crate::SchedulerConfig) -> std::io::Result<Ideas> {
+    if !scheduler.enabled() {
+        return Ok(Ideas::none());
+    }
+    let (page, gone) = read_both(&scheduler.ideas_log()).map_err(|unread| {
+        std::io::Error::other(format!("{}: {}", unread.path.display(), unread.error))
+    })?;
+    Ok(Ideas::of(page.iter().map(tells).chain(gone)))
+}
+
+/// A record of the page's that couldn't be read.
+pub(crate) struct Unread {
+    /// Which.
+    pub(crate) path: std::path::PathBuf,
+    /// Why, without a word of it.
+    pub(crate) error: std::io::Error,
+}
+
+/// The page at `page`, and what it let go: or the first of the two that
+/// couldn't be read.
+fn read_both(page: &Path) -> Result<(Vec<Suggestion>, Vec<Vec<String>>), Unread> {
+    let unread = |path: &Path, error| Unread {
+        path: path.to_path_buf(),
+        error,
+    };
+    // The page first: a card is kept as let go before it leaves it.
+    let cards = read(page).map_err(|error| unread(page, error))?;
+    let gone = let_go_beside(page);
+    let told = read_let_go(&gone).map_err(|error| unread(&gone, error))?;
+    Ok((cards, told))
+}
+
+/// The first of the page at `page` and what it let go that can't be read,
+/// for `doctor`.
+pub(crate) fn unread(page: &Path) -> Option<Unread> {
+    read_both(page).err()
+}
+
+/// What the page at `page` let go, beside it.
+fn let_go_beside(page: &Path) -> std::path::PathBuf {
+    page.with_file_name(LET_GO_FILE)
+}
+
+/// Where what the page at `page` let go is set aside, once it's damaged.
+pub(crate) fn set_aside_beside(page: &Path) -> std::path::PathBuf {
+    page.with_file_name(SET_ASIDE_FILE)
+}
+
+/// When the damaged record of what the page let go was set aside, as the file
+/// system says it: none when there's none. Another set aside in its place has
+/// a time of its own.
+///
+/// # Errors
+///
+/// Whether there's one can't be told.
+pub(crate) fn set_aside(scheduler: &crate::SchedulerConfig) -> std::io::Result<Option<(i64, i64)>> {
+    use std::os::unix::fs::MetadataExt as _;
+    if !scheduler.enabled() {
+        return Ok(None);
+    }
+    match set_aside_beside(&scheduler.ideas_log()).symlink_metadata() {
+        Ok(file) => Ok(Some((file.ctime(), file.ctime_nsec()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes the damaged record set aside at `when`, now that the memory loop
+/// has read all that was said before: never one set aside since.
+///
+/// # Errors
+///
+/// It's there still.
+pub(crate) fn drop_set_aside(
+    scheduler: &crate::SchedulerConfig,
+    when: (i64, i64),
+) -> std::io::Result<()> {
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    if set_aside(scheduler)? == Some(when) {
+        std::fs::remove_file(set_aside_beside(&scheduler.ideas_log()))?;
+        tracing::info!(
+            "the memory loop has read what was said before the Ideas page's damaged record was set aside: that's removed"
+        );
+    }
+    Ok(())
+}
+
+/// Why JSON the broker keeps didn't read: never its words, which `error`
+/// itself may say.
+fn unreadable(error: &serde_json::Error) -> std::io::Error {
+    error.io_error_kind().map_or_else(
+        || {
+            damaged(&format!(
+                "damaged at line {}, column {}",
+                error.line(),
+                error.column()
+            ))
+        },
+        Into::into,
+    )
+}
+
+/// A file that was read, and isn't what the broker wrote: `what`.
+fn damaged(what: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned())
+}
+
+/// What the page let go, kept at `path`, the oldest first: for each card,
+/// what [`tells`] says of it. None when there's no file yet.
+fn read_let_go(path: &Path) -> std::io::Result<Vec<Vec<String>>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() > MAX_LET_GO_BYTES {
+        return Err(damaged("too large to read"));
+    }
+    serde_json::from_reader(std::io::BufReader::new(file)).map_err(|error| unreadable(&error))
+}
+
+/// Keeps what `gone`, which the page at `page` is letting go, told. What was
+/// kept so before, when it's damaged, is set aside and begun anew: nothing
+/// would mend it, and no card could be let go again.
+fn let_go(page: &Path, gone: &[Suggestion]) -> std::io::Result<()> {
+    let told: Vec<Vec<String>> = gone
+        .iter()
+        .map(tells)
+        .filter(|told| !told.is_empty())
+        .collect();
+    if told.is_empty() {
+        return Ok(());
+    }
+    let path = let_go_beside(page);
+    let mut kept = match read_let_go(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            std::fs::rename(&path, set_aside_beside(page))?;
+            tracing::warn!(%error, "what the Ideas page let go is damaged: it's set aside as {SET_ASIDE_FILE}, and begun anew");
+            Vec::new()
+        }
+        read => read?,
+    };
+    kept.extend(told);
+    let over = kept.len().saturating_sub(MAX_LET_GO);
+    kept.drain(..over);
+    write(&path, &kept)
+}
+
 /// The page at `path`: none when there's no file yet, or it's empty. A
 /// card that names as its answer what isn't one names none.
 fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
@@ -806,14 +1037,14 @@ fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
     };
     let len = file.metadata()?.len();
     if len > MAX_FILE_BYTES {
-        return Err(std::io::Error::other("the Ideas page is too large to read"));
+        return Err(damaged("too large to read"));
     }
     // The install makes the file empty, for the broker's user to write.
     if len == 0 {
         return Ok(Vec::new());
     }
-    let mut page: Vec<Suggestion> =
-        serde_json::from_reader(std::io::BufReader::new(file)).map_err(std::io::Error::other)?;
+    let mut page: Vec<Suggestion> = serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|error| unreadable(&error))?;
     for kept in &mut page {
         kept.answered_in = kept.answered_in.take().filter(names_an_answer);
     }
@@ -821,7 +1052,7 @@ fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
 }
 
 /// Writes `page` at `path`, whole, through a sibling `.next` file.
-fn write(path: &Path, page: &[Suggestion]) -> std::io::Result<()> {
+fn write<T: serde::Serialize>(path: &Path, page: &[T]) -> std::io::Result<()> {
     crate::kept_log::ensure_parent(path)?;
     let next = crate::kept_log::next_path(path);
     let text = serde_json::to_vec(page)?;
@@ -1016,6 +1247,211 @@ pub(crate) mod tests {
             &SuggestionOp::Start { id: id.clone() },
         );
         id
+    }
+
+    /// A card the page lets go still tells of what it said, by its title, its
+    /// summary and both; what the owner asked isn't kept so. When that can't
+    /// be kept the card stays, and when it can't be read nobody's told there's
+    /// nothing.
+    #[test]
+    fn what_the_page_let_go_is_still_told() {
+        let dir = scratch("let-go");
+        let chat = config(&dir, Some("local"));
+        let path = chat.scheduler.ideas_log();
+        let mut page = full_page(&chat, 0);
+        let mut oldest = page.pop().unwrap();
+        oldest.title = String::from("Pay  the Vet");
+        oldest.summary = String::from("He is Ivo Marsh.");
+        let mut theirs = page.pop().unwrap();
+        theirs.summary = String::from("My own words.");
+        theirs.source = Some(SuggestionSource::Chat);
+        page.extend([theirs, oldest]);
+        write(&path, &page).unwrap();
+        let told = |text: &str| {
+            let ideas = ideas(&chat.scheduler).unwrap();
+            (ideas.hold_in(text), ideas.say(text))
+        };
+        let all = || {
+            told("Pay the vet: today") == (true, true)
+                && told("He is Ivo Marsh. Good.") == (true, true)
+                && told("The vet he is") == (false, true)
+                && told("My own words.") == (false, false)
+        };
+        assert!(all());
+
+        // It can't be kept: the card stays, and the new one doesn't come.
+        let gone = let_go_beside(&path);
+        std::fs::create_dir(&gone).unwrap();
+        assert_eq!(reason(&suggest(&chat, &idea("One more"))), NO_ROOM);
+        assert_eq!(read(&path).unwrap(), page);
+        assert!(ideas(&chat.scheduler).is_err(), "it can't be read");
+        std::fs::remove_dir(&gone).unwrap();
+        // Nor when it can't be opened: that isn't a page that let nothing go.
+        std::os::unix::fs::symlink(&gone, &gone).unwrap();
+        assert!(ideas(&chat.scheduler).is_err());
+        assert_eq!(reason(&suggest(&chat, &idea("One more"))), NO_ROOM);
+        assert!(!set_aside_beside(&path).exists(), "it isn't damage");
+        std::fs::remove_file(&gone).unwrap();
+        assert!(all());
+
+        assert_eq!(suggest(&chat, &idea("Another")), SuggestResult::Suggested);
+        let kept = read(&path).unwrap();
+        assert_eq!(kept.len(), MAX_KEPT);
+        assert!(kept.iter().all(|card| card.title != "Pay  the Vet"));
+        assert!(all(), "let go, and told");
+        let text = std::fs::read_to_string(&gone).unwrap();
+        assert!(!text.contains("my own words"), "the owner's: {text}");
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&gone).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        // The newest are kept, each as long as may be, and still read.
+        std::fs::remove_file(&gone).unwrap();
+        let mut long = page.pop().unwrap();
+        long.title = "\u{1}".repeat(MAX_TITLE_CHARS);
+        long.summary = "\u{1}".repeat(MAX_TEXT_BYTES);
+        let mut many = vec![long; MAX_LET_GO];
+        many.insert(0, page.remove(0));
+        let_go(&path, &many).unwrap();
+        let read = read_let_go(&gone).unwrap();
+        assert_eq!(read.len(), MAX_LET_GO);
+        assert!(
+            !read.concat().contains(&"s".repeat(MAX_TEXT_BYTES)),
+            "the oldest went"
+        );
+        assert_eq!((MAX_LET_GO, MAX_LET_GO_BYTES), (1000, 8 << 20));
+        assert_eq!(KEPT_TITLE_AS_STARTED, format!("{KEPT_TITLE}: "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the page let go, damaged, is set aside as the page next lets a
+    /// card go, and begun anew. The log says why, without a word of it.
+    #[test]
+    fn a_damaged_record_of_what_was_let_go_never_stops_the_page() {
+        let dir = scratch("let-go-damaged");
+        let chat = config(&dir, Some("local"));
+        let path = chat.scheduler.ideas_log();
+        let (gone, aside) = (let_go_beside(&path), set_aside_beside(&path));
+        let suggested = |title: &str| {
+            crate::test_log::captured(|| {
+                assert_eq!(suggest(&chat, &idea(title)), SuggestResult::Suggested);
+            })
+        };
+        full_page(&chat, 0);
+        for damage in ["[", "", "\"my own words\"", "[[\"my own words\"], 4]"] {
+            std::fs::write(&gone, damage).unwrap();
+            assert!(ideas(&chat.scheduler).is_err());
+            let log = suggested(&format!("After {damage:?}"));
+            assert!(log.contains("set aside as ideas-let-go.damaged"), "{log}");
+            assert!(log.contains("damaged at line"), "{log}");
+            assert!(!log.contains("my own words"), "{log}");
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), damage);
+            assert_eq!(read(&path).unwrap().len(), MAX_KEPT);
+            assert_eq!(read_let_go(&gone).unwrap().len(), 1, "begun anew");
+            assert!(ideas(&chat.scheduler).is_ok());
+        }
+        // One too large is damaged too.
+        let file = std::fs::File::create(&gone).unwrap();
+        file.set_len(MAX_LET_GO_BYTES + 1).unwrap();
+        assert!(suggested("After too large").contains("too large to read"));
+        let file = std::fs::File::create(&gone).unwrap();
+        file.set_len(MAX_LET_GO_BYTES).unwrap();
+        assert!(!suggested("After the largest").contains("too large to read"));
+        assert_eq!(read(&path).unwrap().len(), MAX_KEPT);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The page is read up to its largest, and not past it.
+    #[test]
+    fn the_largest_page_is_read_and_one_larger_is_not() {
+        let dir = scratch("largest-page");
+        let path = config(&dir, Some("local")).scheduler.ideas_log();
+        write::<Suggestion>(&path, &[]).unwrap();
+        // An empty page, and spaces up to the size.
+        let page = |len: u64| {
+            let mut text = vec![b' '; usize::try_from(len).unwrap()];
+            text.splice(..2, *b"[]");
+            std::fs::write(&path, text).unwrap();
+            read(&path)
+        };
+        assert!(page(MAX_FILE_BYTES).unwrap().is_empty());
+        let over = page(MAX_FILE_BYTES + 1).unwrap_err().to_string();
+        assert!(over.contains("too large to read"), "{over}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When what the page lets go reads and can't be written, a new idea of
+    /// the agent's is refused, in words it can read, and nothing on the page
+    /// goes. What the owner keeps is kept past the page's end, so many, and
+    /// then not, for them to know: still nothing goes.
+    #[test]
+    fn a_full_page_that_can_let_nothing_go_refuses_what_is_new() {
+        let dir = scratch("let-go-unwritten");
+        let chat = config(&dir, Some("local"));
+        let path = chat.scheduler.ideas_log();
+        let page = full_page(&chat, 0);
+        // It's written through a file beside it: a directory is in its way.
+        let gone = let_go_beside(&path);
+        std::fs::write(&gone, "[]").unwrap();
+        let blocked = crate::kept_log::next_path(&gone);
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(read_let_go(&gone).unwrap().is_empty(), "it reads");
+        let mut refused = SuggestResult::Suggested;
+        let log = crate::test_log::captured(|| refused = suggest(&chat, &idea("One more")));
+        assert!(log.contains("an idea is refused"), "{log}");
+        assert!(reason(&refused).contains("The Ideas page is full"));
+        assert!(reason(&refused).contains("it isn't kept"));
+        assert_eq!(read(&path).unwrap(), page, "every card stays");
+
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let now = hatchling_scheduler::Timestamp::now();
+        let keeps = |run: String| {
+            hub.offer(run.clone(), String::from("make it"), String::new(), 0);
+            keep_at(&chat, Some(&hub), &run, now)
+        };
+        for over in 1..=MAX_OVER {
+            let kept = kept_card(keeps(format!("run-kept-{over}")));
+            assert!(kept.is_some());
+        }
+        let over = read(&path).unwrap();
+        assert_eq!(over.len(), MAX_KEPT + MAX_OVER);
+        assert_eq!(over.get(MAX_OVER..), Some(page.as_slice()));
+        assert_eq!(
+            keeps(String::from("run-kept-last")),
+            SuggestionResult::Failed
+        );
+        assert_eq!(read(&path).unwrap(), over);
+        assert!(!set_aside_beside(&path).exists(), "it isn't damage");
+
+        // Mended, there's room again, and what goes is told.
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(suggest(&chat, &idea("One more")), SuggestResult::Suggested);
+        assert_eq!(read(&path).unwrap().len(), MAX_KEPT);
+        assert_eq!(read_let_go(&gone).unwrap().len(), MAX_OVER + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record set aside is removed by when it was, never another that took
+    /// its place.
+    #[test]
+    fn a_record_set_aside_is_removed_by_when_it_was() {
+        let dir = scratch("let-go-aside");
+        let chat = config(&dir, Some("local"));
+        let aside = set_aside_beside(&chat.scheduler.ideas_log());
+        assert_eq!(set_aside(&chat.scheduler).unwrap(), None);
+        assert!(drop_set_aside(&chat.scheduler, (0, 0)).is_ok());
+        std::fs::create_dir_all(aside.parent().unwrap()).unwrap();
+        std::fs::write(&aside, "[").unwrap();
+        let when = set_aside(&chat.scheduler).unwrap().unwrap();
+        drop_set_aside(&chat.scheduler, (when.0, when.1 + 1)).unwrap();
+        assert!(aside.exists());
+        drop_set_aside(&chat.scheduler, when).unwrap();
+        assert!(!aside.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
