@@ -21,6 +21,10 @@
 //!   and its cadence moves on, so turning it back on doesn't start it there
 //!   and then. The pause holds every loop where it is, so each catches up
 //!   once on resume.
+//! - **What a run left is read right after it** (#1458). A run that says
+//!   there's [`more`](Run::more) is followed by another, without new
+//!   activity, at most [`MAX_FOLLOWED`] times. That's kept, so it outlasts a
+//!   restart.
 //!
 //! The clock also notes when the broker was last up: a tick that finds the
 //! last one long gone records the gap ([`Gap`]), so the owner can be told
@@ -43,6 +47,10 @@ pub const GAP_SECS: i64 = 180;
 
 /// The most gaps kept, the newest last.
 pub const MAX_GAPS: usize = 16;
+
+/// The most runs that may follow one, each because the one before it left
+/// something to read (#1458). What's left after them waits for new activity.
+pub const MAX_FOLLOWED: u32 = 8;
 
 /// When a loop is due.
 #[derive(Debug, Clone)]
@@ -133,6 +141,48 @@ pub struct LoopState {
     /// for memory (#1335).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// Its last run that ended by itself left something to read (#1458): it
+    /// runs without new activity. Kept while a run that follows is stopped,
+    /// so that one runs again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// How many of its runs have followed the last that new activity
+    /// started (#1458).
+    #[serde(default)]
+    pub followed: u32,
+}
+
+impl LoopState {
+    /// Its run, which was `asked` for or not, ended by itself at `at`, and
+    /// says whether it left `more` to read: if so, and it hasn't been
+    /// followed too often, it's due again at once. Not when there was new
+    /// activity while it ran: that says when it's due, and it's read then.
+    fn ended_with(&mut self, more: bool, asked: bool, at: i64) {
+        self.more = more && self.followed < MAX_FOLLOWED;
+        if self.more && self.activity <= self.started {
+            self.due = Some(at);
+            self.asked |= asked;
+        }
+    }
+
+    /// Keeps how its run, which was `asked` for or not, ended at `at`. One
+    /// that didn't finish runs again as soon as nothing holds it, not a
+    /// period later. It's as if it hadn't started: its last start is the one
+    /// `before` it, and what it would have read is new to the next (#1457).
+    fn how_it_ended(&mut self, outcome: Outcome, asked: bool, before: Option<i64>, at: i64) {
+        self.outcome = Some(if outcome == Outcome::KeyRefused {
+            Outcome::Stopped
+        } else {
+            outcome
+        });
+        if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
+            self.due = Some(at);
+            self.started = before;
+        }
+        if outcome == Outcome::Stopped {
+            self.asked |= asked;
+        }
+    }
 }
 
 /// A stretch the broker wasn't ticking: stopped, or the machine asleep.
@@ -197,6 +247,12 @@ pub trait Run {
 
     /// Asks it to stop at its next step.
     fn stop(&mut self);
+
+    /// Whether, now that it has ended, it left something to read that
+    /// another run right after it would (#1458).
+    fn more(&self) -> bool {
+        false
+    }
 }
 
 /// Starts background runs.
@@ -386,6 +442,12 @@ impl<R: Run> Clock<R> {
         })?;
         if let Some(flight) = &mut self.flight {
             if let Some(outcome) = flight.run.poll() {
+                // Stopped, it left what it was given: `more` stays as it was.
+                let left = matches!(
+                    outcome,
+                    Outcome::Done | Outcome::NothingNew | Outcome::Failed
+                )
+                .then(|| flight.run.more());
                 let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
                 self.flight = None;
                 store.update(&mut |state| {
@@ -393,23 +455,13 @@ impl<R: Run> Clock<R> {
                         state.running = None;
                     }
                     let kept = state.loops.entry(name.clone()).or_default();
+                    match left {
+                        Some(more) => kept.ended_with(more, asked, at),
+                        // Run again, it follows no more than it did.
+                        None => kept.followed = kept.followed.saturating_sub(1),
+                    }
                     kept.ended = Some(at);
-                    kept.outcome = Some(if outcome == Outcome::KeyRefused {
-                        Outcome::Stopped
-                    } else {
-                        outcome
-                    });
-                    if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
-                        // It didn't finish: it runs again as soon as nothing
-                        // holds it, not a period later. It's as if it hadn't
-                        // started: what it would have read is new to the
-                        // next (#1457).
-                        kept.due = Some(at);
-                        kept.started = before;
-                    }
-                    if outcome == Outcome::Stopped {
-                        kept.asked |= asked;
-                    }
+                    kept.how_it_ended(outcome, asked, before, at);
                 })?;
                 report.ended = Some((name, outcome));
             } else {
@@ -492,15 +544,19 @@ impl<R: Run> Clock<R> {
                 let kept = state.loops.entry(each.name.to_owned()).or_default();
                 let next = each.cadence.next_after(now);
                 asked = std::mem::take(&mut kept.asked);
-                if each.needs_activity
-                    && kept.activity.is_none_or(|seen| Some(seen) <= kept.started)
-                {
+                let active = kept.activity.is_some_and(|seen| Some(seen) > kept.started);
+                if each.needs_activity && !active && !kept.more {
                     kept.due = next;
                     kept.ended = Some(at);
                     kept.outcome = Some(Outcome::NothingNew);
                     quiet.push(each.name.to_owned());
                     continue;
                 }
+                kept.followed = if kept.more && !active {
+                    kept.followed.saturating_add(1)
+                } else {
+                    0
+                };
                 kept.due = next;
                 before = kept.started.replace(at);
                 state.running = Some(each.name.to_owned());

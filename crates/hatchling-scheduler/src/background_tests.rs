@@ -36,6 +36,7 @@ impl Store for Mem {
 struct Controls {
     outcome: Cell<Option<Outcome>>,
     stops: Cell<u32>,
+    more: Cell<bool>,
 }
 
 struct Fake(Rc<Controls>);
@@ -47,6 +48,10 @@ impl Run for Fake {
 
     fn stop(&mut self) {
         self.0.stops.set(self.0.stops.get() + 1);
+    }
+
+    fn more(&self) -> bool {
+        self.0.more.get()
     }
 }
 
@@ -151,6 +156,12 @@ impl Rig {
 
     fn finish(&self, outcome: Outcome) {
         self.starts.last().outcome.set(Some(outcome));
+    }
+
+    /// The run in flight ends, having left something to read.
+    fn leaves_more(&self, outcome: Outcome) {
+        self.starts.last().more.set(true);
+        self.finish(outcome);
     }
 }
 
@@ -509,9 +520,8 @@ fn a_loop_with_nothing_new_moves_on_without_a_run() {
     let kept = &rig.kept("memory");
     assert_eq!(kept.outcome, Some(Outcome::NothingNew));
     assert_eq!(kept.due, Some(T0 + 2 * HOUR));
-    rig.clock
-        .activity(at(T0 + HOUR + 600), &*rig.store)
-        .unwrap();
+    // In the very second the run starts.
+    rig.clock.activity(at(T0 + 2 * HOUR), &*rig.store).unwrap();
     let report = rig.tick(T0 + 2 * HOUR, open());
     assert_eq!(report.started, Some((String::from("memory"), false)));
     rig.finish(Outcome::Done);
@@ -574,6 +584,199 @@ fn a_run_an_earlier_broker_left_is_noted_and_not_rerun_early() {
     assert_eq!(kept.outcome, Some(Outcome::Interrupted));
     assert_eq!(rig.state().running, None);
     assert_eq!(rig.starts.count(), 1);
+}
+
+/// The memory loop, as the broker registers it.
+const fn after_chats() -> Loop {
+    Loop {
+        name: "memory",
+        cadence: Cadence::AfterActivity { quiet_secs: HOUR },
+        needs_activity: true,
+    }
+}
+
+/// A rig whose memory loop started, an hour after a chat at [`T0`].
+fn started_after_a_chat() -> Rig {
+    let mut rig = Rig::new(vec![after_chats()]);
+    let _ = rig.tick(T0, open());
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    assert!(rig.tick(T0 + HOUR, open()).started.is_some());
+    rig
+}
+
+/// The memory loop, started on time.
+fn memory_starts() -> (String, bool) {
+    (String::from("memory"), false)
+}
+
+/// A run that can't say it left something left nothing.
+#[test]
+fn a_run_that_says_nothing_more_left_nothing() {
+    struct Quiet;
+    impl Run for Quiet {
+        fn poll(&mut self) -> Option<Outcome> {
+            Some(Outcome::Done)
+        }
+        fn stop(&mut self) {}
+    }
+    assert!(!Quiet.more());
+}
+
+/// A run that left something to read is followed by another at once, though
+/// nothing new was said (#1458). One that left nothing isn't, whichever way
+/// either ended.
+#[test]
+fn what_a_run_left_is_read_by_one_right_after_it() {
+    for outcome in [Outcome::Done, Outcome::NothingNew, Outcome::Failed] {
+        let mut rig = started_after_a_chat();
+        rig.leaves_more(outcome);
+        let next = rig.tick(T0 + HOUR + 60, open());
+        assert_eq!(next.ended, Some((String::from("memory"), outcome)));
+        assert_eq!(next.started, Some(memory_starts()), "in the same tick");
+        assert!(rig.kept("memory").more);
+        rig.finish(outcome);
+        let after = rig.tick(T0 + HOUR + 120, open());
+        assert_eq!((after.started, after.nothing_new), (None, Vec::new()));
+        let kept = rig.kept("memory");
+        assert_eq!((kept.due, kept.more, kept.followed), (None, false, 1));
+        assert_eq!(kept.outcome, Some(outcome));
+        assert_eq!(rig.starts.count(), 2);
+    }
+}
+
+/// A chat run that ends while the loop's run is finishing puts the next one an
+/// hour off, though this one left something to read: it's read then.
+#[test]
+fn what_a_run_left_waits_for_quiet_after_a_chat_that_ended_meanwhile() {
+    let mut rig = started_after_a_chat();
+    let chat = T0 + HOUR + 30;
+    rig.clock.activity(at(chat), &*rig.store).unwrap();
+    rig.leaves_more(Outcome::Done);
+    let ended = rig.tick(chat + 30, open());
+    assert_eq!(ended.ended, Some((String::from("memory"), Outcome::Done)));
+    assert_eq!(ended.started, None, "not quiet yet");
+    let kept = rig.kept("memory");
+    assert_eq!((kept.due, kept.more), (Some(chat + HOUR), true));
+    assert_eq!(rig.tick(chat + HOUR - 1, open()).started, None);
+    assert_eq!(rig.tick(chat + HOUR, open()).started, Some(memory_starts()));
+    assert_eq!(rig.kept("memory").followed, 0);
+}
+
+/// Runs follow each other only so often without new activity: what's left
+/// then waits for it, and it's followed anew.
+#[test]
+fn runs_follow_each_other_only_so_often() {
+    let mut rig = started_after_a_chat();
+    let mut now = T0 + HOUR;
+    for _ in 0..MAX_FOLLOWED {
+        rig.leaves_more(Outcome::Done);
+        now += 60;
+        assert_eq!(rig.tick(now, open()).started, Some(memory_starts()));
+    }
+    rig.leaves_more(Outcome::Done);
+    now += 60;
+    assert_eq!(rig.tick(now, open()).started, None);
+    let kept = rig.kept("memory");
+    assert_eq!(
+        (kept.due, kept.more, kept.followed),
+        (None, false, MAX_FOLLOWED)
+    );
+    rig.clock.activity(at(now), &*rig.store).unwrap();
+    now += HOUR;
+    assert_eq!(rig.tick(now, open()).started, Some(memory_starts()));
+    assert_eq!(rig.kept("memory").followed, 0);
+    rig.leaves_more(Outcome::Done);
+    assert_eq!(rig.tick(now + 60, open()).started, Some(memory_starts()));
+}
+
+/// The owner pauses, or writes, while a run that follows another is in
+/// flight: it's stopped, and runs again after, with nothing new said or with
+/// something.
+#[test]
+fn a_run_that_follows_another_runs_again_once_stopped() {
+    let paused = Gate {
+        paused: true,
+        ..open()
+    };
+    let chatting = Gate {
+        chat_active: true,
+        ..open()
+    };
+    for (gate, writes) in [(paused, false), (chatting, true)] {
+        let mut rig = started_after_a_chat();
+        rig.leaves_more(Outcome::Done);
+        let mut now = T0 + HOUR + 60;
+        assert_eq!(rig.tick(now, open()).started, Some(memory_starts()));
+        now += 60;
+        assert!(rig.tick(now, gate).stopping.is_some());
+        rig.finish(Outcome::Stopped);
+        now += 60;
+        assert_eq!(rig.tick(now, gate).started, None);
+        assert!(rig.kept("memory").more, "still to read");
+        if writes {
+            rig.clock.activity(at(now), &*rig.store).unwrap();
+            now += 60;
+            assert_eq!(rig.tick(now, open()).started, None, "not quiet yet");
+            now += HOUR;
+        }
+        now += 60;
+        assert!(rig.tick(now, open()).started.is_some());
+        assert_eq!(rig.starts.count(), 3);
+        // Run again, it counts once; with something new said, not at all.
+        assert_eq!(rig.kept("memory").followed, u32::from(!writes));
+    }
+}
+
+/// A restart between the two runs: the one that follows still does. A
+/// restart during it: what it had to read waits for the next chat, as a run
+/// an earlier broker left always has, and isn't forgotten.
+#[test]
+fn a_restart_keeps_what_a_run_left() {
+    let mut rig = started_after_a_chat();
+    let paused = Gate {
+        paused: true,
+        ..open()
+    };
+    rig.leaves_more(Outcome::Done);
+    assert_eq!(rig.tick(T0 + HOUR + 60, paused).started, None);
+    let restarted = |rig: &mut Rig| rig.clock = Clock::new(vec![after_chats()]);
+    restarted(&mut rig);
+    let mut now = T0 + HOUR + 120;
+    let report = rig.tick(now, open());
+    assert_eq!(
+        (report.interrupted, report.started),
+        (None, Some(memory_starts()))
+    );
+    restarted(&mut rig);
+    now += 60;
+    let report = rig.tick(now, open());
+    assert_eq!(report.interrupted, Some(String::from("memory")));
+    assert_eq!(report.started, None);
+    assert!(rig.kept("memory").more);
+    rig.clock.activity(at(now), &*rig.store).unwrap();
+    assert_eq!(rig.tick(now + HOUR, open()).started, Some(memory_starts()));
+}
+
+/// The owner asked for the run: the one that follows is theirs too, and
+/// doesn't wait for memory either.
+#[test]
+fn a_run_that_follows_one_the_owner_asked_for_doesnt_wait_for_memory() {
+    for asked in [true, false] {
+        let mut rig = Rig::new(vec![after_chats()]);
+        let _ = rig.tick(T0, open());
+        rig.clock.activity(at(T0), &*rig.store).unwrap();
+        let _ = rig.store.update(&mut |state| {
+            state.loops.entry(String::from("memory")).or_default().asked = asked;
+        });
+        assert!(rig.tick(T0 + HOUR, open()).started.is_some());
+        rig.leaves_more(Outcome::Done);
+        let short = Gate {
+            memory_low: true,
+            ..open()
+        };
+        let next = rig.tick(T0 + HOUR + 60, short);
+        assert_eq!(next.started.is_some(), asked);
+    }
 }
 
 /// A run that can't start is recorded as failed, and nothing is left

@@ -2251,8 +2251,41 @@ pub struct Kept {
     pub loop_asked: Option<String>,
 }
 
+/// What the memory loop found and didn't keep, by why (v50, #1458): counts,
+/// never what it was.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct LoopDropped {
+    /// It rested on none of the owner's own messages.
+    pub not_theirs: u32,
+    /// The owner's words it quoted don't say it.
+    pub unsaid: u32,
+    /// A memory already says it.
+    pub known: u32,
+    /// The owner had said no to it.
+    pub refused: u32,
+    /// It held a secret kept in the vault.
+    pub secret: u32,
+    /// Its words aren't what a memory may be: too long, or about a day
+    /// without saying which.
+    pub unfit: u32,
+    /// A tidying that would have lost something the owner's memory says, or
+    /// one more than a night's.
+    pub tidying: u32,
+}
+
+impl LoopDropped {
+    /// Whether nothing was dropped.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
-/// counts of its last run that applied, never what it read or wrote.
+/// counts of its last run that applied, with those it followed, never what
+/// it read or wrote.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LoopReport {
@@ -2283,6 +2316,13 @@ pub struct LoopReport {
     /// Whether the owner lets it give that server any message (v40).
     #[serde(default)]
     pub reads_all: bool,
+    /// What it found and didn't keep, by why (v50, #1458).
+    #[serde(default, skip_serializing_if = "LoopDropped::is_none")]
+    pub dropped: LoopDropped,
+    /// Whether it left something it may read (v50, #1458): a run right
+    /// after it reads that, or the one after the next chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// Where a memory listed without it came from.
@@ -6731,8 +6771,7 @@ mod tests {
     }
 
     /// v21 (WO-058 slice 3): what the memory loop did and whether it runs,
-    /// the owner's switch for it, and a memory it kept or merged; a
-    /// listing from before says it kept and merged none.
+    /// and the owner's switch for it.
     #[test]
     fn the_memory_loop_is_on_the_wire() {
         pinned(
@@ -6794,15 +6833,34 @@ mod tests {
                         elsewhere: Some(4),
                         server: Some(s("openrouter.ai:443")),
                         reads_all: true,
+                        dropped: LoopDropped {
+                            not_theirs: 1,
+                            unsaid: 2,
+                            known: 3,
+                            refused: 4,
+                            secret: 5,
+                            unfit: 6,
+                            tidying: 7,
+                        },
+                        more: true,
                     },
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
                 "on": true, "last_run": 1_795_000_000_u64, "merged": 2, "corrected": 1,
                 "kept": 3, "asked": 1, "waiting": 0, "elsewhere": 4,
-                "server": "openrouter.ai:443", "reads_all": true
+                "server": "openrouter.ai:443", "reads_all": true,
+                "dropped": {"not_theirs": 1, "unsaid": 2, "known": 3, "refused": 4,
+                            "secret": 5, "unfit": 6, "tidying": 7},
+                "more": true
             }}}),
         );
+    }
+
+    /// One that never ran, and one from before v40 and v50; a memory from
+    /// before v21, and one a run merged.
+    #[test]
+    fn a_loop_that_never_ran_and_what_it_merged_are_on_the_wire() {
         pinned(
             &UiActionResult::Memory {
                 outcome: KeptResult::Loop {

@@ -5,6 +5,9 @@ use serde_json::json;
 
 use super::*;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: Ideas = Ideas::none();
+
 /// 2026-11-28T00:00:00Z.
 const NOW: u64 = 1_795_824_000;
 
@@ -148,6 +151,8 @@ fn facts(run: &Run) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
+        ideas: Some(&NO_IDEAS),
+        before: Before::default(),
     }
 }
 
@@ -422,7 +427,7 @@ fn a_small_budget_reads_a_few_exchanges_at_a_time() {
     let many: Vec<_> = (0..40)
         .map(|at| item(&format!("m{at}"), &"x".repeat(400), None, true))
         .collect();
-    let (snapshot, given) = snapshot_within(&many, "c1", &talk, budget);
+    let (snapshot, given) = snapshot_within(&many, "c1", &talk, Reading::Whole, budget);
     let spent: usize = snapshot.records().map(cost).sum();
     let memory_bytes: usize = snapshot
         .records()
@@ -439,9 +444,74 @@ fn a_small_budget_reads_a_few_exchanges_at_a_time() {
     let read = given.read_to.unwrap();
     assert!((1..6).contains(&read), "some read, the rest left: {read}");
     // A budget past the most is held to it.
-    let (_, wide) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES * 2);
-    let (_, most) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES);
+    let (_, wide) = snapshot_within(&[], "c1", &talk, Reading::Whole, MAX_SNAPSHOT_BYTES * 2);
+    let (_, most) = snapshot_within(&[], "c1", &talk, Reading::Whole, MAX_SNAPSHOT_BYTES);
     assert_eq!(wide.read_to, most.read_to);
+}
+
+/// #1458: the first exchange is read however long it is, its texts cut
+/// shorter where they must be: left out, no run would ever read it, nor what
+/// came after it. The next waits for its own run, and is first there.
+#[test]
+fn the_first_exchange_always_has_its_place() {
+    // Quotes, which take two bytes each as they're handed over.
+    let long = "\"".repeat(MAX_RECORD_BYTES);
+    let talk: Vec<(u64, ChatExchange)> = (1..=2)
+        .map(|at| {
+            let said = ChatExchange {
+                user: format!("{at}{long}"),
+                assistant: long.clone(),
+            };
+            (at, said)
+        })
+        .collect();
+    let many: Vec<_> = (0..40)
+        .map(|at| item(&format!("m{at}"), &"x".repeat(400), None, true))
+        .collect();
+    for budget in [MIN_SNAPSHOT_BYTES, 16_384, MAX_SNAPSHOT_BYTES] {
+        let (snapshot, given) = snapshot_within(&many, "c1", &talk, Reading::Whole, budget);
+        assert_eq!(given.read_to, Some(1), "{budget}");
+        let spent: usize = snapshot.records().map(cost).sum();
+        assert!(spent <= budget, "{spent} of {budget}");
+        let owners = snapshot
+            .get(&"message:c1/1-owner".parse().unwrap())
+            .unwrap();
+        assert!(owners.text.starts_with("1\""), "some of it: {budget}");
+        let left = talk.get(1..).unwrap();
+        let (_, next) = snapshot_within(&many, "c1", left, Reading::Whole, budget);
+        assert_eq!(next.read_to, Some(2), "{budget}");
+    }
+}
+
+/// #1458: what the runs before it that night merged and asked counts toward
+/// what a run may.
+#[test]
+fn a_nights_merges_and_questions_are_bounded_together() {
+    let run = run();
+    let handles = ["memory:user/m1", "memory:user/m2"];
+    let merge = json!([{"claim": "merge", "memories": handles, "keep": "memory:user/m1",
+                        "cites": [{"handle": "memory:user/m1"}, {"handle": "memory:user/m2"}]}]);
+    let ask = json!([{"claim": "check", "memory": "memory:user/m1", "why": "It's a while ago.",
+                      "cites": [{"handle": "memory:user/m1"}]}]);
+    let verdict = |claims, before| {
+        let facts = Facts {
+            before,
+            ..facts(&run)
+        };
+        judged_with(claims, &run, &facts).first().unwrap().verdict
+    };
+    let none = Verdict::Drop(Dropped::TooMany);
+    for (merged, asked, merges, asks) in [
+        (0, 0, Verdict::Apply, Verdict::Apply),
+        (MAX_MERGES_PER_RUN, 0, none, Verdict::Apply),
+        (0, MAX_CHECKS_PER_RUN, Verdict::Apply, none),
+    ] {
+        let before = Before { merged, asked };
+        assert_eq!(
+            (verdict(&merge, before), verdict(&ask, before)),
+            (merges, asks)
+        );
+    }
 }
 
 #[test]
