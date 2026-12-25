@@ -414,7 +414,6 @@ impl HeldHit {
                 return false;
             }
             if started.elapsed() >= within {
-                tracing::debug!("a run's session begins before what it was given is noted");
                 return false;
             }
             std::thread::sleep(MARKS_POLL);

@@ -1657,8 +1657,26 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
 /// How long a chat run's session waits for the chat to note what the run was
-/// given, before it answers.
-const MARKED_WITHIN: Duration = Duration::from_secs(5);
+/// given, before it answers. The chat does it as soon as the run has started;
+/// what it waits for there is the disk, and the key's keeper.
+const MARKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Whether the session of the run in `cell` answers it, once the chat noted
+/// what it was given: not when it's stopped before that. When that isn't
+/// there `within` the time, it's answered as one of which nothing can be told.
+fn answers(hit: &HeldHit, stop: &AtomicBool, cell: &str, within: Duration) -> bool {
+    if hit.until_marked(stop, within) || hit.over() {
+        return true;
+    }
+    if stop.load(Ordering::Acquire) {
+        return false;
+    }
+    tracing::warn!(
+        "a run is answered before what it was given is noted: it counts as one that read from outside"
+    );
+    crate::conversation_taint::unsure(cell);
+    true
+}
 
 /// Serves the one session a run gets, on the connection its helper sends
 /// on `handoff`, as the run's cell `cell_id`. Returns once `stop` is set
@@ -1695,8 +1713,9 @@ fn serve_run_session(
             }
         }
     };
-    // Past this it counts as one that read from outside.
-    let _ = hit.until_marked(stop, MARKED_WITHIN);
+    if !answers(hit, stop, cell_id.as_str(), MARKED_WITHIN) {
+        return;
+    }
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,
@@ -3078,6 +3097,41 @@ pub(crate) mod tests {
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         helper_run(&script, &dir, Duration::from_secs(30))
+    }
+
+    /// A run whose chat never notes what it was given is answered as one of
+    /// which nothing can be told, one its owner stopped is told so, and one
+    /// whose session is stopped isn't answered.
+    #[test]
+    fn a_run_nothing_was_noted_of_is_answered_as_one_that_read() {
+        use crate::conversation_taint::{began, clean, ended};
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let waiting = || {
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            hit
+        };
+        let stopped = waiting();
+        stopped.stop();
+        let long = Duration::from_secs(60);
+        for (cell, hit, stop, within, answered, stays) in [
+            ("run-marks-there", HeldHit::default(), &on, long, true, true),
+            (
+                "run-marks-late",
+                waiting(),
+                &on,
+                Duration::ZERO,
+                true,
+                false,
+            ),
+            ("run-marks-stopped", stopped, &on, long, true, true),
+            ("run-marks-gone", waiting(), &off, long, false, true),
+        ] {
+            began(cell, false, false);
+            assert_eq!(answers(&hit, stop, cell, within), answered, "{cell}");
+            assert_eq!(clean(cell), stays, "{cell}");
+            let _ = ended(cell);
+        }
     }
 
     /// A cell's run told that its chat noted what it was given lets its

@@ -226,6 +226,25 @@ struct Run {
     told: Told,
     /// What it was given of what the owner said, now and earlier (WO-081).
     said: crate::said::InRun,
+    /// Its session went on before the chat had noted what it was given
+    /// ([`Runs::unsure`]).
+    unsure: bool,
+}
+
+/// What the chat registers a run with ([`Runs::begun`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Given<'a> {
+    /// Whether its conversation had read from outside.
+    pub tainted: bool,
+    /// Whether files were sent in with its message.
+    pub files: bool,
+    /// Whether an earlier run in its conversation was told of a skill.
+    pub told: bool,
+    /// The owner's messages it was given.
+    pub said: &'a [String],
+    /// What it was given, or its conversation has, that isn't the owner's own
+    /// words, whatever it looks like.
+    pub held: &'a [String],
 }
 
 /// What a run was told of skills (WO-069), each later one no less than
@@ -252,11 +271,16 @@ impl Run {
             pasted: Vec::new(),
             told: Told::Nothing,
             said: crate::said::InRun::default(),
+            unsure: false,
         }
     }
 
     fn tainted(&self) -> bool {
-        self.earlier || self.files || !self.kinds.is_empty() || self.told == Told::Unheld
+        self.unsure
+            || self.earlier
+            || self.files
+            || !self.kinds.is_empty()
+            || self.told == Told::Unheld
     }
 }
 
@@ -268,7 +292,8 @@ pub enum Before {
     /// outside.
     Clean,
     /// The broker can't place the run (a scheduled run, a hook, a cell the
-    /// chat let go): taken to have read from outside.
+    /// chat let go), or answered it before the chat had noted what it was
+    /// given: taken to have read from outside.
     Unknown,
     /// It had: its conversation before it began (`earlier`), files sent
     /// in with its message (`files`), and the outside tools whose answers
@@ -452,6 +477,30 @@ impl Runs {
             files,
             ..run
         });
+    }
+
+    /// Registers the run in `cell` with all the chat gave it, at once: none
+    /// is asked about that's there with only some of it.
+    pub fn begun(&mut self, cell: &str, given: Given<'_>) {
+        self.began(cell, given.tainted, given.files);
+        if given.told {
+            self.told_earlier(cell);
+        }
+        for text in given.said {
+            self.given(cell, text);
+        }
+        for text in given.held {
+            self.held(cell, text);
+        }
+    }
+
+    /// The run in `cell` was answered before the chat had noted what it was
+    /// given: nothing of what reached it can be told, and it counts as one
+    /// that read from outside, registered since or not.
+    pub fn unsure(&mut self, cell: &str) {
+        if let Some(run) = self.noted(cell) {
+            run.unsure = true;
+        }
     }
 
     /// The run in `cell`, to note a use by: registered, or held until it
@@ -661,6 +710,7 @@ impl Runs {
     pub fn before(&self, cell: &str) -> Before {
         match self.registered.iter().find(|run| run.cell == cell) {
             None => Before::Unknown,
+            Some(run) if run.unsure => Before::Unknown,
             Some(run) if !run.earlier && !run.files && run.served.is_empty() => Before::Clean,
             Some(run) => Before::Read {
                 earlier: run.earlier,
@@ -694,6 +744,16 @@ fn shared() -> std::sync::MutexGuard<'static, Runs> {
 /// [`Runs::began`], of the broker's own.
 pub fn began(cell: &str, tainted: bool, files: bool) {
     shared().began(cell, tainted, files);
+}
+
+/// [`Runs::begun`], of the broker's own.
+pub fn begun(cell: &str, given: Given<'_>) {
+    shared().begun(cell, given);
+}
+
+/// [`Runs::unsure`], of the broker's own.
+pub fn unsure(cell: &str) {
+    shared().unsure(cell);
 }
 
 /// [`Runs::given`], of the broker's own.
@@ -1185,6 +1245,44 @@ mod tests {
         );
         runs.began("cell-1", false, false);
         assert!(!runs.clean("cell-1"), "still held");
+        // All a run is given is there as it's registered, whatever it is.
+        let (own, others) = (
+            String::from("The car is a Fiat."),
+            String::from("It's a Seat."),
+        );
+        let paste = "One.\n\nTwo.\n\nThe hall is free on Monday.";
+        for (at, told) in [false, true].into_iter().enumerate() {
+            let cell = format!("cell-given-{at}");
+            runs.begun(
+                &cell,
+                Given {
+                    tainted: false,
+                    files: false,
+                    told,
+                    said: &[own.clone(), String::from(paste)],
+                    held: std::slice::from_ref(&others),
+                },
+            );
+            assert!(runs.clean(&cell));
+            assert_eq!(runs.told_of_a_skill(&cell), told);
+            let held = [&others, "The hall is free on Monday.", &own]
+                .map(|words| runs.from_paste(&cell, words));
+            assert_eq!(held, [true, true, false], "the owner's own isn't");
+            assert!(!runs.ended(&cell));
+        }
+
+        // One answered too early stays so, also once it's registered.
+        for early in [true, false] {
+            let cell = if early { "cell-asked" } else { "cell-noted" };
+            if early {
+                runs.unsure(cell);
+            }
+            runs.began(cell, false, false);
+            runs.unsure(cell);
+            assert_eq!(runs.before(cell), Before::Unknown);
+            assert!(!runs.clean(cell) && runs.ended(cell));
+        }
+
         // A paste given early is its own; one never registered is tainted.
         let mut runs = Runs::new();
         runs.given("cell-pasted", "One.\n\nTwo.\n\nThree.\n\nFour.");
