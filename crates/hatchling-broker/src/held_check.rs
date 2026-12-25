@@ -194,6 +194,29 @@ enum TurnedAway {
     },
 }
 
+/// What a model's server answered a call with that says why the run got no
+/// answer from it, by its status, or the error in place of the answer, as the
+/// broker's own proxy saw it (#1276).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerSaid {
+    /// That it found nothing there (404): most often it doesn't have the
+    /// model, or not for this account.
+    NoSuchModel,
+    /// That it failed (5xx), or an error that came with success.
+    Fault,
+}
+
+impl ServerSaid {
+    /// What `status` says, if it's one of these.
+    pub(crate) const fn of(status: u16) -> Option<Self> {
+        match status {
+            404 => Some(Self::NoSuchModel),
+            500..=599 => Some(Self::Fault),
+            _ => None,
+        }
+    }
+}
+
 /// What the broker saw a tree do, for one that's turned away by its model's
 /// provider (#1444).
 #[derive(Debug, Default)]
@@ -207,6 +230,9 @@ struct Seen {
     acted: bool,
     /// Whether it isn't put back once more ([`HeldHit::last_try`]).
     last_try: bool,
+    /// What its server said to its last model call, when that's why the call
+    /// had no answer.
+    said: Option<ServerSaid>,
 }
 
 impl Tree {
@@ -334,6 +360,23 @@ impl HeldHit {
     /// key, as the broker saw its server answer (#1444).
     pub(crate) fn key_told(&self, refused: bool) {
         self.tree().seen.turned_away = refused.then_some(TurnedAway::Key);
+    }
+
+    /// Notes that the tree asks its model again: what its server said before
+    /// is no longer why the run has no answer.
+    pub(crate) fn asks_its_model(&self) {
+        self.tree().seen.said = None;
+    }
+
+    /// Notes what the server said to the call just asked.
+    pub(crate) fn server_told(&self, said: Option<ServerSaid>) {
+        self.tree().seen.said = said;
+    }
+
+    /// What its server said to its last model call, when it answered that one
+    /// with something that says why there's no answer (#1276).
+    pub(crate) fn server_said(&self) -> Option<ServerSaid> {
+        self.tree().seen.said
     }
 
     /// Notes that the model call just noted ([`Self::key_told`]) was turned

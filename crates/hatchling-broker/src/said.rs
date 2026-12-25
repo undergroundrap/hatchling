@@ -151,23 +151,18 @@ pub const NOW_KEPT: &str = "What you write here is now kept on this computer, en
 /// What the owner is told when a message of theirs couldn't be kept.
 pub const UNKEPT: &str = "What you wrote just now may not have been kept on this computer, so the agent may not find it in later conversations. Hatchling couldn't check it or write it down: the disk may be full or failing. You're told this once until Hatchling starts again, and what you write until then may not be kept either.";
 
-/// What the owner is told when an answer, with what they wrote before it,
-/// couldn't be kept in the conversation.
-pub const UNKEPT_ANSWER: &str = "The last answer, and what you wrote before it, may not have been kept on this computer. The conversation goes on, but they may be missing from it once Hatchling starts again. The disk may be full or failing. You're told this once until Hatchling starts again, and what comes until then may not be kept either.";
+/// Where the conversations are whose owner was told [`UNKEPT`] since this
+/// broker started.
+static TOLD_UNKEPT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// Which of [`UNKEPT`] and [`UNKEPT_ANSWER`] the owner was told since this
-/// broker started, by where their conversation is.
-static TOLD_UNKEPT: Mutex<BTreeSet<(PathBuf, &'static str)>> = Mutex::new(BTreeSet::new());
-
-/// Tells the owner `what` once, in the chat: a log alone would leave them
+/// Tells the owner [`UNKEPT`] once, in the chat: a log alone would leave them
 /// counting on what isn't there.
-pub fn tell_unkept(config: &Config, what: &'static str) {
-    let of = (config.scheduler.conversation.clone(), what);
+fn tell_unkept(config: &Config) {
     let mut told = TOLD_UNKEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let is_new = told.insert(of);
+    let is_new = told.insert(config.scheduler.conversation.clone());
     drop(told);
     if is_new {
-        crate::approval_board::board(config).tell_owner(what);
+        crate::approval_board::board(config).tell_owner(UNKEPT);
     }
 }
 
@@ -254,7 +249,7 @@ pub fn keep(
         Err(error) => {
             tracing::warn!(%error, "a message of the owner's wasn't kept");
             if keeps(&config.scheduler.owners()) {
-                tell_unkept(config, UNKEPT);
+                tell_unkept(config);
             }
         }
     }

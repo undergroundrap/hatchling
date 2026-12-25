@@ -925,6 +925,38 @@ fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
     })
 }
 
+/// How many of a stream's last events may say what its call used.
+const LAST_EVENTS: usize = 8;
+
+/// What a streamed reply's `body` says at its end that its model wrote, and
+/// how many events it came in; `None` for one that isn't a stream, or whose
+/// last few events don't say.
+///
+/// Only those are read, as each shape says the final count there: it's read
+/// for every call a chat makes, beside the count that's kept.
+pub(crate) fn stated_in_stream(body: &[u8]) -> Option<(u64, u64)> {
+    if !hatchling_model::stream::is_stream(body) {
+        return None;
+    }
+    let wrote = body
+        .rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| line.trim_ascii().strip_prefix(b"data:"))
+        .take(LAST_EVENTS)
+        .filter_map(|data| serde_json::from_slice::<Value>(data).ok())
+        .find_map(|event| {
+            let kind = event.get("type").and_then(Value::as_str);
+            if kind.is_some_and(|kind| kind == "message_start" || STARTS.contains(&kind)) {
+                return None;
+            }
+            let usage = event
+                .get("usage")
+                .filter(|usage| usage.is_object())
+                .or_else(|| event.get("response")?.get("usage"))?;
+            WROTE.iter().find_map(|key| usage.get(*key)?.as_u64())
+        })?;
+    Some((wrote, events(body)))
+}
+
 /// The events a Responses stream starts with, before it has counted.
 const STARTS: [&str; 3] = [
     "response.created",
@@ -2253,6 +2285,29 @@ mod tests {
     }
 
     const OLLAMA: &str = r#"{"model":"qwen3.5:9b","usage":{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500}}"#;
+
+    /// What a stream says at its end that its model wrote is read in each
+    /// shape, with its events. One that says it only as it starts, or not
+    /// near its end, or isn't a stream, says none (#961).
+    #[test]
+    fn what_a_stream_says_it_wrote_is_read_at_its_end() {
+        let chat = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi there\"}}],\"usage\":null}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":7}}\n\ndata: [DONE]\n\n";
+        let messages = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"output_tokens\":1}},\"usage\":{\"output_tokens\":2}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":41}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let responses = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"usage\":{\"output_tokens\":3}}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":52}}}\n\n";
+        assert_eq!(stated_in_stream(chat.as_bytes()), Some((7, 2)));
+        assert_eq!(stated_in_stream(messages.as_bytes()), Some((41, 3)));
+        assert_eq!(stated_in_stream(responses.as_bytes()), Some((52, 2)));
+        let started = |stream: &str, end: &str| stream.split(end).next().unwrap().to_owned();
+        let cut = started(messages, "event: message_delta");
+        assert_eq!(stated_in_stream(cut.as_bytes()), None);
+        let cut = started(responses, "event: response.completed");
+        assert_eq!(stated_in_stream(cut.as_bytes()), None);
+        let far = |after: usize| format!("{chat}{}", "data: {}\n\n".repeat(after));
+        assert_eq!(stated_in_stream(far(6).as_bytes()), Some((7, 8)));
+        assert_eq!(stated_in_stream(far(7).as_bytes()), None);
+        assert_eq!(stated_in_stream(OLLAMA.as_bytes()), None);
+        assert_eq!(stated_in_stream(b""), None);
+    }
 
     /// A reply read as from a server that doesn't charge.
     fn read_reply(method: &str, path: &str, bytes: usize, body: &[u8], at: i64) -> Option<Call> {

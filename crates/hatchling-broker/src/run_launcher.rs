@@ -1062,6 +1062,29 @@ fn model_failed(code: i32) -> bool {
     )
 }
 
+/// The status a run is told to have ended with whose agent exited `code`:
+/// that one, or, when the agent got no answer from its model and the broker
+/// saw its server give one that says why, what the server `said` (#1276).
+/// The two statuses for that are the broker's own: from an agent, either says
+/// no more than that it got no answer.
+fn explained(code: i32, said: Option<crate::held_check::ServerSaid>) -> i32 {
+    use crate::held_check::ServerSaid;
+    use hatchling_core::run_failure::RunFailure;
+    let unanswered = matches!(
+        RunFailure::from_code(code),
+        Some(RunFailure::ModelUnavailable | RunFailure::NoSuchModel | RunFailure::ServerFault)
+    );
+    if !unanswered {
+        return code;
+    }
+    let failure = match said {
+        Some(ServerSaid::NoSuchModel) => RunFailure::NoSuchModel,
+        Some(ServerSaid::Fault) => RunFailure::ServerFault,
+        None => RunFailure::ModelUnavailable,
+    };
+    i32::from(failure.code())
+}
+
 impl Run for CellRun<'_> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
@@ -1120,7 +1143,8 @@ impl Run for CellRun<'_> {
                 Err(String::from(crate::chat_run::CALLS_USED_UP))
             }
             RunEnd::Exited { code, errors, .. } => {
-                self.ending = Some(hatchling_scheduler::Ending::Exited(code));
+                let told = explained(code, self.hit.server_said());
+                self.ending = Some(hatchling_scheduler::Ending::Exited(told));
                 if model_failed(code) {
                     if let Some((endpoint, name)) = &self.model {
                         crate::probe_memory::forget(endpoint, name);
@@ -1746,6 +1770,22 @@ pub fn until_next_tick(now: Timestamp) -> Duration {
     Duration::from_secs(whole).saturating_sub(Duration::from_nanos(nanos))
 }
 
+/// What starts the dispatcher's runs, a launcher in a launcher: a script its
+/// owner approved is the broker's to run (WO-079), a feed is answered by the
+/// broker, and every other run gets its own cell. What asks a run anything
+/// asks through all of them, so each has to pass it on (#1482).
+pub(crate) fn dispatchers<'scope, 'env>(
+    scope: &'scope Scope<'scope, 'env>,
+    config: &'env Config,
+    key: &'env dyn OpensStores,
+    hub: Option<&'env LocalHub>,
+    env: RunEnv,
+) -> impl Launcher {
+    let cells = CellLauncher::new(scope, config, key, env);
+    let feeds = crate::feed_run::FeedLauncher::new(config, cells);
+    crate::script_run::ScriptLauncher::new(scope, config, key, hub, feeds)
+}
+
 /// The dispatcher loop: tick after each minute boundary, forever, with
 /// the real launcher, store, and delivery.
 pub fn dispatch_forever<'scope, 'env>(
@@ -1755,21 +1795,12 @@ pub fn dispatch_forever<'scope, 'env>(
     hub: Option<&'env LocalHub>,
     env: RunEnv,
 ) -> ! {
-    // Feed runs are answered by the broker; every other run
-    // gets its own cell.
     let memory = crate::memory_seat::MemoryLauncher::new(
         CellLauncher::new(scope, config, key, env.clone()),
         config,
         key,
     );
-    // A script its owner approved is the broker's to run too (WO-079).
-    let launcher = crate::script_run::ScriptLauncher::new(
-        scope,
-        config,
-        key,
-        hub,
-        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
-    );
+    let launcher = dispatchers(scope, config, key, hub, env);
     let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart
@@ -3486,6 +3517,63 @@ pub(crate) mod tests {
         );
         assert_eq!(paused("key-paused-acted", true, true), Some(Ending::Paused));
         assert_eq!(paused("paused-alone", false, false), Some(Ending::Paused));
+    }
+
+    /// A run whose agent got no answer from its model ends by what its server
+    /// said, when the broker saw that; one that ended for another reason ends
+    /// as its agent says (#1276).
+    #[test]
+    fn a_run_its_server_told_why_ends_with_that() {
+        use crate::held_check::ServerSaid;
+        use hatchling_core::run_failure::RunFailure;
+        let code = |failure: RunFailure| i32::from(failure.code());
+        let unavailable = code(RunFailure::ModelUnavailable);
+        let steps = code(RunFailure::OutOfSteps);
+        for (name, exits, said, ends) in [
+            ("said-none", unavailable, None, unavailable),
+            (
+                "said-no-model",
+                unavailable,
+                Some(ServerSaid::NoSuchModel),
+                code(RunFailure::NoSuchModel),
+            ),
+            (
+                "said-fault",
+                unavailable,
+                Some(ServerSaid::Fault),
+                code(RunFailure::ServerFault),
+            ),
+            ("said-steps", steps, Some(ServerSaid::Fault), steps),
+            ("said-plain", 1, Some(ServerSaid::NoSuchModel), 1),
+            // Its agent's word alone makes neither of the broker's two.
+            (
+                "said-by-itself",
+                code(RunFailure::NoSuchModel),
+                None,
+                unavailable,
+            ),
+            (
+                "said-fault-by-itself",
+                code(RunFailure::ServerFault),
+                None,
+                unavailable,
+            ),
+            (
+                "said-otherwise",
+                code(RunFailure::NoSuchModel),
+                Some(ServerSaid::Fault),
+                code(RunFailure::ServerFault),
+            ),
+        ] {
+            let mut run = exited_run(name, exits, "");
+            run.hit.server_told(said);
+            // The log keeps the agent's own word.
+            let failed = run.poll().unwrap().unwrap_err();
+            let logged = format!("the run exited {exits}:");
+            assert!(failed.starts_with(&logged), "{failed}");
+            let ending = Some(hatchling_scheduler::Ending::Exited(ends));
+            assert_eq!(run.ending(), ending, "{name}");
+        }
     }
 
     /// A run says whether its model answered it as the broker saw that,
