@@ -3944,6 +3944,21 @@ mod tests {
         assert_eq!(launcher.0.borrow().len(), 1);
     }
 
+    /// Only a run that says so is a separate chat's (WO-082): one that says
+    /// nothing of it is of a chat that shares, as every run was before.
+    #[test]
+    fn a_run_that_says_nothing_of_it_isnt_kept_apart() {
+        /// A run that says no more than it must.
+        struct Plain;
+        impl Run for Plain {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                Some(Ok(String::new()))
+            }
+        }
+        assert!(Plain.poll().is_some());
+        assert!(!Plain.apart(), "it was taken for a separate chat's");
+    }
+
     /// A scheduled run's output is delivered as coming from its run, on the
     /// retry too.
     #[test]
