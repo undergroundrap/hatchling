@@ -7159,14 +7159,11 @@ mod recall_ask_tests {
         };
         let chat = of(&|request| request.chat = true);
         let kinds = [
-            ("schedule", of(&|_| {})),
-            ("hook", of(&|request| request.event = Some(hook.clone()))),
-            ("follow-up", of(&|request| request.depth = 1)),
-            ("away", of(&|request| request.keeps_running = true)),
-            (
-                "subagent",
-                crate::subagent_ops::child_config(&chat, &grants(), run, socket()),
-            ),
+            of(&|_| {}),
+            of(&|request| request.event = Some(hook.clone())),
+            of(&|request| request.depth = 1),
+            of(&|request| request.keeps_running = true),
+            crate::subagent_ops::child_config(&chat, &grants(), run, socket()),
         ];
         // The registry has the run as the chat's: only its settings say what
         // it is.
@@ -7178,11 +7175,15 @@ mod recall_ask_tests {
         };
         let own = search(&chat).unwrap();
         assert_eq!((own.state, own.own.len()), (SaidState::Searched, 1));
-        for (kind, config) in kinds {
+        let told_no = kinds.map(|config| {
             let found = search(&config).unwrap();
-            assert_eq!(found.state, SaidState::NotThisRun, "{kind}");
-            assert!(found.own.is_empty() && found.pasted.is_empty(), "{kind}");
-        }
+            let nothing = found.own.is_empty() && found.pasted.is_empty();
+            nothing && found.state == SaidState::NotThisRun
+        });
+        assert_eq!(
+            told_no, [true; 5],
+            "in order: a schedule, a hook, a follow-up, one that goes on alone, a subagent"
+        );
         let model = crate::model_choice::server(&broker.scheduler);
         let seat = seat_request(&broker, "memory", false, &model);
         let seat = seat_config(&broker, &seat, &model, run, socket());
