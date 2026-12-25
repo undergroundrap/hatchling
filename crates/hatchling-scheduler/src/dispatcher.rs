@@ -73,7 +73,8 @@
 //!      start, until a run of it gets an answer from its model: its own
 //!      request may be too large, and the rest would wait for it at every
 //!      fire. Its owner is told of it once a day at most, and only one
-//!      they're told of is kept, in the place of the one kept before.
+//!      they're told of, or that couldn't be told, is kept, in the place of
+//!      the one kept before.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held

@@ -475,9 +475,16 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
     std::fs::create_dir(&noted).unwrap();
     let came = judges(vec![(0, true)]);
     assert_eq!(came, Err(NothingCame::Untold));
-    // Whatever became of the key: what they deleted stays the reason.
-    for refused in [false, true] {
-        let ends = |came: NothingCame| came.seen(refused).outcome();
+    // Whatever became of the key or of the model's calls: what they deleted
+    // stays the reason.
+    let seen = [
+        (false, None),
+        (true, None),
+        (false, Some(77)),
+        (true, Some(77)),
+    ];
+    for (refused, used_up) in seen {
+        let ends = |came: NothingCame| came.seen(refused, used_up).outcome();
         assert_eq!(ends(NothingCame::Untold), Outcome::Failed);
         assert_eq!(ends(NothingCame::Deleted), Outcome::Stopped);
     }
