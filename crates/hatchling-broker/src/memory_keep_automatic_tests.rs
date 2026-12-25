@@ -1166,3 +1166,21 @@ fn the_runs_trail_says_unsaid_words_without_them() {
         Some(most)
     );
 }
+
+/// What a side chat's run is told of its chat alone is fixed text too, and
+/// goes into its trail whole.
+#[test]
+fn the_runs_trail_says_a_side_chats_reasons_whole() {
+    for reason in [
+        super::CHAT_DELETED,
+        super::ALREADY_KEPT_HERE,
+        crate::memory_forget::ASK_IN_ONE_LINE,
+        crate::memory_forget::ONLY_THE_OWNER,
+    ] {
+        let unasked = hatchling_core::SessionResponse::Memory(MemoryResult::Unasked {
+            reason: reason.to_owned(),
+        });
+        let said = crate::run_trail::said_of(&unasked);
+        assert_eq!(said.as_deref(), Some(reason));
+    }
+}

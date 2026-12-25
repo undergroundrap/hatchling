@@ -2056,6 +2056,10 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
+            let model_call = crate::usage::is_model_call(method, path);
+            if model_call {
+                trail.asks_its_model();
+            }
             // Held against the owner's limits until it's counted, below.
             let (admitted, price) = match held_back(proxy, trail, cell_id, &request, now) {
                 Ok(held) => held,
@@ -2064,7 +2068,6 @@ pub(crate) fn handle_egress_op(
                     return Ok(EgressResult::Denied);
                 }
             };
-            let model_call = crate::usage::is_model_call(method, path);
             let (forwarded, sent) = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
@@ -3298,21 +3301,85 @@ mod gate_scope_tests {
         }
     }
 
-    /// A run's model call through the broker's own proxy to a server that
-    /// says `reply`: the status its agent got, what's known of the run, and
-    /// what holds after.
+    /// The same for what its server answers in place of its model (#1276). A
+    /// call after it that gets no reply is why the run has no answer, and not
+    /// what was said before; so is one that's answered.
+    #[test]
+    fn what_its_server_said_is_seen_by_the_proxy() {
+        use crate::held_check::ServerSaid;
+        let answer = |status: &str| {
+            format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+        };
+        let gone = answer("404 Not Found");
+        let fault = answer("503 Service Unavailable");
+        for (name, replies, statuses, said) in [
+            (
+                "serve-no-model",
+                vec![gone.clone()],
+                vec![Some(404)],
+                Some(ServerSaid::NoSuchModel),
+            ),
+            (
+                "serve-fault",
+                vec![gone.clone(), fault.clone()],
+                vec![Some(404), Some(503)],
+                Some(ServerSaid::Fault),
+            ),
+            (
+                "serve-no-reply",
+                vec![gone, String::new()],
+                vec![Some(404), None],
+                None,
+            ),
+            (
+                "serve-fault-over",
+                vec![fault, answer("200 OK")],
+                vec![Some(503), Some(200)],
+                None,
+            ),
+        ] {
+            let (got, hit, hold) = asks_its_server(name, replies);
+            assert_eq!(got, statuses, "{name}");
+            assert_eq!(hit.server_said(), said, "{name}");
+            assert!(!hit.key_refused() && hit.used_up().is_none(), "{name}");
+            assert_eq!(hold, hatchling_scheduler::ModelHold::Off, "{name}");
+        }
+    }
+
+    /// [`asks_its_server`] of one call, which it answers with `reply`.
     fn turned_away_by_its_server(
         name: &str,
         reply: &str,
     ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
+        let (statuses, hit, hold) = asks_its_server(name, vec![reply.to_owned()]);
+        let status = statuses.into_iter().next().flatten();
+        (status.unwrap(), hit, hold)
+    }
+
+    /// A run's model calls through the broker's own proxy to a server that
+    /// answers them with `replies`, one each, and hangs up on one that's
+    /// empty: the status its agent got for each, none for one that failed,
+    /// what's known of the run, and what holds after.
+    fn asks_its_server(
+        name: &str,
+        replies: Vec<String>,
+    ) -> (Vec<Option<u16>>, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
-        let reply = reply.to_owned();
+        let calls = replies.len();
         std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
-                let _ = connection.read(&mut [0; 4096]).unwrap();
+                let mut asked = [0; 4096];
+                let _ = connection.read(&mut asked).unwrap();
+                // The broker may look for the server itself, before a call.
+                let reply = if asked.starts_with(b"POST /v1/chat/completions ") {
+                    replies.next().unwrap_or_default()
+                } else {
+                    String::from("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                };
                 let _ = connection.write_all(reply.as_bytes());
             }
         });
@@ -3340,7 +3407,7 @@ mod gate_scope_tests {
             serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
         };
         let noted_here = crate::own_lists::mine();
-        let status = std::thread::scope(|scope| {
+        let statuses = std::thread::scope(|scope| {
             let served = scope.spawn(|| {
                 noted_here.use_here();
                 serve_session(
@@ -3358,32 +3425,40 @@ mod gate_scope_tests {
                     SkillReach::WithHarnesses,
                 )
             });
-            let minted = ask(EgressOp::MintSurrogate {
-                destination: destination.clone(),
-                ttl_secs: 60,
-            });
-            let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted else {
-                unreachable!("no surrogate");
-            };
-            let answered = ask(EgressOp::Egress {
-                method: String::from("POST"),
-                destination: destination.clone(),
-                path: String::from("/v1/chat/completions"),
-                headers: Vec::new(),
-                body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
-                surrogate_b64,
-                staged: 0,
-            });
+            let statuses = (0..calls)
+                .map(|_| {
+                    let minted = ask(EgressOp::MintSurrogate {
+                        destination: destination.clone(),
+                        ttl_secs: 60,
+                    });
+                    let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted
+                    else {
+                        unreachable!("no surrogate");
+                    };
+                    let answered = ask(EgressOp::Egress {
+                        method: String::from("POST"),
+                        destination: destination.clone(),
+                        path: String::from("/v1/chat/completions"),
+                        headers: Vec::new(),
+                        body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
+                        surrogate_b64,
+                        staged: 0,
+                    });
+                    if let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered {
+                        return Some(status);
+                    }
+                    let failed = SessionResponse::Egress(EgressResult::EgressError);
+                    assert!(answered == failed, "not a reply");
+                    None
+                })
+                .collect();
             agent.shutdown(std::net::Shutdown::Both).unwrap();
             served.join().unwrap().unwrap();
-            let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered else {
-                unreachable!("not a reply");
-            };
-            status
+            statuses
         });
         let now = hatchling_scheduler::Timestamp::now();
         let hold = crate::model_hold::hold(&config.scheduler, now);
-        (status, hit, hold)
+        (statuses, hit, hold)
     }
 
     /// What a run is given as it works is noted before it's kept: with one

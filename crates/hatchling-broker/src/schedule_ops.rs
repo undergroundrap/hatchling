@@ -448,8 +448,8 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 
-    /// What waits for the owner: the schedules and the hooks held, and how
-    /// many schedules' records can't be read. One damaged record stops every
+    /// What waits for the owner: the schedules and the hooks held, and which
+    /// schedules' records can't be read. One damaged record stops every
     /// schedule, as the store doesn't load with it ([`missing`]), but not
     /// this. A hook's damaged record stops every hook the same way and no
     /// schedule, so it's said apart.
@@ -475,9 +475,7 @@ impl<'k> SealedScheduleStore<'k> {
                         waiting.held.push((id, said));
                     }
                 }
-                Err(error) if damaged(&error) => {
-                    waiting.damaged = waiting.damaged.saturating_add(1);
-                }
+                Err(error) if damaged(&error) => waiting.damaged.push(id),
                 Err(error) => return Err(error),
             }
         }
@@ -994,8 +992,8 @@ pub(crate) struct Waiting {
     pub(crate) hooks: usize,
     /// Whether some hooks can't be read: then none starts.
     pub(crate) hooks_unread: bool,
-    /// How many schedules' records can't be read.
-    pub(crate) damaged: usize,
+    /// The schedules whose records can't be read, by id, in the index's order.
+    pub(crate) damaged: Vec<String>,
 }
 
 /// The record of `id`, which the index names, for a hold or a resume. None,
@@ -4388,6 +4386,66 @@ mod tests {
         }
     }
 
+    /// A schedule's answer is said to come from the run that wrote it, asked
+    /// through every launcher the broker starts its runs with: the app opens
+    /// what the run did by that (#1482).
+    #[test]
+    fn a_schedules_answer_names_its_run_through_every_launcher() {
+        use hatchling_isolation::IsolationBackend as _;
+        let (mut config, dir) = calling("names-its-run", "https://names.run.test/v1");
+        let identity = hatchling_isolation::platform().identity(None, 1).unwrap();
+        config.agent_uid = hatchling_core::PeerUid::from_kernel(identity.principal);
+        let master = MasterKey::generate().unwrap();
+        let due = once(&SealedScheduleStore::new(&config.scheduler.root, &master));
+        let now = Timestamp::from_second(due).unwrap();
+        let run_root = dir.0.join("runs");
+        std::fs::create_dir_all(&run_root).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let said = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&said);
+        let _ = hub.attach(Box::new(move |said: &hatchling_channel::Cleared| {
+            let answer = (said.message().text.clone(), said.origin().run.clone());
+            sink.lock().unwrap().push(answer);
+            Ok(())
+        }));
+        std::thread::scope(|scope| {
+            // Its helper says what it was given: a file in its run's folder.
+            let env = crate::RunEnv {
+                spawner: PathBuf::from("/bin/echo"),
+                agent_bin: PathBuf::from("/bin/true"),
+                run_root: run_root.clone(),
+                timeout: std::time::Duration::from_secs(30),
+                chat_timeout: std::time::Duration::from_secs(30),
+            };
+            let launcher =
+                crate::run_launcher::dispatchers(scope, &config, &master, Some(&hub), env);
+            let mut dispatcher = Dispatcher::default();
+            let hub = Some(&hub);
+            let started =
+                dispatch_once(&mut dispatcher, &config, &master, hub, &launcher, now).unwrap();
+            assert_eq!(started.launched.len(), 1, "{started:?}");
+            let began = std::time::Instant::now();
+            loop {
+                let ended =
+                    gather_once(&mut dispatcher, &config, &master, hub, &launcher, now).unwrap();
+                if !ended.delivered.is_empty() {
+                    break;
+                }
+                assert!(began.elapsed().as_secs() < 20, "never answered: {ended:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let said = said.lock().unwrap().clone();
+        let [(text, Some(run))] = said.as_slice() else {
+            unreachable!("not one answer that names its run: {said:?}");
+        };
+        let folder = format!("{}/", run_root.join(run).display());
+        assert!(
+            text.contains(&folder),
+            "{run} isn't the run that said {text}"
+        );
+    }
+
     /// The settings of a broker whose runs call `server`.
     fn calling(name: &str, server: &str) -> (Config, crate::api_auth::tests::Scratch) {
         let mut config = crate::api_auth::tests::owner_config(None);
@@ -4874,6 +4932,34 @@ mod tests {
             assert_eq!(seen.len(), 1, "{seen:?}");
             assert!(seen.iter().all(|text| text.contains(says)), "{seen:?}");
             assert_eq!(store.parked().unwrap().len(), 1, "kept for the owner");
+        }
+    }
+
+    /// A run that ended as its model's server answered, by a status that came
+    /// since, is stored as any that exited: in v0.13.0's own form, which gives
+    /// its general words for a status it doesn't know (#1276).
+    #[test]
+    fn a_newer_exit_status_is_stored_as_any_other() {
+        use hatchling_core::run_failure::RunFailure;
+        let due = 1_790_002_800;
+        for (failure, code) in [(RunFailure::NoSuchModel, 87), (RunFailure::ServerFault, 88)] {
+            let (config, _dir, master) = claimed_then_died(&format!("newer-exit-{code}"));
+            let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+            let ending = Ending::Exited(failure.code().into());
+            assert!(store.record("sch-a", due, failed_as(Some(ending))).unwrap());
+            let vault = store.vault().unwrap();
+            let kept: serde_json::Value = read_json(&vault, &entry_name("sch-a")).unwrap().unwrap();
+            assert_eq!(
+                kept.pointer("/ledger/occurrence/state"),
+                Some(&serde_json::json!({
+                    "state": "finished",
+                    "outcome": {
+                        "outcome": "failed",
+                        "reason": "the run was stopped",
+                        "ending": {"exited": code},
+                    },
+                }))
+            );
         }
     }
 

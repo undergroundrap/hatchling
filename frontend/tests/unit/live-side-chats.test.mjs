@@ -322,14 +322,30 @@ test('stopping, going on and a new conversation are for the chat they were press
     await flush();
     assert.deepEqual(live.last('new_conversation').action, { action: 'new_conversation', chat_id: 'chat-taxes', forget: true });
 });
+test('“Keep going” is under each chat’s own last answer, whatever a schedule or another chat says after it (#1482)', async () => {
+    const live = await stand(TAXES);
+    const offers = () => live.state().messages.filter(({ id }) => id.endsWith(':going')).map(({ id }) => id);
+    live.said('local', 'm1', { run: 'run-a', out_of_steps: true });
+    live.said('chat-taxes', 'm2', { run: 'run-b', out_of_steps: true });
+    live.ran('run-s', { chat: false });
+    live.said('local', 's1', { run: 'run-s' });
+    assert.deepEqual(offers(), ['m1:going', 'm2:going'], 'the schedule answered nobody');
+    live.ran('run-c', { chat_id: 'chat-taxes' });
+    live.said('chat-taxes', 'm3', { run: 'run-c' });
+    assert.deepEqual(offers(), ['m1:going'], 'the later answer is that chat’s last');
+    live.said('local', 'm4', { author: 'user', text: 'Something else' });
+    assert.deepEqual(offers(), []);
+});
 test('a separate chat’s answer may be carried on from but not kept for later, and neither once the chat shares again (WO-082)', async () => {
     const live = await stand({ ...TAXES, memory: 'separate' }, GARDEN);
     for (const chat of ['chat-taxes', 'chat-garden'])
         live.said(chat, `${chat}-m`, { run: `run-${chat}`, out_of_steps: true });
     const offers = chat => live.state().messages.filter(entry => entry.kind === 'choice' && entry.chatId === chat).map(entry => entry.options[0]);
     assert.deepEqual([offers('chat-taxes'), offers('chat-garden')], [['Keep going'], ['Keep going', 'Keep for later']]);
-    const pressed = await live.adapter.execute({ type: 'message.choose', id: 'chat-taxes-m:keep', option: 'Keep for later' });
-    assert.equal(pressed.ok, false, 'nor by a press from before');
+    for (const answer of ['chat-taxes-m', 'one-that-went']) {
+        const pressed = await live.adapter.execute({ type: 'message.choose', id: `${answer}:keep`, option: 'Keep for later' });
+        assert.equal(pressed.ok, false, 'nor by a press from before');
+    }
     assert.equal(live.transport.sent.some(frame => frame.action?.action === 'manage_suggestions' && frame.action.op.op !== 'list'), false);
     // It shares again, and the broker's line says where the agent starts from.
     live.said('chat-taxes', 'line', { author: 'system', text: `${STARTS_AFRESH} What's above stays in this chat.` });

@@ -2261,6 +2261,34 @@ fn show_with<'a>(
     }
 }
 
+/// What the owner is told when an answer, with what they wrote before it,
+/// couldn't be kept in the conversation (#1265).
+pub const UNKEPT_ANSWER: &str = "The last answer, and what you wrote before it, may not have been kept on this computer. The conversation goes on, but they may be missing from it once Hatchling starts again. The disk may be full or failing. What comes next may not be kept either: you're told an hour after your conversation is kept again, unless Hatchling starts again first.";
+
+/// How long the conversation is kept again before the owner is told, in
+/// seconds: on a disk that takes a short answer and not a long one, each
+/// would be told of otherwise.
+const KEPT_AGAIN_SECS: i64 = 3_600;
+
+/// What they're told once it has been kept again for that long.
+pub const KEPT_AGAIN: &str = "The conversation is kept on this computer again. What was said while it couldn't be may still be missing from it once Hatchling starts again.";
+
+/// The same, told in another conversation than the one that couldn't be:
+/// nothing is missing from this one.
+pub const KEPT_AGAIN_ELSEWHERE: &str = "The conversation is kept on this computer again.";
+
+/// How the keeping of the chat's answers goes (#1265).
+#[derive(Debug)]
+struct Keeping {
+    /// Whether the last answer couldn't be kept.
+    is_unkept: bool,
+    /// The conversation of the last one that couldn't be.
+    unkept_in: u64,
+    /// When that was last so, in Unix seconds, once the owner was told of it
+    /// and until they're told of its end.
+    told: Option<i64>,
+}
+
 /// The chat's sealed conversation: each exchange kept while its hub's
 /// conversation is still the one it was sent in.
 #[derive(Debug)]
@@ -2276,38 +2304,46 @@ pub struct SealedConversation<'k> {
     /// The conversation whose taint couldn't be kept, plus one: none is
     /// zero. It's kept before any more of that conversation is.
     untainted: std::sync::atomic::AtomicU64,
-    /// Where the owner's own messages are kept from (WO-081): none keeps
-    /// none.
-    said_with: Option<Cow<'k, Config>>,
+    /// Whose own messages are kept too, past this conversation (WO-081), as
+    /// sent in the chat the store is of, and whose app is told there when an
+    /// answer can't be kept (#1265).
+    config: Cow<'k, Config>,
+    /// Whether the answers are kept, and what the owner knows of it.
+    keeping: Mutex<Keeping>,
 }
 
 impl<'k> SealedConversation<'k> {
-    /// `store`, kept for `hub`'s conversation.
+    /// `store`, kept for `hub`'s conversation, with the owner's own messages
+    /// as `config` says; its app is told when an answer can't be kept. Both
+    /// are of the chat the store is of.
     #[must_use]
-    pub fn new(store: ConversationStore<'k>, hub: &LocalHub) -> Self {
+    pub fn new(store: ConversationStore<'k>, hub: &LocalHub, config: &'k Config) -> Self {
+        let config = if config.scheduler.side_chat == store.side {
+            Cow::Borrowed(config)
+        } else {
+            let mut own = config.clone();
+            own.scheduler.side_chat.clone_from(&store.side);
+            Cow::Owned(own)
+        };
         Self {
             store,
             hub: hub.clone(),
             kept_at: std::sync::atomic::AtomicU64::new(0),
             unkept_at: std::sync::atomic::AtomicU64::new(0),
             untainted: std::sync::atomic::AtomicU64::new(0),
-            said_with: None,
+            config,
+            keeping: Mutex::new(Keeping {
+                is_unkept: false,
+                unkept_in: 0,
+                told: None,
+            }),
         }
     }
 
-    /// The owner's own messages kept too, past this conversation (WO-081),
-    /// as `config` says, and as sent in the chat the store is of.
-    #[must_use]
-    pub fn with_said(mut self, config: &'k Config) -> Self {
-        let of = if config.scheduler.side_chat == self.store.side {
-            Cow::Borrowed(config)
-        } else {
-            let mut own = config.clone();
-            own.scheduler.side_chat.clone_from(&self.store.side);
-            Cow::Owned(own)
-        };
-        self.said_with = Some(of);
-        self
+    /// Tells the owner `text` in this chat, where what it's about was said.
+    /// Whether an app was attached.
+    fn tell(&self, text: &str) -> bool {
+        crate::held_notice::tell_in(&self.config, self.store.side.as_deref(), text)
     }
 
     /// Whether the taint of the conversation `sent_in` couldn't be kept yet.
@@ -2341,15 +2377,47 @@ impl Keeps for SealedConversation<'_> {
         server: Option<&str>,
     ) {
         let current = || self.hub.conversation() == sent_in;
-        let is_kept = self.may_keep(sent_in)
-            && self
-                .store
-                .keep_if(current, kept, run, record, server)
-                .inspect_err(|error| tracing::warn!(%error, "the conversation can't be kept"))
-                .is_ok();
-        if let Some(config) = self.said_with.as_deref().filter(|_| !is_kept) {
-            crate::said::tell_unkept(config, crate::said::UNKEPT_ANSWER);
+        let is_unkept = if self.may_keep(sent_in) {
+            match self.store.keep_if(current, kept, run, record, server) {
+                Ok(true) => false,
+                // One the owner left meanwhile isn't kept, and none is lost.
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "the conversation can't be kept");
+                    true
+                }
+            }
+        } else {
+            true
+        };
+        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        keeping.is_unkept = is_unkept;
+        if is_unkept {
+            keeping.unkept_in = sent_in;
         }
+    }
+
+    fn tell_unkept(&self, now: Timestamp) {
+        let now = now.as_second();
+        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_unkept = keeping.is_unkept;
+        let again = if keeping.unkept_in == self.hub.conversation() {
+            KEPT_AGAIN
+        } else {
+            KEPT_AGAIN_ELSEWHERE
+        };
+        // What couldn't be told is tried again at the next turn.
+        keeping.told = match keeping.told {
+            None if is_unkept => self.tell(UNKEPT_ANSWER).then_some(now),
+            Some(_) if is_unkept => Some(now),
+            Some(last)
+                if crate::held_notice::is_time(Some(last), now, KEPT_AGAIN_SECS)
+                    && self.tell(again) =>
+            {
+                None
+            }
+            as_it_was => as_it_was,
+        };
     }
 
     fn carried(&self, sent_in: u64, records: &[RunRecord], withheld: bool, ahead: bool) {
@@ -2395,9 +2463,7 @@ impl Keeps for SealedConversation<'_> {
     }
 
     fn said(&self, sent_in: u64, sent: &crate::said::Sent<'_>) {
-        if let Some(config) = &self.said_with {
-            crate::said::keep(config, self.store.keys, &self.hub, sent_in, sent);
-        }
+        crate::said::keep(&self.config, self.store.keys, &self.hub, sent_in, sent);
     }
 
     fn kept_waiting(&self) {
@@ -2427,9 +2493,7 @@ impl Keeps for SealedConversation<'_> {
         if side.is_none() {
             return given::Gives::All;
         }
-        let config = self.said_with.as_deref();
-        if config.is_none_or(|config| crate::chat_reach::is_separate(config, self.store.keys, side))
-        {
+        if crate::chat_reach::is_separate(&self.config, self.store.keys, side) {
             given::Gives::Apart
         } else {
             given::Gives::Since(self.store.given())
@@ -2466,6 +2530,8 @@ pub(crate) mod tests {
     pub(crate) fn kept(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
         let scratch = crate::api_auth::tests::scratch(&format!("conversation-{name}"));
         let mut config = crate::api_auth::tests::owner_config(None);
+        // An app is told by its broker's vault: this one's is its own.
+        config.vault.root = scratch.0.join("vault");
         config.scheduler.conversation = scratch.0.join("conversation");
         // Scheduling on, as the memory loop runs only then (#797).
         config.scheduler.root = scratch.0.join("schedules");
@@ -2604,7 +2670,8 @@ pub(crate) mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         assert!(!resumes_tainted(None), "no store: a new conversation");
         assert!(!resumes_tainted(Some(&store)));
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let open = hub.conversation();
         hub.new_conversation();
         sealed.taint(open);
@@ -2626,7 +2693,8 @@ pub(crate) mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let sent_in = hub.conversation();
-        let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let keeps =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let moved = || store.in_flight().unwrap().map(|note| note.moved);
         assert!(keeps.began(sent_in, &run(1), "in it", 5, false));
         assert_eq!(moved(), Some(false));
@@ -2644,7 +2712,8 @@ pub(crate) mod tests {
         let (config, _scratch, key) = kept("apart-from-the-start");
         let store = ConversationStore::of(&config, &key).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let keeps =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let begins = |n: u64, session: Option<bool>, apart: bool| {
             if let Some(apart) = session {
                 let notes = |note: &mut Note| note.record.apart = apart;
@@ -2667,7 +2736,8 @@ pub(crate) mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let sent_in = hub.conversation();
-        let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let keeps =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let one = holding(&[exchange("q0", "a0")]);
         keeps.keep(sent_in, &one, None, None, None);
         assert_eq!(store.resume().unwrap(), one);
@@ -2752,7 +2822,8 @@ pub(crate) mod tests {
         assert_eq!(store.described().unwrap(), fewer);
         // The chat's store says whether they're kept.
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         assert!(Keeps::describe(&sealed, &held));
         assert_eq!(store.described().unwrap(), held);
         assert!(!Keeps::describe(&sealed, &[String::from("one\u{1e}two")]));
@@ -3291,7 +3362,8 @@ pub(crate) mod tests {
     fn the_chat_keeps_only_while_its_conversation_is_the_hubs() {
         let (config, _scratch, key) = kept("hub");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         sealed.keep(0, &holding(&[exchange("q0", "a0")]), None, None, None);
         hub.new_conversation();
         sealed.keep(
@@ -3561,6 +3633,196 @@ pub(crate) mod tests {
         assert_eq!(store.waited().unwrap(), None);
     }
 
+    /// While its store is `away`, nothing can be kept there or read.
+    struct Away(std::path::PathBuf);
+
+    impl Away {
+        fn of(config: &Config) -> Self {
+            let root = config.scheduler.conversation.clone();
+            std::fs::rename(&root, root.with_extension("away")).unwrap();
+            std::fs::write(&root, b"").unwrap();
+            Self(root)
+        }
+
+        fn back(self) {
+            std::fs::remove_file(&self.0).unwrap();
+            std::fs::rename(self.0.with_extension("away"), &self.0).unwrap();
+        }
+    }
+
+    /// An answer that can't be kept is told of, once however many follow, and
+    /// so is one that waits for its conversation's mark (#1265). That it's
+    /// kept again is told once it has been for an hour, and a spell after that
+    /// is told of by itself.
+    #[test]
+    fn the_owner_is_told_when_answers_cant_be_kept_and_when_they_are_again() {
+        for owes in [false, true] {
+            let (config, _scratch, key) = kept(&format!("unkept-told-{owes}"));
+            let bus = std::sync::Arc::new(Bus::starting_at(1));
+            crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let sealed = SealedConversation::new(store, &hub, &config);
+            let sent_in = hub.conversation();
+            let mut talk = Conversation::default();
+            let mut answers = |user: &str, now| {
+                talk.push(exchange(user, "Yes."), &Bounds::LEAST);
+                sealed.keep(sent_in, &talk, None, None, None);
+                sealed.tell_unkept(second(now));
+                sealed.tell_unkept(second(now));
+            };
+            answers("Hello.", 0);
+            assert_eq!(system_said(&bus), Vec::<String>::new(), "it was kept");
+            let away = Away::of(&config);
+            if owes {
+                sealed.taint(sent_in);
+            }
+            answers("The car is a Fiat.", 1);
+            answers("The hall is free.", 100);
+            assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "{owes}");
+            away.back();
+            answers("Bye.", 200);
+            answers("Hello again.", 100 + KEPT_AGAIN_SECS - 1);
+            assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "{owes}: too soon");
+            sealed.tell_unkept(second(100 + KEPT_AGAIN_SECS));
+            assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN], "{owes}");
+            let away = Away::of(&config);
+            answers("Once more.", 5_000);
+            away.back();
+            answers("And again.", 5_000 + KEPT_AGAIN_SECS);
+            assert_eq!(
+                system_said(&bus),
+                [UNKEPT_ANSWER, KEPT_AGAIN, UNKEPT_ANSWER, KEPT_AGAIN],
+                "{owes}"
+            );
+        }
+    }
+
+    /// On a disk that takes one answer and not the next, the owner is told
+    /// once that answers may not be kept, and never meanwhile that they are:
+    /// not until none has failed for an hour (#1265).
+    #[test]
+    fn a_disk_that_takes_every_other_answer_is_told_of_once() {
+        let (config, _scratch, key) = kept("unkept-by-turns");
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let talk = holding(&[exchange("Hello.", "Hi.")]);
+        let answers = |now| {
+            sealed.keep(hub.conversation(), &talk, None, None, None);
+            sealed.tell_unkept(second(now));
+        };
+        answers(0);
+        // Two hours of it, one a minute.
+        for minute in 0..120 {
+            let away = (minute % 2 == 0).then(|| Away::of(&config));
+            answers(minute * 60);
+            away.into_iter().for_each(Away::back);
+        }
+        assert_eq!(system_said(&bus).len(), 1);
+        answers(118 * 60 + KEPT_AGAIN_SECS);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN]);
+        // A clock set back doesn't keep it from being told.
+        let away = Away::of(&config);
+        answers(50_000);
+        away.back();
+        answers(100);
+        assert_eq!(system_said(&bus).len(), 4);
+    }
+
+    /// Told in another conversation, that it's kept again says nothing is
+    /// missing from it: only what was said in the one an answer was lost in may
+    /// be, and that's the last one there was (#1265).
+    #[test]
+    fn kept_again_says_whats_missing_only_in_its_own_conversation() {
+        let (config, _scratch, key) = kept("unkept-elsewhere");
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let talk = holding(&[exchange("Hello.", "Hi.")]);
+        let answers = |now| {
+            sealed.keep(hub.conversation(), &talk, None, None, None);
+            sealed.tell_unkept(second(now));
+        };
+        answers(0);
+        let away = Away::of(&config);
+        answers(1);
+        away.back();
+        hub.new_conversation();
+        answers(5_000);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN_ELSEWHERE]);
+        // One spell that goes on into the next conversation.
+        let away = Away::of(&config);
+        answers(10_000);
+        hub.new_conversation();
+        answers(10_001);
+        away.back();
+        answers(20_000);
+        assert_eq!(
+            system_said(&bus).get(2..),
+            Some([UNKEPT_ANSWER, KEPT_AGAIN].map(String::from).as_slice())
+        );
+    }
+
+    /// An answer in a conversation the owner has left is neither kept nor
+    /// lost: nothing's told of it, and a spell goes on. With no app open,
+    /// what's to be told waits for one, and of what was never told no end is
+    /// (#1265).
+    #[test]
+    fn an_answer_in_a_conversation_left_tells_nothing() {
+        let (config, _scratch, key) = kept("unkept-left");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let sent_in = hub.conversation();
+        let talk = holding(&[exchange("Hello.", "Hi.")]);
+        let answers = |sent_in, now| {
+            sealed.keep(sent_in, &talk, None, None, None);
+            sealed.tell_unkept(second(now));
+        };
+        answers(sent_in, 0);
+        // One nobody could be told of, over before an app was there.
+        let away = Away::of(&config);
+        answers(sent_in, 0);
+        away.back();
+        answers(sent_in, 1);
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        let app = std::sync::Arc::clone(&bus);
+        let away = Away::of(&config);
+        answers(sent_in, 10_000);
+        crate::app_stream::stream(&config).attach(app);
+        sealed.tell_unkept(second(10_001));
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "once there's an app");
+        away.back();
+        answers(sent_in.wrapping_add(1), 20_000);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "not kept, nor lost");
+        answers(sent_in, 30_000);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN]);
+        answers(sent_in.wrapping_add(1), 40_000);
+        assert_eq!(system_said(&bus).len(), 2);
+    }
+
+    fn second(now: i64) -> Timestamp {
+        Timestamp::from_second(now).unwrap()
+    }
+
+    /// What `bus` was told in the chat, as Hatchling.
+    fn system_said(bus: &Bus) -> Vec<String> {
+        let mut said = Vec::new();
+        for event in bus.after(None) {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                if message.author == ChatAuthor::System {
+                    said.push(message.text);
+                }
+            }
+        }
+        said
+    }
+
     /// The chat's sealed conversation keeps what waits in its hub (#1193).
     #[test]
     fn the_sealed_conversation_keeps_what_waits_in_its_hub() {
@@ -3572,7 +3834,8 @@ pub(crate) mod tests {
             channel: hatchling_channel::ChannelId::local(),
             text: String::from("waits"),
         });
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         Keeps::kept_waiting(&sealed);
         assert_eq!(
             store.hold_waited().unwrap().map(|waited| waited.said),
@@ -3657,7 +3920,8 @@ pub(crate) mod tests {
             .push(config.scheduler.conversation.clone());
         let empty = LocalHub::new(hatchling_channel::OutputGate::disabled());
         assert_eq!(store.keep_waiting(&empty), Ok(false));
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let logged = crate::test_log::captured(|| {
             for _ in 0..3 {
                 Keeps::kept_waiting(&sealed);
@@ -3676,7 +3940,11 @@ pub(crate) mod tests {
         let mut unopened = config.clone();
         unopened.scheduler.conversation = config.scheduler.conversation.join("not-a-directory");
         std::fs::write(&unopened.scheduler.conversation, b"").unwrap();
-        let sealed = SealedConversation::new(ConversationStore::of(&unopened, &key).unwrap(), &hub);
+        let sealed = SealedConversation::new(
+            ConversationStore::of(&unopened, &key).unwrap(),
+            &hub,
+            &unopened,
+        );
         let said = || {
             crate::test_log::captured(|| {
                 for _ in 0..3 {
@@ -3703,7 +3971,8 @@ pub(crate) mod tests {
             0,
             false
         ));
-        let kept = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let kept =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         assert!(Keeps::began(
             &kept,
             hub.conversation(),
@@ -4054,7 +4323,8 @@ pub(crate) mod tests {
         let (config, _scratch, key) = kept("in-flight-sealed");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let store = ConversationStore::of(&config, &key).unwrap();
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         Keeps::began(&sealed, hub.conversation(), &run(3), "q3", 7, false);
         let note = store.in_flight().unwrap().unwrap();
         assert_eq!(
@@ -4630,7 +4900,8 @@ pub(crate) mod tests {
     fn the_chats_keep_keeps_its_runs_record() {
         let (config, _scratch, key) = kept("records-chat");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let record = record_of(21, "from-the-session.md");
         let first = holding(&[exchange("q0", "a0")]);
         let server = Some("openrouter.ai:443");
@@ -4665,7 +4936,8 @@ pub(crate) mod tests {
     fn what_the_next_run_continues_is_kept_sealed_until_an_answer_or_a_new_conversation() {
         let (config, _scratch, key) = kept("carried");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let sealed =
+            SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub, &config);
         let open = hub.conversation();
         let read = || {
             let carried = ConversationStore::of(&config, &key)

@@ -1652,20 +1652,24 @@ impl Run for InACell {
         Some(String::from("server-7"))
     }
 
+    fn apart(&self) -> bool {
+        true
+    }
+
     fn answered(&self) -> bool {
         true
     }
 }
 
 /// Another run's cell and server are said as that run says them, and whether
-/// its model answered: a script's run, which has the computer, has none of
-/// them.
+/// its model answered and its chat is separate: a script's run, which has the
+/// computer, has none of them.
 #[test]
 fn a_runs_cell_and_server_are_its_own() {
     let other = ScriptRun::Other(InACell);
     assert_eq!(other.cell_id().as_deref(), Some("cell-7"));
     assert_eq!(other.server().as_deref(), Some("server-7"));
-    assert!(other.answered());
+    assert!(other.answered() && other.apart());
     let world = World::new("cell");
     let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
     std::thread::scope(|scope| {
@@ -1674,7 +1678,7 @@ fn a_runs_cell_and_server_are_its_own() {
         let run = launcher.launch_script(turn.request, &turn.approved);
         let run = run.unwrap();
         assert_eq!((run.cell_id(), run.server()), (None, None));
-        assert!(!run.answered());
+        assert!(!run.answered() && !run.apart());
     });
 }
 

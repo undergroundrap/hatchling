@@ -84,8 +84,10 @@ export class ChatBook {
     readonly #trails = new Map<string, Trail>();
     /** The run behind each answer that ran out of steps, by the answer's id. */
     readonly #unfinished = new Map<string, string>();
-    /** The last thing said by the owner, or answered by a run, in each chat: only that answer can be carried on from. What a schedule says there leaves it. */
-    readonly #lastSaid = new Map<string, string>();
+    /** What the owner said and runs answered in each chat, in order: only the last answer to them can be carried on from there. */
+    readonly #said = new Map<string, string[]>();
+    /** Whether each run answered the owner, by its record: a schedule's answers nobody. */
+    readonly #isAnswer = new Map<string, boolean>();
     /** The answers the owner had the agent carry on from. */
     readonly #going = new Set<string>();
     /** The runs whose unfinished asks the owner kept. */
@@ -105,7 +107,7 @@ export class ChatBook {
             this.#unread.add(chatId);
         this.#messages.set(entry.message_id, message(entry, at));
         if (entry.author === 'user' || typeof entry.run === 'string')
-            this.#lastSaid.set(chatId, entry.message_id);
+            this.#said.set(chatId, [...this.#said.get(chatId) ?? [], entry.message_id]);
         if (entry.author === 'system' && entry.text.startsWith(NEW_CONVERSATION))
             this.settled(chatId);
         if (entry.author === 'system' && entry.text.startsWith(STARTS_AFRESH))
@@ -133,7 +135,7 @@ export class ChatBook {
             }
         this.#updated.delete(chatId);
         this.#unread.delete(chatId);
-        this.#lastSaid.delete(chatId);
+        this.#said.delete(chatId);
     }
     /** The chat the message `id` was said in: the main one, when it isn't here. */
     chatOf(id: string): string {
@@ -167,7 +169,7 @@ export class ChatBook {
     }
     /** There's nothing to carry on from in the chat `chatId` now, as after a new conversation: the offer goes. */
     settled(chatId: string): void {
-        this.#lastSaid.delete(chatId);
+        this.#said.delete(chatId);
     }
     /** The chat `chatId` shares again: nothing from while it was separate is carried on from, or kept for every chat to see. */
     #startedAfresh(chatId: string): void {
@@ -177,7 +179,12 @@ export class ChatBook {
                 this.#unfinished.delete(answer);
     }
     #mayGoOn(answer: string): boolean {
-        return answer === this.#lastSaid.get(this.chatOf(answer)) && this.#unfinished.has(answer);
+        return this.#unfinished.has(answer) && answer === this.#said.get(this.chatOf(answer))?.findLast(id => this.#isTheirs(id));
+    }
+    /** Whether the owner said `id` in their chat, or a run answered them with it. A run's record may come after its words: until then only one that stopped at a limit is known to be theirs, as the broker says that of no schedule's. */
+    #isTheirs(id: string): boolean {
+        const run = this.#runs.get(id);
+        return run === undefined || (this.#isAnswer.get(run) ?? this.#unfinished.has(id));
     }
     /** The run an offer to keep is for, by the offer's id; none for any other message. */
     keepable(id: string): string | undefined {
@@ -201,8 +208,10 @@ export class ChatBook {
     }
     /** A run's record, a chat's or scheduled work's: the line under the answer it wrote, opening the record. */
     trail(event: ActivityEvent): void {
-        if (event.event === 'run_summary')
-            this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said) });
+        if (event.event !== 'run_summary')
+            return;
+        this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said) });
+        this.#isAnswer.set(event.cell_id, event.chat);
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */
     attach(entry: Attachment, at: string): void {

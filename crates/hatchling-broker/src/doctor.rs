@@ -1213,7 +1213,7 @@ fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
                 "no site is blocked, but the store for them can't be opened, so none can be",
             ),
             fix: format!(
-                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
+                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
             ),
         },
         Ok(LastRead::Damaged) => Finding::Waits {
@@ -1221,7 +1221,7 @@ fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
                 "the agent can't open any site: Hatchling can't read which ones you blocked",
             ),
             fix: format!(
-                "The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. Without one, delete the file {store}/blocked: that lifts every block, so block those sites again in the app. It's read again at the next visit, or when you open the app"
+                "The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. Without one, delete the file {store}/blocked: that lifts every block, so block those sites again in the app. It's read again at the next visit, or when you open the app"
             ),
         },
         Err(error) => Finding::Unchecked(format!("whether the list reads: {error}")),
@@ -1236,7 +1236,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 "none of your schedules runs, and nothing that starts on an event does: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
-                "The service's log says why, for each (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which, and `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. If Hatchling doesn't start, the log says what to do first",
+                "The service's log says why, for each (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which, and `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. If Hatchling doesn't start, the log says what to do first",
             ),
         },
         Ok(count) if count.stuck => Finding::Waits {
@@ -1244,7 +1244,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 "none of your schedules runs, and what starts on an event may not either: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
-                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
+                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If you have a backup from when that schedule could still be read, `hatchling-broker restore <backup>`, run as root, brings it back instead, and everything else in the backup with it, as it was then. If Hatchling doesn't start, the log says what to do first",
             ),
         },
         Ok(count) if count.hooks_unread => Finding::Waits {
@@ -1253,7 +1253,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 count.held, count.left
             ),
             fix: String::from(
-                "The service's log says which and why (journalctl -u hatchling). A damaged record doesn't mend itself: `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. What's on hold is on the Schedule tab in the app, and in `hatchling-broker schedule list`, run as yourself",
+                "The service's log says which and why (journalctl -u hatchling). A damaged record doesn't mend itself: `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. What's on hold is on the Schedule tab in the app, and in `hatchling-broker schedule list`, run as yourself",
             ),
         },
         Ok(count) if count.left > 0 => Finding::Waits {
@@ -3232,6 +3232,41 @@ mod tests {
         }
     }
 
+    /// The chat's notice of a schedule that can't be read sends the owner here
+    /// for how to restore a backup, so that's said, whether or not the hooks
+    /// read, with what else that brings back (#1260).
+    #[test]
+    fn what_the_chat_says_doctor_tells_of_a_damaged_schedule_it_tells() {
+        let notice = crate::held_notice::stuck_words(&[String::from("sch-1")]);
+        assert!(
+            notice.ends_with("If you have a backup, `hatchling-broker doctor`, run as root, says how to restore it instead."),
+            "{notice}"
+        );
+        let of = |hooks_unread| {
+            let mut waiting = count(0, true);
+            waiting.hooks_unread = hooks_unread;
+            let Finding::Waits { fix, .. } = held_said(Ok(waiting)) else {
+                unreachable!("none runs");
+            };
+            fix
+        };
+        for fix in [of(false), of(true)] {
+            for part in [
+                "removes it alone",
+                "`hatchling-broker restore <backup>`, run as root,",
+            ] {
+                assert!(fix.contains(part), "{fix}");
+            }
+        }
+        // It takes root, and a backup that has the schedule; not everything
+        // Hatchling keeps is in one (docs/backup-and-reset.md).
+        let fix = of(false);
+        assert!(
+            fix.contains("If you have a backup from when that schedule could still be read, `hatchling-broker restore <backup>`, run as root, brings it back instead, and everything else in the backup with it, as it was then."),
+            "{fix}"
+        );
+    }
+
     /// Hooks that can't be read are said, whatever else waits: none starts,
     /// and nothing else would say so (#1293).
     #[test]
@@ -3250,6 +3285,10 @@ mod tests {
             let rest = format!(" {held} on hold, and {left} can't run yet");
             assert!(what.ends_with(&rest), "{what}");
             assert!(fix.contains("journalctl -u hatchling"), "{fix}");
+            assert!(
+                fix.contains("restore <backup>`, run as root, puts back all that's in it"),
+                "{fix}"
+            );
             waiting.stuck = true;
             let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
                 unreachable!("none runs");
@@ -3299,13 +3338,16 @@ mod tests {
             (
                 &b""[..],
                 "can't open any site",
-                ["restore <backup>", "delete the file /srv/sites/blocked"],
+                [
+                    "restore <backup>`, run as root, puts back all that's in it",
+                    "delete the file /srv/sites/blocked",
+                ],
             ),
             (
                 &never[..],
                 "no site is blocked, but the store for them can't be opened",
                 [
-                    "restore <backup>",
+                    "restore <backup>`, run as root, puts back all that's in it",
                     "move all that's in /srv/sites elsewhere",
                 ],
             ),

@@ -158,6 +158,11 @@ impl<'k> Broker<'k> {
 
     /// One turn of the loop, as [`chat_forever`] takes it.
     fn turn(&mut self, echoes: &Echoes) -> Step {
+        self.turn_at(echoes, Timestamp::now())
+    }
+
+    /// [`Self::turn`], at `now`.
+    fn turn_at(&mut self, echoes: &Echoes, now: Timestamp) -> Step {
         let (config, key) = (self.config, self.key);
         follow(&mut self.chats, &self.sides, |side| {
             let start = Some(&*side.start);
@@ -170,7 +175,7 @@ impl<'k> Broker<'k> {
                 Vec::new(),
             )
         });
-        turn_all(&mut self.chats, config, echoes, Timestamp::now())
+        turn_all(&mut self.chats, config, echoes, now)
     }
 
     /// Turns until nothing is left to do.
@@ -409,6 +414,84 @@ fn a_new_conversation_is_one_chats() {
     assert_eq!(broker.chat(None).history().len(), 1);
     assert_eq!(broker.store(None).resume().unwrap().exchanges.len(), 1);
     assert_eq!(broker.main.conversation(), 0);
+}
+
+/// Each message is kept as sent in the chat it was sent in, though all chats
+/// are served from the main one's configuration (WO-081).
+#[test]
+fn what_is_sent_in_a_side_chat_is_kept_as_sent_there() {
+    let owner = crate::said::tests::Owner::new("sides");
+    let mut broker = Broker::started(&owner.config, &owner.key);
+    let taxes = broker.open("Taxes");
+    sends(&taxes.hub, "The plumber comes at nine.");
+    sends(&broker.main, "The hall is free.");
+    broker.settle(&Echoes::from(0x1265_2000));
+    let mut kept: Vec<_> = owner
+        .kept()
+        .into_iter()
+        .map(|message| (message.text, message.chat))
+        .collect();
+    kept.sort();
+    let of = |text: &str, chat: &str| (text.to_owned(), chat.to_owned());
+    assert_eq!(
+        kept,
+        [
+            of("The hall is free.", conversation_store::said::MAIN),
+            of("The plumber comes at nine.", &taxes.id),
+        ]
+    );
+}
+
+/// That an answer couldn't be kept, and that they are again, is told in the
+/// chat it's about, each in its own time (#1265): one chat's failure puts off
+/// no other's hour, and a chat where nothing failed is told nothing.
+#[test]
+fn an_answer_that_cant_be_kept_is_told_of_in_its_own_chat() {
+    use conversation_store::{KEPT_AGAIN, UNKEPT_ANSWER};
+    use hatchling_vault::fault::{Step as At, fail_from, fail_no_more};
+    const T0: i64 = 1_798_034_700;
+    let (config, _scratch, key) = kept("sides-unkept");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let echoes = Echoes::from(0x1265_1000);
+    let mut broker = Broker::started(&config, &key);
+    let main = broker.main.clone();
+    let [one, two] = ["one", "two"].map(|title| broker.open(title));
+    let mut turns = |sent: &[&LocalHub], at: i64| {
+        for hub in sent {
+            sends(hub, "The hall is free.");
+        }
+        let now = Timestamp::from_second(T0 + at).unwrap();
+        while broker.turn_at(&echoes, now) != Step::Idle {}
+    };
+    let in_one = |text: &str| (one.id.clone(), text.to_owned());
+    let in_main = |text: &str| (String::from("local"), text.to_owned());
+    turns(&[&main, &one.hub, &two.hub], 0);
+    assert_eq!(said_where(&bus), []);
+    fail_from(At::TempWrite, 0, usize::MAX);
+    turns(&[&one.hub], 1);
+    assert_eq!(said_where(&bus), [in_one(UNKEPT_ANSWER)]);
+    turns(&[&main], 2);
+    assert!(fail_no_more(), "nothing failed");
+    let mut told = vec![in_one(UNKEPT_ANSWER), in_main(UNKEPT_ANSWER)];
+    assert_eq!(said_where(&bus), told);
+    // Each is kept again from its own next answer on.
+    turns(&[&one.hub], 100);
+    turns(&[&main], 2_000);
+    turns(&[], 3_699);
+    assert_eq!(said_where(&bus), told, "too soon");
+    turns(&[], 3_700);
+    told.push(in_one(KEPT_AGAIN));
+    assert_eq!(said_where(&bus), told);
+    fail_from(At::TempWrite, 0, usize::MAX);
+    turns(&[&one.hub], 5_000);
+    assert!(fail_no_more(), "nothing failed");
+    told.push(in_one(UNKEPT_ANSWER));
+    turns(&[], 5_599);
+    assert_eq!(said_where(&bus), told, "too soon in the main chat");
+    turns(&[], 5_600);
+    told.push(in_main(KEPT_AGAIN));
+    assert_eq!(said_where(&bus), told);
 }
 
 /// A run cut short is its own chat's at the next start, and what waited is
@@ -705,9 +788,14 @@ fn fires_once(broker: &Broker<'_>, echoes: &Echoes, task: &str, side: Option<&st
 
 /// What's said in the chat on `bus`, in order.
 fn said_on(bus: &crate::api_stream::Bus) -> Vec<String> {
+    said_where(bus).into_iter().map(|(_, text)| text).collect()
+}
+
+/// The same, each with the chat it's said in, as the app is told them.
+fn said_where(bus: &crate::api_stream::Bus) -> Vec<(String, String)> {
     let said = bus.after(None).into_iter().filter_map(|event| {
         if let hatchling_core::ui::UiEventBody::ChatMessage(message) = event.body {
-            Some(message.text)
+            Some((message.chat_id, message.text))
         } else {
             None
         }

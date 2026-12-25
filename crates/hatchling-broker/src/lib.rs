@@ -101,6 +101,11 @@ pub use custody::{AccountBook, HandleRejection};
 pub use device::{DeviceEndpoint, open_device_endpoint, pairing_refusals, serve_device};
 pub mod environment;
 pub mod error;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail estimates by what's learned here"
+)]
+mod event_tokens;
 pub mod feed_page;
 pub mod feed_run;
 #[allow(
@@ -204,6 +209,11 @@ pub use output_gate::{RedactionConfig, Rules, RulesHandle, RulesWorker};
 pub mod prices;
 pub mod probe_memory;
 pub mod prompt_parts;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail says a refusal in these words"
+)]
+mod refusal_words;
 pub mod review_queue;
 pub mod run_launcher;
 pub mod run_record;
