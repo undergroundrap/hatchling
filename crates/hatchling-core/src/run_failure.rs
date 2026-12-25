@@ -212,6 +212,14 @@ mod tests {
         }
     }
 
+    /// The two the broker ends a run with are stored by their number, which a
+    /// later version reads back: neither ever changes (#1276).
+    #[test]
+    fn what_the_broker_ends_a_run_with_keeps_its_number() {
+        assert_eq!(RunFailure::NoSuchModel.code(), 87);
+        assert_eq!(RunFailure::ServerFault.code(), 88);
+    }
+
     /// Answering as the steps ran out has a status of its own: no
     /// failure's, and none a run exits with for another reason.
     #[test]
