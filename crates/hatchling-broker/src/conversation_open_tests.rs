@@ -187,8 +187,8 @@ fn what_was_deleted_stays_so_past_an_older_version() {
     an_older_version_goes_on(&config, &key);
     let opened = vault(&config, &key);
     assert_eq!(reads(&store, GOES), (vec![], 2), "not as it returns");
-    assert_eq!(store.loop_still_has(&[0, 2]), Ok(true));
-    assert_eq!(store.loop_still_has(&[1]), Ok(false));
+    assert_eq!(store.loop_still_has(&[0, 2], |_, _| true), Ok(true));
+    assert_eq!(store.loop_still_has(&[1], |_, _| true), Ok(false));
     let mut talk = Conversation::default();
     talk.push(
         ChatExchange {
@@ -249,12 +249,12 @@ fn a_lost_entry_closes_what_there_was_and_nothing_after() {
         loses(&config, &key, how);
         for _ in 0..2 {
             assert_eq!(reads(&store, GOES), (vec![], 0), "{how}");
-            assert_eq!(store.loop_still_has(&[0]), Ok(false), "{how}");
-            assert_eq!(store.loop_still_has(&[1]), Ok(false), "{how}");
+            assert_eq!(store.loop_still_has(&[0], |_, _| true), Ok(false), "{how}");
+            assert_eq!(store.loop_still_has(&[1], |_, _| true), Ok(false), "{how}");
         }
         assert!(answered(&store, &mut talk, LATER, None));
         assert_eq!(reads(&store, LATER), (vec![2], 0), "{how}");
-        assert_eq!(store.loop_still_has(&[2]), Ok(true), "{how}");
+        assert_eq!(store.loop_still_has(&[2], |_, _| true), Ok(true), "{how}");
         said.keep(&new("more"), || true, || 0).unwrap();
         assert!(answered(&store, &mut talk, "more", None));
         assert_eq!(reads(&store, LATER), (vec![2], 1), "{how}");
@@ -413,7 +413,7 @@ fn an_entry_that_cant_be_read_for_now_gives_nothing() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(store.for_loop().is_err());
-    assert!(store.loop_still_has(&[0]).is_err());
+    assert!(store.loop_still_has(&[0], |_, _| true).is_err());
     assert!(!answered(&store, &mut talk, LATER, None));
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, whole).unwrap();

@@ -258,6 +258,21 @@ impl ConversationStore<'_> {
         Ok(names.contains(&vault.raw(NOTED)))
     }
 
+    /// The number past every one it names: 0 when it isn't there, or never
+    /// will read.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read, when that may pass.
+    pub(super) fn past_those_noted(vault: &Entries<'_>) -> Result<u64, String> {
+        let Some(Ok(open)) = Self::read_json::<Open>(vault, OPEN)? else {
+            return Ok(0);
+        };
+        let gone = open.gone.iter().map(|number| number.saturating_add(1));
+        let most = gone.chain(open.shut).fold(open.next, u64::max);
+        Ok(most)
+    }
+
     /// Notes `open`, the store locked.
     ///
     /// # Errors

@@ -462,6 +462,13 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
     let judges = |unread: Vec<(u64, bool)>| {
         let mut run = ending(&config, &key, LoopState::default());
         run.reads.unread = unread;
+        run.reads.words = conversation
+            .exchanges
+            .iter()
+            .map(words_of)
+            .enumerate()
+            .map(|(number, words)| (u64::try_from(number).unwrap(), words))
+            .collect();
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
             .map(|(judged, _)| judged.len())
     };
@@ -710,6 +717,91 @@ fn ending<'a>(
         tally: None,
         applied: None,
     }
+}
+
+/// WO-081: a run counts only for the exchange it was given, though all that
+/// says which numbers were given is lost while it works: neither for one with
+/// a later number, nor for another with the same one.
+#[test]
+fn a_reading_counts_for_no_other_exchange() {
+    let scratch = crate::api_auth::tests::scratch("seat-another");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler.model_endpoint = Some(String::from("http://127.0.0.1:11434/v1"));
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let keep_one = |user: &str, assistant: &str| {
+        let mut conversation = hatchling_core::conversation::Conversation::default();
+        let exchange = ChatExchange {
+            user: String::from(user),
+            assistant: String::from(assistant),
+        };
+        conversation.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        let kept = store.keep_if(|| true, &conversation, None, None, None);
+        assert!(kept.unwrap());
+        store.last_number().unwrap().unwrap()
+    };
+    let model = crate::run_launcher::run_model(&config.scheduler).0;
+    let loses = |names: &[&str]| {
+        for name in names {
+            let _ = std::fs::remove_file(config.scheduler.conversation.join(name));
+        }
+    };
+    let begins = || {
+        let (_, reads) = reads(&config, &key, LoopState::default(), &model).unwrap();
+        assert!(!reads.words.is_empty());
+        let mut run = ending(&config, &key, LoopState::default());
+        run.reads.unread = reads.unread;
+        run.reads.words = reads.words;
+        run
+    };
+    let came = |run: &MemoryRun<'_, '_>| {
+        run.judge_said(&finished(&keep(), false), 1_800_000_000)
+            .map(|(judged, _)| judged.len())
+    };
+    assert_eq!(keep_one("My dog is called Rook.", "Noted."), 0);
+    let run = begins();
+    assert_eq!(came(&run), Ok(1));
+    loses(&["index", "said-open"]);
+    assert!(keep_one("The hall is free.", "Noted.") > 0);
+    assert_eq!(came(&run), Err(NothingCame::Deleted));
+    // Every entry that says a number is lost: they start again.
+    for (user, assistant) in [
+        ("The hall is free.", "Noted."),
+        ("My dog is called Bond.", "Noted."),
+        ("My dog is called Rook.", "Noted twice."),
+        ("My dog is called Rook.N", "oted."),
+    ] {
+        loses(&["index", "said-open", "numbers"]);
+        assert_eq!(keep_one(user, assistant), 0);
+        assert_eq!(came(&run), Err(NothingCame::Deleted));
+    }
+    // Whichever read fails while it's judged: at the most it waits.
+    let mut waited = 0;
+    for nth in 0.. {
+        hatchling_vault::fault::fail_nth(hatchling_vault::fault::Step::Read, nth);
+        let judged = run.judge_said(&finished(&keep(), false), 1_800_000_000);
+        if !hatchling_vault::fault::fail_no_more() {
+            break;
+        }
+        let Ok((judged, _)) = judged else {
+            continue;
+        };
+        waited += judged.len();
+        let applies = |judged: &Judged| judged.verdict == crate::memory_loop::Verdict::Apply;
+        assert!(!judged.iter().any(applies), "{nth}");
+    }
+    assert!(waited > 0, "one that didn't read for a moment only waits");
+    loses(&["index", "said-open", "numbers"]);
+    assert_eq!(keep_one("My dog is called Rook.", "Noted."), 0);
+    assert_eq!(came(&run), Ok(1), "the same words are said again");
+    // Nor for one that nothing tells from another.
+    let mut run = begins();
+    run.reads.words.clear();
+    assert_eq!(came(&run), Err(NothingCame::Deleted));
 }
 
 /// #1444: the broker saw the run's key refused: its end is no try, whether

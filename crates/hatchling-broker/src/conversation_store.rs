@@ -74,6 +74,8 @@ mod at_work;
 pub mod given;
 #[path = "conversation_going.rs"]
 mod going;
+#[path = "conversation_numbers.rs"]
+mod numbers;
 #[path = "conversation_open.rs"]
 mod open;
 pub use aside::{ASIDE_SLOTS, ForLoop};
@@ -702,13 +704,22 @@ impl<'k> ConversationStore<'k> {
             .map_err(|error| format!("the conversation's {name} can't be written: {error}"))
     }
 
-    /// The index, or a new store's: numbered past any exchange set aside,
-    /// so a number is never the loop's twice (#797).
+    /// The index, or a new one: numbered past every exchange there was
+    /// ([`numbers`]), so a number is never the loop's twice (#797).
     fn index_or_new(vault: &Entries<'_>) -> Result<Index, String> {
-        Ok(Self::read_index(vault)?.unwrap_or_else(|| Index {
-            next: Self::numbered_past(vault),
+        Self::read_index(vault)?.map_or_else(|| Self::new_index(vault), Ok)
+    }
+
+    /// The index of a store that has none that reads.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told how far the numbers got.
+    fn new_index(vault: &Entries<'_>) -> Result<Index, String> {
+        Ok(Index {
+            next: Self::past_all(vault)?,
             ..Index::default()
-        }))
+        })
     }
 
     /// The index, if there is one that reads: none for one that never will,
@@ -745,7 +756,9 @@ impl<'k> ConversationStore<'k> {
         )
     }
 
+    /// Writes the index, and before it that its numbers are given.
     fn write_index(vault: &Entries<'_>, index: &Index) -> Result<(), String> {
+        Self::reserve(vault, index.next);
         let bytes = serde_json::to_vec(index)
             .map_err(|error| format!("the conversation's index doesn't encode: {error}"))?;
         Self::write(vault, INDEX, bytes)
@@ -917,13 +930,13 @@ impl<'k> ConversationStore<'k> {
                 "the conversation kept is past the most a run is given",
             ));
         }
-        if index.slots != SLOTS {
+        let earlier = index.earlier.clone();
+        if index.slots == SLOTS {
+            self.gone_on(&vault, index);
+        } else {
             Self::move_slots(&vault, &index, &exchanges)?;
         }
-        Ok(Conversation {
-            earlier: index.earlier,
-            exchanges,
-        })
+        Ok(Conversation { earlier, exchanges })
     }
 
     /// Moves a conversation kept in `index`'s slots to [`SLOTS`], its
@@ -991,7 +1004,8 @@ impl<'k> ConversationStore<'k> {
             return Ok(false);
         }
         let vault = self.vault()?;
-        let index = Self::index_or_new(&vault)?;
+        let index = self.gone_on(&vault, Self::index_or_new(&vault)?);
+        Self::given_begins(&vault, &index)?;
         let kept = u64::try_from(conversation.exchanges.len())
             .unwrap_or(u64::MAX)
             .min(index.kept.saturating_add(1))
@@ -1266,7 +1280,8 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// The number the conversation's next exchange will have (#866): every
-    /// exchange said before now has a lower one, across new conversations.
+    /// exchange said before now has a lower one, across new conversations and
+    /// an index that's lost.
     ///
     /// # Errors
     ///
@@ -1274,7 +1289,7 @@ impl<'k> ConversationStore<'k> {
     pub fn next_number(&self) -> Result<u64, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        Ok(Self::read_index(&vault)?.map_or(0, |index| index.next))
+        Self::next_known(&vault)
     }
 
     /// The skill descriptions the broker holds (WO-069), the oldest first:
@@ -1848,12 +1863,13 @@ impl<'k> ConversationStore<'k> {
             // Which conversation it is can't be told, so nor can what they
             // wrote in it.
             Err(error) => return Err(error),
-        };
+        }
+        .map(|index| self.gone_on(&vault, index));
         if let Some(index) = index.as_ref().filter(|_| self.aside && stays) {
             self.set_aside_logged(&vault, index, index.next - index.kept..index.next);
         }
         let last = index.clone().unwrap_or_else(|| Index {
-            next: Self::numbered_past(&vault),
+            next: Self::past_those_told(&vault),
             ..Index::default()
         });
         let empty = Index {
@@ -3927,7 +3943,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn jobs_of(n: u64, jobs: &[(&str, JobState)]) -> RunRecord {
+    pub(in super::super) fn jobs_of(n: u64, jobs: &[(&str, JobState)]) -> RunRecord {
         let mut record = RunRecord::new(&run(n));
         for (job, state) in jobs {
             record.note(

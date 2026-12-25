@@ -172,7 +172,7 @@ fn what_went_to_another_server_is_held_back() {
 fn a_message_that_was_to_go_with_all_the_others_isnt_given() {
     use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
     let mut kept = 0;
-    for nth in 0..40 {
+    for nth in 0.. {
         let owner = Owner::new(&format!("search-all-{nth}"));
         // As many as a search is given at most, that match better.
         for _ in 0..BEST {
@@ -182,7 +182,9 @@ fn a_message_that_was_to_go_with_all_the_others_isnt_given() {
         let cell = owner.sends("b", "Hello.");
         fail_nth(Step::Remove, nth);
         let gone = Said::of(&owner.config, &owner.key).unwrap().clear();
-        let _ = fail_no_more();
+        if !fail_no_more() {
+            break;
+        }
         if owner.kept().is_empty() {
             continue;
         }

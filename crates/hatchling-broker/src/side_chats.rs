@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::given::GIVEN;
 use super::going::GOING;
+use super::numbers::NUMBERS;
 use super::open::{NOTED, OPEN};
 use super::said::Said;
 use super::{
@@ -319,6 +320,7 @@ impl ConversationStore<'_> {
             OPEN,
             NOTED,
             INDEX,
+            NUMBERS,
         ] {
             Self::remove_side(&vault, side)?;
         }

@@ -15,6 +15,10 @@
 //! - **It's moved before an exchange of a run kept apart is kept**
 //!   ([`ConversationStore::note_given`]): one that ends just as its chat is
 //!   changed is before it too.
+//! - **It goes by the exchanges' numbers, and they may go on from further**
+//!   ([`super::numbers`]). It's moved with them before the index is
+//!   ([`ConversationStore::move_given`]), so a stop between the two gives less
+//!   of what's there, never more.
 //! - **One that isn't there, or can't be read, says nothing older may be
 //!   given.** A chat that always shared has it from its first exchange on.
 //!
@@ -135,10 +139,12 @@ impl GivenFrom {
     }
 
     /// What `noted` says beside `index`. In a conversation with nothing in it
-    /// there's nothing older to keep back, whatever an earlier one had.
+    /// there's nothing older to keep back, whatever an earlier one had. One
+    /// past the next exchange was noted for one that was never kept: none of
+    /// what's there is given, and what's said from here on is.
     fn beside(noted: Option<Self>, index: &Index) -> Self {
         match noted {
-            Some(noted) if says_any(index) => noted,
+            Some(noted) if says_any(index) && noted.from <= index.next => noted,
             _ => Self::now(index),
         }
     }
@@ -214,6 +220,49 @@ impl ConversationStore<'_> {
             return Ok(());
         }
         Self::write_json(&vault, GIVEN, &from)
+    }
+
+    /// Has what's noted go on beside an index whose next number is `next`, in
+    /// place of `index`: the same exchanges are given as before. Called before
+    /// that index is written, so a stop between the two leaves it further on, as
+    /// does moving it once more then: less is given, never more.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read now, or written.
+    pub(super) fn move_given(vault: &Entries<'_>, index: &Index, next: u64) -> Result<(), String> {
+        // One that never reads gives nothing older already.
+        let Some(Ok(given)) = Self::read_json::<GivenFrom>(vault, GIVEN)? else {
+            return Ok(());
+        };
+        let on = next.saturating_sub(index.next);
+        let given = GivenFrom {
+            from: given.from.saturating_add(on),
+            ..given
+        };
+        Self::write_json(vault, GIVEN, &given)
+    }
+
+    /// Holds what's noted for the first exchange of a conversation to the
+    /// number it's about to be kept with, beside `index`. With no index there
+    /// yet, what tells that number may have gone on since it was noted: then a
+    /// run that shares isn't given that exchange, as its run may have been kept
+    /// apart.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read now, or written: the exchange isn't to be kept.
+    pub(super) fn given_begins(vault: &Entries<'_>, index: &Index) -> Result<(), String> {
+        if says_any(index) {
+            return Ok(());
+        }
+        match Self::read_json::<GivenFrom>(vault, GIVEN)? {
+            Some(Ok(given)) if given.from < index.next => {
+                let from = index.next.saturating_add(1);
+                Self::write_json(vault, GIVEN, &GivenFrom { from, blank: 0 })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// From here on a run that shares is given this chat, a side one: nothing

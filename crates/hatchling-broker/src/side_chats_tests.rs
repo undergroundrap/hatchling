@@ -209,6 +209,7 @@ fn the_main_chats_entries_never_change_for_a_side_chat() {
             "in-flight",
             "index",
             "interrupted",
+            "numbers",
             "record-0",
             "unanswered",
             "user-0",

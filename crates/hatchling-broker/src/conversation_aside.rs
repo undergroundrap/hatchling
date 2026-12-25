@@ -24,7 +24,7 @@
 //!   [`ASIDE_SLOTS`], or another that's free (#806). With none free, the
 //!   oldest is let go for it, and the broker's log says so.
 //! - **Numbers never start again below them.** A new conversation whose
-//!   store's index didn't read numbers on past the list.
+//!   store's index didn't read numbers on past the list ([`super::numbers`]).
 //! - **Setting aside never stops the owner.** A new conversation starts,
 //!   and an exchange is kept, even when its setting aside fails: the
 //!   broker's log says so.
@@ -36,7 +36,8 @@
 //!   ([`ConversationStore::forget_exchanges`]). One set aside goes after
 //!   that, so one that won't go is only words on the disk. A reading of it
 //!   that's under way comes to nothing
-//!   ([`ConversationStore::loop_still_has`]).
+//!   ([`ConversationStore::loop_still_has`]), and so does one of an exchange
+//!   whose number names another by then.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -241,15 +242,8 @@ impl ConversationStore<'_> {
         }
     }
 
-    /// The number a new conversation's first exchange takes when its
-    /// store's index didn't read: past every number set aside or let go,
-    /// so the loop never takes a new exchange for one it read. 0 when
-    /// there are none, or the list doesn't read.
-    pub(super) fn numbered_past(vault: &Entries<'_>) -> u64 {
-        Self::past_those_set_aside(vault).unwrap_or(0)
-    }
-
-    /// [`Self::numbered_past`], a list that can't be read for now an error.
+    /// The number past every one set aside or let go: 0 when there are none,
+    /// or the list isn't one.
     ///
     /// # Errors
     ///
@@ -557,10 +551,7 @@ impl ConversationStore<'_> {
         vault: &Entries<'_>,
         goes: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
-        let index = Self::index_unless_lost(vault)?.unwrap_or_else(|| Index {
-            next: Self::numbered_past(vault),
-            ..Index::default()
-        });
+        let index = Self::index_unless_lost(vault)?.map_or_else(|| Self::new_index(vault), Ok)?;
         // What the entry itself says: a deletion of all under way covers them
         // too, but only until it's done.
         let noted = self.noted_beside(vault, &index)?;
@@ -612,12 +603,18 @@ impl ConversationStore<'_> {
 
     /// Whether the memory loop would still read every exchange numbered in
     /// `numbers`, which a reading under way was given: not when the owner
-    /// deleted what they said in one since.
+    /// deleted what they said in one since, nor when one's number names
+    /// another exchange now, which `same` tells of the one that's there. One
+    /// whose words don't read is still there: what's found in it waits.
     ///
     /// # Errors
     ///
     /// Why it can't be told.
-    pub fn loop_still_has(&self, numbers: &[u64]) -> Result<bool, String> {
+    pub fn loop_still_has(
+        &self,
+        numbers: &[u64],
+        same: impl Fn(u64, &ChatExchange) -> bool,
+    ) -> Result<bool, String> {
         let _serial = STORE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -630,10 +627,27 @@ impl ConversationStore<'_> {
         let index = Self::index_or_new(&vault)?;
         let open = index.next.saturating_sub(index.kept)..index.next;
         let deleted = self.open_beside(&vault, &index)?;
-        Ok(numbers.iter().all(|number| {
-            (open.contains(number) || held.iter().any(|held| held.number == *number))
-                && deleted.as_ref().is_none_or(|open| !open.skips(*number))
-        }))
+        for number in numbers {
+            // As the loop reads one that's both: as kept.
+            let sides = if open.contains(number) {
+                Self::sides(slot(*number, index.slots))
+            } else if let Some(held) = held.iter().find(|held| held.number == *number) {
+                Self::aside_sides(held.at())
+            } else {
+                return Ok(false);
+            };
+            if deleted.as_ref().is_some_and(|open| open.skips(*number)) {
+                return Ok(false);
+            }
+            let [user, assistant] = &sides;
+            let there = Self::read_side(&vault, user).and_then(|user| {
+                Self::read_side(&vault, assistant).map(|assistant| ChatExchange { user, assistant })
+            });
+            if there.is_ok_and(|there| !same(*number, &there)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

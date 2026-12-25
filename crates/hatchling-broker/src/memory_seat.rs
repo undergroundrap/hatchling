@@ -24,11 +24,14 @@
 //!   exchange it read and its run's counts. The broker's log says the
 //!   counts, never text.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hatchling_core::conversation::ChatExchange;
 use hatchling_core::seat::{Broke, Ended, Handle, Packet, PacketRecord, Snapshot};
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
+use sha2::{Digest as _, Sha256};
 
 use crate::held_check::HeldHit;
 use crate::memory_apply::{Applied, LoopState, Unread};
@@ -268,6 +271,21 @@ struct Reads {
     unread: Vec<Unread>,
     /// Those it may read, but left for the night's other part (#1458).
     next: Vec<u64>,
+    /// Of each it could read, what tells it from any other (WO-081).
+    words: BTreeMap<u64, Words>,
+}
+
+/// What tells an exchange from any other: a digest of both its sides.
+type Words = [u8; 32];
+
+/// `exchange`'s.
+fn words_of(exchange: &ChatExchange) -> Words {
+    let mut digest = Sha256::new();
+    // The first side's length, so that no other two sides read the same.
+    digest.update(exchange.user.len().to_le_bytes());
+    digest.update(&exchange.user);
+    digest.update(&exchange.assistant);
+    digest.finalize().into()
 }
 
 impl Reads {
@@ -336,6 +354,10 @@ fn reads(
     } else {
         Reading::Whole
     };
+    let words = chosen
+        .iter()
+        .map(|(number, read)| (*number, words_of(&read.exchange)))
+        .collect();
     let exchanges: Vec<_> = chosen
         .into_iter()
         .map(|(number, read)| (number, read.exchange))
@@ -357,6 +379,7 @@ fn reads(
         tainted,
         unread,
         next,
+        words,
     };
     Ok((state, reads))
 }
@@ -513,7 +536,7 @@ impl MemoryRun<'_, '_> {
     /// Whether what it was given may hold words from outside: what it read
     /// is marked so, or has been since it started, or can't be told now
     /// (#1458). Only its own exchanges' marks count, not the open
-    /// conversation's.
+    /// conversation's, and only while what's there is what it read.
     fn read_outside(&self) -> bool {
         let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
         let Some(store) = store.filter(|_| !self.reads.tainted) else {
@@ -528,8 +551,13 @@ impl MemoryRun<'_, '_> {
                 marks
                     .iter()
                     .find(|(kept, _)| kept == number)
-                    .is_none_or(|(_, kept)| kept.tainted)
+                    .is_none_or(|(_, kept)| kept.tainted || !self.read(*number, &kept.exchange))
             })
+    }
+
+    /// Whether `there` is what it was given as exchange `number`.
+    fn read(&self, number: u64, there: &ChatExchange) -> bool {
+        self.reads.words.get(&number) == Some(&words_of(there))
     }
 
     /// Whether ideas of the agent's may stand unseen in what this night has to
@@ -571,7 +599,12 @@ impl MemoryRun<'_, '_> {
             .filter(|(_, could)| *could)
             .map(|(number, _)| *number)
             .collect();
-        match store.as_ref().map(|store| store.loop_still_has(&read)) {
+        // By its words too, not by its number alone.
+        let same = |number, there: &ChatExchange| self.read(number, there);
+        match store
+            .as_ref()
+            .map(|store| store.loop_still_has(&read, same))
+        {
             Some(Ok(false)) => return Err(NothingCame::Deleted),
             Some(Err(reason)) => {
                 tracing::warn!(%reason, "what the owner deleted can't be told");
