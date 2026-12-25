@@ -32,7 +32,14 @@ unsafe extern "C" {
     fn getenv(name: *const c_char) -> *const c_char;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(file: c_int) -> c_int;
-    fn mmap(at: *mut c_void, bytes: usize, may: c_int, how: c_int, file: c_int, from: i64) -> *mut c_void;
+    fn mmap(
+        at: *mut c_void,
+        bytes: usize,
+        may: c_int,
+        how: c_int,
+        file: c_int,
+        from: i64,
+    ) -> *mut c_void;
 }
 
 /// `RTLD_NEXT`, `O_CLOEXEC`, `PROT_READ` and `MAP_SHARED`.
