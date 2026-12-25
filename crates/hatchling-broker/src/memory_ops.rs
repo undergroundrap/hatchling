@@ -973,21 +973,19 @@ mod paging_tests {
             format!("{:?}", handle_memory_op(config, op, &p, &s).unwrap())
         };
         write(&shared, "a", "Quince from outside.");
-        for op in [
+        let told = [
             recall("a"),
             by_tag.clone(),
             remove,
             budgeted(None, None),
             budgeted(Some("quince"), None),
             budgeted(None, Some("a")),
-        ] {
+        ]
+        .map(|op| {
             let said = ask(&apart, &op);
-            assert!(
-                !said.contains("outside") && !said.contains("removed: true"),
-                "{said}"
-            );
-            assert!(!said.contains("left_out: 1"), "{said}");
-        }
+            ["outside", "removed: true", "left_out: 1"].map(|words| said.contains(words))
+        });
+        assert_eq!(told, [[false; 3]; 6], "its words, that it went, or a count");
         assert!(
             ask(&shared, &recall("a")).contains("outside"),
             "still there"
@@ -999,7 +997,7 @@ mod paging_tests {
             assert!(its.contains("of its own") && !its.contains("outside"));
             assert!(
                 all.contains("outside") && !all.contains("of its own"),
-                "{all}"
+                "the shared one is found in what's shared, and it alone"
             );
         }
         assert_eq!(ask(&shared, &recall("b")), "NotFound");

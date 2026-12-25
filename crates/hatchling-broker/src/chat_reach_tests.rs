@@ -135,7 +135,7 @@ fn what_the_second_look_stops_has_its_follow_ups_held() {
     );
     assert!(
         matches!(asked_for, hatchling_core::ScheduleResult::Created { .. }),
-        "{asked_for:?}"
+        "the follow-up isn't kept"
     );
     let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, &keys);
     let held = || {

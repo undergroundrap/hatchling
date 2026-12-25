@@ -5818,6 +5818,22 @@ mod run_record_tests {
         }
     }
 
+    /// Whether a separate chat's run was answered to `request` with `apart` as
+    /// its kind says, where the main chat's was with `main`.
+    fn is_as_its_kind(
+        request: &SessionRequest,
+        main: &serde_json::Value,
+        apart: &serde_json::Value,
+    ) -> bool {
+        let result = apart.get("result").and_then(serde_json::Value::as_str);
+        let refused = matches!(result, Some("denied" | "unasked"));
+        if of_a_separate_chat(request) == Apart::Nothing {
+            refused && apart != main
+        } else {
+            apart == main
+        }
+    }
+
     /// A run of a separate chat is answered as one of the main chat to every
     /// kind of request (WO-082), but from its own memory, and with none of the
     /// owner's goals nor their Ideas page. What's decided of what it asked says
@@ -5892,7 +5908,7 @@ mod run_record_tests {
                 for (request, _) in gate_scope_tests::every_op_while_paused() {
                     write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
                     let Ok(frame) = read_frame(agent) else {
-                        unreachable!("not answered: {request:?}");
+                        unreachable!("request {} has no answer", said.len());
                     };
                     let mut answer: serde_json::Value = serde_json::from_slice(&frame).unwrap();
                     // What it made has a name of its own.
@@ -5907,23 +5923,19 @@ mod run_record_tests {
                 let frame = read_frame(agent).unwrap();
                 let put: serde_json::Value = serde_json::from_slice(&frame).unwrap();
                 let result = put.get("result").and_then(serde_json::Value::as_str);
-                assert_eq!(result, Some("proposed"), "{put}");
+                assert_eq!(result, Some("proposed"), "it isn't put to the owner");
                 says_no();
             });
             said
         };
         let main = answers(None, Reach::Shared, "Water the plants.");
         let apart = answers(Some(side), Reach::Separate, "Feed the cat.");
-        for ((request, main), (_, apart)) in main.into_iter().zip(apart) {
-            let is = of_a_separate_chat(&request);
-            let result = apart.get("result").and_then(serde_json::Value::as_str);
-            let refused = matches!(result, Some("denied" | "unasked"));
-            if is == Apart::Nothing {
-                assert!(refused && apart != main, "{request:?}: {apart} for {main}");
-            } else {
-                assert_eq!(apart, main, "{request:?}, {is:?}");
-            }
-        }
+        let both = main.into_iter().zip(apart);
+        let as_its_kind: Vec<bool> = both
+            .map(|((request, main), (_, apart))| is_as_its_kind(&request, &main, &apart))
+            .collect();
+        // In the order of `every_op_while_paused`: a no is that request's.
+        assert_eq!(as_its_kind, vec![true; as_its_kind.len()]);
         let decided = crate::decisions::list(&decisions).into_iter();
         let asked: Vec<_> = decided
             .map(|one| (one.chat_id.is_some(), one.apart))

@@ -1168,10 +1168,10 @@ mod frame_bound_tests {
         let reply = handle_query_op(&GoalsConfig::disabled(), &memory, &query, &p).unwrap();
         assert!(
             matches!(&reply, QueryResult::Items { items_json, next: None } if items_json.len() == 1),
-            "{reply:?}"
+            "the item is a page of its own, and the last"
         );
         let frame = serde_json::to_vec(&SessionResponse::Query(reply)).unwrap();
-        assert!(frame.len() <= MAX_FRAME_BYTES, "{} bytes", frame.len());
+        assert!(frame.len() <= MAX_FRAME_BYTES, "one frame holds the page");
         let _ = std::fs::remove_dir_all(&memory_root);
         let _ = std::fs::remove_dir_all(&goals_root);
     }

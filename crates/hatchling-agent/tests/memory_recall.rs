@@ -287,17 +287,17 @@ fn a_contradicted_memory_is_corrected_by_the_id_it_is_recalled_with() {
     // The budgeted recall (v38): the index, then the item whole.
     assert!(
         block.contains("The index of what's kept, 1 listed, by id;"),
-        "{block}"
+        "the index lists the one memory"
     );
     assert!(
         block.contains(
             "- id kept-plan; where something lives; kept 1970-01-01: The plan is in docs/plan.md.\n"
         ),
-        "{block}"
+        "its line there gives its id, its kind and its day"
     );
     assert!(
         block.contains("; id kept-plan):\nThe plan is in docs/plan.md.\n"),
-        "{block}"
+        "and it's given whole"
     );
     let said: Vec<String> = result
         .history
@@ -312,14 +312,17 @@ fn a_contradicted_memory_is_corrected_by_the_id_it_is_recalled_with() {
             | Message::Note(_) => None,
         })
         .collect();
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 2, "each call has its result");
     let first = said.first().unwrap();
     // Not asked comes back as an error the agent can't take for asked (#751).
     let not_asked =
         "Err(\"Not asked: no memory the owner approved is recalled with the id kept-none";
-    assert!(first.contains(not_asked), "{said:?}");
+    assert!(
+        first.contains(not_asked),
+        "a made-up id is not asked about, as an error"
+    );
     assert!(
         said.last().unwrap().contains("\"asked\": Bool(true)"),
-        "put to the owner: {said:?}"
+        "the right id is put to the owner"
     );
 }

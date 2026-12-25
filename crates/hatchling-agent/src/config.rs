@@ -228,10 +228,7 @@ impl Config {
         let model_context_window = get(env::HATCHLING_MODEL_CONTEXT_WINDOW.name)
             .map(|raw| parse_context_window(&raw))
             .transpose()?;
-        let flag = |name: &'static str| run_flag(get(name).as_deref(), name);
-        let run_subagent = flag(env::HATCHLING_RUN_SUBAGENT.name)?;
-        let run_chat = flag(env::HATCHLING_RUN_CHAT.name)?;
-        let run_apart = flag(env::HATCHLING_RUN_APART.name)?;
+        let (run_subagent, run_chat, run_apart) = parse_run_kind(&get)?;
         let model_max_steps = set_max_steps.unwrap_or_else(|| default_steps(run_chat));
         let (run_history, run_earlier, run_records) =
             parse_run_conversation(&get, run_chat, model_context_window)?;
@@ -491,6 +488,25 @@ fn parse_context_window(raw: &str) -> Result<u32, Error> {
         reason: error.to_string(),
     })?;
     Ok(window)
+}
+
+/// What kind of run the broker says it is, as `get` reads it: a subagent's,
+/// a chat turn's, and one of a chat kept separate.
+fn parse_run_kind(get: &impl Fn(&str) -> Option<String>) -> Result<(bool, bool, bool), Error> {
+    Ok((
+        run_flag(
+            get(env::HATCHLING_RUN_SUBAGENT.name).as_deref(),
+            "HATCHLING_RUN_SUBAGENT",
+        )?,
+        run_flag(
+            get(env::HATCHLING_RUN_CHAT.name).as_deref(),
+            "HATCHLING_RUN_CHAT",
+        )?,
+        run_flag(
+            get(env::HATCHLING_RUN_APART.name).as_deref(),
+            "HATCHLING_RUN_APART",
+        )?,
+    ))
 }
 
 /// A broker-set `0`/`1` flag `key`, unset meaning `0`.
