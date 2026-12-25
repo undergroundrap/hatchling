@@ -137,6 +137,37 @@ impl World {
         )
     }
 
+    /// Asks as another chat, `session`, now: for "Rain check", each day at
+    /// 07:30.
+    fn ask_by(&self, session: &str, computer: &Computer) -> ScheduleResult {
+        propose_at(
+            (&self.config, &self.key),
+            session,
+            ("daily", "07:30"),
+            ("Rain check", "rain.py"),
+            None,
+            Some(computer),
+            (Timestamp::now(), "UTC"),
+        )
+    }
+
+    /// The broker's own configuration, which its worker has, not a session's.
+    fn brokers(&self) -> Config {
+        let mut config = self.config.clone();
+        config.scheduler = crate::SchedulerConfig {
+            root: self.dir.0.join("schedules"),
+            ..crate::SchedulerConfig::disabled()
+        };
+        config
+    }
+
+    /// What the owner is told of what the worker finds approved, if it finds
+    /// something.
+    fn worked(&self) -> Option<String> {
+        let skills = crate::Skills::default();
+        crate::approval_board::run_next(&self.brokers(), &self.key, &skills, None, Duration::ZERO)
+    }
+
     fn cards(&self) -> Vec<ConfirmationRequest> {
         let events = self.bus.after(None).into_iter();
         events
@@ -461,6 +492,76 @@ fn the_yes_is_for_this_script_at_this_time() {
     assert_eq!(digests.len(), 3, "two asks have one digest");
 }
 
+/// The two of them: a yes sent for one card with the digest of another, whose
+/// script isn't the one that waits there, is no yes. Nothing is scheduled of
+/// either. The one with its own is, and it's that script that's kept.
+#[test]
+fn a_yes_for_one_script_schedules_no_other() {
+    let world = World::new("crossed");
+    let computer = Computer::with(SCRIPT);
+    let wet = SCRIPT.replace("dry", "wet");
+    let asked = world.ask_by("task-1", &computer);
+    assert!(matches!(asked, ScheduleResult::Proposed { .. }), "refused");
+    *computer.file.borrow_mut() = Ok(wet.clone().into_bytes());
+    let asked = world.ask_by("task-2", &computer);
+    assert!(matches!(asked, ScheduleResult::Proposed { .. }), "refused");
+    let cards = world.cards();
+    let [dry, second] = &cards[..] else {
+        unreachable!("two cards")
+    };
+    let yes = |digest: &str| {
+        let (id, revision) = (&second.confirmation_id, second.revision);
+        let now = Timestamp::now().as_second();
+        board(&world.config).decide(id, revision, digest, Decision::Approve, now)
+    };
+    let kept = || {
+        let brokers = world.brokers();
+        let store = SealedScheduleStore::new(&brokers.scheduler.root, &world.key);
+        let ids: Vec<String> = store.load().unwrap().into_iter().map(|s| s.id).collect();
+        ids
+    };
+    assert!(yes(&dry.digest).is_err(), "it was taken for a yes");
+    assert_eq!(world.worked(), None, "something waits to be scheduled");
+    assert!(kept().is_empty(), "something is on the schedule");
+    assert!(yes(&second.digest).is_ok(), "its own yes was refused");
+    assert!(world.worked().is_some(), "nothing came of the yes");
+    let ids = kept();
+    let [id] = &ids[..] else {
+        unreachable!("one schedule")
+    };
+    let read = crate::schedule_ops::script::read(&world.brokers(), &world.key, id);
+    assert!(
+        matches!(read, hatchling_core::ui::ScheduleScript::Script { text } if text == wet),
+        "the other script is kept"
+    );
+}
+
+/// While a script is asked for, approved and put on the schedule, the log has
+/// which one it was, and nothing of its text.
+#[test]
+fn the_log_has_no_word_of_a_script_that_is_asked_for() {
+    let world = World::new("log");
+    // One of this file's is there already, so what the yes does is logged.
+    world.approved("/workspace/rain.py", "print('giraffe')\n");
+    let logged = crate::test_log::captured(|| {
+        let asked = world.ask_by("task-1", &Computer::with(SCRIPT));
+        assert!(matches!(asked, ScheduleResult::Proposed { .. }), "refused");
+        let card = world.cards().pop().unwrap();
+        let (id, now) = (&card.confirmation_id, Timestamp::now().as_second());
+        let yes =
+            board(&world.config).decide(id, card.revision, &card.digest, Decision::Approve, now);
+        assert!(yes.is_ok(), "the yes was refused");
+        assert!(world.worked().is_some(), "nothing came of the yes");
+    });
+    assert!(
+        logged.contains("a script's schedule was replaced"),
+        "nothing of the yes is logged here"
+    );
+    for word in ["not bold", "print(", "'dry'", "giraffe"] {
+        assert!(!logged.contains(word), "the log has a script's text");
+    }
+}
+
 /// A no is for this script at this time, whatever the agent calls it: it
 /// isn't asked for again, by any session, and another script still is.
 #[test]
@@ -534,15 +635,8 @@ fn a_yes_keeps_the_copy_that_was_on_the_card() {
         now.as_second(),
     );
     assert!(yes.is_ok(), "the yes was refused");
-    // The worker has the broker's own configuration, not the session's.
-    let mut brokers = world.config;
-    brokers.scheduler = crate::SchedulerConfig {
-        root: world.dir.0.join("schedules"),
-        ..crate::SchedulerConfig::disabled()
-    };
-    let key = world.key;
-    let skills = crate::Skills::default();
-    let told = crate::approval_board::run_next(&brokers, &key, &skills, None, Duration::ZERO);
+    let told = world.worked();
+    let (brokers, key) = (world.brokers(), world.key);
     let store = SealedScheduleStore::new(&brokers.scheduler.root, &key);
     let made = store.load().unwrap().into_iter().next().unwrap();
     assert_eq!(made.called(), "Rain check");

@@ -170,6 +170,10 @@ class ApprovalTests(unittest.TestCase):
         self.scenario('script')
         program = self.page.locator('.task-approval-card .program-lines')
         expect(program.locator('> li')).to_have_count(4)
+        # Each line has its number before it: the page counts them, from one.
+        numbered = program.evaluate('''list => [getComputedStyle(list).counterReset, ...[...list.children].map(line =>
+            [getComputedStyle(line).counterIncrement, getComputedStyle(line, '::before').content])]''')
+        self.assertEqual(numbered, ['program-line 0', *[['program-line 1', 'counter(program-line)']] * 4])
         # Where each character of the third line is on the screen, in the order the script has them.
         placed = program.locator('> li').nth(2).evaluate('''line => {
             const texts = document.createTreeWalker(line.querySelector('code'), NodeFilter.SHOW_TEXT);
