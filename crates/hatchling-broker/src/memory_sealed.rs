@@ -94,7 +94,8 @@ pub(crate) fn own_prefix(chat: &str) -> String {
 /// (WO-082) from `vault`, the conversation store at `dir`: how many entries.
 ///
 /// They're found by their names on the disk, as a write cut short can leave
-/// some that no other entry names.
+/// some that no other entry names. What it had written of one, not in place
+/// yet, goes as well ([`piece_of`]).
 ///
 /// # Errors
 ///
@@ -114,6 +115,13 @@ pub(crate) fn remove_own(
         let Some(name) = file.to_str() else {
             continue;
         };
+        if piece_of(name).and_then(whose_own).is_some_and(&is_gone) {
+            match remove_piece(dir, name) {
+                Ok(()) => removed += 1,
+                Err(error) => first = first.or(Some(error)),
+            }
+            continue;
+        }
         if !whose_own(name).is_some_and(&is_gone) {
             continue;
         }
@@ -130,6 +138,52 @@ pub(crate) fn remove_own(
         }
     }
     first.map_or(Ok(removed), Err)
+}
+
+/// The entry whose write, cut short, left the file `file`: the vault writes
+/// `.<name>.<pid>.<n>.tmp`, and then puts it in place. None for any other.
+pub(crate) fn piece_of(file: &str) -> Option<&str> {
+    let mut parts = file
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?
+        .rsplitn(3, '.');
+    let numbered = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let both = parts.next().is_some_and(numbered) && parts.next().is_some_and(numbered);
+    parts.next().filter(|_| both)
+}
+
+/// Removes the file `piece` ([`piece_of`]) from `dir`: one already gone is
+/// fine.
+///
+/// # Errors
+///
+/// Why it can't be removed.
+pub(crate) fn remove_piece(dir: &Path, piece: &str) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(piece)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// The side chats with entries of a memory of their own (WO-082) in the
+/// conversation store at `dir`, by id: what's in them isn't looked at.
+///
+/// # Errors
+///
+/// Why `dir` can't be read. One that isn't there has none.
+pub(crate) fn with_own(dir: &Path) -> std::io::Result<BTreeSet<String>> {
+    let mut chats = BTreeSet::new();
+    let listed = match std::fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(chats),
+        Err(error) => return Err(error),
+    };
+    for entry in listed {
+        if let Some(chat) = entry?.file_name().to_str().and_then(whose_own) {
+            chats.insert(chat.to_owned());
+        }
+    }
+    Ok(chats)
 }
 
 /// The side chat whose own memory the entry `name` is, when it's one's.

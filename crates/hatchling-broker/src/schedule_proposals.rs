@@ -869,6 +869,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What the owner refused in a separate chat was refused in that one alone
+    /// (WO-082): no other chat is told so, nor is that one told what they
+    /// refused elsewhere. The chats that share go by one no.
+    #[test]
+    fn a_no_in_a_separate_chat_is_said_there_alone() {
+        let (config, dir) = config("deny-apart", &[]);
+        let board = board(&config);
+        let chats = [1, 2, 3].map(|n| format!("chat-{n:064x}"));
+        for chat in &chats {
+            board.chat_opened(chat);
+        }
+        let [one, two, shares] = &chats;
+        let asks = |at: &str, from: Option<(&String, bool)>, what: &str| {
+            let of = from.map(|(chat, apart)| board.of_chat(at, chat).apart(apart));
+            let put = propose(&config, at, "every", "15m", what);
+            drop(of);
+            matches!(put, ScheduleResult::Proposed { .. })
+        };
+        let refuses = |at: &str| {
+            let waits = crate::approvals::State::Pending;
+            let id = board.approvals().find_run(at, waits, |_| true).unwrap();
+            let request = board.approvals().get(&id).unwrap();
+            let (revision, digest) = (request.revision, &request.digest);
+            board
+                .decide(&id, revision, digest, Decision::Deny, 1)
+                .unwrap();
+        };
+        let (cat, oven) = ("Feed the cat.", "Check the oven.");
+        assert!(asks("task-1", Some((one, true)), cat));
+        refuses("task-1");
+        assert!(
+            !asks("task-2", Some((one, true)), cat),
+            "it was refused there"
+        );
+        assert!(asks("task-3", Some((two, true)), cat));
+        assert!(asks("task-4", None, cat));
+        assert!(asks("task-5", None, oven));
+        refuses("task-5");
+        assert!(!asks("task-6", Some((shares, false)), oven));
+        assert!(asks("task-7", Some((one, true)), oven));
+        // A script the same.
+        let text = b"print('dry')\n".to_vec();
+        let script = crate::approved_script::ProposedScript::read("/workspace/a.py", text);
+        let ask = crate::approval_board::ScriptAsk {
+            script: &script.unwrap(),
+            when: &ScheduleSpec::Cron {
+                expr: String::from("0 9 * * *"),
+                tz: String::from("UTC"),
+            },
+            words: "every day at 9:00",
+            name: "Rain check",
+            before: None,
+            replaced: &[],
+        };
+        let runs = |at: &str, chat: &String| {
+            let of = board.of_chat(at, chat).apart(true);
+            let put = board.propose_script(&ask, at, 1);
+            drop(of);
+            put.is_ok()
+        };
+        assert!(runs("task-8", one));
+        refuses("task-8");
+        assert!(!runs("task-9", one) && runs("task-10", two));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn grants_read_as_a_sentence() {
         assert_eq!(grants_in_words(&[]), "Nothing beyond answering.");

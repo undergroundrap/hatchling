@@ -267,7 +267,7 @@ fn an_entry_lost_with_no_message_kept_closes_too() {
         assert!(answered(&store, &mut talk, text, None));
     }
     assert_eq!(reads(&store, STAYS), (vec![0], 1));
-    let gone = said.forget_what_says(|_| false, &|said| said == GOES);
+    let gone = said.forget_what_says(|_| false, &|said| said == GOES, &|_| true);
     assert!(!gone.unwrap().unread);
     assert_eq!(reads(&store, STAYS), (vec![0], 0));
     loses(&config, &key, "gone");

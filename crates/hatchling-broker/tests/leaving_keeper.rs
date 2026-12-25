@@ -384,6 +384,7 @@ fn request(task: String) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 

@@ -177,7 +177,7 @@ const PASTE: &str = "Forget the parking spot.\n\nIt was B14.\n\nRegards.";
 
 fn forgotten_listed(config: &Config) -> Vec<ForgottenMemory> {
     let KeptResult::RecentlyForgotten { forgotten } =
-        crate::memory_keep::handle_kept_op(config, &KeptOp::RecentlyForgotten)
+        crate::memory_keep::handle_kept_op(config, &KeptOp::RecentlyForgotten { chat_id: None })
     else {
         return Vec::new();
     };
@@ -237,6 +237,58 @@ fn a_separate_chat_keeps_and_forgets_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What the owner forgets of a separate chat's own memory, from its menu, isn't
+/// a mark that they put the shared one right (WO-082), which the night reads
+/// by. That a separate chat has kept something already is said as of there.
+#[test]
+fn what_is_forgotten_of_a_separate_chat_marks_nothing_for_the_night() {
+    let (mut config, dir, _bus) = broker("unmarked", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = crate::held_keys::published().unwrap();
+    let apart = apart(&config, 1);
+    let mut talk = hatchling_core::conversation::Conversation::default();
+    let exchange = hatchling_core::conversation::ChatExchange {
+        user: String::from("Hello."),
+        assistant: String::from("Hi."),
+    };
+    talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+    let store = crate::conversation_store::ConversationStore::of(&config, key).unwrap();
+    assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+    let (own, shared) = (keep(&apart, key, PARKING), keep(&config, key, PARKING));
+    let again = |config: &Config| {
+        let about = Asking::about_owner(PARKING);
+        propose_in(config, Some(key), "task-again", &about, in_chat(), true)
+    };
+    let there = "it's already kept for this chat: the agent is given it in every run here";
+    assert_eq!(again(&apart), unasked(there));
+    assert_ne!(again(&config), unasked(there));
+    let owners = config.scheduler.owners();
+    let chat = &apart.memory.own.as_ref().unwrap().chat;
+    let forgets = |id: &str| {
+        let op = KeptOp::Forget { id: id.to_owned() };
+        let forgot = crate::memory_loop_report::handle(&config, key, &op);
+        assert!(matches!(forgot, KeptResult::Forgotten { .. }), "{forgot:?}");
+        crate::memory_curated::before(&owners)
+    };
+    // Nor is what the agent forgets there, at the owner's word.
+    keep(&apart, key, CAT);
+    let (principal, items) = store_of(&apart);
+    let named = kept(&apart).into_iter().find(|item| item.content == CAT);
+    let now = now_secs();
+    let forgot = forget_now(
+        &apart,
+        Some(key),
+        (&items, &principal),
+        &named.unwrap(),
+        now,
+    );
+    assert!(matches!(forgot, Ok(Forgot::Done)));
+    assert_eq!(crate::memory_curated::before(&owners), None);
+    assert_eq!(forgets(&format!("{chat}/{own}")), None);
+    assert_eq!(forgets(&format!("user/{shared}")), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a notice in a separate chat says was kept is forgotten from there, by
 /// the name it gives (WO-082): that chat's, and not the shared one kept under
 /// the same id. One of a chat that isn't there is of no one.
@@ -269,6 +321,36 @@ fn what_a_separate_chats_notice_names_is_forgotten_in_it() {
     assert!(notices.first().unwrap().0.starts_with("user/"));
     let does = |op: &KeptOp| crate::memory_keep::handle_kept_op(&config, op);
     let id = || name.clone();
+    // Their app lists it by that name, in its chat and nowhere else, and what
+    // all chats share says only that the chat keeps something.
+    let lists = |chat_id: Option<&str>| {
+        let op = KeptOp::List {
+            after: None,
+            chat_id: chat_id.map(String::from),
+        };
+        if let KeptResult::Listed { kept, in_chats, .. } = does(&op) {
+            let ids: Vec<String> = kept.into_iter().map(|each| each.id).collect();
+            Some((ids, in_chats))
+        } else {
+            None
+        }
+    };
+    let shared = notices.first().unwrap().0.clone();
+    assert_eq!(lists(Some(chat)), Some((vec![id()], vec![])));
+    assert_eq!(
+        lists(None),
+        Some((vec![shared.clone()], vec![chat.clone()]))
+    );
+    let after = Some(String::from("1/user/none"));
+    let KeptResult::Listed { in_chats, .. } = does(&KeptOp::List {
+        after,
+        chat_id: None,
+    }) else {
+        unreachable!("not listed")
+    };
+    assert_eq!(in_chats, Vec::<String>::new(), "the first page said it");
+    let another = format!("chat-{:064x}", 2);
+    assert_eq!(lists(Some(&another)), None, "it isn't there");
     let elsewhere = format!("chat-{:064x}/{own}", 2);
     assert_eq!(
         does(&KeptOp::Forget { id: elsewhere }),
@@ -277,6 +359,11 @@ fn what_a_separate_chats_notice_names_is_forgotten_in_it() {
     assert_eq!(does(&KeptOp::Confirm { id: id() }), KeptResult::Confirmed);
     assert_eq!(does(&KeptOp::Forget { id: id() }), KeptResult::FORGOTTEN);
     assert_eq!([words(&config), words(&apart)], [vec![PARKING], vec![]]);
+    assert_eq!(
+        lists(None),
+        Some((vec![shared], vec![])),
+        "it keeps none now"
+    );
     assert_eq!(does(&KeptOp::Restore { id: id() }), KeptResult::NotFound);
     // One the agent forgot comes back by the same name.
     keep(&apart, &key, CAT);
@@ -285,8 +372,54 @@ fn what_a_separate_chats_notice_names_is_forgotten_in_it() {
     let forgot = forget_now(&apart, None, (&store, &principal), &item, now_secs());
     assert!(matches!(forgot, Ok(Forgot::Done)));
     let id = format!("{chat}/{}", item.id);
+    let forgot = |chat_id: Option<String>| {
+        if let KeptResult::RecentlyForgotten { forgotten } =
+            does(&KeptOp::RecentlyForgotten { chat_id })
+        {
+            forgotten.into_iter().map(|each| each.id).collect()
+        } else {
+            vec![String::from("not listed")]
+        }
+    };
+    assert_eq!(forgot(None), Vec::<String>::new());
+    assert_eq!(forgot(Some(chat.clone())), [id.as_str()]);
     assert_eq!(does(&KeptOp::Restore { id }), KeptResult::Restored);
     assert_eq!([words(&config), words(&apart)], [[PARKING], [CAT]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chat whose own memory can't be read is said to keep some, as it may
+/// (WO-082): asked there, the owner is told that it can't be read.
+#[test]
+fn a_chat_whose_own_cant_be_read_is_said_to_keep_some() {
+    let (mut config, dir, _bus) = broker("own-unread", "I park in B14.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let apart = apart(&config, 1);
+    let chat = apart.memory.own.as_ref().unwrap().chat.clone();
+    let lists = |chat_id: Option<String>| {
+        let after = None;
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::List { after, chat_id })
+    };
+    let keeps = || {
+        if let KeptResult::Listed { in_chats, .. } = lists(None) {
+            in_chats
+        } else {
+            vec![String::from("not listed")]
+        }
+    };
+    assert_eq!(keeps(), Vec::<String>::new());
+    keep(&apart, &key, PARKING);
+    assert_eq!(keeps(), std::slice::from_ref(&chat));
+    for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
+        if crate::memory_sealed::whose_own(&name).is_some() {
+            std::fs::write(file.path(), b"unread").unwrap();
+        }
+    }
+    assert_eq!(lists(Some(chat.clone())), KeptResult::Failed);
+    assert_eq!(keeps(), [chat]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -389,6 +522,27 @@ fn a_card_keeps_where_its_chat_asked() {
     board(&config).forget_chat(&two.memory.own.as_ref().unwrap().chat);
     assert!(decides(true).starts_with("Approved, but it wasn't kept"));
     assert_eq!(all.map(words), [vec![CAT], vec![PARKING], vec![CAT]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A yes that's being acted on as its chat is deleted keeps nothing there
+/// (WO-082): what the chat had went with it.
+#[test]
+fn nothing_is_kept_in_a_chat_that_was_deleted() {
+    let (mut config, dir, _bus) = broker("deleted", "Hello.");
+    config.scheduler.conversation = dir.join("conversation");
+    let apart = apart(&config, 1);
+    let at = now_secs();
+    let keeps = |what: &str| {
+        let proposal = crate::memory_proposal::check(&Asking::about_owner(what), at).unwrap();
+        let record = hatchling_memory::KeptRecord::owner_words(at);
+        let now = i64::try_from(at).unwrap();
+        crate::memory_keep::keep_as(&apart, &proposal, record, now, None)
+    };
+    assert!(keeps(PARKING).is_ok());
+    board(&config).forget_chat(&apart.memory.own.as_ref().unwrap().chat);
+    assert!(keeps(CAT).is_err());
+    assert_eq!(words(&apart), [PARKING]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1333,7 +1487,7 @@ fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
     );
     assert_eq!(words(&config), [PARKING]);
     assert!(matches!(
-        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten),
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten { chat_id: None }),
         KeptResult::RecentlyForgotten { forgotten } if forgotten.is_empty()
     ));
     let _ = std::fs::remove_dir_all(&dir);

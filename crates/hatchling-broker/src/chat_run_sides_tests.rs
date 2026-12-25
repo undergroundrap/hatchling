@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{IngressEvent, OutputGate, SenderId};
-use hatchling_vault::StoreKeys;
+use hatchling_vault::OpensStores;
 
 use super::*;
 use crate::conversation_store::tests::kept_running as kept;
@@ -106,7 +106,7 @@ type Kept<'k> = Served<Echo, Option<SealedConversation<'k>>>;
 /// The owner's chats, as a broker that just started holds them.
 struct Broker<'k> {
     config: &'k crate::Config,
-    key: &'k StoreKeys,
+    key: &'k dyn OpensStores,
     main: LocalHub,
     sides: SideChats<'k>,
     chats: Vec<Kept<'k>>,
@@ -127,7 +127,7 @@ fn show(hub: &LocalHub, id: &str, shown: &Shown) {
 }
 
 impl<'k> Broker<'k> {
-    fn started(config: &'k crate::Config, key: &'k StoreKeys) -> Self {
+    fn started(config: &'k crate::Config, key: &'k dyn OpensStores) -> Self {
         let main = LocalHub::new(OutputGate::disabled());
         let sides = SideChats::at_start(config, key, &main);
         let start = AtStart::read(&ConversationStore::of(config, key).unwrap(), config);
@@ -486,6 +486,233 @@ fn a_chat_removed_as_its_run_works_is_gone_with_it() {
         assert!(!name.contains(&side.id), "{name} is left");
     }
     assert_eq!(broker.store(None).side_chats().unwrap(), []);
+}
+
+/// What was said, done and told of in the owner's words while a chat was
+/// separate is given to none of its runs that shares (WO-082): what waited is
+/// answered as it was sent, apart, and what's sent after is given what's been
+/// said since. It's so after a restart too, and the owner still has it all to
+/// read, above a line that says where it begins.
+#[test]
+fn a_chat_that_shares_again_starts_afresh() {
+    use hatchling_core::ui::ChatMemory::{Separate, Shared};
+    use hatchling_scheduler::Past;
+    let (config, _scratch, key) = kept("sides-afresh");
+    let echoes = Echoes::from(0x0082_1000);
+    let mut broker = Broker::started(&config, &key);
+    let side = broker.open("one");
+    let set = |broker: &Broker<'_>, memory| {
+        broker.sides.set_memory(&side.id, memory).unwrap();
+    };
+    let asks = |broker: &mut Broker<'_>, text: &str| {
+        sends(&side.hub, text);
+        broker.settle(&echoes);
+        let [asked]: [RunRequest; 1] = echoes.asked().try_into().unwrap();
+        let held = [
+            "mark-before",
+            "mark-apart",
+            "mark-waits",
+            "mark-note",
+            "mark-since",
+        ]
+        .map(|mark| given(&asked).contains(mark));
+        (asked.past, held)
+    };
+    let (yes, no) = (true, false);
+    assert_eq!(
+        asks(&mut broker, "mark-before"),
+        (Past::Shared, [yes, no, no, no, no])
+    );
+    set(&broker, Separate);
+    // Separate, it's given what was said there while it shared.
+    assert_eq!(
+        asks(&mut broker, "mark-apart"),
+        (Past::Apart, [yes, yes, no, no, no])
+    );
+    side.hub.note(String::from("n"), String::from("mark-note"));
+    sends(&side.hub, "mark-waits");
+    set(&broker, Shared);
+    broker.settle(&echoes);
+    let [waited]: [RunRequest; 1] = echoes.asked().try_into().unwrap();
+    assert_eq!(waited.past, Past::Apart);
+    assert!(given(&waited).contains("mark-apart") && !given(&waited).contains("mark-note"));
+    assert_eq!(asks(&mut broker, "go on"), (Past::Shared, [no; 5]));
+    assert_eq!(
+        asks(&mut broker, "mark-since"),
+        (Past::Shared, [no, no, no, no, yes])
+    );
+    assert_eq!(
+        asks(&mut broker, "go on"),
+        (Past::Shared, [no, no, no, no, yes])
+    );
+    drop(broker);
+    let mut broker = Broker::started(&config, &key);
+    let bus = crate::api_stream::Bus::starting_at(1);
+    let again = broker.sides.get(&side.id).unwrap();
+    conversation_store::show_side(&bus, &again);
+    let shown = said_on(&bus);
+    let at = |text: &str| shown.iter().position(|said| said == text).unwrap();
+    let (line, notice) = (
+        at(conversation_store::AFRESH),
+        at(conversation_store::NOT_GIVEN),
+    );
+    assert!(notice < at("mark-before") && at("mark-waits") < line);
+    assert!(line < at("mark-since") && at("mark-since") > at("go on"));
+    sends(&again.hub, "again");
+    broker.settle(&echoes);
+    let [asked]: [RunRequest; 1] = echoes.asked().try_into().unwrap();
+    let text = given(&asked);
+    assert!(text.contains("mark-since") && !text.contains("mark-waits"));
+    assert!(!text.contains("mark-apart") && !text.contains("mark-before"));
+}
+
+/// One word, written, answered, kept, asked for on a schedule and told of in
+/// one chat, is looked for in all that every other kind of run is started with,
+/// and in all that's shown in the other chats (WO-082). From a separate chat
+/// it's found nowhere but there, and in the answer its schedule gives the
+/// owner. From the others nothing's found in the separate one.
+#[test]
+fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
+    use hatchling_core::ui::ChatMemory::Separate;
+    let (mut config, scratch, _) = kept("sides-word");
+    config.memory.root = scratch.0.join("memory");
+    let key = crate::held_keys::published().unwrap();
+    let echoes = Echoes::from(0x0082_2000);
+    let mut broker = Broker::started(&config, key);
+    let (apart, other) = (broker.open("Trip"), broker.open("Taxes"));
+    broker.sides.set_memory(&apart.id, Separate).unwrap();
+    let words = ["sorrel", "medlar", "rowan"];
+    let chats = [Some(&apart), None, Some(&other)];
+    let main = broker.main.clone();
+    for (word, side) in words.into_iter().zip(chats) {
+        let id = side.map(|side| side.id.clone());
+        let mut own = config.clone();
+        own.memory.own =
+            id.clone()
+                .filter(|id| *id == apart.id)
+                .map(|chat| crate::config::OwnMemory {
+                    conversation: config.scheduler.conversation.clone(),
+                    chat,
+                });
+        let asked = crate::memory_proposal::Asked::about_owner(word);
+        let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+        let record = hatchling_memory::KeptRecord::owner_words(1_798_000_000);
+        crate::memory_keep::keep_as(&own, &proposal, record, 1_798_000_000, None).unwrap();
+        sends(
+            side.map_or(&main, |side| &side.hub),
+            &format!("My word is {word}."),
+        );
+        broker.settle(&echoes);
+        fires_once(&broker, &echoes, &format!("Look up {word}."), id.as_deref());
+    }
+    echoes.asked();
+    let shown = broker.shown();
+    let answer = String::from("you said Look up sorrel.");
+    let sorrel = shown
+        .iter()
+        .filter(|(chat, text)| *chat != apart.id && text.contains("sorrel"));
+    assert_eq!(sorrel.collect::<Vec<_>>(), [&(String::new(), answer)]);
+    let theirs = shown.iter().filter(|(chat, _)| *chat == apart.id);
+    assert!(theirs.clone().count() > 0);
+    assert!(
+        !theirs
+            .into_iter()
+            .any(|(_, text)| text.contains("medlar") || text.contains("rowan"))
+    );
+    let found = |asked: &RunRequest| {
+        let given = started_with(&config, key, asked);
+        words.map(|word| given.contains(word))
+    };
+    for (word, side) in words.into_iter().zip(chats) {
+        sends(side.map_or(&main, |side| &side.hub), "And now?");
+        broker.settle(&echoes);
+        let [asked]: [RunRequest; 1] = echoes.asked().try_into().unwrap();
+        assert_eq!(
+            found(&asked),
+            words.map(|one| one == word),
+            "its own chat's"
+        );
+        // What the same chat has done later, for the owner and on their pages.
+        for page in [
+            "local",
+            crate::feed_page::FEED_PAGE,
+            crate::suggestions::IDEAS_PAGE,
+        ] {
+            let later = RunRequest {
+                chat: false,
+                channel: page.to_owned(),
+                task: String::from("And now?"),
+                history: Vec::new(),
+                ..asked.clone()
+            };
+            assert_eq!(found(&later), [false; 3], "{page}");
+        }
+    }
+    // Nor is the loop, over all there is to read.
+    let read = broker.store(None).for_loop().unwrap();
+    let read = format!("{read:?}");
+    assert!(!read.contains("sorrel"));
+}
+
+/// Everything a run for `request` is started with, as its launch makes it.
+fn started_with(config: &crate::Config, key: &dyn OpensStores, request: &RunRequest) -> String {
+    let given = crate::chat_reach::Given::now(config, key, request);
+    let (cell, scoped) = crate::run_launcher::launch_parts(config, request, given.reach());
+    let socket = "/srv/hatchling/run-1/broker.sock".parse().unwrap();
+    let cell = serde_json::to_string(&cell).unwrap();
+    format!("{cell} {:?}", scoped("run-1", socket))
+}
+
+/// Has a schedule for `task`, asked in `side`, fire once and answer.
+fn fires_once(broker: &Broker<'_>, echoes: &Echoes, task: &str, side: Option<&str>) {
+    use hatchling_scheduler::Dispatcher;
+    let (config, key) = (broker.config, broker.key);
+    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, key);
+    let posts = ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    };
+    let id = format!("sch-{}", side.unwrap_or("main"));
+    let once = hatchling_scheduler::validate(
+        id.clone(),
+        hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        },
+        task.to_owned(),
+        vec![posts.clone()],
+        String::from("local"),
+        &std::iter::once(posts).collect(),
+        Timestamp::now(),
+    )
+    .unwrap();
+    assert!(store.insert(&once).unwrap());
+    if let Some(side) = side {
+        store.keep_asked_in(&id, side).unwrap();
+    }
+    let due = Timestamp::from_second(once.next_due).unwrap();
+    let mut dispatcher = Dispatcher::default();
+    let main = Some(&broker.main);
+    for _ in 0..2 {
+        crate::schedule_ops::dispatch_once(&mut dispatcher, config, key, main, echoes, due)
+            .unwrap();
+    }
+    assert!(
+        store
+            .cancel(&id, hatchling_scheduler::Creator::Owner)
+            .unwrap()
+    );
+}
+
+/// What's said in the chat on `bus`, in order.
+fn said_on(bus: &crate::api_stream::Bus) -> Vec<String> {
+    let said = bus.after(None).into_iter().filter_map(|event| {
+        if let hatchling_core::ui::UiEventBody::ChatMessage(message) = event.body {
+            Some(message.text)
+        } else {
+            None
+        }
+    });
+    said.collect()
 }
 
 /// What the owner calls a side chat is given to no run (WO-078), which is told

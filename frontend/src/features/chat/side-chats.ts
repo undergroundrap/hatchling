@@ -89,11 +89,16 @@ export function onlyInMain(ctx: AppContext, what: 'files' | 'call'): void {
     const [title, said] = ONLY_MAIN[what];
     ctx.dialogs.confirm(title, said, () => ctx.navigate('chat', MAIN), { label: 'Open Main chat' });
 }
-/** What a side chat with nothing said in it says it is. */
-export const SIDE_CHAT_START: readonly [
+/** What a side chat with nothing said in it says it is, by what it shares (WO-082). */
+type Start = readonly [
     title: string,
     said: string
-] = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
+];
+const SEPARATE_START: Start = ['Kept to itself', 'Hatchling isn’t given anything from your other chats or its memory here. What you ask it to remember stays in this chat, and goes when you delete it. Files and calls are in the main chat, and what you schedule here answers there, without this chat’s memory. All chats use the same computer and browser.'];
+export function sideChatStart(ctx: AppContext): Start {
+    return ctx.sideChats?.sharing(ctx.ui.chatId) === 'separate' ? SEPARATE_START : SHARED_START;
+}
+const SHARED_START: Start = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept, but for those kept separate. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
 /** The list's own place in the panel, connected to Hatchling: what it says when it has no chat to show, or couldn't be read. */
 export function sideChatsNote(ctx: AppContext, hasChats: boolean): HTMLElement | null {
     const list = ctx.sideChats?.list();
@@ -121,12 +126,12 @@ export function offersSideChats(ctx: Chats): {
     return { isShown: list.kind !== 'none' || list.why !== '', canOpen: list.kind !== 'none' };
 }
 /** What deleting a side chat does, and what it leaves: `left`, the messages not known to have arrived. */
-export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean): HTMLElement {
+export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean, isSeparate = false): HTMLElement {
     const many = left.unsent.length;
     const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
     const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
     const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
-    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more.${isSeparate ? ' What it remembered there goes too, and so do the words of what you decided there.' : ''}`), h('p', {}, h('strong', {}, 'What stays: '), `${isSeparate ? '' : 'what you approved in it, what Hatchling remembers, '}the schedules you asked for, and files Hatchling made. A backup made before still has the chat.`));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
 export function unknownChat(ctx: AppContext): HTMLElement {

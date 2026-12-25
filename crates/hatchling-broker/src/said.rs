@@ -42,6 +42,7 @@ use crate::config::SchedulerConfig;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, New, Said};
 use crate::held_check::CheckFor;
+use crate::said_finds::Finds;
 
 /// The most bytes kept of a marked message: half of its start, half of its
 /// end.
@@ -169,6 +170,9 @@ pub struct Sent<'t> {
     /// whatever they look like: then they're held for the conversation too
     /// ([`hold`]).
     pub others: bool,
+    /// Whether it's given to a run kept apart (WO-082), whatever its chat
+    /// shares by now.
+    pub apart: bool,
 }
 
 impl std::fmt::Debug for Sent<'_> {
@@ -245,6 +249,7 @@ pub fn keep_more(config: &Config, keys: &dyn OpensStores, cell: &str, text: &str
         to: to.as_deref(),
         at: hatchling_scheduler::Timestamp::now().as_second(),
         others: others_sent(&hub, sent_in, text),
+        apart: false,
     };
     keep(config, keys, &hub, sent_in, &sent);
 }
@@ -297,6 +302,7 @@ fn keep_checked(
     store.keep(
         &New {
             chat: chat_of(config),
+            apart: sent.apart || crate::said_finds::is_apart(config, keys),
             at: sent.at,
             to: sent.to,
             marked,
@@ -594,6 +600,10 @@ pub struct Went {
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
     pub unread: bool,
+    /// Whether there are some that weren't looked at, being of a chat kept
+    /// apart from the one they were forgotten in (WO-082). It says nothing of
+    /// what they say.
+    pub beyond: bool,
     /// The newest of those that stayed, the newest first: at most
     /// [`hatchling_core::ui::MOST_STAYED`].
     pub stayed: Vec<Message>,
@@ -602,6 +612,10 @@ pub struct Went {
 /// What the owner is told when a deletion couldn't read some of them.
 pub const MAY_STAY: &str =
     " Some of your messages couldn't be read, so one that says it may still be there.";
+
+/// What the owner is told of their messages in chats that are kept apart from
+/// the one they forgot something in.
+pub const NOT_LOOKED_AT: &str = " Your messages kept apart from this chat weren't looked at: search for it on your Memory page, which has them all.";
 
 impl Went {
     /// What the owner is told of it, after what they're told of the memory:
@@ -625,6 +639,9 @@ impl Went {
         }
         if self.unread {
             told.push_str(MAY_STAY);
+        }
+        if self.beyond {
+            told.push_str(NOT_LOOKED_AT);
         }
         told
     }
@@ -672,8 +689,12 @@ impl<'a> Looked<'a> {
 }
 
 /// Deletes the owner's messages that say `words`, a memory they forgot and
-/// what it had replaced, in any chat, whole and for good, and those numbered
-/// in `asking`, which asked for it. What became of them.
+/// what it had replaced, whole and for good, and those numbered in `asking`,
+/// which asked for it. What became of them.
+///
+/// They're those `finds` has: every chat's for the owner, on their own pages,
+/// and for a run those it could find itself. Of the others it's told that
+/// there are some, not how many say it.
 ///
 /// A message says one of `words` when it has all of it in one passage
 /// ([`crate::memory_loop::says_all`]); one with only part of it, or that
@@ -689,11 +710,13 @@ pub fn forget_with(
     keys: &dyn OpensStores,
     words: &[String],
     asking: &[u64],
+    finds: &Finds,
 ) -> Went {
     let Some(store) = Said::of(config, keys) else {
         return Went::default();
     };
     let mut alike = 0_u32;
+    let mut beyond = false;
     let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let says = |text: &str| {
@@ -705,6 +728,10 @@ pub fn forget_with(
         looked.iter().any(|looked| looked.near(text, &folded))
     };
     let goes = |message: &Message| {
+        if !finds.has(message) {
+            beyond = true;
+            return false;
+        }
         if asking.contains(&message.id) || says(&message.text) {
             return true;
         }
@@ -715,7 +742,7 @@ pub fn forget_with(
         }
         false
     };
-    let gone = store.forget_what_says(goes, &says);
+    let gone = store.forget_what_says(goes, &says, &|chat| finds.has_chat(chat));
     tell_healed(config, &store);
     match gone {
         Ok(gone) => {
@@ -727,6 +754,7 @@ pub fn forget_with(
                 messages: u32::try_from(gone.messages).unwrap_or(u32::MAX),
                 alike,
                 unread: gone.unread,
+                beyond,
                 stayed: stayed.into(),
             }
         }
@@ -734,6 +762,7 @@ pub fn forget_with(
             tracing::error!(%error, "the owner's messages that say what they forgot weren't all deleted");
             Went {
                 unread: true,
+                beyond,
                 ..Went::default()
             }
         }

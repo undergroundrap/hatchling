@@ -298,6 +298,19 @@ impl<'a> Ops<'a> {
             .map_or(Ok(()), |_| Err(ActionRefusal::MainChatOnly))
     }
 
+    /// Puts what `run` left unfinished on the Ideas page, as its chat offers:
+    /// that one's hub has it. The page is every chat's, so nothing is put on
+    /// it from one that doesn't plainly share (WO-082).
+    fn keep_for_later(&self, run: &str) -> hatchling_core::ui::SuggestionResult {
+        let side = self.side_offering(run);
+        let from = side.as_ref().map(|side| side.id.as_str());
+        if crate::chat_reach::is_separate(self.config, self.key, from) {
+            return hatchling_core::ui::SuggestionResult::NotFound;
+        }
+        let hub = side.as_ref().map(|side| &side.hub).or(self.hub);
+        crate::suggestions::keep(self.config, hub, run)
+    }
+
     /// The side chat that offers the owner to keep what they asked in the run
     /// `run`, if one does (WO-078).
     fn side_offering(&self, run: &str) -> Option<Side> {
@@ -604,12 +617,7 @@ impl<'a> Ops<'a> {
             },
             Owned::Suggestions(op) => UiActionResult::Suggestions {
                 outcome: match op {
-                    // What is offered to keep is the chat's: its hub has it.
-                    SuggestionOp::Keep { run } => {
-                        let side = self.side_offering(run);
-                        let hub = side.as_ref().map(|side| &side.hub).or(self.hub);
-                        crate::suggestions::keep(self.config, hub, run)
-                    }
+                    SuggestionOp::Keep { run } => self.keep_for_later(run),
                     op @ (SuggestionOp::List
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
@@ -5294,7 +5302,10 @@ mod tests {
             )
         );
         let memory = UiAction::ManageMemory {
-            op: KeptOp::List { after: None },
+            op: KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
         };
         assert_eq!(
             ops.handle(&partial, &memory, &mut replies).1,
@@ -5423,7 +5434,10 @@ mod tests {
             for words in ["Pepper is a cat.", "Uses metric."] {
                 board
                     .propose_memory(
-                        &crate::memory_proposal::Checked::owner(&format!("{task}: {words}")),
+                        (
+                            &crate::memory_proposal::Checked::owner(&format!("{task}: {words}")),
+                            "Asked for.",
+                        ),
                         None,
                         task,
                         crate::memory_keep::ProposedIn::default(),

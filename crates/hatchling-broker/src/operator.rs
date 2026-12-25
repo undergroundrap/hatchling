@@ -723,6 +723,7 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: hatchling_scheduler::Past::Shared,
         };
         (run, request)
     }

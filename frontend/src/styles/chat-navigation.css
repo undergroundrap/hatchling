@@ -65,3 +65,16 @@ body.has-browser-session .conversation-location { max-width: min(100%, 220px); }
 .waits-for { min-width: 0; overflow-wrap: anywhere; }
 .delete-chat-words { display: grid; gap: 10px; margin-top: 10px; color: var(--muted); line-height: 1.6; }
 .delete-chat-words strong { color: var(--text); }
+/* What a side chat shares (WO-082): the choice, what it keeps, and the quiet word beside a separate one's name. */
+.chat-separate { flex-shrink: 0; color: var(--muted); font-size: var(--text-xs); }
+.chat-separate.button { color: var(--muted); }
+.chat-memory h2 { margin-bottom: var(--space-2); font-size: calc(15px * var(--ui-scale, 1)); }
+.sharing-choice { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.sharing-choice > legend { padding: 0; margin-bottom: var(--space-2); font-weight: 550; }
+.sharing-option { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
+.sharing-option > input { flex-shrink: 0; margin-top: .25em; }
+.sharing-option > span { display: flex; flex-direction: column; min-width: 0; }
+.chat-memory-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.chat-memory-entry { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.chat-memory-entry > div { min-width: 0; overflow-wrap: anywhere; }
+.chats-keeping > .button { margin-inline-end: var(--space-2); }

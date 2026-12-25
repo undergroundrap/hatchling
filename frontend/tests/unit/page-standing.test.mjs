@@ -118,7 +118,7 @@ const TASK = { id: 't1', title: 'Compare prices', step: 'Reading', site: 'shop.e
 const NAV = { detail: null, id: null, open() { }, back() { }, refresh() { } };
 const yes = () => Promise.resolve(true);
 const files = kind => ({ current: () => kind === 'failed' ? { kind, detail: 'It said no.' } : { kind }, retry: yes, refresh: yes, clearChosen() { }, downloadProgress: () => null, chosen: () => new Set() });
-const memory = listed => ({ mode: () => 'automatic', listed: () => listed, loop: () => ({ kind: 'unread' }), usage: () => ({ kind: 'unread' }), forgotten: () => ({ kind: 'unread' }), of: () => undefined, retry: yes });
+const memory = listed => ({ mode: () => 'automatic', listed: () => listed, loop: () => ({ kind: 'unread' }), usage: () => ({ kind: 'unread' }), forgotten: () => ({ kind: 'unread' }), inChats: () => [], of: () => undefined, retry: yes });
 /** Every page with a list of its own, the list as `listed`. */
 const PAGES = {
     goals: (connection, listed) => renderGoals(context(connection, { goals: { listed: () => listed, opened: yes } })),

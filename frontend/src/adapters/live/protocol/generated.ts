@@ -2639,6 +2639,11 @@ export type KeptOp = {
      * none for the first.
      */
     readonly after?: string | null;
+    /**
+     * The side chat whose own to list (v50, WO-082); none for what all
+     * chats share.
+     */
+    readonly chat_id?: string | null;
     readonly op: 'list';
 } | {
     /**
@@ -2699,6 +2704,11 @@ export type KeptOp = {
 } | {
     readonly op: 'usage';
 } | {
+    /**
+     * The side chat whose own to list (v50, WO-082); none for what all
+     * chats share.
+     */
+    readonly chat_id?: string | null;
     readonly op: 'recently_forgotten';
 } | {
     /**
@@ -2711,6 +2721,11 @@ export type KeptOp = {
  * The result of a [`KeptOp`].
  */
 export type KeptResult = {
+    /**
+     * The side chats that keep some of their own, by id, with the first
+     * page of what all chats share (v50, WO-082): never what they keep.
+     */
+    readonly in_chats?: readonly (string)[];
     /**
      * It. One too long for a page alone has its words cut, ending in
      * an ellipsis.
@@ -6350,9 +6365,11 @@ export type SideChatView = {
      */
     readonly chat_id: string;
     /**
-     * What it shares (WO-082).
+     * What it shares (WO-082), a [`ChatMemory`]. The schema says only that
+     * it's a word: an app that checks what it's sent by it can still read
+     * the list with a word of a later version in it.
      */
-    readonly memory: ChatMemory;
+    readonly memory: string;
     /**
      * When it was opened, Unix seconds.
      */

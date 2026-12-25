@@ -1,7 +1,8 @@
 // The owner's side chats, connected to Hatchling (WO-078): what's known of
 // their list, what the agent does in each, and the chat a message waits for.
-// Opening, naming and deleting one are Commands, as in the demo. The demo has
-// no port: there, one thing goes on at a time.
+// Opening, naming and deleting one are Commands, as in the demo. What one
+// shares (WO-082) is only here: the demo's chats have no such thing, and no
+// port, as one thing goes on there at a time.
 import type { CommandResult, TurnState } from '../protocol/models.js';
 /**
  * What's known of the list: not read yet; read; that there can be none here,
@@ -31,7 +32,15 @@ export function calledChat(chats: readonly {
     const title = chats.find(chat => chat.id === chatId)?.title;
     return title === undefined ? 'a side chat' : `“${title}”`;
 }
+/** What a side chat shares: what Hatchling remembers for all chats, or nothing from outside it (WO-082). */
+export type ChatSharing = 'shared' | 'separate';
 export interface SideChatsPort {
+    /** What the side chat `chatId` shares: null of the main chat, which always does, and of one that isn't listed. */
+    sharing(chatId: string): ChatSharing | null;
+    /** Opens one, `memory` being what it shares from its first message on. */
+    open(title: string, memory: ChatSharing): Promise<CommandResult>;
+    /** Sets what the side chat `chatId` shares: a run going in it is stopped. */
+    share(chatId: string, memory: ChatSharing): Promise<CommandResult>;
     list(): SideChatList;
     /** Reads the list again. */
     refresh(): Promise<void>;

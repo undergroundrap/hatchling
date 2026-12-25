@@ -458,7 +458,10 @@ mod tests {
             ),
             (
                 action(UiAction::ManageMemory {
-                    op: crate::ui::KeptOp::List { after: None },
+                    op: crate::ui::KeptOp::List {
+                        after: None,
+                        chat_id: None,
+                    },
                 }),
                 ApiRequest::ManageMemory,
             ),

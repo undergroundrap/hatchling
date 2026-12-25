@@ -36,6 +36,7 @@ use crate::approval_board::board;
 use crate::config::MemoryAction;
 use crate::memory_keep::ProposedIn;
 use crate::memory_sealed::Place;
+use crate::said_finds::Finds;
 
 /// Why a forget waits for the owner, as they and the log are told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,7 +400,11 @@ pub fn forget_asked(
             (&store, &principal),
             &item,
             (now, None),
-            &asking(cell),
+            (
+                &asking(cell),
+                // It's told of no message it couldn't find itself (WO-082).
+                &key.map_or(Finds::All, |key| Finds::of(config, key)),
+            ),
         ) {
             Ok((Forgot::Done, went)) => {
                 tracing::info!(
@@ -444,20 +449,20 @@ pub fn forget_asked(
 
 /// [`forget_now_since`], and then, with the store `key` opens, the owner's
 /// messages that say it or what it had replaced, and those numbered in
-/// `asking` (WO-081): what became of them.
+/// `asking` (WO-081), of those `finds` has: what became of them.
 fn forget_with_messages(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
     held: (&MemoryStore, &MemoryPrincipal),
     item: &MemoryItem,
     at: (u64, Option<i64>),
-    asking: &[u64],
+    (asking, finds): (&[u64], &Finds),
 ) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
     let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key
         .filter(|_| forgot == Forgot::Done)
-        .map(|key| crate::said::forget_with(config, key, &words, asking))
+        .map(|key| crate::said::forget_with(config, key, &words, asking, finds))
         .unwrap_or_default();
     Ok((forgot, went))
 }
@@ -930,7 +935,8 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     (&store, &principal),
                     &kept,
                     (now, Some(proposed_ms(item))),
-                    &asking,
+                    // The owner's own yes, on their Memory page.
+                    (&asking, &Finds::All),
                 ) {
                     Ok((Forgot::Done, went)) => {
                         tracing::info!(
@@ -1026,7 +1032,7 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
             let mut forgotten = Vec::new();
             let each = crate::memory_keep::PAGE_BYTES / crate::memory_sealed::MAX_FORGOTTEN;
             for listed in all.into_iter().rev().map(|forgotten| ForgottenMemory {
-                id: format!("user/{}", forgotten.item.id),
+                id: crate::memory_keep::whose(config, forgotten.item.id.as_str()),
                 content: forgotten.item.content,
                 forgotten_at: i64::try_from(forgotten.at_secs).unwrap_or(i64::MAX),
                 until: i64::try_from(

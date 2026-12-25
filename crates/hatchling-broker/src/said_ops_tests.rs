@@ -500,7 +500,7 @@ fn a_deletion_that_cant_read_what_a_run_was_given_notes_the_rest() {
     let says = |said: &str| said.contains("dentist");
     let gone = Said::of(&owner.config, &owner.key)
         .unwrap()
-        .forget_what_says(|message| says(&message.text), &says);
+        .forget_what_says(|message| says(&message.text), &says, &|_| true);
     assert!(gone.is_err(), "it's said to be done");
     assert_eq!(owner.kept().len(), 1, "it's still listed");
     let still = store.for_loop().unwrap();
@@ -529,7 +529,7 @@ fn a_deletion_beside_one_set_aside_that_wont_go_notes_the_rest() {
         fail_nth(Step::Remove, nth);
         let gone = Said::of(&owner.config, &owner.key)
             .unwrap()
-            .forget_what_says(|_| false, &|said| said.contains("hall"));
+            .forget_what_says(|_| false, &|said| said.contains("hall"), &|_| true);
         if !fail_no_more() {
             assert!(gone.is_ok());
             break;

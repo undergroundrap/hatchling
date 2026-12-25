@@ -463,7 +463,7 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
     };
     assert_eq!(judges(vec![(0, true), (1, true)]), Ok(1));
     let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
         .unwrap();
     let came = judges(vec![(0, true), (1, true)]);
     assert_eq!(came, Err(NothingCame::Deleted));
@@ -524,7 +524,7 @@ fn deleting_the_newest_it_read_has_nothing_read_again() {
     };
     assert_eq!(read(), (Some(2), Vec::new()));
     let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
         .unwrap();
     assert_eq!(read(), (Some(2), Vec::new()));
     // The next is new.

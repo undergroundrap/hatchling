@@ -404,7 +404,6 @@ fn propose_from(
             };
         }
     };
-    let content = proposal.content.as_str();
     // What the owner already approved isn't asked again (#596). A store
     // that can't be read asks: keeping checks again. A correction to words
     // kept already is asked all the same: what it corrects is retired once
@@ -415,10 +414,10 @@ fn propose_from(
         .map(str::trim)
         .filter(|raw| !raw.is_empty());
     if open(config).is_ok_and(|(principal, store)| {
-        already_kept(&store, &principal, content, now)
+        already_kept(&store, &principal, &proposal.content, now)
             .is_some_and(|kept| corrects.is_none_or(|raw| raw == kept.id.as_str()))
     }) {
-        return unasked(ALREADY_KEPT);
+        return unasked(already_kept_told(config.memory.place()));
     }
     // What it corrects is a memory the owner approved, recalled as it is.
     let mut proposal = proposal;
@@ -450,9 +449,10 @@ fn propose_from(
     // Words the owner said no to are never kept or queued without them:
     // the card path below tells the agent so.
     // The owner's, whether this is the broker or one of its runs.
-    let automatic = crate::memory_mode::mode(&config.scheduler.owners())
-        == crate::memory_mode::Mode::Automatic
-        && !crate::memory_seat::refused_now(config, &proposal);
+    let refused = crate::memory_seat::refused_now(config, &proposal);
+    let asks =
+        crate::memory_mode::mode(&config.scheduler.owners()) == crate::memory_mode::Mode::Ask;
+    let automatic = !asks && !refused;
     if automatic
         && clean
         && open(config).is_ok_and(|(principal, store)| {
@@ -481,7 +481,9 @@ fn propose_from(
         }
     }
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    match board(config).propose_memory(&proposal, config.memory.own.as_ref(), task, from, now) {
+    let waits = asks_because((refused, asks), from.chat.is_some(), heard);
+    let own = config.memory.own.as_ref();
+    match board(config).propose_memory((&proposal, waits), own, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
         Err(refusal) => unasked(card_refused(&refusal)),
     }
@@ -570,6 +572,19 @@ pub(crate) const CHAT_DELETED: &str = "the owner deleted the chat it was asked i
 /// What a proposal of something already kept is told.
 const ALREADY_KEPT: &str = "it's already kept: the agent is given it in every run";
 
+/// The same, of something kept in a separate chat's own memory (WO-082).
+const ALREADY_KEPT_HERE: &str =
+    "it's already kept for this chat: the agent is given it in every run here";
+
+/// What a proposal of something already kept at `place` is told.
+const fn already_kept_told(place: Place<'_>) -> &'static str {
+    if place.is_own() {
+        ALREADY_KEPT_HERE
+    } else {
+        ALREADY_KEPT
+    }
+}
+
 /// A proposal neither kept nor put to the owner, for `reason`, which the
 /// agent is told and the log says (#834): never the proposal's own words.
 fn unasked(reason: &str) -> MemoryResult {
@@ -654,7 +669,7 @@ fn keep_at_once(
                 Keeping::Kept { id }
                 | Keeping::Replaced { id, .. }
                 | Keeping::Corrected { id, .. } => MemoryResult::Kept { id: id.to_string() },
-                Keeping::Already => unasked(ALREADY_KEPT),
+                Keeping::Already => unasked(already_kept_told(config.memory.place())),
             }
         }
         Err(error) => {
@@ -676,6 +691,12 @@ const fn on_its_page(place: Place<'_>) -> &'static str {
 /// How the owner's app names the memory `id`, kept where `config` keeps, to
 /// forget it: by whose it is, every chat's or one side chat's (WO-082).
 fn named(config: &Config, id: &MemoryId) -> String {
+    whose(config, id.as_str())
+}
+
+/// The memory `id`, with whose it is before it: every chat's, or the side
+/// chat's that `config` keeps for.
+pub(crate) fn whose(config: &Config, id: &str) -> String {
     let whose = config
         .memory
         .own
@@ -696,6 +717,29 @@ fn first_automatic(config: &Config) -> &'static str {
         tracing::warn!(%error, "the memory mode wasn't kept: the next memory says it's automatic again");
     }
     " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside. Change it in Settings."
+}
+
+/// Why a memory asked `in_chat` (or by a run), heard as `heard`, is put to the
+/// owner on a card, in their words: they `refused` its words before, or its
+/// words aren't plainly theirs, or they have it `asks` first. With none of
+/// those, as many as may be were kept by themselves today.
+pub(crate) const fn asks_because(
+    (refused, asks): (bool, bool),
+    in_chat: bool,
+    heard: Heard,
+) -> &'static str {
+    if refused {
+        return "You said no to keeping these words before, so it's kept only if you approve it.";
+    }
+    match (in_chat && matches!(heard, Heard::Clean), asks) {
+        (true, true) => {
+            "You have Hatchling ask before it keeps anything, so it's kept only if you approve it."
+        }
+        (true, false) => {
+            "As many memories as may be were kept automatically in the last day, so it's kept only if you approve it."
+        }
+        (false, _) => waits_because(in_chat, heard),
+    }
 }
 
 /// Why a memory asked `in_chat` (or by a run) waits on the owner's Review
@@ -1558,6 +1602,11 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;
     }
+    if let Some(asked) = asked_of_chat(op) {
+        return of_chat(config, asked).map_or(KeptResult::NotFound, |config| {
+            handle_kept_op(&config, &of_the_place(op))
+        });
+    }
     if let Some((of_chat, op)) = in_its_chat(config, op) {
         return handle_kept_op(&of_chat, &op);
     }
@@ -1589,7 +1638,9 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         }
         KeptOp::Usage => return crate::memory_usage::usage(config),
         // What the agent forgot (WO-068): kept sealed, apart from the items.
-        KeptOp::RecentlyForgotten => return crate::memory_forget::recently_forgotten(config),
+        KeptOp::RecentlyForgotten { .. } => {
+            return crate::memory_forget::recently_forgotten(config);
+        }
         KeptOp::Restore { id } => return crate::memory_forget::restore(config, id),
         KeptOp::List { .. } | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {
         }
@@ -1614,10 +1665,14 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::RunLoop
         | KeptOp::SaveDocument { .. }
         | KeptOp::Usage
-        | KeptOp::RecentlyForgotten
+        | KeptOp::RecentlyForgotten { .. }
         | KeptOp::Restore { .. } => KeptResult::Failed,
-        KeptOp::List { after } => match listed(&store, &principal, now) {
-            Ok(kept) => page(kept, after.as_deref()),
+        KeptOp::List { after, .. } => match listed(&store, &principal, now) {
+            Ok(kept) => first_says_where(
+                config,
+                page(named_here(config, kept), after.as_deref()),
+                after.as_deref(),
+            ),
             Err(failed) => failed,
         },
         KeptOp::Document => crate::memory_document::document(&store, &principal, now),
@@ -1629,6 +1684,13 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             confirm(&store, &principal, &scope, &id, now)
         }
     }
+}
+
+/// Whether `id`, as the owner's app names a memory, is one a side chat has of
+/// its own (WO-082).
+pub(crate) fn is_of_a_chat(id: &str) -> bool {
+    id.split_once('/')
+        .is_some_and(|(whose, _)| crate::conversation_store::side::is_id(whose))
 }
 
 /// `op` on a memory a side chat has of its own (WO-082), which its notice
@@ -1646,6 +1708,13 @@ fn in_its_chat(config: &Config, op: &KeptOp) -> Option<(Config, KeptOp)> {
         return None;
     };
     let (chat, memory) = id.split_once('/')?;
+    Some((of_chat(config, chat)?, of(format!("user/{memory}"))))
+}
+
+/// `config` with the memory the side chat `chat` has of its own (WO-082) in
+/// place of the shared one. `None` when it's no side chat of this broker's,
+/// and for a run's config, whose place is already set.
+fn of_chat(config: &Config, chat: &str) -> Option<Config> {
     if config.memory.own.is_some() || !board(config).has_chat(chat) {
         return None;
     }
@@ -1654,7 +1723,75 @@ fn in_its_chat(config: &Config, op: &KeptOp) -> Option<(Config, KeptOp)> {
         conversation: config.scheduler.conversation.clone(),
         chat: chat.to_owned(),
     });
-    Some((of_chat, of(format!("user/{memory}"))))
+    Some(of_chat)
+}
+
+/// The side chat whose own memory `op` lists, when it says one.
+fn asked_of_chat(op: &KeptOp) -> Option<&str> {
+    if let KeptOp::List { chat_id, .. } | KeptOp::RecentlyForgotten { chat_id } = op {
+        chat_id.as_deref()
+    } else {
+        None
+    }
+}
+
+/// The listing `op`, of the place its config names.
+fn of_the_place(op: &KeptOp) -> KeptOp {
+    if let KeptOp::List { after, .. } = op {
+        KeptOp::List {
+            after: after.clone(),
+            chat_id: None,
+        }
+    } else {
+        KeptOp::RecentlyForgotten { chat_id: None }
+    }
+}
+
+/// `kept`, each named as the owner's app names it, by whose it is.
+fn named_here(config: &Config, mut kept: Vec<Kept>) -> Vec<Kept> {
+    if config.memory.own.is_some() {
+        for each in &mut kept {
+            if let Some(id) = each.id.strip_prefix("user/") {
+                each.id = whose(config, id);
+            }
+        }
+    }
+    kept
+}
+
+/// `page`, with the side chats that keep some of their own when it's the
+/// first, after no mark, of what all chats share.
+fn first_says_where(config: &Config, mut page: KeptResult, after: Option<&str>) -> KeptResult {
+    if let KeptResult::Listed { in_chats, .. } = &mut page {
+        if after.is_none() {
+            *in_chats = keeping_their_own(config);
+        }
+    }
+    page
+}
+
+/// The side chats that keep something of their own (WO-082), by id. One whose
+/// memory can't be read is among them: it may.
+fn keeping_their_own(config: &Config) -> Vec<String> {
+    let chats = match crate::memory_sealed::with_own(&config.scheduler.conversation) {
+        Ok(chats) => chats,
+        Err(error) => {
+            tracing::error!(%error, "which side chats keep memories of their own can't be read");
+            return Vec::new();
+        }
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let keeps = |chat: &String| {
+        let Some(config) = of_chat(config, chat) else {
+            return false;
+        };
+        open(&config).map_or(true, |(principal, store)| {
+            listed(&store, &principal, now).map_or(true, |kept| !kept.is_empty())
+        })
+    };
+    chats.into_iter().filter(keeps).collect()
 }
 
 /// Forgets the owner's kept memory `id` for good, from their Memory page:
@@ -2013,7 +2150,11 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
                 .last()
                 .map(|last| format!("{}/{}", last.kept_at, last.id));
             if next.is_some() {
-                return KeptResult::Listed { kept: page, next };
+                return KeptResult::Listed {
+                    kept: page,
+                    next,
+                    in_chats: Vec::new(),
+                };
             }
         }
         page.push(each);
@@ -2021,6 +2162,7 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
     KeptResult::Listed {
         kept: page,
         next: None,
+        in_chats: Vec::new(),
     }
 }
 
@@ -2498,6 +2640,11 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             [
                 ("What it would remember", "Use metric units.", agent),
                 (
+                    "Why it waits",
+                    "Asked by a scheduled or background run, so it's kept only if you approve it.",
+                    hatchling_core::ui::FieldSource::Broker
+                ),
+                (
                     "What it is",
                     "Your guidance on how the agent should work: it weighs this when it applies.",
                     hatchling_core::ui::FieldSource::Broker
@@ -2631,7 +2778,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 5,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let by = |content: &str| {
             listed
                 .iter()
@@ -2715,7 +2868,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         .unwrap();
         let (text, version) = read().unwrap();
         assert_ne!(version, empty_version);
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let id_of = |words: &str| {
             listed
                 .iter()
@@ -2776,7 +2935,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 5,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let by = |content: &str| {
             listed
                 .iter()
@@ -2803,7 +2968,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 .unwrap(),
             Rewrite::Done
         );
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let rule = listed
             .iter()
             .find(|kept| kept.content == "Use metric units.")
@@ -2816,7 +2987,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             handle_kept_op(&config, &KeptOp::Confirm { id: rule.id }),
             KeptResult::Confirmed
         );
-        let again = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let again = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let rule = again
             .iter()
             .find(|kept| kept.content == "Use metric units.")
@@ -3064,7 +3241,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             Some("confirm-0")
         );
         // The owner's list shows the correction, not what it replaced.
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         assert!(
             listed
                 .iter()
@@ -3383,7 +3566,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         );
         assert!(stored(&config, "kept-leeds"));
         assert_eq!(
-            handle_kept_op(&config, &KeptOp::RecentlyForgotten),
+            handle_kept_op(&config, &KeptOp::RecentlyForgotten { chat_id: None }),
             KeptResult::RecentlyForgotten {
                 forgotten: Vec::new()
             }
@@ -3859,7 +4042,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             None,
             &["kept-r"],
         );
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let by = |content: &str| listed.iter().find(|kept| kept.content == content).unwrap();
         let tofu = by("Their cat is Tofu.");
         assert_eq!(tofu.replaces.as_deref(), Some("Their cat is Miso."));
@@ -3903,7 +4092,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 &[],
             );
         }
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let [newest] = listed.as_slice() else {
             unreachable!("not one memory: {listed:?}");
         };
@@ -3963,14 +4158,15 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let mut after: Option<String> = None;
         let mut pages = 0;
         loop {
-            let KeptResult::Listed { kept, next } = page(all.clone(), after.as_deref()) else {
+            let KeptResult::Listed { kept, next, .. } = page(all.clone(), after.as_deref()) else {
                 unreachable!("not a list");
             };
             assert!(!kept.is_empty());
             assert!(
                 framed(KeptResult::Listed {
                     kept: kept.clone(),
-                    next: next.clone()
+                    next: next.clone(),
+                    in_chats: Vec::new(),
                 }) <= hatchling_core::MAX_FRAME_BYTES
             );
             seen.extend(kept);
@@ -3998,14 +4194,16 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             page(few.clone(), None),
             KeptResult::Listed {
                 kept: few.clone(),
-                next: None
+                next: None,
+                in_chats: Vec::new(),
             }
         );
         assert_eq!(
             page(few, Some("999/user/m002")),
             KeptResult::Listed {
                 kept: Vec::new(),
-                next: None
+                next: None,
+                in_chats: Vec::new(),
             }
         );
         for mark in ["", "999", "x/user/m002", "-1/user/m002"] {
@@ -4021,7 +4219,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         chained.replaces = Some(String::from("Their cat is Miso."));
         chained.merged = vec![String::from("Tofu is their cat.")];
         chained.earlier = vec!["e".repeat(30 * 1024), "f".repeat(30 * 1024)];
-        let KeptResult::Listed { kept, next } = page(vec![chained], None) else {
+        let KeptResult::Listed { kept, next, .. } = page(vec![chained], None) else {
             unreachable!("not a list");
         };
         let [fitted] = kept.as_slice() else {
@@ -4046,7 +4244,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let short = kept_at("user/short", 10, String::from("Short."));
         let listed = page(vec![long, short.clone()], None);
         assert!(framed(listed.clone()) <= hatchling_core::MAX_FRAME_BYTES);
-        let KeptResult::Listed { kept, next } = listed else {
+        let KeptResult::Listed { kept, next, .. } = listed else {
             unreachable!("not a list");
         };
         let cut = kept.first().unwrap();
@@ -4071,7 +4269,16 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     #[test]
     fn the_owner_lists_and_forgets_what_is_kept() {
         let (config, dir) = config("list", &[MemoryAction::Propose]);
-        assert!(listing(handle_kept_op(&config, &KeptOp::List { after: None })).is_empty());
+        assert!(
+            listing(handle_kept_op(
+                &config,
+                &KeptOp::List {
+                    after: None,
+                    chat_id: None
+                }
+            ))
+            .is_empty()
+        );
         keep(
             &config,
             &crate::memory_proposal::Checked::owner("Their cat is Biscuit."),
@@ -4101,7 +4308,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 15,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let listed = listing(handle_kept_op(
+            &config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ));
         let seen: Vec<(&str, bool, u64)> = listed
             .iter()
             .map(|kept| (kept.content.as_str(), kept.approved, kept.kept_at))
@@ -4141,7 +4354,14 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             );
         }
         assert_eq!(
-            listing(handle_kept_op(&config, &KeptOp::List { after: None })).len(),
+            listing(handle_kept_op(
+                &config,
+                &KeptOp::List {
+                    after: None,
+                    chat_id: None
+                }
+            ))
+            .len(),
             1
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4153,13 +4373,25 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let root = config.memory.root.clone();
         config.memory.root = std::path::PathBuf::new();
         assert_eq!(
-            handle_kept_op(&config, &KeptOp::List { after: None }),
+            handle_kept_op(
+                &config,
+                &KeptOp::List {
+                    after: None,
+                    chat_id: None
+                }
+            ),
             KeptResult::Off
         );
         std::fs::write(&root, "not a directory").unwrap();
         config.memory.root = root;
         assert_eq!(
-            handle_kept_op(&config, &KeptOp::List { after: None }),
+            handle_kept_op(
+                &config,
+                &KeptOp::List {
+                    after: None,
+                    chat_id: None
+                }
+            ),
             KeptResult::Failed
         );
         let _ = std::fs::remove_dir_all(&dir);

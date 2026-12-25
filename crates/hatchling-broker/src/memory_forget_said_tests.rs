@@ -184,7 +184,7 @@ fn a_memory_that_stays_takes_none_with_it() {
         (&store, &principal),
         &item,
         at,
-        &[],
+        (&[], &Finds::All),
     );
     assert!(matches!(forgot, Ok((Forgot::Changed, went)) if went == crate::said::Went::default()));
     assert!(owner.has_kept(&[SAID]));

@@ -315,8 +315,13 @@ fn a_removed_side_chat_leaves_nothing() {
     let main = hub();
     let chats = SideChats::at_start(&config, &key, &main);
     let (gone, stays) = (chats.open("gone").unwrap(), chats.open("stays").unwrap());
-    fill(&of(&config, &key, &gone.id), "in the one gone");
-    fill(&of(&config, &key, &stays.id), "in the one that stays");
+    for (id, said) in [
+        (&gone.id, "in the one gone"),
+        (&stays.id, "in the one that stays"),
+    ] {
+        fill(&of(&config, &key, id), said);
+        of(&config, &key, id).start_afresh().unwrap();
+    }
     let others = left_of(&config, &stays.id);
     assert_eq!(gone.hub.inject(message("waits")), IngressEvent::Queued);
     chats.remove(&gone.id).unwrap();
@@ -378,8 +383,13 @@ fn a_start_with_no_chat_finishes_a_removal_too() {
     let store = ConversationStore::of(&config, &key).unwrap();
     let chats = SideChats::at_start(&config, &key, &hub());
     let (gone, stays) = (chats.open("gone").unwrap(), chats.open("stays").unwrap());
-    fill(&of(&config, &key, &gone.id), "in the one gone");
-    fill(&of(&config, &key, &stays.id), "in the one that stays");
+    for (id, said) in [
+        (&gone.id, "in the one gone"),
+        (&stays.id, "in the one that stays"),
+    ] {
+        fill(&of(&config, &key, id), said);
+        of(&config, &key, id).start_afresh().unwrap();
+    }
     let kept_of = left_of(&config, &stays.id);
     chats.remove(&gone.id).unwrap();
     assert!(SideChats::starting(&config, &key, None).is_none());
@@ -656,6 +666,108 @@ fn what_a_chat_shares_is_kept_before_its_run_is_stopped() {
     assert_eq!(going, Err(Refused::Unknown));
 }
 
+/// A chat that was separate shares only once it's kept from where on its runs
+/// are given what's said there (WO-082). The owner is told there that the agent
+/// starts afresh, when it had anything to forget, and at no other change.
+#[test]
+fn a_chat_shares_again_only_once_its_kept_where_the_agent_starts() {
+    let (mut config, scratch, key) = kept("side-shares-afresh");
+    config.vault.root = scratch.0.join("vault");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&config).attach(Arc::clone(&bus));
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    let store = of(&config, &key, &side.id);
+    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    let told = || {
+        let events = bus.after(None).into_iter();
+        let said = events.filter_map(|event| {
+            if let hatchling_core::ui::UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.text))
+            } else {
+                None
+            }
+        });
+        said.collect::<Vec<_>>()
+    };
+    let (separate, shared) = (Ok(ChatMemory::Separate), Ok(ChatMemory::Shared));
+    assert_eq!(to(ChatMemory::Separate), separate);
+    assert_eq!(to(ChatMemory::Shared), shared);
+    assert_eq!(told(), [], "nothing was said there");
+    assert_eq!(side.hub.inject(message("waits")), IngressEvent::Queued);
+    let line = (side.id.clone(), String::from(super::super::AFRESH));
+    assert_eq!(to(ChatMemory::Separate), separate);
+    assert_eq!(told(), []);
+    assert_eq!(to(ChatMemory::Shared), shared);
+    assert_eq!(told(), std::slice::from_ref(&line));
+    assert_eq!(to(ChatMemory::Shared), shared, "it does already");
+    let _ = side.hub.take();
+    // Nothing waits and nothing is kept, but a run is at what was said there:
+    // that chat's own, and no other's.
+    let (cell, other) = ("run-08240001", chats.open("b").unwrap());
+    crate::follow_ups::began(cell, &other.hub, 0);
+    assert_eq!(to(ChatMemory::Separate), separate);
+    assert_eq!(to(ChatMemory::Shared), shared);
+    let _ = crate::follow_ups::ended(cell);
+    assert_eq!(told(), std::slice::from_ref(&line));
+    crate::follow_ups::began(cell, &side.hub, 0);
+    assert_eq!(to(ChatMemory::Separate), separate);
+    assert_eq!(to(ChatMemory::Shared), shared);
+    let _ = crate::follow_ups::ended(cell);
+    assert_eq!(told(), [line.clone(), line.clone()]);
+    // What's sent as the list is written was sent before, and is answered so.
+    assert_eq!(to(ChatMemory::Separate), separate);
+    let sends = || assert_eq!(side.hub.inject(message("m")), IngressEvent::Queued);
+    let set = chats.set_memory_then(&side.id, ChatMemory::Shared, sends);
+    assert_eq!(set.map(|chat| chat.memory), shared);
+    sends();
+    let took = || side.hub.take().map(|_| side.hub.took_apart());
+    assert_eq!([took(), took()], [Some(true), Some(false)]);
+    assert_eq!(told().len(), 3, "it's told of what was sent as it was set");
+    fill(&store, "said");
+    assert_eq!(to(ChatMemory::Separate), separate);
+    assert_eq!(told().len(), 3);
+    assert_eq!(to(ChatMemory::Shared), shared);
+    assert_eq!(told(), [&line, &line, &line, &line].map(Clone::clone));
+}
+
+/// Where the agent starts is kept before the list says that a chat shares
+/// (WO-082): when it can't be, or what's there can't be read, the list isn't
+/// touched and the chat stays separate.
+#[test]
+fn a_chat_stays_separate_when_where_it_starts_cant_be_kept() {
+    let (config, _scratch, key) = kept("side-shares-kept");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    fill(&of(&config, &key, &side.id), "said");
+    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    let says = || {
+        let mut listed = chats.list().unwrap().into_iter();
+        listed.find(|chat| chat.id == side.id).unwrap().memory
+    };
+    assert_eq!(to(ChatMemory::Separate), Ok(ChatMemory::Separate));
+    let index = files(&config)
+        .into_iter()
+        .find(|(name, _)| name.contains(&side.id) && name.ends_with("-index"));
+    let (name, bytes) = index.unwrap();
+    let path = config.scheduler.conversation.join(name);
+    std::fs::write(&path, b"unread").unwrap();
+    assert!(matches!(to(ChatMemory::Shared), Err(Refused::Store(_))));
+    assert_eq!(says(), ChatMemory::Separate);
+    std::fs::write(&path, bytes).unwrap();
+    fail_next(Step::TempWrite);
+    assert!(matches!(to(ChatMemory::Shared), Err(Refused::Store(_))));
+    assert_eq!(says(), ChatMemory::Separate);
+    let noted = |id: &str| {
+        let left = left_of(&config, id).into_iter();
+        left.filter(|name| name.ends_with("-given-from")).count()
+    };
+    let never = chats.open("c").unwrap();
+    assert_eq!([&side.id, &never.id].map(|id| noted(id)), [0, 0]);
+    assert_eq!(to(ChatMemory::Shared), Ok(ChatMemory::Shared));
+    assert_eq!([&side.id, &never.id].map(|id| noted(id)), [1, 0]);
+}
+
 /// What a chat kept for itself goes with it (WO-082), what a write cut short
 /// left of it too, and no other chat's does. What came as it was going goes at
 /// the next start; with a list that can't be read, or none, nothing goes.
@@ -698,8 +810,23 @@ fn what_a_chat_kept_for_itself_goes_with_it() {
     // A chunk no head names.
     let stray = format!("d{gone}-m{}{}00", "a".repeat(32), "0".repeat(16));
     std::fs::write(talk.join(&stray), b"cut short").unwrap();
+    // Nor what the vault was writing as Hatchling stopped, of its memories and
+    // of the chat's other entries.
+    let pieces = |id: &str| {
+        let entry = format!("d{id}-m{}00", "b".repeat(32));
+        [format!(".{entry}.77.3.tmp"), format!(".{id}-open.77.4.tmp")]
+    };
+    for id in [&gone, &stays] {
+        for piece in pieces(id) {
+            std::fs::write(talk.join(piece), b"cut short").unwrap();
+        }
+    }
     chats.remove(&gone).unwrap();
     chats.finish(&gone);
+    assert_eq!(left_of(&config, &gone), [""; 0]);
+    let left = left_of(&config, &stays);
+    assert!(pieces(&stays).iter().all(|piece| left.contains(piece)));
+    let theirs = theirs + 1;
     assert_eq!((own(&gone), own(&stays)), (0, theirs));
     // Approved in the last moment, after its entries went.
     keep(&gone);
@@ -714,6 +841,10 @@ fn what_a_chat_kept_for_itself_goes_with_it() {
     assert_eq!((own(&gone), own(&stays)), (all, theirs), "not known");
     list(&serde_json::to_vec(&List { chats: read }).unwrap());
     let _next = SideChats::at_start(&config, key, &hub());
+    assert_eq!((own(&gone), own(&stays)), (0, theirs));
+    keep(&gone);
+    assert!(main.remove_unlisted_memory().unwrap() > 0, "it's told");
+    assert_eq!(main.remove_unlisted_memory().unwrap(), 0);
     assert_eq!((own(&gone), own(&stays)), (0, theirs));
 }
 

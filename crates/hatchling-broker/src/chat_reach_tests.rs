@@ -32,6 +32,7 @@ fn asked(side: Option<&str>, chat: bool) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: Past::Shared,
     }
 }
 
@@ -84,7 +85,7 @@ fn a_change_as_a_run_starts_stops_it_at_the_second_look() {
         let hit = HeldHit::default();
         meanwhile();
         assert!(!hit.over(), "nothing knows the run yet");
-        given.look_again(&hit);
+        given.look_again("run-looks-again", &hit);
         hit.stopped()
     };
     assert!(!looked(Some(&side), &|| ()));
@@ -102,4 +103,51 @@ fn a_change_as_a_run_starts_stops_it_at_the_second_look() {
     assert!(looked(Some(&side), &|| {
         std::fs::write(&list, b"unread").unwrap();
     }));
+}
+
+/// What a run stopped by the second look had asked to do later waits for the
+/// owner, as when the change itself finds the run (WO-082).
+#[test]
+fn what_the_second_look_stops_has_its_follow_ups_held() {
+    let (config, _scratch, keys) = kept("reach-holds");
+    let sides = chats(&config, &keys);
+    let side = sides.open("a").unwrap().id;
+    let run = "run-reach-holds";
+    let send = vec![ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    }];
+    let scope = crate::FollowupScope {
+        root: config.scheduler.root.clone(),
+        run: String::from(run),
+        grants: send.clone(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::new(),
+    };
+    let now = Timestamp::now();
+    let asked_for = crate::schedule_ops::request_followup(
+        (&scope, None),
+        &keys,
+        "check again",
+        600,
+        &send,
+        now,
+    );
+    assert!(
+        matches!(asked_for, hatchling_core::ScheduleResult::Created { .. }),
+        "{asked_for:?}"
+    );
+    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, &keys);
+    let held = || {
+        let all = hatchling_scheduler::Store::load(&store).unwrap();
+        all.iter().filter(|each| each.ledger.exhausted).count()
+    };
+    let given = Given::now(&config, &keys, &asked(Some(&side), true));
+    given.look_again(run, &HeldHit::default());
+    assert_eq!(held(), 0, "nothing was changed");
+    sides.set_memory(&side, SEPARATE).unwrap();
+    given.look_again("run-another", &HeldHit::default());
+    assert_eq!(held(), 0, "nor is another run's");
+    given.look_again(run, &HeldHit::default());
+    assert_eq!(held(), 1);
 }

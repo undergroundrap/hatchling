@@ -151,6 +151,13 @@ struct HubState {
     turns: VecDeque<u64>,
     /// Whether the chat is gone ([`LocalHub::close`]).
     closed: bool,
+    /// How often the chat has started afresh ([`LocalHub::start_afresh`]).
+    afresh: u64,
+    /// The turn of the last message queued before it last did.
+    apart_to: Option<u64>,
+    /// The message last taken off the queue: whether it was queued before
+    /// then, and how often the chat had by the time it was taken.
+    took: (bool, u64),
     /// What was taken off the queue to answer and isn't yet settled, the
     /// oldest first: still waiting, as far as a copy kept can tell.
     in_hand: VecDeque<String>,
@@ -400,6 +407,35 @@ impl LocalHub {
         state.tell();
     }
 
+    /// The chat shares from here on what it was kept separate from (WO-082):
+    /// what waits was sent before, and so says
+    /// [`took_apart`](Self::took_apart) of each as it's taken. The notes kept
+    /// for the next run go, those a run was given too, and there's nothing to
+    /// keep going from.
+    pub fn start_afresh(&self) {
+        let mut state = self.state();
+        state.afresh = state.afresh.saturating_add(1);
+        state.apart_to = state.turns.back().copied().max(state.apart_to);
+        state.notes.clear();
+        state.taken.clear();
+        state.continuing = None;
+    }
+
+    /// How often the chat has started afresh.
+    #[must_use]
+    pub fn afresh(&self) -> u64 {
+        self.state().afresh
+    }
+
+    /// Whether the message last taken off the queue was sent before the chat
+    /// last started afresh.
+    #[must_use]
+    pub fn took_apart(&self) -> bool {
+        let state = self.state();
+        let (before, then) = state.took;
+        before || then != state.afresh
+    }
+
     /// Whether the chat is gone ([`close`](Self::close)).
     #[must_use]
     pub fn is_closed(&self) -> bool {
@@ -410,7 +446,8 @@ impl LocalHub {
     /// conversation it was sent in.
     fn pop(&self, state: &mut HubState) -> Option<(Message, u64)> {
         let taken = state.inbound.pop_front()?;
-        state.turns.pop_front();
+        let turn = state.turns.pop_front();
+        state.took = (turn.is_some() && turn <= state.apart_to, state.afresh);
         self.0.beside.leave(1);
         Some(taken)
     }
@@ -1018,6 +1055,46 @@ impl LocalHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What waits as the chat starts afresh was sent before, and so was what's
+    /// taken by then; what's sent after wasn't, and the notes kept, taken or
+    /// not, are given to none (WO-082).
+    #[test]
+    fn what_was_sent_before_the_chat_starts_afresh_is_said_to_be() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let sends = |text: &str| {
+            let _ = hub.inject(Message {
+                sender: SenderId(String::from("api")),
+                channel: ChannelId::local(),
+                text: text.to_owned(),
+            });
+        };
+        let takes = |text: &str| {
+            assert_eq!(hub.take_in_conversation().unwrap().0.text, text);
+            hub.took_apart()
+        };
+        assert!(!hub.took_apart());
+        sends("a");
+        assert!(!takes("a"));
+        assert_eq!(hub.afresh(), 0);
+        sends("b");
+        sends("c");
+        hub.note(String::from("taken"), String::from("t"));
+        let notes = hub.take_notes();
+        hub.note(String::from("kept"), String::from("k"));
+        hub.may_keep_going(0, true);
+        hub.start_afresh();
+        assert_eq!(hub.afresh(), 1);
+        assert!(hub.took_apart(), "taken before, its run not started yet");
+        sends("d");
+        assert_eq!([takes("b"), takes("c"), takes("d")], [true, true, false]);
+        hub.give_back_notes(notes);
+        assert!(hub.take_notes().is_empty() && !hub.keeps_going());
+        // With nothing waiting, what was sent before the time before stays so.
+        hub.start_afresh();
+        sends("e");
+        assert!(!takes("e"));
+    }
 
     /// Words held as not the owner's own are held for their conversation
     /// alone, each once. Past the most, another's go, and none of its own:

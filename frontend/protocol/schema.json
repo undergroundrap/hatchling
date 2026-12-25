@@ -6545,6 +6545,13 @@
                 "null"
               ]
             },
+            "chat_id": {
+              "description": "The side chat whose own to list (v50, WO-082); none for what all\nchats share.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "list",
               "type": "string"
@@ -6746,6 +6753,13 @@
         {
           "description": "List what the agent forgot in the last 30 days (v41, WO-068), the\nnewest first: at the owner's word, or with their approval.",
           "properties": {
+            "chat_id": {
+              "description": "The side chat whose own to list (v50, WO-082); none for what all\nchats share.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "recently_forgotten",
               "type": "string"
@@ -6782,6 +6796,13 @@
         {
           "description": "What the agent is given, the newest first: a page of it.",
           "properties": {
+            "in_chats": {
+              "description": "The side chats that keep some of their own, by id, with the first\npage of what all chats share (v50, WO-082): never what they keep.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "kept": {
               "description": "It. One too long for a page alone has its words cut, ending in\nan ellipsis.",
               "items": {
@@ -15278,8 +15299,8 @@
           "type": "string"
         },
         "memory": {
-          "$ref": "#/$defs/ChatMemory",
-          "description": "What it shares (WO-082)."
+          "description": "What it shares (WO-082), a [`ChatMemory`]. The schema says only that\nit's a word: an app that checks what it's sent by it can still read\nthe list with a word of a later version in it.",
+          "type": "string"
         },
         "opened_at": {
           "description": "When it was opened, Unix seconds.",

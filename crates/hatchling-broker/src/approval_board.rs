@@ -122,6 +122,9 @@ pub struct MemoryKeep {
     /// The memories its task asked for after it, on the same card
     /// (WO-055), in order: each kept as its own.
     pub more: Vec<crate::memory_proposal::Checked>,
+    /// Why each of them waits for the owner, in the broker's words, in their
+    /// order ([`crate::memory_keep::asks_because`]).
+    pub waits: Vec<&'static str>,
     /// Where they were proposed, as the broker knows it: kept with them.
     pub from: crate::memory_keep::ProposedIn,
     /// The side chat's own memory they're kept in (WO-082), as the run that
@@ -751,7 +754,7 @@ impl Board {
     /// are paused or full, or the record has no canonical form).
     pub fn propose_memory(
         &self,
-        proposal: &crate::memory_proposal::Checked,
+        (proposal, waits): (&crate::memory_proposal::Checked, &'static str),
         own: Option<&OwnMemory>,
         task: &str,
         from: crate::memory_keep::ProposedIn,
@@ -760,6 +763,7 @@ impl Board {
         let single = MemoryKeep {
             proposal: proposal.clone(),
             more: Vec::new(),
+            waits: vec![waits],
             from,
             own: own.cloned(),
         };
@@ -806,9 +810,12 @@ impl Board {
         }
         let mut more = card.more.clone();
         more.push(proposal.clone());
+        let mut whys = card.waits.clone();
+        whys.push(waits);
         let grown = MemoryKeep {
             proposal: card.proposal.clone(),
             more,
+            waits: whys,
             from: card.from.clone(),
             own: card.own.clone(),
         };
@@ -915,7 +922,10 @@ impl Board {
                     script: None,
                 }),
                 action: json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
-                fingerprint: json!({ "op": "schedule.create", "when": when, "task": task }),
+                fingerprint: self.in_separate(
+                    json!({ "op": "schedule.create", "when": when, "task": task }),
+                    asking,
+                ),
                 task: asking.to_owned(),
                 decide_secs: schedule_wait(when, now),
                 scopes: vec![GrantScope::Once],
@@ -957,6 +967,21 @@ impl Board {
         Ok(requested)
     }
 
+    /// `effect`, which session task `asking` asks for, with the chat it asks
+    /// from when that one is kept separate (WO-082). An owner's no there is
+    /// then remembered as said there: another chat that asks the same isn't
+    /// told that they refused it, nor is that one told of another's.
+    fn in_separate(&self, mut effect: serde_json::Value, asking: &str) -> serde_json::Value {
+        let chats = self.chats();
+        let chat = chats.tasks.get(asking);
+        let chat = chat.filter(|_| chats.apart.contains(asking)).cloned();
+        drop(chats);
+        if let (Some(chat), Some(fields)) = (chat, effect.as_object_mut()) {
+            fields.insert(String::from("chat"), json!(chat));
+        }
+        effect
+    }
+
     /// What the card of scheduled work that session task `asking` asks for
     /// says of where it answers: nothing in the main chat, and in a side
     /// chat (WO-078) that it isn't there.
@@ -995,11 +1020,14 @@ impl Board {
                     script: Some(ask.script.clone()),
                 }),
                 action: script_action(ask, &grants),
-                fingerprint: json!({
-                    "op": "schedule.script",
-                    "when": ask.when,
-                    "sha256": ask.script.sha256(),
-                }),
+                fingerprint: self.in_separate(
+                    json!({
+                        "op": "schedule.script",
+                        "when": ask.when,
+                        "sha256": ask.script.sha256(),
+                    }),
+                    asking,
+                ),
                 task: asking.to_owned(),
                 decide_secs: schedule_wait(ask.when, now),
                 scopes: vec![GrantScope::Once],
@@ -1210,6 +1238,20 @@ impl Board {
     /// has no one to deliver to until the owner sends a message.
     pub fn tell_owner(&self, text: &str) {
         self.tell(None, text, None);
+    }
+
+    /// Tells the owner `text`, what came of the request `id` they approved, in
+    /// the chat it was asked in: in the main one when that was deleted since.
+    /// Asked in one kept separate (WO-082), it's said there or nowhere, as it
+    /// says what was asked there.
+    fn tell_outcome(&self, id: &str, text: &str) {
+        let chat = self.asked_in(id);
+        let apart = self.chats().apart.contains(id);
+        if apart {
+            self.tell_from_run(chat.as_deref(), text, None);
+        } else {
+            self.tell_in(chat.as_deref(), text);
+        }
     }
 
     /// [`Self::tell_owner`], in the side chat `chat` it's about (WO-078): in
@@ -1664,7 +1706,7 @@ pub fn run_next(
         hub,
         Timestamp::now().as_second(),
     );
-    board.tell_in(board.asked_in(&id).as_deref(), &told);
+    board.tell_outcome(&id, &told);
     Some(told)
 }
 
@@ -1792,10 +1834,10 @@ fn memory_fingerprint(
 const fn memory_operation(one: bool, own: bool) -> &'static str {
     match (one, own) {
         (true, false) => {
-            "Keep this in your memory. The agent is given it in every chat and scheduled run from now on, as something you approved. You can forget it in Memory (Settings, then Data controls)."
+            "Keep this in your memory. The agent is given it in every chat and scheduled run from now on, but for side chats you keep separate, as something you approved. You can forget it in Memory (Settings, then Data controls)."
         }
         (false, false) => {
-            "Keep each of these in your memory. The agent is given them in every chat and scheduled run from now on, as things you approved. You can forget any of them in Memory (Settings, then Data controls)."
+            "Keep each of these in your memory. The agent is given them in every chat and scheduled run from now on, but for side chats you keep separate, as things you approved. You can forget any of them in Memory (Settings, then Data controls)."
         }
         (true, true) => {
             "Keep this in the separate chat that asked, and nowhere else. The agent is given it in that chat alone, as something you approved. You can forget it under Memory in that chat's menu."
@@ -1815,7 +1857,18 @@ fn memory_card(card: &MemoryKeep, requested: &Requested) -> ConfirmationRequest 
         source: FieldSource::Agent,
         code: false,
     };
-    let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
+    // Beside its words, before what the agent says of it: why it's a card.
+    let fields_of = |(item, waits): (&crate::memory_proposal::Checked, &'static str)| {
+        let waits = ConfirmationField {
+            label: String::from("Why it waits"),
+            value: String::from(waits),
+            source: FieldSource::Broker,
+            code: false,
+        };
+        [words(item), waits].into_iter().chain(memory_fields(item))
+    };
+    let items: Vec<(&crate::memory_proposal::Checked, &'static str)> =
+        card.items().zip(card.waits.iter().copied()).collect();
     let operation = ConfirmationField {
         label: String::from("Operation"),
         value: String::from(memory_operation(items.len() == 1, card.own.is_some())),
@@ -1824,11 +1877,8 @@ fn memory_card(card: &MemoryKeep, requested: &Requested) -> ConfirmationRequest 
     };
     let (summary, fields, items, approve) = if let [only] = items.as_slice() {
         (
-            String::from(memory_summary(only.kind)),
-            [operation, words(only)]
-                .into_iter()
-                .chain(memory_fields(only))
-                .collect(),
+            String::from(memory_summary(only.0.kind)),
+            std::iter::once(operation).chain(fields_of(*only)).collect(),
             Vec::new(),
             "Remember it",
         )
@@ -1839,9 +1889,7 @@ fn memory_card(card: &MemoryKeep, requested: &Requested) -> ConfirmationRequest 
             items
                 .iter()
                 .map(|item| ConfirmationItem {
-                    fields: std::iter::once(words(item))
-                        .chain(memory_fields(item))
-                        .collect(),
+                    fields: fields_of(*item).collect(),
                 })
                 .collect(),
             "Remember them",
@@ -1951,6 +1999,13 @@ fn kept_of(
     kept: Option<&[usize]>,
     now: i64,
 ) -> Result<String, String> {
+    // One for a chat's own memory goes with that chat (WO-082).
+    let own = keep.own.as_ref().map(|own| own.chat.as_str());
+    if board(config).is_deleted(own) {
+        return Err(String::from(
+            "Approved, but it wasn't kept: the chat it was for is deleted.",
+        ));
+    }
     // Where the run that asked kept: this is the broker's own setting.
     let mut place = config.clone();
     place.memory.own.clone_from(&keep.own);
@@ -2467,7 +2522,10 @@ mod tests {
             .unwrap();
         let memory = board
             .propose_memory(
-                &crate::memory_proposal::Checked::owner("likes teal"),
+                (
+                    &crate::memory_proposal::Checked::owner("likes teal"),
+                    "Asked for.",
+                ),
                 None,
                 "t2",
                 crate::memory_keep::ProposedIn::default(),
@@ -2476,7 +2534,10 @@ mod tests {
             .unwrap();
         let late = board
             .propose_memory(
-                &crate::memory_proposal::Checked::owner("has a corgi"),
+                (
+                    &crate::memory_proposal::Checked::owner("has a corgi"),
+                    "Asked for.",
+                ),
                 None,
                 "t3",
                 crate::memory_keep::ProposedIn::default(),

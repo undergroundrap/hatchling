@@ -39,7 +39,7 @@ sudo hatchling-broker restore /media/usb/hatchling.backup
 
 It opens the whole backup and checks it before it touches anything. **It replaces what's there now.** A backup keeps the keys of its day: if you've changed keys since, use one of those, or a backup code from then.
 
-Your messages that the agent can search are in a backup, sealed like the rest. So an older backup also brings back the ones you've deleted since, as it does memories.
+Your messages that the agent can search are in a backup, sealed like the rest. So an older backup also brings back the ones you've deleted since, as it does memories. The same goes for what a separate side chat remembered for itself: it goes with the chat, and a backup from before brings back both.
 
 The agent's room disk, its encrypted workspace, isn't in a backup. A restore tests the restored vault's key against the room disk that's there: if it opens it, the room disk stays, and it's today's, not the backup's; if it doesn't (the vault's key changed since that backup), the room disk is wiped, and restore says so.
 

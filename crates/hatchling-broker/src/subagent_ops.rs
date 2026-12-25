@@ -184,6 +184,7 @@ fn child_config_with(
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     // What of its chat's its parent has, it has: the parent's own memory
     // comes with `parent`, and isn't worked out again (WO-082).
@@ -979,6 +980,7 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: hatchling_scheduler::Past::Shared,
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
         let run = crate::scoped_config(&broker, &request, "run-messages", socket.clone());
@@ -1016,6 +1018,7 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: hatchling_scheduler::Past::Shared,
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
         let run = crate::scoped_config(&broker, &request, "run-window", socket.clone());

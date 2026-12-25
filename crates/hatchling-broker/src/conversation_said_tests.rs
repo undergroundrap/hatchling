@@ -15,6 +15,7 @@ pub(in crate::conversation_store) const fn new(text: &str) -> New<'_> {
         chat: "",
         at: 100,
         to: Some("api.example:443"),
+        apart: false,
         marked: false,
         cut: None,
         text,
@@ -59,6 +60,7 @@ fn a_message_stays_past_its_conversation() {
     keep(&said, &new("one"));
     store.start_new(|| {}).unwrap();
     let marked = New {
+        apart: false,
         marked: true,
         cut: Some(2),
         chat: "side",
@@ -248,7 +250,7 @@ fn a_message_deleted_never_reaches_the_memory_loop() {
         // Not kept as a message, as one that held a secret isn't.
         (
             |said| {
-                said.forget_what_says(|_| false, &|said| said.contains(GOES))
+                said.forget_what_says(|_| false, &|said| said.contains(GOES), &|_| true)
                     .map(drop)
             },
             &[STAYS],
@@ -372,6 +374,7 @@ fn an_exchange_goes_with_any_of_its_messages() {
         conversation: 0,
         chat: String::new(),
         to: String::new(),
+        apart: false,
         marked: false,
         cut,
         text: text.to_owned(),
@@ -797,6 +800,7 @@ fn past_the_most_the_oldest_go_first() {
                 conversation: 0,
                 chat: String::new(),
                 to: String::new(),
+                apart: false,
                 marked: false,
                 cut: None,
                 text: text.clone(),

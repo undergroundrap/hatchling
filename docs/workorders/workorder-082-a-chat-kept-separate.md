@@ -19,7 +19,7 @@ The owner can keep several chats ([WO-078](workorder-078-side-chats.md)), and al
 - **Its own memory goes when the chat goes.** The owner sees what's there, in the chat, and can forget each.
 - **What it asks to have done later,** by a schedule or a follow-up, runs with neither memory and with no goals. The answer comes in the main chat, as every schedule's does, and the card says so.
 - **A change stops the run going in that chat** and holds from the next message.
-- **What was written and kept while a chat was separate stays with it,** also once it's shared. One press never hands over what the owner had set apart.
+- **What was written and kept while a chat was separate stays with it,** also once it's shared. One press never hands over what the owner had set apart. So the agent starts afresh in a chat that shares again: it's given nothing that was said there before, and the owner still has it to read.
 
 **Not in scope:**
 - **Files and the browser.** All chats use the same computer, the same signed-in sites and the same open pages. The app says so where the setting is.
@@ -42,6 +42,17 @@ The list is written first. Then the chat's run is stopped, the way a delete stop
 
 One moment is left: a run that read the old setting before the write, and that its chat knew only after the stop, was stopped by nobody. So a run looks at the setting again once its chat knows it, and stops itself if it isn't what it was started with. From then on a change finds it.
 
+### When it shares again
+
+A run of a chat that shares can write to the shared memory, to the Ideas page and to a schedule's task. One that was also given what was said while the chat was separate could carry it there. So it isn't.
+
+- **From where on its runs are given what was said** is an entry of its own in the chat's store. The version before never looks at it, and opens all the rest.
+- **It's written before the list says that the chat shares.** If it can't be, the chat stays separate and its run goes on.
+- **It holds for everything a run is given of its chat:** the last exchanges, what the owner said earlier, the record of what the runs before it did, the broker's notes, and that some code wasn't tried. There's nothing to keep going from either.
+- **A message that waited** was sent to a separate chat. It's answered as one: by a run with that chat's reach, whose answer the next run isn't given.
+- **With no such entry, or one that can't be read,** nothing older is given. A chat that always shared has it from its first exchange on.
+- **The owner is told in the chat,** in one line where the agent starts: "The agent starts afresh here. What's above stays in this chat for you to read, and the agent isn't given it any more." With nothing said there, there's no line. After a restart the line is still in its place.
+
 ### Its own memory
 
 - **A place, not a mark.** What reads or writes memory is given a place: the shared one, or one chat's. With a mark on each memory, every reader would have to leave out what isn't its own, and one that forgot would leak without anything failing. With a place, code that says none doesn't compile.
@@ -63,8 +74,9 @@ One moment is left: a run that read the old setting before the write, and that i
 | Corrections that wait for the owner | None is given |
 | The owner's messages in other chats | Not found, and not counted |
 | Its messages, from another chat | Not found, and not counted |
+| What was said in it, once it shares again | Given to none of its runs. Its messages from then are found by none either |
 | Goals and tracking | Not given |
-| The Ideas page | Nothing is put there, not by a schedule asked for in it either |
+| The Ideas page | Nothing is put there, not by a schedule asked for in it either. An answer that ran out of steps isn't offered to be kept for later, only to be gone on with |
 | Schedules and follow-ups | Neither memory, no goals |
 | Subagents | What their parent has |
 | The night, the memory document, the map, tidying | They read the shared memory and the main chat, and open no chat's own |
@@ -74,11 +86,23 @@ One moment is left: a run that read the old setting before the write, and that i
 
 ### Cards, notices and what's decided
 
-- **A card is of one place.** It holds the one its chat had as it asked, and what's approved is kept there, whatever the chat shares by then. The same words asked for elsewhere are another request, so a no in one chat is none in another.
+- **A card is of one place.** It holds the one its chat had as it asked, and what's approved is kept there, whatever the chat shares by then. The same words asked for elsewhere are another request, so a no in one chat is none in another. That's so for something to remember, a schedule and a script. The chats that share go by one no.
+- **What came of a card** is told in the chat it was asked in. When that chat is gone, the main one says it, but never of a separate chat.
+- **A card says why it waits,** in the broker's words, in every chat: that the conversation read from outside, that the owner has Hatchling ask first, that they said no to these words before, or that as many as may be were kept that day.
 - **What isn't kept at once is a card in the chat.** From a chat that shares it waits on the Memory page, which shows what's kept for all chats. So everything on that page is of the shared memory.
 - **A forget that isn't plainly the owner's word** waits nowhere either. The agent is told to ask them for it in one line, or that only they can, in the chat's menu.
-- **A notice names what was kept by its chat,** and the owner forgets it from there.
+- **A notice names what was kept by its chat,** and the owner forgets it from there. The night learns nothing from that, as it would of the shared memory.
 - **Decisions** each say whether the chat was separate as it asked. Those words go with the chat, also when it shares by the time it's deleted. When it's separate then, the words of every decision in it go.
+
+### The owner's messages
+
+All chats' are one list ([WO-081](workorder-081-what-you-said.md)), each with its chat. Each now also says whether that chat was separate as it was kept.
+
+- **A run finds its own chat's.** Once that chat shares, those from while it was separate are found by no run. Made separate again, it finds them again.
+- **Of another chat it finds one only** when that chat shares now, and shared as the message was kept.
+- **What isn't found is left out first,** before anything is looked for in it, ranked or counted, and once more after the ranking, as the owner may have changed a chat meanwhile.
+- **A forget goes by the same rule.** The agent is told nothing of the rest. The owner is told, in the chat, that messages in chats kept apart weren't looked at, and that their Memory page has them all.
+- **The owner's own pages** list, search and delete every message, whatever its chat shares.
 
 ### What the agent is told
 
@@ -93,7 +117,7 @@ The broker says it as it starts the run, and the agent has it in its instruction
 | C | What a run is given: its reach and the second look, schedules and follow-ups, cards, refusals, the Memory page, decisions, ideas, and what the agent is told |
 | D | The owner's messages: which are found from where, and forgetting them |
 | E | The app |
-| F | The other docs |
+| F | What the agent is given once a chat shares again, what each card says, and the other docs |
 
 None is released without the others: the app would promise what isn't so.
 
@@ -108,12 +132,23 @@ Rust tests are in `crates/hatchling-broker/src`, the app's in `frontend/tests`.
 - [ ] A change as a run starts stops it, though the stop didn't find it: `a_change_as_a_run_starts_stops_it_at_the_second_look` (`chat_reach_tests.rs`), `a_chat_run_looks_again_once_its_chat_knows_it` (`run_launcher.rs`), `a_run_looks_again_only_once_a_stop_finds_it` (`chat_run_sides_tests.rs`).
 - [ ] The main chat can't be set, and a caller with less than the owner's grants sets nothing: `what_cant_be_done_is_said_in_plain_words`, `a_caller_with_less_than_the_owners_grants_does_nothing_with_chats` (`chat_ops_tests.rs`).
 
+- [ ] A chat that was separate shares only once it's kept from where on its runs are given what's said there. The owner is told so in it when something was said, and at no other change: `a_chat_shares_again_only_once_its_kept_where_the_agent_starts`, `a_chat_stays_separate_when_where_it_starts_cant_be_kept` (`side_chats_tests.rs`).
+- [ ] What the second look stops has its follow-ups held for the owner, as a change that finds the run does: `what_the_second_look_stops_has_its_follow_ups_held` (`chat_reach_tests.rs`).
+
 **What a run is given**
 - [ ] What each kind of run reaches, by its chat's line, a chat that's gone, and a list that can't be read: `a_run_reaches_what_its_chat_shares` (`chat_reach_tests.rs`).
 - [ ] A separate chat's run has its own memory and no goals, what it asked to have done later has neither, nor has what such a run asks for in turn. The agent is told of no more than its session gives. A subagent has its parent's place: `a_separate_chats_runs_are_given_nothing_from_outside_it` (`run_launcher.rs`).
 - [ ] Every memory request, and the query beside them, answer from the chat's own place, and say nothing of what's elsewhere: `a_separate_chats_requests_reach_its_own_memory_alone` (`memory_ops.rs`), `a_memory_query_needs_the_memory_recall_grant` (`goals_ops.rs`).
-- [ ] With a marker in the shared memory, in the main chat, in another side chat, in the separate one and in its own memory: no run of the separate chat, its subagents, schedules and follow-ups among them, is given one from outside, and no run anywhere else, the night's among them, is given one of its.
+- [ ] With a marker in the shared memory, in the main chat, in another side chat, in the separate one and in its own memory: no run of the separate chat, its subagents and what it asked to have done later among them, is given one from outside, and none of any other chat is given one of its: `no_run_is_given_what_another_chat_keeps_apart` (`serve.rs`). Neither is the night: `a_night_reads_nothing_of_a_separate_chat` (`memory_night_tests.rs`).
 - [ ] What's kept at once, and what's kept from a card, is in the chat's own place, whatever the chat shares by then. After the chat is deleted nothing is: `a_card_keeps_where_its_chat_asked` (`memory_forget_tests.rs`). A card is of one place: `one_card_is_of_one_memory` (`memory_forget_tests.rs`).
+- [ ] A run's start goes by what its chat shares: the settings its session has, and the second look: `a_launch_goes_by_what_its_chat_shares` (`run_launcher.rs`).
+- [ ] One word, written, answered, remembered and asked for on a schedule in a separate chat, is in nothing that another chat's run, a schedule's, the Feed's, the Ideas page's or the night is given, and in nothing the other chats show but that schedule's answer to the owner. The same the other way round: `a_word_of_a_separate_chat_is_given_to_nothing_outside_it` (`chat_run_sides_tests.rs`).
+- [ ] Once a separate chat shares again, no run of its is given what was said there before, a note, or what its runs did or left untold, nor may one be kept going. What waited is answered apart. After a restart it's the same, and the owner has it all to read, with the line where the agent starts: `a_chat_that_shares_again_starts_afresh` (`chat_run_sides_tests.rs`), `what_a_run_kept_apart_left_goes_to_none_that_shares` (`chat_run.rs`), `what_would_be_continued_is_said_to_be_apart` (`conversation_given_tests.rs`), `what_was_sent_before_the_chat_starts_afresh_is_said_to_be` (`hub.rs`).
+- [ ] What's given then is what was said since, whether it's kept whole, by the owner's words alone or not at all, and nothing when the entry isn't there or can't be read. The index is as the version before wrote it: `what_is_given_is_what_was_said_since`, `a_run_that_shares_is_given_what_was_said_since_it_does`, `with_nothing_to_say_it_none_of_whats_there_is_given` (`conversation_given_tests.rs`).
+- [ ] Nothing asked in a separate chat is offered to be kept for later, nor kept when it's pressed all the same: `a_separate_chat_offers_nothing_to_keep_for_later` (`chat_run.rs`), `what_was_asked_in_a_side_chat_is_kept_for_later` (`chat_ops_tests.rs`), `a separate chat’s answer may be carried on from but not kept for later, and neither once the chat shares again (WO-082)` (`unit/live-side-chats.test.mjs`).
+- [ ] A card to remember something says why it waits, each thing on it its own: `a_card_says_why_its_memory_waits` (`memory_keep_automatic_tests.rs`), `each_memory_on_a_card_says_why_it_waits` (`approval_board_batch_tests.rs`).
+- [ ] What came of a card is told in its own chat, and of a separate chat that's gone nowhere: `what_came_of_it_is_told_where_it_was_asked` (`approval_board_batch_tests.rs`).
+- [ ] A schedule refused in a separate chat is refused in that one alone, and one refused elsewhere isn't refused there: `a_no_in_a_separate_chat_is_said_there_alone` (`schedule_proposals.rs`).
 - [ ] What the owner said no to in one chat isn't refused in another, and none of it can be read on the disk: `what_a_separate_chat_is_refused_is_its_own` (`memory_refused_tests.rs`).
 - [ ] What a separate chat asks to have done later is on its card, approved and stored with neither memory nor goals, and the card says what it's given: `from_a_separate_chat_it_is_asked_for_without_its_memory` (`schedule_proposals.rs`).
 - [ ] Nothing of a separate chat waits on the Memory page, not something to remember nor something to forget, and no correction that waits there is given to it: `a_forget_in_a_separate_chat_never_waits_on_the_memory_page` (`memory_forget_tests.rs`), `a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only` (`memory_keep_review_tests.rs`).
@@ -126,17 +161,21 @@ Rust tests are in `crates/hatchling-broker/src`, the app's in `frontend/tests`.
 - [ ] The longest name an entry can have is one the vault takes, and only a side chat has a place of its own: `a_chats_own_names_fit_and_only_a_side_chat_has_any` (`memory_sealed/tests.rs`).
 - [ ] Kept, forgotten and restored in one place, nothing changes in the other, the same words among them: `a_separate_chat_keeps_and_forgets_its_own` (`memory_forget_tests.rs`). The notice that says it was kept leads to it: `what_a_separate_chats_notice_names_is_forgotten_in_it` (`memory_forget_tests.rs`).
 - [ ] Deleting the chat leaves none of it, a write cut short and what came in the last moment among them, and takes nothing of another chat's. With a list that can't be read, nothing goes: `what_a_chat_kept_for_itself_goes_with_it` (`side_chats_tests.rs`).
+- [ ] What the owner forgets of it isn't marked as a change to the shared memory, and that it has something already is said as of that chat: `what_is_forgotten_of_a_separate_chat_marks_nothing_for_the_night` (`memory_forget_tests.rs`).
+- [ ] What's past its time goes from each chat's too, also when the shared memory can't be opened: `a_separate_chats_go_past_their_time_too` (`memory_expiry.rs`).
 - [ ] What the owner decided in it, while it was separate, loses its words with the chat, and what they decided in any other keeps them: `what_was_asked_in_a_separate_chat_goes_with_it` (`chat_ops_tests.rs`), `the_words_asked_in_a_separate_chat_go_with_it` (`decisions.rs`). When they can't go, the owner is told, and the next start tries again: `what_stayed_of_a_deleted_chat_is_said_and_only_that`, `decisions_that_couldnt_go_do_at_the_next_start` (`chat_ops_tests.rs`).
 - [ ] `reset` clears it, and a backup brings it back with its chat: `a_reset_clears_every_side_chat_and_a_backup_brings_them_back` (`backup.rs`).
 
 **The owner's messages**
-- [ ] A search from a separate chat finds that chat's alone, and one from anywhere else finds none of its, with no count of what was left out. What was written while it was separate stays unfound elsewhere once it's shared.
+- [ ] A search from a separate chat finds that chat's alone, and one from anywhere else finds none of its. What was written while it was separate is found by no run once it's shared, and by its own when it's separate again. What was written while it was shared is found again. With a list that can't be read, no side chat's is found from another: `what_is_written_in_a_separate_chat_is_found_there_alone` (`said_sides_tests.rs`).
+- [ ] A search says nothing of what was left out, not of one that went to another model server nor of one past what fits: `a_search_doesnt_say_that_a_separate_chat_has_any` (`said_sides_tests.rs`).
+- [ ] A forget in a chat takes the messages a run there could find, and what the owner is told counts those alone and says that there are others it didn't look at. From the owner's own pages it takes every chat's: `a_forget_reaches_the_messages_found_from_its_chat` (`said_sides_tests.rs`).
 
 **The app**
-- [ ] The choice as a chat is opened, and later, each in the words under [Words](#words). When a run is going, that a change stops it is said first.
-- [ ] A word the app doesn't know is shown as separate.
-- [ ] What the chat keeps is listed there, and each can be forgotten. The Memory page says which chats keep something, and none of the words.
-- [ ] All of it by keyboard, and at 320 px.
+- [ ] The choice as a chat is opened, in the words under [Words](#words), by the keyboard alone, and that the chat is separate said in it, in the list and beside its name: `test_one_is_opened_separate_and_says_so_everywhere` (`e2e/test_side_chats.py`).
+- [ ] The choice later, with what the change does and, when a run is going, that it stops it, said before it's made, also at 320 px: `test_what_it_shares_is_changed_later_and_what_it_keeps_is_forgotten_there` (`e2e/test_side_chats.py`).
+- [ ] A word the app doesn't know is shown as separate, and what's said after a change is what Hatchling says it is now: `what a chat shares is set as it’s opened and later, and a word the app doesn’t know is separate (WO-082)` (`unit/live-side-chats.test.mjs`).
+- [ ] What the chat keeps is listed there, and each can be forgotten: `test_what_it_shares_is_changed_later_and_what_it_keeps_is_forgotten_there` (`e2e/test_side_chats.py`), `what_a_separate_chats_notice_names_is_forgotten_in_it` (`memory_forget_tests.rs`). The Memory page says which chats keep something, and none of the words: `test_the_memory_page_says_which_chats_keep_something_and_not_what` (`e2e/test_side_chats.py`).
 
 ## Words
 
@@ -148,12 +187,12 @@ As a chat is opened:
 >
 > **Separate.** Knows nothing from outside this chat. What you write and what it remembers stay here.
 >
-> This keeps memory apart, not files. All chats use the same computer and browser, so a file made in one can be opened in another.
+> This keeps memory apart, not files or the sites you're signed in to. All chats use the same computer and browser, so a file made in one can be opened in another.
 
 Later, when the choice changes:
 
 - to separate: "From your next message, this chat is given nothing from outside it. What other chats have already read here can't be taken back. What this chat was already given stays in its conversation: start a new conversation to clear that."
-- to shared: "From now on, this chat uses what Hatchling remembers, and what you write here can be found from your other shared chats. What you wrote and what was kept here before stays in this chat."
+- to shared: "From now on, this chat uses what Hatchling remembers, and what you write here can be found from your other shared chats. The agent starts afresh here: what was said above stays for you to read, and isn't given to it any more. What was kept here while the chat was separate stays in it."
 - when it's working: "Hatchling is working in this chat. Changing this stops it."
 
 ## Gates
@@ -174,6 +213,11 @@ Later, when the choice changes:
 | The agent, or a page, asks for the setting to be changed | The session has no such request. `manage_chats` needs the owner's grants, and a run holds none of them |
 | A page in a shared chat has the agent search for what's in a separate one | The search leaves those messages out before it ranks, and says neither that there are any nor how many |
 | It probes: "remember X", to learn from "already remembered" or "the owner said no" whether X is known | Both look in the chat's own place alone |
+| The owner sets a separate chat to shared, and its next run writes what was said there to the shared memory | It's given none of it: from where on it's given anything is kept before the list says that the chat shares |
+| A run that was still answering as the setting changed ends after it, and its exchange counts as said since | The place is moved past an exchange before that is kept, when its run was kept apart |
+| A message that waited in a separate chat is answered with the shared memory | It's known to have been sent before, and its run has the reach of a separate chat |
+| "Keep for later" puts what was asked in a separate chat on the Ideas page | It isn't offered there, and a press from before is refused |
+| It asks for a schedule, to learn whether the owner refused that one elsewhere | A no in a separate chat is held with that chat, and one from elsewhere isn't said there |
 | It forgets, to learn from the count how many messages say so elsewhere | A run is told only of messages it could find itself |
 | A subagent asks for what its parent can't | It has its parent's settings, narrowed. The place is never worked out again for it |
 | A schedule or a follow-up carries the way out, as it runs with no chat | Its memory and goals are cut as it's asked for, so what the owner approves has neither, and again as it starts |
@@ -190,6 +234,8 @@ Later, when the choice changes:
 
 - **It keeps memory apart, not files.** See [Not in scope](#scope).
 - **What other chats read before a change can't be taken back.** Neither can what a chat was given before it was made separate: a new conversation clears that.
+- **A chat that shares again starts afresh even if nothing was said while it was separate.** The broker doesn't work out which of it was.
+- **What a schedule or a follow-up was sent and answered goes by its age,** 7 days or 200 runs, and not with the chat that asked for it: it's kept as the background work it is, sealed, and only the owner can read it. A chat's own runs' go with the chat.
 - **The version before doesn't know the setting.** Going back to it hides side chats and leaves their own memories where they are. They're there again with this one.
 
 ## Evidence

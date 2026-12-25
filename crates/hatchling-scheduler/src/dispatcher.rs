@@ -116,6 +116,19 @@ pub const LOST_SCRIPT: &str = "It ran a script, and an older Hatchling lost whic
 /// Why an answer with no place to wait was parked while paused.
 const PAUSED_BEFORE_DELIVERY: &str = "Hatchling was paused before it was delivered";
 
+/// What a chat run is given of its chat (WO-082), and so what it may be given
+/// of anything else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Past {
+    /// Only what a run that shares may be given. Whether it does is read as
+    /// it's launched. So it is for every run that isn't a chat's.
+    #[default]
+    Shared,
+    /// What was said in it while it was kept separate too: whatever its chat
+    /// shares by the time it's launched, it reaches nothing outside it.
+    Apart,
+}
+
 /// One scheduled or hook run, as the launcher is asked to start it.
 /// Every field is the broker's: none comes from a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +181,8 @@ pub struct RunRequest {
     /// run's own account. Empty for every other run, and for a chat run
     /// that follows one that answered.
     pub records: Vec<hatchling_core::run_record::RunRecord>,
+    /// For a chat run, which of its chat's past that is (WO-082).
+    pub past: Past,
 }
 
 /// A result that could not be delivered, kept for the user.
@@ -353,6 +368,12 @@ pub trait Run {
     /// there (#806). `None` when it isn't known.
     fn server(&self) -> Option<String> {
         None
+    }
+
+    /// Whether it's the run of a chat kept separate, which reaches nothing
+    /// outside it (WO-082): what's said in it stays there.
+    fn apart(&self) -> bool {
+        false
     }
 }
 
@@ -1847,6 +1868,7 @@ impl<R: Run> Dispatcher<R> {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: Past::Shared,
         };
         // It has its turn: one they retry after this starts again.
         self.refused.remove(&id);

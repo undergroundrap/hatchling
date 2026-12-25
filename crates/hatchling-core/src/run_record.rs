@@ -502,6 +502,10 @@ pub struct RunRecord {
     pub more: BTreeMap<String, u32>,
     /// What it spent.
     pub spend: Spend,
+    /// Whether it was a run of a side chat kept separate (WO-082): once that
+    /// chat shares, no run of its is given this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 impl RunRecord {

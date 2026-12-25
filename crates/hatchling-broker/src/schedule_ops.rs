@@ -1838,7 +1838,7 @@ fn create_feed(
 /// depth (never the creator's), claimed once per run, and stored as a
 /// one-shot schedule that the dispatcher fires like any other. `asked_in` is
 /// the side chat the run was asked in, if it was in one (WO-078).
-fn request_followup(
+pub(crate) fn request_followup(
     (scope, asked_in): (&FollowupScope, Option<&str>),
     key: &dyn OpensStores,
     task: &str,

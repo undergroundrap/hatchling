@@ -512,6 +512,14 @@ impl Shared {
         }
     }
 
+    /// The same, of a run of a chat kept separate when `apart` (WO-082): so
+    /// says its record.
+    #[must_use]
+    pub fn apart(self, apart: bool) -> Self {
+        self.with(|journal| journal.record.apart = apart);
+        self
+    }
+
     /// The run's token.
     #[must_use]
     pub fn run(&self) -> &str {

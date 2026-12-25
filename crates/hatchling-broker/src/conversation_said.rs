@@ -68,6 +68,9 @@ pub const PAGES: usize = 1024;
 /// How many numbers a page has for its messages.
 const NUMBERS: u64 = 1024;
 
+/// Whether words the owner said in a chat, that chat first, are to go.
+type Says<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 /// The entry of the list. Not `said` alone: what the store keeps in parts
 /// ([`ConversationStore::part`]) has `said-1` as its second, a page.
 const LIST: &str = "said-list";
@@ -90,6 +93,10 @@ pub struct Message {
     /// The chat it was sent in: empty for the main one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat: String,
+    /// Whether that chat was kept separate then (WO-082): no other finds it
+    /// again, whatever the chat shares since ([`crate::said_finds`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
     /// The model server it went to, as a `host:port`: empty when that isn't
     /// known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -157,6 +164,8 @@ impl std::fmt::Debug for Message {
 pub struct New<'t> {
     /// The chat it was sent in: empty for the main one.
     pub chat: &'t str,
+    /// Whether that chat is kept separate (WO-082).
+    pub apart: bool,
     /// When it was given to a run, in Unix seconds.
     pub at: i64,
     /// The model server it went to, when that's known.
@@ -349,6 +358,7 @@ impl<'k> Said<'k> {
             at: new.at,
             conversation,
             chat: new.chat.to_owned(),
+            apart: new.apart,
             to: new.to.unwrap_or_default().to_owned(),
             marked: new.marked,
             cut: new.cut,
@@ -523,8 +533,9 @@ impl<'k> Said<'k> {
     }
 
     /// [`Self::forget`], and the exchanges the memory loop hasn't read, of
-    /// any chat, in which what the owner said is said by `says` to go too:
-    /// one whose message was never kept says a memory they forgot as well.
+    /// any chat `of` says, in which what the owner said is said by `says` to
+    /// go too: one whose message was never kept says a memory they forgot as
+    /// well.
     ///
     /// # Errors
     ///
@@ -533,14 +544,15 @@ impl<'k> Said<'k> {
         &self,
         gone: impl FnMut(&Message) -> bool,
         says: &dyn Fn(&str) -> bool,
+        of: &dyn Fn(&str) -> bool,
     ) -> Result<Gone, String> {
-        self.forget_all_that(gone, Some(says))
+        self.forget_all_that(gone, Some(&|chat, said| of(chat) && says(said)))
     }
 
     fn forget_all_that(
         &self,
         mut gone: impl FnMut(&Message) -> bool,
-        says: Option<&dyn Fn(&str) -> bool>,
+        says: Option<&Says<'_>>,
     ) -> Result<Gone, String> {
         let found = self.look(&self.0.vault()?, &mut gone)?;
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -839,7 +851,7 @@ impl<'k> Said<'k> {
         &self,
         mut found: Found,
         goes: &mut dyn FnMut(&Message) -> bool,
-        says: Option<&dyn Fn(&str) -> bool>,
+        says: Option<&Says<'_>>,
     ) -> Result<Gone, String> {
         let vault = &self.0.vault()?;
         let pages = self.pages()?;
@@ -875,17 +887,13 @@ impl<'k> Said<'k> {
     /// Lets go of what there is in this store of the messages `went`: the
     /// exchange each was sent in, in its own chat, and its words held in any,
     /// as a search gives them there too. With `says`, every chat's exchanges
-    /// in which the owner said what it says so of as well. One chat's that
+    /// in which the owner said what it says so of, there, as well. One chat's that
     /// won't go doesn't keep another's.
     ///
     /// # Errors
     ///
     /// Why some of it couldn't go.
-    fn forget_copies(
-        &self,
-        went: &[Message],
-        says: Option<&dyn Fn(&str) -> bool>,
-    ) -> Result<(), String> {
+    fn forget_copies(&self, went: &[Message], says: Option<&Says<'_>>) -> Result<(), String> {
         let of_chat = |chat: &ConversationStore<'_>| {
             let own = chat.vault()?;
             let here: Vec<&Message> = went
@@ -893,7 +901,7 @@ impl<'k> Said<'k> {
                 .filter(|message| message.chat == chat.chat())
                 .collect();
             let goes = |said: &str| {
-                says.is_some_and(|says| says(said))
+                says.is_some_and(|says| says(chat.chat(), said))
                     || here.iter().any(|message| message.is_in(said))
             };
             let exchanges = if here.is_empty() && says.is_none() {

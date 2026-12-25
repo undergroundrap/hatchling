@@ -11,6 +11,7 @@ import { connectionNote, listStanding } from '../connection/standing.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { appendSaid, saidLink } from './said.js';
+import { chatsKeeping } from '../chat/chat-memory.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 import { withCommands } from '../../components/commands.js';
 const filters: readonly {
@@ -61,10 +62,10 @@ export function memoryModeToggle(ctx: AppContext, after: () => void): HTMLElemen
 }
 /** The page's intro, by the mode the broker said; none said, neither mode's. */
 const INTRO: Readonly<Record<MemoryModeView, string>> = {
-    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here, and edit what’s yours.',
-    ask: 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here, and edit what’s yours.',
-    unread: 'What the agent is given in every chat and scheduled run. Forget anything here, and edit what’s yours.',
-    off: 'What the agent is given in every chat and scheduled run. Forget anything here, and edit what’s yours.',
+    automatic: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here, and edit what’s yours.',
+    ask: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here, and edit what’s yours.',
+    unread: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. Forget anything here, and edit what’s yours.',
+    off: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. Forget anything here, and edit what’s yours.',
 };
 /** How something comes to be kept, by the mode the broker said. */
 const HOW_KEPT: Readonly<Partial<Record<MemoryModeView, string>>> = {
@@ -115,6 +116,9 @@ function liveMemory(ctx: AppContext): HTMLElement {
             : emptyState('memory', 'Nothing of this kind.', 'All lists everything that’s kept.'));
     for (const [at, entry] of shown.entries())
         page.append(h('article', { class: 'memory-entry', id: entryId(entry.id), 'data-motion': `memory-${entry.id}`, tabindex: -1 }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), h('div', { class: 'memory-entry-actions' }, port ? editButton(ctx, port, entry) : null, forgetButton(ctx, entry, shown[at + 1] ?? shown[at - 1]))), ...memoryDetails(ctx, entry.id)));
+    const elsewhere = chatsKeeping(ctx);
+    if (elsewhere)
+        page.append(elsewhere);
     appendForgotten(ctx, page);
     appendSaid(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));

@@ -53,6 +53,7 @@ impl Chat<'_> {
             to: Some("api.example:443"),
             at: now(),
             others: false,
+            apart: false,
         };
         crate::said::keep(&self.config, self.key, &self.hub, sent_in, &sent);
         cell
@@ -98,10 +99,44 @@ impl Chat<'_> {
     /// What the run in `cell` finds for `query`, and whether it's of another
     /// chat.
     fn finds(&self, cell: &str, query: &str) -> Vec<(String, bool)> {
-        let asks = Asks { cell, own: true };
-        let found = search(&self.config, self.key, asks, query, Timestamp::now()).unwrap();
+        let found = self.searches(cell, query);
         let hits = found.own.into_iter().chain(found.pasted);
         hits.map(|hit| (hit.text, hit.elsewhere)).collect()
+    }
+}
+
+impl<'w> Chat<'w> {
+    /// What the run in `cell` is told of a search for `query`.
+    fn searches(&self, cell: &str, query: &str) -> hatchling_core::SaidFound {
+        let asks = Asks { cell, own: true };
+        search(&self.config, self.key, asks, query, Timestamp::now()).unwrap()
+    }
+
+    /// It, as its runs have it once the owner made it separate (WO-082).
+    fn separate(&self, world: &World<'w>) -> Self {
+        let separate = ChatMemory::Separate;
+        world.sides.set_memory(&self.id, separate).unwrap();
+        let mut config = self.config.clone();
+        config.memory.own = Some(crate::config::OwnMemory {
+            conversation: config.memory.root.with_file_name("own"),
+            chat: self.id.clone(),
+        });
+        Self {
+            config,
+            key: self.key,
+            hub: self.hub.clone(),
+            id: self.id.clone(),
+            talk: self.talk.clone(),
+        }
+    }
+
+    /// What a run answering the owner there finds of all there is, sorted.
+    fn finds_all(&self) -> Vec<String> {
+        let cell = self.writes("Hello.");
+        let found = self.finds(&cell, "Olsen");
+        let mut texts: Vec<String> = found.into_iter().map(|(text, _)| text).collect();
+        texts.sort_unstable();
+        texts
     }
 }
 
@@ -444,7 +479,7 @@ fn a_deleted_messages_exchange_goes_from_its_own_chat() {
         assert_eq!(read, [1, 0, 1]);
         let says = |said: &str| said == text;
         let said = Said::of(world.config, world.key).unwrap();
-        said.forget_what_says(|_| false, &says).unwrap();
+        said.forget_what_says(|_| false, &says, &|_| true).unwrap();
         let read = [main, taxes, trip].map(|chat| chat.loop_reads(text).0.len());
         assert_eq!(read, [0; 3]);
     });
@@ -452,6 +487,16 @@ fn a_deleted_messages_exchange_goes_from_its_own_chat() {
 
 /// The run in `cell` of `chat`, answering `ask`, asks to forget `id`.
 fn forgets(chat: &Chat<'_>, cell: &str, ask: &str, id: &str) -> MemoryResult {
+    forgets_given(chat, cell, (ask, &BTreeSet::new()), id)
+}
+
+/// [`forgets`], of a run that was given the memories `given`.
+fn forgets_given(
+    chat: &Chat<'_>,
+    cell: &str,
+    (ask, given): (&str, &BTreeSet<String>),
+    id: &str,
+) -> MemoryResult {
     let mut config = chat.config.clone();
     config.scheduler.followup = Some(crate::FollowupScope {
         root: config.scheduler.root.clone(),
@@ -465,14 +510,7 @@ fn forgets(chat: &Chat<'_>, cell: &str, ask: &str, id: &str) -> MemoryResult {
         run: Some(String::from(AT_WORK)),
         chat: Some(chat.id.clone()),
     };
-    crate::memory_forget::forget_asked(
-        &config,
-        Some(chat.key),
-        (cell, true),
-        id,
-        &from,
-        &BTreeSet::new(),
-    )
+    crate::memory_forget::forget_asked(&config, Some(chat.key), (cell, true), id, &from, given)
 }
 
 /// A message that a run in one chat deletes, at the owner's word there or
@@ -549,4 +587,151 @@ fn a_deletion_two_chats_asked_for_keeps_what_it_cites() {
         assert_eq!(world.page().1, [&*trip.id], "the first chat's went");
         assert_eq!(world.said().pop().unwrap().0, trip.id);
     });
+}
+
+/// The owner's messages in a chat kept separate are found in it alone, and it
+/// finds no other's (WO-082). Once it shares, what was written in it while it
+/// was separate is found by no run, not one of its own, which reaches what
+/// every chat shares; what was written while it shared is found again.
+/// With a list that can't be read, no side chat's is found from another.
+#[test]
+fn what_is_written_in_a_separate_chat_is_found_there_alone() {
+    let texts = [
+        "1 Ines Olsen has gymnastics on Mondays.",
+        "2 Our accountant is called Olsen.",
+        "3 Mister Olsen comes along to Lisbon.",
+        "4 The surprise is for Olsen.",
+        "5 The other one is for Olsen too.",
+    ];
+    let of = |numbers: &[usize]| -> Vec<String> {
+        let these = numbers.iter().map(|number| texts.get(number - 1).unwrap());
+        these.map(|text| String::from(*text)).collect()
+    };
+    sides("said-sides-apart", |world, [main, taxes, trip]| {
+        for (chat, text) in [main, taxes, trip].into_iter().zip(texts) {
+            chat.writes(text);
+        }
+        let apart = trip.separate(world);
+        apart.writes(texts[3]);
+        // To a run that began before the change.
+        trip.writes(texts[4]);
+        assert_eq!(main.finds_all(), of(&[1, 2]));
+        assert_eq!(taxes.finds_all(), of(&[1, 2]));
+        assert_eq!(apart.finds_all(), of(&[3, 4, 5]));
+        world
+            .sides
+            .set_memory(&trip.id, ChatMemory::Shared)
+            .unwrap();
+        assert_eq!(main.finds_all(), of(&[1, 2, 3]));
+        assert_eq!(taxes.finds_all(), of(&[1, 2, 3]));
+        assert_eq!(trip.finds_all(), of(&[1, 2, 3]));
+        let again = trip.separate(world);
+        assert_eq!(again.finds_all(), of(&[3, 4, 5]), "it's separate again");
+        let shares = ChatMemory::Shared;
+        world.sides.set_memory(&trip.id, shares).unwrap();
+        // The owner has them all on their own page.
+        let mut listed = world.page().1;
+        listed.retain(|chat| *chat == trip.id);
+        assert_eq!(listed.len(), 6, "with three that say hello");
+        let list = world.config.scheduler.conversation.join("chats");
+        std::fs::write(list, b"unread").unwrap();
+        assert_eq!(main.finds_all(), of(&[1]));
+        assert_eq!(taxes.finds_all(), of(&[1, 2]));
+    });
+}
+
+/// A search says nothing of there being messages it left out for their chat:
+/// not of one that went to another model server, one it has already, nor one
+/// past what fits. A chat made separate as it ranks counts too.
+#[test]
+fn a_search_doesnt_say_that_a_separate_chat_has_any() {
+    sides("said-sides-uncounted", |world, [main, _, trip]| {
+        let cell = main.writes("Hello.");
+        let nothing = main.searches(&cell, "surprise Olsen");
+        let apart = trip.separate(world);
+        let sent = |cell: &str, to: &str| {
+            let sent = crate::said::Sent {
+                cell,
+                text: "The surprise is for Olsen.",
+                to: Some(to),
+                at: now(),
+                others: false,
+                apart: false,
+            };
+            let sent_in = apart.hub.conversation();
+            crate::said::keep(&apart.config, apart.key, &apart.hub, sent_in, &sent);
+        };
+        let theirs = apart.writes("Hello.");
+        sent(&theirs, "elsewhere.example:443");
+        for _ in 0..12 {
+            sent(&theirs, "api.example:443");
+        }
+        assert_eq!(main.searches(&cell, "surprise Olsen"), nothing);
+        let next = apart.writes("Hello again.");
+        let found = apart.searches(&next, "surprise Olsen");
+        assert_eq!(found.held_back, 1, "in its own chat it's said");
+        assert!(!found.own.is_empty());
+    });
+}
+
+/// A run that forgets a memory at the owner's word lets go of the messages it
+/// could find itself, and the owner is told of those alone, and that there are
+/// others (WO-082). On their own page it's every chat's.
+#[test]
+fn a_forget_reaches_the_messages_found_from_its_chat() {
+    const PARKING: &str = "Their parking spot is B14 on level 3.";
+    const SAID: &str = "My parking spot is B14 on level 3.";
+    let ask = "Please forget my parking spot.";
+    let remembers = |chat: &Chat<'_>| -> String {
+        let proposal = crate::memory_proposal::Asked::about_owner(PARKING);
+        let at = u64::try_from(now()).unwrap();
+        let proposal = crate::memory_proposal::check(&proposal, at).unwrap();
+        let record = hatchling_memory::KeptRecord::owner_words(at);
+        let kept = crate::memory_keep::keep_as(&chat.config, &proposal, record, now(), None);
+        let Ok(crate::memory_keep::Keeping::Kept { id }) = kept else {
+            unreachable!("it wasn't kept");
+        };
+        id.to_string()
+    };
+    for in_apart in [false, true] {
+        sides(&format!("said-sides-reach-{in_apart}"), |world, chats| {
+            let [main, taxes, trip] = chats;
+            let apart = trip.separate(world);
+            for chat in [main, taxes, &apart] {
+                chat.writes(SAID);
+                // It's answered: a chat's exchange says it too.
+                assert!(chat.answered(SAID, None));
+            }
+            let answered = || [main, taxes, &apart].map(|chat| !chat.loop_reads(SAID).0.is_empty());
+            assert_eq!(answered(), [true; 3]);
+            let from = if in_apart { &apart } else { main };
+            let id = remembers(from);
+            let cell = from.writes(ask);
+            let given = BTreeSet::from([id.clone(), format!("user/{id}")]);
+            let forgot = forgets_given(from, &cell, (ask, &given), &id);
+            assert_eq!(forgot, MemoryResult::Forgotten);
+            let (left, went) = if in_apart {
+                (vec![taxes.id.clone(), main.id.clone()], "2 messages")
+            } else {
+                (vec![apart.id.clone()], "3 messages")
+            };
+            assert_eq!(world.page().1, left);
+            assert_eq!(answered(), [in_apart, in_apart, !in_apart]);
+            let told = world.said().pop().unwrap().2;
+            let gone = format!(" {went} of yours went with it");
+            assert!(told.contains(&gone));
+            assert!(told.ends_with(crate::said::NOT_LOOKED_AT), "it says so");
+            // The owner's own page leaves none.
+            let id = format!("user/{}", remembers(main));
+            let op = hatchling_core::ui::KeptOp::Forget { id };
+            let done = crate::memory_loop_report::handle(&main.config, main.key, &op);
+            let hatchling_core::ui::KeptResult::Forgotten { messages, .. } = done else {
+                unreachable!("not forgotten")
+            };
+            assert_eq!(
+                (messages, world.page().1.len()),
+                (u32::try_from(left.len()).unwrap(), 0)
+            );
+        });
+    }
 }

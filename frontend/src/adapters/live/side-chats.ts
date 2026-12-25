@@ -3,9 +3,18 @@
 // opening, renaming and deleting one. Nothing here decides what's there: a
 // chat is shown while the broker lists it, and a refusal is in its words.
 import type { CommandResult } from '../../protocol/models.js';
-import type { GoneChat, SideChatList } from '../../session/side-chats.js';
+import type { ChatSharing, GoneChat, SideChatList } from '../../session/side-chats.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
 import type { SideChatOp, SideChatView } from './protocol/generated.js';
+/** What a side chat shares, by the broker's word for it: a word this app doesn't know is a chat kept separate (WO-082). */
+function sharingOf(said: string): ChatSharing {
+    return said === 'shared' ? 'shared' : 'separate';
+}
+/** What setting it is answered. */
+const SET: Readonly<Record<ChatSharing, string>> = {
+    shared: 'This chat is shared now, and the agent starts afresh in it. What was kept in it before stays in it.',
+    separate: 'This chat is separate now, from your next message.',
+};
 /** How the broker's ids of side chats start: no other id can be one. */
 const PREFIX = 'chat-';
 const UNEXPECTED = 'Hatchling answered with something else, so this isn’t confirmed.';
@@ -13,7 +22,7 @@ const NOT_DONE: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so nothing changed.',
     bad_request: 'Hatchling could not read that, so nothing changed.',
     unavailable: 'Hatchling can’t do that right now, so nothing changed.',
-    not_granted: 'This connection may not open, rename or delete chats.',
+    not_granted: 'This connection may not open, change or delete chats.',
 };
 const NOT_READ = 'Hatchling couldn’t read your side chats.';
 export class LiveSideChats {
@@ -84,8 +93,8 @@ export class LiveSideChats {
         this.#reading = read();
         return this.#reading;
     }
-    async open(title: string): Promise<CommandResult> {
-        const reply = await this.#ask({ op: 'open', title, memory: 'shared' });
+    async open(title: string, memory: ChatSharing = 'shared'): Promise<CommandResult> {
+        const reply = await this.#ask({ op: 'open', title, memory });
         return this.#answer(reply, outcome => {
             if (outcome.result !== 'opened')
                 return undefined;
@@ -93,6 +102,23 @@ export class LiveSideChats {
             this.#know([...this.#chats.filter(other => other.chat_id !== chat.chat_id), chat]);
             this.#changed();
             return { ok: true, message: 'Side chat opened.', id: chat.chat_id };
+        });
+    }
+    /** What the side chat `chatId` shares, when it's listed. */
+    sharing(chatId: string): ChatSharing | null {
+        const chat = this.#chats.find(other => other.chat_id === chatId);
+        return chat === undefined ? null : sharingOf(chat.memory);
+    }
+    /** Sets what a chat shares: what the broker says it is now, not what was asked. */
+    async share(chatId: string, memory: ChatSharing): Promise<CommandResult> {
+        const reply = await this.#ask({ op: 'set_memory', chat_id: chatId, memory });
+        return this.#answer(reply, outcome => {
+            if (outcome.result !== 'memory_set')
+                return undefined;
+            const { chat } = outcome;
+            this.#know(this.#chats.map(other => other.chat_id === chat.chat_id ? chat : other));
+            this.#changed();
+            return { ok: true, message: SET[sharingOf(chat.memory)], id: chat.chat_id };
         });
     }
     async rename(chatId: string, title: string): Promise<CommandResult> {

@@ -23,6 +23,7 @@ use hatchling_scheduler::Timestamp;
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
+use super::given::GIVEN;
 use super::going::GOING;
 use super::open::{NOTED, OPEN};
 use super::said::Said;
@@ -31,7 +32,7 @@ use super::{
     STORE, UNANSWERED, WAITED, WAITING,
 };
 use crate::Config;
-use crate::memory_sealed::remove_own;
+use crate::memory_sealed::{piece_of, remove_own, remove_piece};
 use crate::schedule_ops::SealedScheduleStore;
 use crate::trace_store::{Forgotten, forget_deleted_chat, forget_unlisted_chats};
 
@@ -293,7 +294,8 @@ impl ConversationStore<'_> {
     }
 
     /// Removes every entry a side chat can have, the memory of its own among
-    /// them (WO-082): one already gone is fine.
+    /// them (WO-082), and what a write of one had written when it was cut
+    /// short: one already gone is fine.
     ///
     /// # Errors
     ///
@@ -312,6 +314,7 @@ impl ConversationStore<'_> {
             WAITED,
             CARRIED,
             HELD_WORDS,
+            GIVEN,
             GOING,
             OPEN,
             NOTED,
@@ -321,6 +324,15 @@ impl ConversationStore<'_> {
         }
         (0..SLOTS).try_for_each(|slot| Self::clear_slot(&vault, slot))?;
         let is_it = |chat: &str| self.side.as_deref() == Some(chat);
+        for file in std::fs::read_dir(self.root).map_err(|error| error.to_string())? {
+            let file = file.map_err(|error| error.to_string())?.file_name();
+            let Some(name) = file.to_str() else {
+                continue;
+            };
+            if piece_of(name).and_then(id_in).is_some_and(is_it) {
+                remove_piece(self.root, name)?;
+            }
+        }
         remove_own(&vault, self.root, is_it).map(|_| ())
     }
 
@@ -389,7 +401,9 @@ impl<'k> SideChats<'k> {
         let (chats, listed) = Self::read(config, keys, main.clone());
         for chat in listed {
             if let Some(store) = chats.store() {
-                let start = AtStart::read(&store.in_chat(Some(chat.id.clone())), config);
+                let store = store.in_chat(Some(chat.id.clone()));
+                let shares = chat.memory == ChatMemory::Shared;
+                let start = AtStart::read(&store, config).of_side(&store, shares);
                 chats.serve(chat.id, start);
             }
         }
@@ -632,11 +646,36 @@ impl<'k> SideChats<'k> {
     /// started since has what's no longer its to have. One that shares just
     /// that already is left as it is, and so is its run.
     ///
+    /// From separate to shared the agent starts afresh there: no run that
+    /// shares is given what was said before ([`super::given`]). That's noted
+    /// before the list says that the chat shares, and the owner is told of it
+    /// there, when something was said.
+    ///
     /// # Errors
     ///
-    /// Why it doesn't: then nothing changed.
+    /// Why it doesn't: then the chat shares what it did.
     pub fn set_memory(&self, id: &str, memory: ChatMemory) -> Result<Listed, Refused> {
+        self.set_memory_then(id, memory, || {})
+    }
+
+    /// [`Self::set_memory`], with what goes on `meanwhile`: once the list says
+    /// it, and before the chat goes by it.
+    fn set_memory_then(
+        &self,
+        id: &str,
+        memory: ChatMemory,
+        meanwhile: impl FnOnce(),
+    ) -> Result<Listed, Refused> {
         let mut changed = false;
+        let was = self.list()?.into_iter().find(|chat| chat.id == id);
+        let was = was.ok_or(Refused::Unknown)?.memory;
+        let side = self.get(id);
+        let afresh = was == ChatMemory::Separate && memory == ChatMemory::Shared;
+        let mut said = false;
+        if afresh {
+            said = self.store_of(id)?.start_afresh()?;
+            side.as_ref().inspect(|side| side.hub.start_afresh());
+        }
         let listed = self.listed()?.change_list(|chats| {
             let chat = chats
                 .iter_mut()
@@ -646,8 +685,17 @@ impl<'k> SideChats<'k> {
             chat.memory = memory;
             Ok(chat.clone())
         })?;
-        if let Some(side) = self.get(id).filter(|_| changed) {
+        meanwhile();
+        if let Some(side) = side.filter(|_| changed) {
+            // Once more, for what was sent and told until now.
+            if afresh {
+                side.hub.start_afresh();
+                said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
+            }
             self.stop(&side);
+            if said {
+                crate::approval_board::board(self.config).tell_in(Some(id), super::AFRESH);
+            }
         }
         Ok(listed)
     }

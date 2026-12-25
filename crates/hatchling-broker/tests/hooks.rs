@@ -225,6 +225,7 @@ fn run_request(grants: Vec<ScheduleGrant>, depth: u32) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 

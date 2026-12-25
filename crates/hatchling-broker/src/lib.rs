@@ -228,6 +228,7 @@ mod room_ops;
 )]
 mod room_session;
 pub mod said;
+pub mod said_finds;
 pub mod said_ops;
 pub mod said_rank;
 pub mod said_search;

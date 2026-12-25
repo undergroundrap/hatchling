@@ -49,8 +49,9 @@ use hatchling_core::unbuilt::Unbuilt;
 
 use hatchling_channel::{ChannelId, LocalHub, Message};
 use hatchling_core::ScheduleGrant;
-use hatchling_scheduler::{Delivery, Launcher, Run, RunRequest, Timestamp};
+use hatchling_scheduler::{Delivery, Launcher, Past, Run, RunRequest, Timestamp};
 
+use crate::conversation_store::given::{Fresh, Gives};
 use crate::conversation_store::side::{Side, SideChats};
 use crate::conversation_store::{self, AtStart, ConversationStore, Resumed, SealedConversation};
 
@@ -414,6 +415,19 @@ pub trait Keeps {
 
     /// Keeps what waits its turn now (#1193).
     fn kept_waiting(&self) {}
+
+    /// What a run started now is given of the chat (WO-082).
+    fn gives(&self) -> Gives {
+        Gives::All
+    }
+
+    /// Notes from where on a run that shares is given the conversation
+    /// `sent_in`, before the exchange is kept in which the owner said `user`,
+    /// by a run kept `apart` or not. Whether it's noted: that exchange isn't
+    /// kept when it isn't.
+    fn note_given(&self, _sent_in: u64, _apart: bool, _user: &str) -> bool {
+        true
+    }
 }
 
 /// Nowhere: the conversation lives in the broker's memory alone.
@@ -485,6 +499,34 @@ impl<K: Keeps> Keeps for Option<K> {
             keeps.kept_waiting();
         }
     }
+
+    fn gives(&self) -> Gives {
+        self.as_ref().map_or(Gives::All, Keeps::gives)
+    }
+
+    fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
+        self.as_ref()
+            .is_none_or(|keeps| keeps.note_given(sent_in, apart, user))
+    }
+}
+
+/// What the chat knows of runs that were kept apart (WO-082).
+#[derive(Debug, Clone, Copy, Default)]
+struct Apart {
+    /// The run in flight, or the last that was, is one.
+    run: bool,
+    /// What the owner wasn't told of ([`Chat::untold`]) is of one, or of some.
+    untold: bool,
+}
+
+/// What a run is given of its chat ([`Chat::past`]).
+struct Given {
+    past: Past,
+    history: Vec<ChatExchange>,
+    earlier: Vec<String>,
+    records: Vec<RunRecord>,
+    /// Whether it's told of what the owner wasn't.
+    untold: bool,
 }
 
 /// What the owner says when they ask a run to keep going (WO-053): the
@@ -572,6 +614,15 @@ pub struct Chat<R, K = ()> {
     /// after the next answer that does. In memory: a restart loses it, but
     /// for the run it cuts off.
     untold: Unbuilt,
+    /// What of all this is of runs kept apart.
+    apart: Apart,
+    /// What's been said since one last was, or since the chat started afresh:
+    /// none while neither was so since the broker started, when the store
+    /// alone says it.
+    fresh: Option<Fresh>,
+    /// How often the chat had started afresh when that was last looked at
+    /// ([`LocalHub::afresh`]).
+    afresh: u64,
 }
 
 /// A chat run that ended with an answer.
@@ -664,6 +715,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             withheld: false,
             side: None,
             untold: Unbuilt::new(),
+            apart: Apart::default(),
+            fresh: None,
+            afresh: 0,
         }
     }
 
@@ -699,7 +753,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             conversation: sent_in,
             run: cell.clone(),
         });
-        self.offer = cell.filter(|_| spent).map(|run| Offer {
+        // Kept, it's on a page every chat's runs are given (WO-082).
+        let may_keep = spent && !self.apart.run;
+        self.offer = cell.filter(|_| may_keep).map(|run| Offer {
             run,
             said: user.to_owned(),
             answer: answer.to_owned(),
@@ -879,6 +935,13 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         server: Option<&str>,
     ) -> Compacted {
         let bounds = self.bounds();
+        let apart = self.apart.run;
+        let noted = self.keeps.note_given(self.conversation, apart, &user);
+        self.fresh = if apart {
+            Some(Fresh::default())
+        } else {
+            self.fresh.map(|fresh| fresh.and(&user))
+        };
         let compacted = self.kept.push(
             ChatExchange {
                 user,
@@ -886,9 +949,64 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             },
             &bounds,
         );
-        self.keeps
-            .keep(self.conversation, &self.kept, run, record, server);
+        if noted {
+            self.keeps
+                .keep(self.conversation, &self.kept, run, record, server);
+        }
         compacted
+    }
+
+    /// Whether the chat has started afresh since this was last asked
+    /// (WO-082): then nothing there was until now is a sharing run's.
+    fn look_afresh(&mut self) {
+        let Some(afresh) = self.waiting.as_ref().map(|hub| hub.afresh()) else {
+            return;
+        };
+        if afresh == self.afresh {
+            return;
+        }
+        self.afresh = afresh;
+        self.fresh = Some(Fresh::default());
+        self.apart.untold = !self.untold.is_empty();
+        for record in &mut self.carried {
+            record.apart = true;
+        }
+    }
+
+    /// What the run for the message last taken, sent in `sent_in`, is given
+    /// of the chat. One sent while the chat was kept separate is answered by
+    /// a run kept apart, whatever the chat shares by now.
+    fn past(&mut self, sent_in: u64) -> Given {
+        let gives = self.keeps.gives();
+        // After: the chat has started afresh by the time it's said to share.
+        self.look_afresh();
+        let took_apart = self.waiting.as_ref().is_some_and(|hub| hub.took_apart());
+        let apart = gives == Gives::Apart || took_apart;
+        let past = if apart { Past::Apart } else { Past::Shared };
+        if sent_in != self.conversation {
+            return Given {
+                past,
+                history: Vec::new(),
+                earlier: Vec::new(),
+                records: Vec::new(),
+                untold: false,
+            };
+        }
+        let kept = self.kept.within(&self.bounds());
+        let kept = match gives {
+            Gives::Since(fresh) if !apart => fresh.least(self.fresh.unwrap_or(fresh)).of(kept),
+            Gives::Since(_) | Gives::All | Gives::Apart => kept,
+        };
+        // What the runs it continues did, as the broker recorded it.
+        let mut records = self.carried.clone();
+        records.retain(|record| apart || !record.apart);
+        Given {
+            past,
+            history: kept.exchanges,
+            earlier: kept.earlier,
+            records,
+            untold: !self.untold.is_empty() && (apart || !self.apart.untold),
+        }
     }
 
     /// Carries `record`, of a run that stopped before it was done, to the
@@ -958,6 +1076,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// after the next answer, by what its record had room for (#1452).
     pub fn after_interrupted(&mut self, record: &RunRecord, stopped_now: bool) {
         self.untold.add(&Unbuilt::of(record));
+        self.apart.untold |= record.apart;
         let held = self.carried.iter_mut().find(|held| held.run == record.run);
         if let Some(held) = held.filter(|_| !record.withheld()) {
             lost_with(held, record);
@@ -968,7 +1087,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
         self.keep_carried(false);
         if let Some(hub) = &self.waiting {
-            let may = self.carried.iter().any(|held| held.run != record.run);
+            let may = self.goes_on(|held| held.run != record.run);
             hub.may_keep_going(self.conversation, may);
         }
     }
@@ -1013,9 +1132,21 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// from what was said alone, once a run `stopped` before it was done.
     fn say_continuing(&self, stopped: bool) {
         if let Some(hub) = &self.waiting {
-            let may = !self.carried.is_empty() || (self.withheld && stopped);
-            hub.may_keep_going(self.conversation, may);
+            let said = self.withheld && stopped && !(self.apart.run && self.shares());
+            hub.may_keep_going(self.conversation, said || self.goes_on(|_| true));
         }
+    }
+
+    /// Whether the next run is given a record it carries that `one` says so
+    /// of: not one of a run kept apart, once the chat shares (WO-082).
+    fn goes_on(&self, one: impl Fn(&RunRecord) -> bool) -> bool {
+        let mut held = self.carried.iter().filter(|held| one(held)).peekable();
+        held.peek().is_some() && (held.any(|held| !held.apart) || !self.shares())
+    }
+
+    /// Whether the chat's next run reaches what's outside it.
+    fn shares(&self) -> bool {
+        self.keeps.gives() != Gives::Apart
     }
 
     /// Turns to `conversation`, starting clean when it isn't the one open.
@@ -1028,6 +1159,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             self.skills_told = false;
             self.withheld = false;
             self.untold = Unbuilt::new();
+            self.apart.untold = false;
+            self.fresh = None;
             self.settled();
         }
     }
@@ -1068,6 +1201,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         D: Delivery,
     {
         self.turn_to(conversation);
+        self.look_afresh();
         if let Some((run, _, _, _)) = &mut self.running {
             let Some(outcome) = run.poll() else {
                 return Step::Running;
@@ -1082,7 +1216,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             // (WO-053): kept with its answer, and carried to the next run
             // when it stopped before it was done.
             let held = cell.as_deref().and_then(crate::run_record::take_all);
-            let (record, unbuilt) = held.unzip();
+            let (mut record, unbuilt) = held.unzip();
+            if let Some(record) = &mut record {
+                record.apart |= self.apart.run;
+            }
             let unbuilt = unbuilt.unwrap_or_default();
             let current = sent_in == self.conversation;
             self.told_of_skills(cell.as_deref(), sent_in);
@@ -1108,6 +1245,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     if current {
                         self.carry(record);
                         self.untold.add(&unbuilt);
+                        self.apart.untold |= self.apart.run && !unbuilt.is_empty();
                     }
                     // It may have failed before its model saw anything, as
                     // when the model was still loading: its notes go to the
@@ -1235,6 +1373,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         } else {
             Unbuilt::new()
         };
+        let apart = self.apart.untold || self.apart.run;
+        if current {
+            self.apart.untold = false;
+        }
         let earlier = !untold.is_empty();
         untold.add(unbuilt);
         let Some(words) = unbuilt_told(&untold, earlier) else {
@@ -1249,6 +1391,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 .is_ok();
         if !told && current {
             self.untold = untold;
+            self.apart.untold = apart;
         }
     }
 
@@ -1354,11 +1497,13 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         L: Launcher<Run = R>,
         D: Delivery,
     {
-        let (history, earlier) = if sent_in == self.conversation {
-            (self.history(), self.earlier())
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let Given {
+            past,
+            history,
+            earlier,
+            records,
+            untold,
+        } = self.past(sent_in);
         // What the run is given of the owner's messages, for the pastes
         // among them (#794).
         let said: Vec<String> = std::iter::once(message.text.clone())
@@ -1370,20 +1515,13 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         if !given.is_empty() {
             told.push(crate::file_in::told(&given, notes.holds()));
         }
-        if sent_in == self.conversation && !self.untold.is_empty() {
+        if untold {
             told.push(untold_note(&self.untold));
         }
         let task = if told.is_empty() {
             message.text.clone()
         } else {
             format!("{}\n\n{}", told.join("\n"), message.text)
-        };
-        // What the runs it continues did, as the broker recorded it, for a
-        // run in the conversation they were in.
-        let records = if sent_in == self.conversation {
-            self.carried.clone()
-        } else {
-            Vec::new()
         };
         let request = RunRequest {
             schedule_id: String::from(CHAT_LABEL),
@@ -1402,6 +1540,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             history,
             earlier,
             records,
+            past,
         };
         // The Room's copy of the skills the owner enabled, brought in line
         // before the run that may use it (WO-046).
@@ -1415,6 +1554,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         match launcher.launch(request) {
             Ok(run) => {
                 self.begun_in = Some(sent_in);
+                self.apart.run = past == Past::Apart || run.apart();
                 // Files sent in taint the conversation they're given in
                 // (WO-057): the run reads them in its own computer. One it
                 // isn't told of doesn't (#612): a run that finds it is
@@ -1436,6 +1576,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             to: run.server().as_deref(),
                             at: now.as_second(),
                             others,
+                            apart: self.apart.run,
                         },
                     );
                 }
@@ -1459,6 +1600,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         to: None,
                         at: now.as_second(),
                         others,
+                        apart: past == Past::Apart,
                     },
                 );
                 answer_with(delivery, CHAT_FAILED)
@@ -4433,6 +4575,270 @@ mod tests {
         // never one whose conversation was left, with nothing to offer.
         assert_eq!(*shown.spent.borrow(), [true, false, false]);
         assert_eq!(*replaced.spent.borrow(), [true]);
+    }
+
+    /// What a chat shares, as its owner sets it (WO-082).
+    struct Sharing {
+        gives: std::rc::Rc<std::cell::Cell<Gives>>,
+        /// Whether what's said is noted, as the store does.
+        notes: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Keeps for Sharing {
+        fn keep(
+            &self,
+            _: u64,
+            _: &Conversation,
+            _: Option<&str>,
+            _: Option<&RunRecord>,
+            _: Option<&str>,
+        ) {
+        }
+
+        fn taint(&self, _: u64) {}
+
+        fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
+        fn gives(&self) -> Gives {
+            self.gives.get()
+        }
+
+        fn note_given(&self, _: u64, _: bool, _: &str) -> bool {
+            self.notes.get()
+        }
+    }
+
+    /// A chat whose owner sets what it shares.
+    struct Sets {
+        hub: LocalHub,
+        gives: std::rc::Rc<std::cell::Cell<Gives>>,
+        notes: std::rc::Rc<std::cell::Cell<bool>>,
+        chat: Chat<Spent, Sharing>,
+        launches: SpentSeen,
+        answers: Answers,
+    }
+
+    impl Sets {
+        fn new(gives: Gives) -> Self {
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let gives = std::rc::Rc::new(std::cell::Cell::new(gives));
+            let notes = std::rc::Rc::new(std::cell::Cell::new(true));
+            let keeps = Sharing {
+                gives: std::rc::Rc::clone(&gives),
+                notes: std::rc::Rc::clone(&notes),
+            };
+            let kept = Conversation::default();
+            let chat = Chat::resuming(vec![send_local()], 0, kept, keeps).with_follow_ups(&hub);
+            Self {
+                hub,
+                gives,
+                notes,
+                chat,
+                launches: SpentSeen::default(),
+                answers: Answers::default(),
+            }
+        }
+
+        fn sends(&self, text: &str) {
+            assert_eq!(
+                self.hub.inject(message(text)),
+                hatchling_channel::IngressEvent::Queued
+            );
+        }
+
+        /// It shares again, as [`SideChats::set_memory`] sets it.
+        fn starts_afresh(&self) {
+            self.gives.set(Gives::Since(Fresh::default()));
+            self.hub.start_afresh();
+        }
+
+        /// What `run` is asked, for the message that waits longest, to its
+        /// end.
+        fn runs(&mut self, run: Spent) -> RunRequest {
+            self.launches.runs.borrow_mut().push(run);
+            let (hub, now) = (self.hub.clone(), Timestamp::now());
+            let open = hub.conversation();
+            let (launches, answers) = (&self.launches, &self.answers);
+            let next = || hub.take_in_conversation();
+            assert_eq!(
+                self.chat.step(next, open, launches, answers, now),
+                Step::Started
+            );
+            let _ = self.chat.step(|| None, open, launches, answers, now);
+            self.launches.requests.borrow().last().unwrap().clone()
+        }
+
+        fn asks(&mut self, run: Spent, text: &str) -> RunRequest {
+            self.sends(text);
+            self.runs(run)
+        }
+    }
+
+    /// A run in `cell` that failed.
+    fn failed(cell: &'static str) -> Spent {
+        Spent {
+            outcome: Err(String::from("the run exited 1")),
+            ..spent(None, cell)
+        }
+    }
+
+    /// What a separate chat's run left is for its next one: what it did, and
+    /// the code it changed that the owner wasn't told of. Once the chat shares
+    /// again (WO-082) no run is given it, nor what was there before it was
+    /// separate, and there's nothing to keep going.
+    #[test]
+    fn what_a_run_kept_apart_left_goes_to_none_that_shares() {
+        let first = "run-0000000000000000000008f1";
+        let all = Gives::Since(Fresh::default());
+        for (gives, again) in [
+            (all, false),
+            (all, true),
+            (Gives::Apart, false),
+            (Gives::Apart, true),
+        ] {
+            let mut chat = Sets::new(gives);
+            wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+            let _ = chat.asks(failed(first), "a surprise");
+            assert!(chat.hub.keeps_going());
+            if again {
+                chat.starts_afresh();
+                assert!(!chat.hub.keeps_going());
+            }
+            let second = spent(Some(ran_out()), "run-0000000000000000000008f2");
+            let asked = chat.asks(second, "go on");
+            assert_eq!(chat.hub.keeps_going(), !again, "{gives:?}");
+            assert_eq!(asked.records.is_empty(), again, "{gives:?}");
+            assert_eq!(asked.task == "go on", again, "whether it's told of code");
+            let apart = gives == Gives::Apart && !again;
+            assert_eq!(asked.past == Past::Apart, apart);
+        }
+    }
+
+    /// What waited as the chat shared again is answered apart, and what that
+    /// run left is given to none after it: it failed, or no one was shown its
+    /// answer, or something in its record was withheld.
+    #[test]
+    fn what_waited_leaves_nothing_to_a_run_that_shares() {
+        let first = "run-0000000000000000000008f3";
+        for (fails, shown) in [(true, true), (false, true), (false, false)] {
+            let mut chat = Sets::new(Gives::Apart);
+            chat.sends("waits");
+            chat.starts_afresh();
+            chat.answers.replace.set(!shown);
+            let run = if fails {
+                wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+                failed(first)
+            } else if shown {
+                let mut held = RunRecord::new(first);
+                let (name, bytes) = (String::from("a-guess.md"), 1);
+                held.note(0, Effect::LibraryItem { name, bytes });
+                crate::run_record::publish(held, |_| Some(true));
+                spent(Some(ran_out()), first)
+            } else {
+                wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+                spent(None, first)
+            };
+            assert_eq!(chat.runs(run).past, Past::Apart);
+            assert!(!chat.hub.keeps_going(), "{fails} {shown}");
+            chat.answers.replace.set(false);
+            let next = chat.asks(spent(None, "run-0000000000000000000008f4"), "next");
+            assert_eq!((next.past, next.task.as_str()), (Past::Shared, "next"));
+            assert_eq!(next.records, []);
+        }
+    }
+
+    /// Of a run that a restart cut off, one that was kept apart is told of to
+    /// none that shares; and of what's left in a new conversation, only that.
+    #[test]
+    fn what_was_cut_off_or_is_new_is_told_by_its_own() {
+        let first = "run-0000000000000000000008f5";
+        let all = Gives::Since(Fresh::default());
+        for apart in [false, true] {
+            wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+            let (mut record, _) = crate::run_record::take_all(first).unwrap();
+            record.apart = apart;
+            let mut chat = Sets::new(all);
+            chat.chat.after_interrupted(&record, true);
+            let next = chat.asks(spent(None, "run-0000000000000000000008f6"), "next");
+            assert_eq!(next.task == "next", apart);
+            assert_eq!(next.records.is_empty(), apart);
+        }
+        for afresh in [false, true] {
+            let mut chat = Sets::new(Gives::Apart);
+            wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+            let _ = chat.asks(failed(first), "a surprise");
+            chat.hub.new_conversation();
+            chat.gives.set(all);
+            if afresh {
+                chat.starts_afresh();
+            }
+            wrote_then_ran(first, &["/w/b.rs"], &["ls"]);
+            let _ = chat.asks(failed(first), "another");
+            let next = chat.asks(spent(None, "run-0000000000000000000008f6"), "next");
+            assert!(next.task != "next", "it's told of its own: {afresh}");
+        }
+    }
+
+    /// An exchange of a run kept apart that couldn't be noted is in the chat,
+    /// and the store doesn't know: a run that shares isn't given it, whatever
+    /// the store says there is to give.
+    #[test]
+    fn what_couldnt_be_noted_is_given_to_none_that_shares() {
+        let one = Gives::Since(Fresh::default().and("a"));
+        let mut chat = Sets::new(one);
+        let ran = || spent(None, "run-0000000000000000000008f7");
+        let _ = chat.asks(ran(), "one");
+        chat.gives.set(Gives::Apart);
+        chat.notes.set(false);
+        assert_eq!(chat.asks(ran(), "two").history.len(), 1);
+        chat.gives.set(one);
+        chat.notes.set(true);
+        assert_eq!(chat.asks(ran(), "three").history, []);
+        let given = chat.asks(ran(), "four").history;
+        let said: Vec<&str> = given.iter().map(|each| each.user.as_str()).collect();
+        assert_eq!(said, ["three"]);
+    }
+
+    /// In a separate chat nothing's offered to be kept for later, which would
+    /// put its words on a page every chat's runs may be given (WO-082).
+    #[test]
+    fn a_separate_chat_offers_nothing_to_keep_for_later() {
+        /// Of a chat whose runs are all kept apart.
+        struct Separate;
+        impl Keeps for Separate {
+            fn keep(
+                &self,
+                _: u64,
+                _: &Conversation,
+                _: Option<&str>,
+                _: Option<&RunRecord>,
+                _: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _: u64) {}
+
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
+            fn gives(&self) -> Gives {
+                Gives::Apart
+            }
+        }
+        let launches = SpentSeen::default();
+        let run = || spent(Some(ran_out()), "run-offers-apart");
+        let mut shares: Chat<Spent> = Chat::new(vec![send_local()]);
+        run_through(&mut shares, &launches, run(), "make the tools", 0);
+        assert!(shares.take_offer().is_some());
+        let mut apart = Chat::resuming(vec![send_local()], 0, Conversation::default(), Separate);
+        run_through(&mut apart, &launches, run(), "make the tools", 0);
+        assert_eq!(apart.take_offer(), None);
+        let past: Vec<Past> = launches
+            .requests
+            .borrow()
+            .iter()
+            .map(|it| it.past)
+            .collect();
+        assert_eq!(past, [Past::Shared, Past::Apart]);
     }
 
     /// v30: the chat's own turn hands the hub what the owner asked in a

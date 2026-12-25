@@ -3574,6 +3574,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                             "null"
                         ]
                     },
+                    "chat_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "op": {
                         "const": "list",
                         "type": "string"
@@ -3754,6 +3760,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "chat_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "op": {
                         "const": "recently_forgotten",
                         "type": "string"
@@ -3786,6 +3798,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         "oneOf": [
             {
                 "properties": {
+                    "in_chats": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
                     "kept": {
                         "items": {
                             "$ref": "#/$defs/Kept"
@@ -7332,7 +7350,7 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             "memory": {
-                "$ref": "#/$defs/ChatMemory"
+                "type": "string"
             },
             "opened_at": {
                 "minimum": 0,

@@ -68,6 +68,8 @@ use crate::chat_run::Keeps;
 
 #[path = "conversation_aside.rs"]
 mod aside;
+#[path = "conversation_given.rs"]
+pub mod given;
 #[path = "conversation_going.rs"]
 mod going;
 #[path = "conversation_open.rs"]
@@ -116,6 +118,14 @@ pub const KEPT: &str =
 /// What the app shows above what the owner said earlier, kept across a
 /// restart.
 pub const EARLIER: &str = "Kept from before the broker restarted: what you said earlier in this conversation. The agent is still given these messages, but not its answers to them.";
+
+/// What the app shows above what was said in a side chat before it started
+/// afresh ([`AFRESH`]), kept across a restart.
+pub const NOT_GIVEN: &str = "Kept from before the broker restarted, for you to read: the agent isn't given this part of the conversation.";
+
+/// What the owner is told in a side chat they have share again what every
+/// chat does (WO-082), where that begins.
+pub const AFRESH: &str = "The agent starts afresh here. What's above stays in this chat for you to read, and the agent isn't given it any more.";
 
 /// What the app shows above the message a run never finished answering
 /// (WO-044, #1191).
@@ -289,6 +299,9 @@ pub struct AtStart {
     unanswered: Option<Waited>,
     /// What waited its turn when Hatchling stopped (#1193).
     waited: Option<Waited>,
+    /// How much of the conversation a run that shares is given (WO-082): none
+    /// when all of it is, as in the main chat, and in one kept separate.
+    fresh: Option<given::Fresh>,
 }
 
 impl Default for AtStart {
@@ -302,6 +315,7 @@ impl Default for AtStart {
             hold_failed: false,
             unanswered: None,
             waited: None,
+            fresh: None,
         }
     }
 }
@@ -1984,6 +1998,16 @@ impl AtStart {
             hold_failed,
             unanswered,
             waited,
+            fresh: None,
+        }
+    }
+
+    /// The same, of the side chat of `store`, which shares when `shares`.
+    #[must_use]
+    pub fn of_side(self, store: &ConversationStore<'_>, shares: bool) -> Self {
+        Self {
+            fresh: shares.then(|| store.given()),
+            ..self
         }
     }
 
@@ -2021,7 +2045,7 @@ fn resumes_tainted_after(store: Option<&ConversationStore<'_>>, hold_failed: boo
 /// notice of its own ([`unseen`]).
 pub fn show(bus: &Bus, resumed: &Resumed) {
     let at = AT_START.get();
-    show_with(bus, resumed, at.map_or(&[], |at| at.runs.as_slice()));
+    show_with(bus, resumed, at.map_or(&[], |at| at.runs.as_slice()), None);
     show_unanswered(
         bus,
         at.and_then(|at| at.unanswered.as_ref()),
@@ -2039,7 +2063,7 @@ pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
         chat: &side.id,
     };
     let at = side.start.as_ref();
-    show_with(on, &at.resumed, &at.runs);
+    show_with(on, &at.resumed, &at.runs, at.fresh);
     show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
     show_waited(on, at.waited.as_ref());
 }
@@ -2126,29 +2150,49 @@ fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
 
 /// [`show`], each exchange's answer said with the run that answered it,
 /// as `runs` says them in order: what the chat draws its cards under
-/// (WO-043).
-fn show_with<'a>(on: impl Into<On<'a>>, resumed: &Resumed, runs: &[String]) {
+/// (WO-043). What's older than what's `fresh` comes first, under a notice
+/// that no run is given it (WO-082).
+fn show_with<'a>(
+    on: impl Into<On<'a>>,
+    resumed: &Resumed,
+    runs: &[String],
+    fresh: Option<given::Fresh>,
+) {
     let on = on.into();
     let push = |author: ChatAuthor, text: &str, run: Option<&String>| {
         said_on(on, author, text, run);
     };
-    match resumed {
-        Resumed::Kept(kept) => {
-            if !kept.earlier.is_empty() {
-                push(ChatAuthor::System, EARLIER, None);
-                for said in &kept.earlier {
-                    push(ChatAuthor::User, said, None);
-                }
-            }
-            if !kept.exchanges.is_empty() {
-                push(ChatAuthor::System, KEPT, None);
-                for (at, exchange) in kept.exchanges.iter().enumerate() {
-                    push(ChatAuthor::User, &exchange.user, None);
-                    push(ChatAuthor::Agent, &exchange.assistant, runs.get(at));
-                }
-            }
+    let Resumed::Kept(kept) = resumed else {
+        push(ChatAuthor::System, UNREADABLE, None);
+        return;
+    };
+    let given = fresh.map_or_else(|| kept.clone(), |fresh| fresh.of(kept.clone()));
+    let old = kept.earlier.len() - given.earlier.len();
+    let old_whole = kept.exchanges.len() - given.exchanges.len();
+    let earlier = |said: &[String]| {
+        for said in said {
+            push(ChatAuthor::User, said, None);
         }
-        Resumed::Unreadable => push(ChatAuthor::System, UNREADABLE, None),
+    };
+    let whole = |from: usize, exchanges: &[ChatExchange]| {
+        for (at, exchange) in (from..).zip(exchanges) {
+            push(ChatAuthor::User, &exchange.user, None);
+            push(ChatAuthor::Agent, &exchange.assistant, runs.get(at));
+        }
+    };
+    if old + old_whole > 0 {
+        push(ChatAuthor::System, NOT_GIVEN, None);
+        earlier(kept.earlier.get(..old).unwrap_or_default());
+        whole(0, kept.exchanges.get(..old_whole).unwrap_or_default());
+        push(ChatAuthor::System, AFRESH, None);
+    }
+    if !given.earlier.is_empty() {
+        push(ChatAuthor::System, EARLIER, None);
+        earlier(&given.earlier);
+    }
+    if !given.exchanges.is_empty() {
+        push(ChatAuthor::System, KEPT, None);
+        whole(old_whole, &given.exchanges);
     }
 }
 
@@ -2306,6 +2350,33 @@ impl Keeps for SealedConversation<'_> {
         if let Err(error) = self.store.end_in_flight(run) {
             tracing::warn!(%error, "a chat run's note can't be cleared");
         }
+    }
+
+    fn gives(&self) -> given::Gives {
+        let side = self.store.side.as_deref();
+        if side.is_none() {
+            return given::Gives::All;
+        }
+        let config = self.said_with.as_deref();
+        if config.is_none_or(|config| crate::chat_reach::is_separate(config, self.store.keys, side))
+        {
+            given::Gives::Apart
+        } else {
+            given::Gives::Since(self.store.given())
+        }
+    }
+
+    fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
+        if self.store.side.is_none() {
+            return true;
+        }
+        let current = || self.hub.conversation() == sent_in;
+        self.store
+            .note_given(current, apart, user)
+            .inspect_err(|error| {
+                tracing::error!(%error, "an exchange of a side chat isn't kept: from where on its runs are given it can't be noted");
+            })
+            .is_ok()
     }
 }
 
@@ -4111,7 +4182,8 @@ pub(crate) mod tests {
     fn a_message_never_answered_is_shown_after_what_was_kept() {
         let bus = Bus::starting_at(1);
         let interrupted = noted(1, "build it").interrupted(50);
-        show_with(&bus, &Resumed::Kept(holding(&[exchange("q0", "a0")])), &[]);
+        let kept = Resumed::Kept(holding(&[exchange("q0", "a0")]));
+        show_with(&bus, &kept, &[], None);
         show_unanswered(&bus, None, Some(&interrupted));
         let said = |author: ChatAuthor, text: &str| (author, text.to_owned());
         assert_eq!(
@@ -4125,7 +4197,7 @@ pub(crate) mod tests {
             ]
         );
         let bus = Bus::starting_at(1);
-        show_with(&bus, &Resumed::Unreadable, &[]);
+        show_with(&bus, &Resumed::Unreadable, &[], None);
         show_unanswered(&bus, None, Some(&interrupted));
         assert_eq!(chats(&bus).len(), 3);
         let lost = |lost: u32, said: &str, given: &[&str]| {
@@ -4167,6 +4239,7 @@ pub(crate) mod tests {
             &bus,
             &Resumed::Kept(holding(&[exchange("q0", "a0"), exchange("q1", "a1")])),
             &[run(7), String::new()],
+            None,
         );
         let runs: Vec<(ChatAuthor, Option<String>)> = bus
             .after(None)

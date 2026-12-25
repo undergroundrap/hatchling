@@ -83,6 +83,7 @@ pub(crate) fn runs_under(config: &Config) -> Vec<(&'static str, Config)> {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket: hatchling_core::SocketPath =
         "/tmp/hatchling-blocked-run/broker.sock".parse().unwrap();

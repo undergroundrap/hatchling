@@ -529,6 +529,7 @@ pub fn seat_request(
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 
@@ -867,10 +868,13 @@ impl std::fmt::Debug for CellRun<'_> {
     }
 }
 
+/// What makes a run's session configuration, from its token and its socket.
+type Scoped<'a> = Box<dyn FnOnce(&str, SocketPath) -> Config + 'a>;
+
 /// A launch's run cell for `request`, and what makes its session's
 /// configuration, from one reading of its model ([`run_model`]): a switch
 /// the owner makes after it is the next run's, never half of this one's.
-fn launch_parts<'a>(
+pub(crate) fn launch_parts<'a>(
     config: &'a Config,
     request: &RunRequest,
     reach: Reach,
@@ -895,10 +899,24 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
     type Run = CellRun<'scope>;
 
     fn launch(&self, request: RunRequest) -> Result<CellRun<'scope>, String> {
-        let given = Given::now(self.config, self.key, &request);
-        let (run, scoped) = launch_parts(self.config, &request, given.reach());
+        self.launch_by(&request, |run, hit, scoped| {
+            self.launch_cell(&request.schedule_id, run, hit, scoped)
+        })
+    }
+}
+
+impl<'scope> CellLauncher<'scope, '_> {
+    /// [`Launcher::launch`], its cell started by `start`: given the cell, what
+    /// ends it, and what makes its session's configuration.
+    fn launch_by<'a>(
+        &'a self,
+        request: &RunRequest,
+        start: impl FnOnce(ScheduledRun, HeldHit, Scoped<'a>) -> Result<CellRun<'scope>, String>,
+    ) -> Result<CellRun<'scope>, String> {
+        let given = Given::now(self.config, self.key, request);
+        let (run, scoped) = launch_parts(self.config, request, given.reach());
         let hit = HeldHit::default();
-        let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
+        let mut started = start(run, hit.clone(), Box::new(scoped))?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
         if request.chat {
@@ -918,9 +936,7 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
         }
         Ok(started)
     }
-}
 
-impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the seat of the background loop `name` (WO-058) in a fresh
     /// cell, its `packet` in its cell config, ended by `hit`, calling the
     /// model [`run_model`] resolved for it, which sized its packet.
@@ -1174,13 +1190,18 @@ impl Run for CellRun<'_> {
 
     fn begun(&self) {
         if let Some(given) = &self.given {
-            given.look_again(&self.hit);
+            given.look_again(&self.token, &self.hit);
         }
     }
 
     fn server(&self) -> Option<String> {
         let (endpoint, _) = self.model.as_ref()?;
         crate::model_choice::destination(endpoint)
+    }
+
+    fn apart(&self) -> bool {
+        let given = self.given.as_ref();
+        given.is_some_and(|given| given.reach() == Reach::Separate)
     }
 }
 
@@ -2036,6 +2057,7 @@ pub(crate) mod tests {
         ChannelAccountSpec, EgressConfig, GoalsConfig, MemoryConfig, VaultConfig, WebConfig,
     };
     use hatchling_core::PeerUid;
+    use hatchling_scheduler::Past;
     use hatchling_vault::MasterKey;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -2115,6 +2137,7 @@ pub(crate) mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: Past::Shared,
         }
     }
 
@@ -2784,6 +2807,61 @@ pub(crate) mod tests {
             let child = crate::subagent_ops::child_config(&apart, &caps, "run-2", run_socket());
             assert_eq!(child.memory.own, apart.memory.own);
         }
+    }
+
+    /// What a chat shares is what its run is launched with, and what the run
+    /// says of itself and looks at again (WO-082): each chat's, and one that
+    /// answers what was sent there while it was separate.
+    #[test]
+    fn a_launch_goes_by_what_its_chat_shares() {
+        use crate::conversation_store::{side::SideChats, tests::kept_running};
+        let (mut config, _scratch, keys) = kept_running("run-launch-shares");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        let main = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sides = SideChats::at_start(&config, &keys, &main);
+        let [shares, apart] = ["a", "b"].map(|title| sides.open(title).unwrap().id);
+        sides.set_memory(&apart, ChatMemory::Separate).unwrap();
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for (at, side, past, separate) in [
+                (0, None, Past::Shared, false),
+                (1, Some(&shares), Past::Shared, false),
+                (2, Some(&apart), Past::Shared, true),
+                (3, Some(&shares), Past::Apart, true),
+            ] {
+                let dir = helper_dir(&format!("launch-shares-{at}"));
+                let asked = RunRequest {
+                    chat: true,
+                    side: side.cloned(),
+                    past,
+                    ..request(Vec::new())
+                };
+                let run = launcher.launch_by(&asked, |cell, _, scoped| {
+                    let told = separate.then_some(ChatMemory::Separate);
+                    assert_eq!(cell.chat_memory, told);
+                    let own = scoped("run-1", run_socket()).memory.own;
+                    assert_eq!(own.map(|own| own.chat).as_ref(), side.filter(|_| separate));
+                    Ok(helper_run(
+                        Path::new("/bin/sh"),
+                        &dir,
+                        Duration::from_secs(30),
+                    ))
+                });
+                let run = run.unwrap();
+                assert_eq!(run.apart(), separate, "{side:?} {past:?}");
+                let given = run.given.as_ref();
+                assert!(given.is_some(), "it looks again at what it was given");
+                drop(run);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
     }
 
     /// Once the chat knows its run, the run looks again at what its chat

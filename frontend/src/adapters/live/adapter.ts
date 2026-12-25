@@ -180,7 +180,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, only => this.#letGo(only));
         const [sides, { work }] = [this.#sides, this.#surfaces];
-        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone() };
+        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
         this.#chats = new ChatBook(sides);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);

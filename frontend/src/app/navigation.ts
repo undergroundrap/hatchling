@@ -9,6 +9,7 @@ import { icon } from '../components/icons.js';
 import { workingMark } from '../components/working-mark.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
+import { chatMemory, isSeparate, openChat, separateMark, sharingChoice, sharingOf } from '../features/chat/chat-memory.js';
 import { chatTurn, deletedWords, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
 import { needsNotRead, needsYou } from '../features/notifications/needs.js';
 export const primaryAreas: readonly {
@@ -126,9 +127,9 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             entry.id = `chat-link-${encodeURIComponent(chat.id)}`;
             const updated = relativeChatTime(chat.updatedAt, ctx.state.clock);
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
-            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, mark,
+            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, separateMark(ctx, chat.id), recency, mark,
             // A real install doesn't pin or archive one yet (#611).
-            ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => askToDelete(ctx, chat) }], `chat-menu-${encodeURIComponent(chat.id)}`) : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
+            ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Memory', icon: 'memory', action: () => chatMemory(ctx, chat) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => askToDelete(ctx, chat) }], `chat-menu-${encodeURIComponent(chat.id)}`) : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
                         void ctx.run({ type: 'chat.delete', id: chat.id }).then(result => {
                             if (result.ok && ctx.ui.chatId === chat.id)
                                 ctx.navigate('chat', 'main');
@@ -207,7 +208,7 @@ function askToDelete(ctx: AppContext, { id, title }: {
             // The page may have gone on to the main chat already, as the list no longer has this one.
             (document.querySelector<HTMLElement>('.main-chat-link') ?? document.getElementById('main'))?.focus({ preventScroll: true });
         });
-    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft) });
+    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft, isSeparate(ctx, id)) });
 }
 function chatForm(ctx: AppContext, id?: string): void {
     const chat = ctx.state.chats.find((item) => item.id === id);
@@ -222,6 +223,9 @@ function chatForm(ctx: AppContext, id?: string): void {
         problem.hidden = false;
     };
     const form = h('form', { class: 'stack' }, field('Chat name', 'title', chat?.title ?? '', { placeholder: 'A thought worth keeping', required: true }), problem, h('button', { class: 'button primary', type: 'submit' }, chat ? 'Save name' : 'Create side chat'));
+    // As it's opened, what it shares (WO-082): the demo's chats share nothing with the agent.
+    if (!chat && ctx.sideChats !== undefined)
+        problem.before(sharingChoice('shared'));
     const ref = ctx.dialogs.open(chat ? 'Rename side chat' : 'New side chat', form);
     // As long as Hatchling keeps one.
     const name = form.querySelector('input');
@@ -237,7 +241,9 @@ function chatForm(ctx: AppContext, id?: string): void {
             return;
         isAsked = true;
         problem.hidden = true;
-        void ctx.run(chat ? { type: 'chat.rename', id: chat.id, title: valueOf(form, 'title') } : { type: 'chat.create', title: valueOf(form, 'title') }, false, failed).then((result) => {
+        const title = valueOf(form, 'title');
+        const opening = chat || ctx.sideChats === undefined ? ctx.run(chat ? { type: 'chat.rename', id: chat.id, title } : { type: 'chat.create', title }, false, failed) : openChat(ctx.sideChats, title, sharingOf(form), said => ctx.toast(said), failed);
+        void opening.then((result) => {
             isAsked = false;
             if (!result.ok)
                 return;

@@ -57,7 +57,7 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         state: { mode: 'live', turn: 'working', clock: '2026-12-23T00:00:00Z', chats: sides, settings: { keepChatPanelVisible: true }, threads: [], messages: [], purchases: [], connectors: [], memories: [], browserTasks: [] },
         delivery: { connection: { kind: connection, detail: '' }, count: () => 0, left: () => ({ unsent: [], unsure: [] }), attention: () => false, entries: () => [], savedDrafts: () => [] },
         approvals: { pending: id => pending.filter(one => id === undefined || one.chatId === id) },
-        sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [] },
+        sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
         navigate: (...where) => { did.push(['navigate', ...where]); },
         toast: (...said) => { did.push(['toast', ...said]); },
         dialogs: { confirm: (title, said, go, more) => { did.push(['confirm', title, said, more.label]); go(); }, open: (title, body) => { did.push(['open', title, words(body)]); return { body, hold: on => { did.push(['held', on]); }, close: () => { did.push(['closed']); } }; } },
@@ -162,6 +162,9 @@ test('what a delete takes names what wasn’t sent, and what stays', () => {
     const unsure = ', and what you sent that may not have arrived';
     assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, what you’ve written and not sent${unsure}`, `, the message you haven’t sent yet, what’s in its message box${unsure}`]);
     assert.match(words(chats.deletedWords(left(), false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
+    // What a chat kept separate remembered is its own, and so are the words decided in it (WO-082).
+    const separate = words(chats.deletedWords(left(), false, true));
+    assert.match(separate, /What goes: .* What it remembered there goes too, and so do the words of what you decided there\.What stays: the schedules you asked for, and files Hatchling made\./u);
 });
 test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {
     const none = app(), some = app();
@@ -242,9 +245,14 @@ test('one the owner deleted here, though nothing answered, isn’t blamed on ano
     assert.match(some.did[0][2], /^It was deleted, as you asked\. What you hadn’t sent in it is only here now/u);
 });
 test('a side chat with nothing in it says what’s so of what Hatchling remembers', () => {
-    const [, said] = chats.SIDE_CHAT_START;
+    const at = app({ chatId: 'chat-taxes' });
+    const [, said] = chats.sideChatStart(at);
     assert.match(said, /What you tell it about yourself here may be remembered at once\. It doesn’t look back over this chat later, so ask it to remember what matters\./u);
     assert.doesNotMatch(said, /by itself/u);
+    at.sideChats.sharing = () => 'separate';
+    const [title, apart] = chats.sideChatStart(at);
+    assert.equal(title, 'Kept to itself');
+    assert.match(apart, /isn’t given anything from your other chats or its memory here\. .* goes when you delete it\. .* All chats use the same computer and browser\.$/u);
 });
 test('while a chat’s message waits for another’s run, the panel shows the run that’s on', () => {
     const thread = (id, chatId) => ({ id, chatId, state: 'running', name: id, title: id, subtitle: '', statusTitle: `At ${id}`, time: '', currentAction: '', nodes: [] });

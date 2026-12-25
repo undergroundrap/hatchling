@@ -7,7 +7,7 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
 import { withCommands } from '../../components/commands.js';
-import { SIDE_CHAT_START, isSideChat } from './side-chats.js';
+import { sideChatStart, isSideChat } from './side-chats.js';
 import { chatWords } from './code-block.js';
 import { boxed } from './delivery.js';
 import { modelAsked } from '../settings/model-asking.js';
@@ -47,7 +47,7 @@ const PLACEHOLDERS: Readonly<Record<MessagesStanding, readonly [
 export function historyPlaceholder(ctx: AppContext): HTMLElement {
     const standing = ctx.delivery.standing(ctx.ui.chatId);
     const loading = standing === 'loading';
-    const [title, said] = standing === 'read' && isSideChat(ctx, ctx.ui.chatId) ? SIDE_CHAT_START : PLACEHOLDERS[standing];
+    const [title, said] = standing === 'read' && isSideChat(ctx, ctx.ui.chatId) ? sideChatStart(ctx) : PLACEHOLDERS[standing];
     const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(standing === 'failed' ? 'warning' : 'chat', 25)), h('h2', {}, title), h('p', {}, said));
     if (loading)
         body.prepend(h('div', { class: 'history-skeleton', 'aria-busy': true, 'aria-hidden': true }, skeletonContent('chat')));

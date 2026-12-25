@@ -42,8 +42,27 @@ BROKER = """(() => {
             chats[at] = { ...chats[at], title: op.title };
             return { result: 'renamed', chat: chats[at] };
         }
+        if (op.op === 'set_memory') {
+            chats[at] = { ...chats[at], memory: op.memory };
+            return { result: 'memory_set', chat: chats[at] };
+        }
         chats.splice(at, 1);
         return { result: 'deleted', chat_id: op.chat_id };
+    };
+    // What each chat keeps for itself: the first it has are of one.
+    const own = { 'chat-1': [['chat-1/a', 'The surprise is on Friday.'], ['chat-1/b', 'It’s for Ines.']] };
+    const keeps = op => {
+        const kept = own[op.chat_id] ?? [];
+        if (op.op === 'list')
+            return { result: 'listed', kept: kept.map(([id, content]) => ({ id, content, kept_at: 1790000000, approved: false, kept_by: 'automatic', from: { from: 'chat', chat: op.chat_id } })), ...(op.chat_id ? {} : { in_chats: Object.keys(own).filter(id => own[id].length > 0) }) };
+        if (op.op === 'recently_forgotten')
+            return { result: 'recently_forgotten', forgotten: [] };
+        if (op.op !== 'forget')
+            return { result: 'off' };
+        asked.push(['forget', op.id, '']);
+        const [of] = op.id.split('/');
+        own[of] = (own[of] ?? []).filter(([id]) => id !== op.id);
+        return { result: 'forgotten' };
     };
     const answer = (action, id) => {
         switch (action.action) {
@@ -51,9 +70,10 @@ BROKER = """(() => {
             case 'set_model':
                 choice = { id, name: action.name };
                 return null;
+            case 'manage_memory': return { result: 'memory', outcome: keeps(action.op) };
             case 'manage_chats':
                 if (action.op.op !== 'list')
-                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? '']);
+                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? '']);
                 return { result: 'chats', outcome: manage(action.op) };
             case 'send_message': {
                 if (isSilent)
@@ -209,7 +229,9 @@ class SideChatTests(unittest.TestCase):
 
     def manage(self, name, does):
         self.row(name).locator('summary').click()
-        self.page.get_by_role('button', name=does).or_(self.page.get_by_role('menuitem', name=does)).locator('visible=true').click()
+        # In the menu: the page's own way to Memory is a button of that name too.
+        opened = self.page.locator('.menu-popover')
+        opened.get_by_role('button', name=does).or_(opened.get_by_role('menuitem', name=does)).locator('visible=true').click()
 
     def test_one_is_opened_named_and_deleted_and_says_what_goes(self):
         self.open()
@@ -248,6 +270,74 @@ class SideChatTests(unittest.TestCase):
         self.assertTrue(self.page.evaluate("() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"), 'nothing of it is left that leaving would lose')
         self.assertTrue(self.page.url.endswith('#chat/main'))
         self.assertEqual(self.asked(), [['open', '', 'Taxes'], ['send', 'chat-1', 'What’s due?'], ['rename', 'chat-1', 'Taxes 2026'], ['delete', 'chat-1', '']])
+
+    def test_one_is_opened_separate_and_says_so_everywhere(self):
+        self.open()
+        self.page.get_by_role('button', name='New side chat').click()
+        self.dialog.get_by_role('textbox').fill('Surprise')
+        shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
+        expect(shared).to_be_checked()
+        expect(self.dialog).to_contain_text('Knows nothing from outside this chat. What you write and what it remembers stay here.')
+        expect(self.dialog).to_contain_text('This keeps memory apart, not files or the sites you’re signed in to. All chats use the same computer and browser')
+        # By the keyboard alone, from the name.
+        self.page.keyboard.press('Tab')
+        expect(shared).to_be_focused()
+        self.page.keyboard.press('ArrowDown')
+        expect(separate).to_be_checked()
+        self.page.keyboard.press('Enter')
+        expect(self.dialog).to_have_count(0)
+        self.assertEqual(self.page.evaluate('() => window.__broker.chats[0].memory'), 'separate')
+        expect(self.words).to_contain_text('Kept to itself')
+        expect(self.row('Surprise').locator('.chat-separate')).to_have_text('Separate')
+        # Beside its name, the way to change it.
+        self.page.get_by_role('button', name='Separate: memory in “Surprise”').click()
+        expect(self.dialog.get_by_role('heading', name='Memory in “Surprise”')).to_be_visible()
+        self.page.keyboard.press('Escape')
+        self.manage('Surprise', 'Delete chat')
+        expect(self.dialog).to_contain_text('What it remembered there goes too')
+
+    def test_what_it_shares_is_changed_later_and_what_it_keeps_is_forgotten_there(self):
+        for width, height in ((1280, 844), (320, 640)):
+            with self.subTest(width=width):
+                self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'}, width=width, height=height)
+                self.broker("broker.status('working', 'chat-1');")
+                if width < 800:
+                    self.page.locator('#chat-navigation-toggle').click()
+                self.manage('Taxes', 'Memory')
+                change = self.dialog.get_by_role('button', name='Change')
+                expect(change).to_be_disabled()
+                expect(self.dialog.locator('.chat-memory-entry')).to_have_count(2)
+                self.dialog.get_by_role('radio', name='Shared').check()
+                expect(self.dialog).to_contain_text('The agent starts afresh here: what was said above stays for you to read, and isn’t given to it any more.')
+                expect(self.dialog).to_contain_text('Hatchling is working in this chat. Changing this stops it.')
+                wide = """() => [...document.querySelectorAll('dialog, dialog *')].filter(one => {
+                    const { left, right } = one.getBoundingClientRect(), own = one.closest('dialog').getBoundingClientRect();
+                    return right > innerWidth + 1 || right > own.right + 1 || left < own.left - 1;
+                }).map(one => `${one.tagName} ${one.className}`)"""
+                self.assertEqual(self.page.evaluate(wide), [], 'all of it is in sight, side to side')
+                self.dialog.get_by_role('button', name='Forget: The surprise is on Friday.').click()
+                asks = self.dialog.filter(has_text='can’t be undone')
+                expect(asks).to_contain_text('deleted for good, in every chat')
+                self.assertEqual(self.asked(), [])
+                asks.get_by_role('button', name='Forget', exact=True).click()
+                left = self.dialog.locator('.chat-memory-entry')
+                expect(left).to_have_count(1)
+                expect(left).to_contain_text('It’s for Ines.')
+                change.click()
+                expect(self.dialog).to_contain_text('Not used while this chat is shared.')
+                expect(change).to_be_disabled()
+                self.assertEqual(self.asked(), [['forget', 'chat-1/a', ''], ['set_memory', 'chat-1', 'shared']])
+                self.page.keyboard.press('Escape')
+                expect(self.row('Taxes').locator('.chat-separate')).to_have_count(0)
+
+    def test_the_memory_page_says_which_chats_keep_something_and_not_what(self):
+        self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'}, GARDEN)
+        self.page.evaluate("() => { location.hash = '#memory'; }")
+        says = self.page.locator('.chats-keeping')
+        expect(says).to_have_text('Kept in a chat of its own, and not listed here: Taxes')
+        expect(self.page.locator('.memory-page')).not_to_contain_text('surprise')
+        says.get_by_role('button', name='Taxes').click()
+        expect(self.dialog.locator('.chat-memory-entry')).to_have_count(2)
 
     def test_what_was_written_in_one_that_is_not_open_goes_with_it(self):
         self.open(TAXES)

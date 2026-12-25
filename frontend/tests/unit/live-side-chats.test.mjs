@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatWork } from '../../dist/app/adapters/live/chat-work.js';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
+import { STARTS_AFRESH } from '../../dist/app/session/conversations.js';
 import { SAMPLE_WELCOME, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
 class FakeTransport {
     sent = [];
@@ -112,6 +113,30 @@ test('opening, renaming and deleting one is asked of the broker, and what it ans
     assert.deepEqual(live.port.gone(), [], 'the owner did it here, and isn’t told of it');
     assert.equal(live.port.mayHave('chat-taxes'), false);
 });
+test('what a chat shares is set as it’s opened and later, and a word the app doesn’t know is separate (WO-082)', async () => {
+    const live = await stand(TAXES, { ...GARDEN, memory: 'borrows' });
+    const shares = () => ['main', 'chat-garden', 'chat-taxes', 'chat-gone'].map(id => live.port.sharing(id));
+    assert.deepEqual(shares(), [null, 'separate', 'shared', null]);
+    const does = async (doing, answered) => {
+        await flush();
+        const { op } = live.asked().at(-1).action;
+        await live.outcome(live.asked().at(-1), answered);
+        return { op, did: await doing };
+    };
+    const set = (memory, now) => does(live.port.share('chat-taxes', memory), { result: 'memory_set', chat: { ...TAXES, memory: now } });
+    assert.deepEqual(await set('separate', 'separate'), { op: { op: 'set_memory', chat_id: 'chat-taxes', memory: 'separate' }, did: { ok: true, message: 'This chat is separate now, from your next message.', id: 'chat-taxes' } });
+    assert.equal(live.port.sharing('chat-taxes'), 'separate');
+    // What's said is what it is now, not what was asked for.
+    assert.equal((await set('separate', 'shared')).did.message, 'This chat is shared now, and the agent starts afresh in it. What was kept in it before stays in it.');
+    assert.equal(live.port.sharing('chat-taxes'), 'shared');
+    const trip = { ...GARDEN, chat_id: 'chat-trip', title: 'Trip', memory: 'separate' };
+    const { op } = await does(live.port.open('Trip', 'separate'), { result: 'opened', chat: trip });
+    assert.deepEqual(op, { op: 'open', title: 'Trip', memory: 'separate' });
+    assert.equal(live.port.sharing('chat-trip'), 'separate');
+    // Refused, or answered with something else, it's as it was.
+    assert.deepEqual((await does(live.port.share('chat-taxes', 'separate'), { result: 'renamed', chat: TAXES })).did.ok, false);
+    assert.equal(live.port.sharing('chat-taxes'), 'shared');
+});
 test('a list on its way from before the owner’s own change isn’t taken for another device’s', async () => {
     const live = await stand(TAXES);
     void live.port.refresh();
@@ -134,7 +159,7 @@ test('what isn’t done says why, in the broker’s words where it has some, and
     const full = 'You have 32 side chats, as many as there can be. Delete one to open another.';
     const cases = [
         [frame => live.outcome(frame, { result: 'refused', reason: 'full', said: full }), full],
-        [frame => live.result(frame, { result: 'refused', reason: 'not_granted' }), 'This connection may not open, rename or delete chats.'],
+        [frame => live.result(frame, { result: 'refused', reason: 'not_granted' }), 'This connection may not open, change or delete chats.'],
         [frame => live.result(frame, { result: 'refused', reason: 'unavailable' }), 'Hatchling can’t do that right now, so nothing changed.'],
         [frame => live.result(frame, { result: 'nothing_to_stop', chat_id: 'local' }), 'Hatchling answered with something else, so this isn’t confirmed.'],
         [frame => live.outcome(frame, { result: 'listed', chats: [] }), 'Hatchling answered with something else, so this isn’t confirmed.'],
@@ -296,6 +321,23 @@ test('stopping, going on and a new conversation are for the chat they were press
     void live.adapter.conversations.start('chat-taxes', undefined, true);
     await flush();
     assert.deepEqual(live.last('new_conversation').action, { action: 'new_conversation', chat_id: 'chat-taxes', forget: true });
+});
+test('a separate chat’s answer may be carried on from but not kept for later, and neither once the chat shares again (WO-082)', async () => {
+    const live = await stand({ ...TAXES, memory: 'separate' }, GARDEN);
+    for (const chat of ['chat-taxes', 'chat-garden'])
+        live.said(chat, `${chat}-m`, { run: `run-${chat}`, out_of_steps: true });
+    const offers = chat => live.state().messages.filter(entry => entry.kind === 'choice' && entry.chatId === chat).map(entry => entry.options[0]);
+    assert.deepEqual([offers('chat-taxes'), offers('chat-garden')], [['Keep going'], ['Keep going', 'Keep for later']]);
+    const pressed = await live.adapter.execute({ type: 'message.choose', id: 'chat-taxes-m:keep', option: 'Keep for later' });
+    assert.equal(pressed.ok, false, 'nor by a press from before');
+    assert.equal(live.transport.sent.some(frame => frame.action?.action === 'manage_suggestions' && frame.action.op.op !== 'list'), false);
+    // It shares again, and the broker's line says where the agent starts from.
+    live.said('chat-taxes', 'line', { author: 'system', text: `${STARTS_AFRESH} What's above stays in this chat.` });
+    live.changed();
+    await live.list(TAXES, GARDEN);
+    assert.deepEqual([offers('chat-taxes'), offers('chat-garden')], [[], ['Keep going', 'Keep for later']]);
+    live.said('chat-taxes', 'later', { run: 'run-later', out_of_steps: true });
+    assert.deepEqual(offers('chat-taxes'), ['Keep going', 'Keep for later']);
 });
 test('something new said in a chat the owner isn’t looking at is unread until they are', async () => {
     const live = await stand(TAXES);

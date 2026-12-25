@@ -7,6 +7,7 @@
 import type { Chat, Message } from '../../protocol/models.js';
 import type { ActivityEvent, AnsweredIn, ChatMessage, FileOffered, FileWithheld, FolderOffered, SideChatView, UiEventBody } from './protocol/generated.js';
 import type { IdeaAnswer } from '../../session/ideas.js';
+import type { ChatSharing } from '../../session/side-chats.js';
 import { trailLine } from './activity.js';
 import { MAIN_CHAT, appChat } from './chat-id.js';
 /** A file sent in a chat . */
@@ -14,7 +15,7 @@ export type Attachment = Extract<UiEventBody, {
     readonly kind: 'attachment';
 }>;
 import type { FileIn } from './inbox.js';
-import { NEW_CONVERSATION } from '../../session/conversations.js';
+import { NEW_CONVERSATION, STARTS_AFRESH } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isLibraryName, sizeWords } from '../../session/inbox.js';
 import { clockTime } from './text.js';
 /** What marks a message the owner said in a call: its words are what their voice was heard as (WO-049). */
@@ -65,6 +66,8 @@ interface SideChatsThere {
     chats(): readonly SideChatView[];
     has(chatId: string): boolean;
     mayHave(chatId: string): boolean;
+    /** What a chat shares, when it's listed. */
+    sharing(chatId: string): ChatSharing | null;
 }
 /** The conversations, built from chat events in sequence order. */
 export class ChatBook {
@@ -105,6 +108,8 @@ export class ChatBook {
             this.#lastSaid.set(chatId, entry.message_id);
         if (entry.author === 'system' && entry.text.startsWith(NEW_CONVERSATION))
             this.settled(chatId);
+        if (entry.author === 'system' && entry.text.startsWith(STARTS_AFRESH))
+            this.#startedAfresh(chatId);
         if (entry.author === 'system' && typeof entry.remembered === 'string')
             this.#remembered.set(entry.message_id, entry.remembered);
         if (entry.author === 'agent' && typeof entry.run === 'string') {
@@ -164,12 +169,23 @@ export class ChatBook {
     settled(chatId: string): void {
         this.#lastSaid.delete(chatId);
     }
+    /** The chat `chatId` shares again: nothing from while it was separate is carried on from, or kept for every chat to see. */
+    #startedAfresh(chatId: string): void {
+        this.settled(chatId);
+        for (const answer of [...this.#unfinished.keys()])
+            if (this.chatOf(answer) === chatId)
+                this.#unfinished.delete(answer);
+    }
     #mayGoOn(answer: string): boolean {
         return answer === this.#lastSaid.get(this.chatOf(answer)) && this.#unfinished.has(answer);
     }
     /** The run an offer to keep is for, by the offer's id; none for any other message. */
     keepable(id: string): string | undefined {
-        return id.endsWith(KEEP_SUFFIX) ? this.#unfinished.get(id.slice(0, -KEEP_SUFFIX.length)) : undefined;
+        return id.endsWith(KEEP_SUFFIX) ? this.#toKeep(id.slice(0, -KEEP_SUFFIX.length)) : undefined;
+    }
+    /** The run whose ask may be kept for later, under `answer`: none in a separate chat, as every chat may be given what's on the Ideas page (WO-082). */
+    #toKeep(answer: string): string | undefined {
+        return this.#sides.sharing(this.chatOf(answer)) === 'separate' ? undefined : this.#unfinished.get(answer);
     }
     /** The memory an offer to forget is for, by the offer's id; none for any other message. */
     forgettable(id: string): string | undefined {
@@ -275,7 +291,7 @@ export class ChatBook {
             const mayGoOn = going || this.#mayGoOn(entry.id);
             if (mayGoOn)
                 shown.push({ id: `${entry.id}${GOING_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: GOING_ASK, options: [GOING], selected: going ? GOING : null });
-            const unfinished = this.#unfinished.get(entry.id);
+            const unfinished = this.#toKeep(entry.id);
             if (unfinished !== undefined)
                 shown.push({ id: `${entry.id}${KEEP_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: mayGoOn ? OR_KEEP_ASK : KEEP_ASK, options: [KEEP], selected: this.#kept.has(unfinished) ? KEEP : null });
             const remembered = this.#remembered.get(entry.id);

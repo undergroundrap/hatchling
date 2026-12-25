@@ -214,6 +214,7 @@ fn written<'c>(
         chat: "",
         at: 100,
         to: None,
+        apart: false,
         marked: false,
         cut: None,
         text,
@@ -294,9 +295,13 @@ fn only_what_the_owner_chose_is_forgotten() {
     assert_eq!(choice(&cat), Some(TidyChoice::Kept));
     assert_eq!(messages.read().unwrap().messages.len(), 1);
     let listed = |config: &Config| {
-        if let KeptResult::Listed { kept, .. } =
-            crate::memory_keep::handle_kept_op(config, &KeptOp::List { after: None })
-        {
+        if let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+            config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ) {
             kept.into_iter().map(|kept| kept.id).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -355,9 +360,13 @@ fn a_memory_changed_since_the_card_is_not_forgotten() {
         item.candidates.first().and_then(|c| c.choice),
         Some(TidyChoice::Changed)
     );
-    let KeptResult::Listed { kept, .. } =
-        crate::memory_keep::handle_kept_op(&config, &KeptOp::List { after: None })
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        &config,
+        &KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
+    ) else {
         unreachable!("not listed");
     };
     assert!(kept.iter().any(|kept| kept.id == due), "still kept");

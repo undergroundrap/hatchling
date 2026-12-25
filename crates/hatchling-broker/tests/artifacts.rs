@@ -774,6 +774,7 @@ fn artifacts_are_denied_without_a_store_and_in_a_run_session() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let run = hatchling_broker::scoped_config(
         &world.config,
@@ -1614,11 +1615,14 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
     let now = i64::try_from(now).unwrap();
     let asked = board
         .propose_memory(
-            &hatchling_broker::memory_proposal::check(
-                &hatchling_broker::memory_proposal::Asked::about_owner("likes teal"),
-                0,
-            )
-            .unwrap(),
+            (
+                &hatchling_broker::memory_proposal::check(
+                    &hatchling_broker::memory_proposal::Asked::about_owner("likes teal"),
+                    0,
+                )
+                .unwrap(),
+                "Asked for.",
+            ),
             None,
             "a-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
@@ -1640,11 +1644,14 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
     // Its clock is the turn's: a request whose day is up lapses on it.
     let lapsing = board
         .propose_memory(
-            &hatchling_broker::memory_proposal::check(
-                &hatchling_broker::memory_proposal::Asked::about_owner("has a corgi"),
-                0,
-            )
-            .unwrap(),
+            (
+                &hatchling_broker::memory_proposal::check(
+                    &hatchling_broker::memory_proposal::Asked::about_owner("has a corgi"),
+                    0,
+                )
+                .unwrap(),
+                "Asked for.",
+            ),
             None,
             "another-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
@@ -1902,6 +1909,7 @@ fn an_idea_a_chat_run_rewrites_is_no_longer_labelled_the_owners() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = "/tmp/hatchling-test-artifacts-refine.sock".parse().unwrap();
     world.config = hatchling_broker::scoped_config(&world.config, &chat, "run-c", socket);
@@ -1945,6 +1953,7 @@ fn a_chat_runs_proposal_reaches_the_owner_and_builds_nothing_on_its_own() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = || "/tmp/hatchling-test-artifacts-chat.sock".parse().unwrap();
     world.config = hatchling_broker::scoped_config(&broker, &run(false), "run-s", socket());

@@ -209,7 +209,7 @@ pub const fn counts(action: &UiAction) -> bool {
                 | KeptOp::Loop
                 | KeptOp::Document
                 | KeptOp::Usage
-                | KeptOp::RecentlyForgotten
+                | KeptOp::RecentlyForgotten { .. }
         ),
     }
 }

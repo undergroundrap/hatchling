@@ -223,6 +223,12 @@ pub fn stop(hub: &LocalHub) -> Vec<String> {
     cells
 }
 
+/// Whether a run is in flight for the chat whose messages wait in `hub`.
+#[must_use]
+pub fn in_flight(hub: &LocalHub) -> bool {
+    !shared().cells_of(hub).is_empty()
+}
+
 /// Whether a run is in flight for the chat whose messages wait in `hub`, or
 /// for another of the same owner's (WO-078): background work waits while one
 /// is (WO-054).

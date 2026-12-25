@@ -5,6 +5,8 @@
 import type { CommandResult, DeepReadonly, Message } from '../protocol/models.js';
 /** How the broker's notice of a new conversation starts: what came before it isn't carried on from. */
 export const NEW_CONVERSATION = 'New conversation.';
+/** How the broker's line starts in a chat that shares again, after it was separate (WO-082): what came before it is only for the owner to read. */
+export const STARTS_AFRESH = 'The agent starts afresh here.';
 /** A press of New, and Hatchling's answer to that very request, once it's here. */
 export interface NewAsked {
     answer: CommandResult | null;

@@ -12,7 +12,7 @@
 
 use hatchling_core::ScheduleGrant;
 use hatchling_core::ui::ChatMemory;
-use hatchling_scheduler::RunRequest;
+use hatchling_scheduler::{Past, RunRequest};
 use hatchling_vault::OpensStores;
 
 use crate::config::{Config, OwnMemory};
@@ -91,6 +91,10 @@ pub(crate) struct Given<'k> {
     side: Option<String>,
     /// Whether it's that chat's own run, there with its owner.
     chat: bool,
+    /// What the list said that it reaches.
+    listed: Reach,
+    /// What it does: nothing, when it's given what was said in its chat while
+    /// that was separate, though the list says by now that it shares.
     reach: Reach,
 }
 
@@ -106,12 +110,17 @@ impl<'k> Given<'k> {
     /// What a run for `request` is given if it starts now.
     pub(crate) fn now(config: &'k Config, keys: &'k dyn OpensStores, request: &RunRequest) -> Self {
         let (side, chat) = (request.side.clone(), request.chat);
-        let reach = reach_of(config, keys, side.as_deref(), chat);
+        let listed = reach_of(config, keys, side.as_deref(), chat);
+        let reach = match request.past {
+            Past::Shared => listed,
+            Past::Apart => Reach::Separate,
+        };
         Self {
             config,
             keys,
             side,
             chat,
+            listed,
             reach,
         }
     }
@@ -121,21 +130,31 @@ impl<'k> Given<'k> {
         self.reach
     }
 
-    /// Stops the run that ends on `hit` if what its chat shares was changed
-    /// since it was read for it.
+    /// Stops the run in `cell`, which ends on `hit`, if what its chat shares
+    /// was changed since it was read for it. What it had asked to do later is
+    /// held for the owner, as when that change finds the run itself.
     ///
     /// Called once the run is known as its chat's: a change from then on finds
     /// it and stops it itself. One that came after the run's setting was read,
     /// and before it was known, found no run to stop.
-    pub(crate) fn look_again(&self, hit: &HeldHit) {
+    pub(crate) fn look_again(&self, cell: &str, hit: &HeldHit) {
         let now = reach_of(self.config, self.keys, self.side.as_deref(), self.chat);
-        if now != self.reach {
+        if now != self.listed {
             tracing::info!(
                 "what a side chat shares was changed as its run started: the run is stopped"
             );
             hit.stop();
+            let stopped = [cell.to_owned()];
+            let scheduler = &self.config.scheduler;
+            crate::schedule_ops::hold_asked_by_each(scheduler, self.keys, &stopped);
         }
     }
+}
+
+/// Whether the chat `side`, the main one when none, is kept separate now, as
+/// its own run would find.
+pub(crate) fn is_separate(config: &Config, keys: &dyn OpensStores, side: Option<&str>) -> bool {
+    reach_of(config, keys, side, true) == Reach::Separate
 }
 
 /// What a run asked for in the chat `side`, the main one when none, reaches

@@ -503,7 +503,12 @@ fn serve_agents(
         // `crate::trust_roots`). It returns at once when skills are off.
         scope.spawn(|| skills.watch(crate::trust_roots::TRUST_ROOTS_POLL));
         // Memories past their time go when it's up, not only when read.
-        scope.spawn(|| crate::memory_expiry::purge_forever(&config.memory.root));
+        scope.spawn(|| {
+            crate::memory_expiry::purge_forever(crate::memory_expiry::Stores {
+                root: &config.memory.root,
+                conversation: &config.scheduler.conversation,
+            })
+        });
         if let Some(ingress) = ingress {
             scope.spawn(|| ingress.serve());
         }
@@ -1113,6 +1118,7 @@ fn serve_session(
             && crate::room_ops::attended(config)
             && !sealed.as_os_str().is_empty();
         crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone()))
+            .apart(config.memory.own.is_some())
     });
     // Whether a string the run's record keeps holds a secret, checked
     // against the vault: none known is treated as holding one.
@@ -5725,6 +5731,119 @@ mod run_record_tests {
         assert_eq!(asked, [(true, true), (false, false)], "the newest first");
     }
 
+    /// The words in each place something of the owner's is kept, for
+    /// [`no_run_is_given_what_another_chat_keeps_apart`].
+    const MARKERS: [&str; 5] = ["quince", "medlar", "rowan", "damson", "sorrel"];
+
+    /// Which of [`MARKERS`] the run `cell` with `config` is given, asking for
+    /// them by its memory, whole and by a search.
+    fn markers_given(
+        served: (&Config, &dyn OpensStores, &LocalHub),
+        cell: &str,
+    ) -> Vec<&'static str> {
+        let mut given = String::new();
+        crate::conversation_taint::began(cell, false, false);
+        with_session(served, cell, &HeldHit::default(), |agent| {
+            for query in [None, Some("Which marker is it?")] {
+                let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                    tag: String::from(crate::memory_keep::RECALL_TAG),
+                    index_bytes: 4096,
+                    full_bytes: 4096,
+                    query: query.map(str::to_owned),
+                    id: None,
+                });
+                write_frame(agent, &serde_json::to_vec(&recall).unwrap()).unwrap();
+                given.push_str(&String::from_utf8(read_frame(agent).unwrap()).unwrap());
+            }
+        });
+        let _ = crate::conversation_taint::ended(cell);
+        let there = MARKERS.into_iter();
+        there.filter(|marker| given.contains(marker)).collect()
+    }
+
+    /// With a marker in the shared memory, in what the owner wrote in the main
+    /// chat, a side chat and a separate one, and in the separate one's memory,
+    /// each kind of run is given those of the places its chat has (WO-082):
+    /// the chat's own, its subagent, and what it asked to have done later.
+    #[test]
+    fn no_run_is_given_what_another_chat_keeps_apart() {
+        use crate::chat_reach::Given;
+        use crate::config::{MemoryAction, MemoryGrant};
+        use hatchling_core::ui::ChatMemory;
+        let dir = crate::api_auth::tests::scratch("serve-markers");
+        let mut config = chat_run_config(&dir.0);
+        config.agent_uid = crate::api_auth::tests::real_uid();
+        config.scheduler.root = dir.0.join("schedules");
+        config.memory.root = dir.0.join("memory");
+        config.memory.grants = [MemoryAction::Propose, MemoryAction::Recall]
+            .map(|action| MemoryGrant {
+                scope: String::from("user"),
+                action,
+            })
+            .to_vec();
+        config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
+        let key = crate::held_keys::published().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let sides = SideChats::at_start(&config, key, &hub);
+        let [other, apart] = ["Taxes", "Trip"].map(|title| sides.open(title).unwrap().id);
+        sides.set_memory(&apart, ChatMemory::Separate).unwrap();
+        let model = crate::model_choice::server(&config.scheduler);
+        let scoped = |side: Option<&String>, chat: bool, run: &str| {
+            let request = hatchling_scheduler::RunRequest {
+                grants: crate::held_grants(&config).into_iter().collect(),
+                chat,
+                side: side.cloned(),
+                ..crate::run_launcher::seat_request(&config, "tidy", false, &model)
+            };
+            let reach = Given::now(&config, key, &request).reach();
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let of = (&model, reach);
+            let request = reach.cut(request);
+            let mut run =
+                crate::run_launcher::scoped_config_with(&config, &request, of, run, socket);
+            run.web.attended = chat;
+            run
+        };
+        let run = |number: u8| format!("run-000000000000000000000000000082{number:02x}");
+        let remembers = |config: &Config, marker: &str| {
+            let words = format!("Their marker is {marker}.");
+            let asked = crate::memory_proposal::Asked::about_owner(&words);
+            let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+            let record = hatchling_memory::KeptRecord::owner_words(1_798_000_000);
+            crate::memory_keep::keep_as(config, &proposal, record, 1_798_000_000, None).unwrap();
+        };
+        let chats = [None, Some(&other), Some(&apart)];
+        for (side, marker) in chats.into_iter().zip(["medlar", "rowan", "sorrel"]) {
+            let cell = run(1);
+            crate::conversation_taint::began(&cell, false, false);
+            let sent = crate::said::Sent {
+                cell: &cell,
+                text: &format!("My marker is {marker}."),
+                to: Some("api.example:443"),
+                at: 1_798_000_000,
+                others: false,
+                apart: false,
+            };
+            let of = scoped(side, true, &cell);
+            crate::said::keep(&of, key, &hub, hub.conversation(), &sent);
+            let _ = crate::conversation_taint::ended(&cell);
+        }
+        remembers(&config, "quince");
+        remembers(&scoped(Some(&apart), true, &run(2)), "damson");
+        let shared: [&[&str]; 3] = [&["quince", "medlar", "rowan"], &["quince"], &["quince"]];
+        let own: [&[&str]; 3] = [&["damson", "sorrel"], &["damson"], &[]];
+        for (side, [its, childs, later]) in chats.into_iter().zip([shared, shared, own]) {
+            let chat = scoped(side, true, &run(3));
+            assert_eq!(markers_given((&chat, key, &hub), &run(3)), its);
+            let caps: Vec<_> = crate::held_grants(&chat).into_iter().collect();
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let child = crate::subagent_ops::child_config(&chat, &caps, &run(4), socket);
+            assert_eq!(markers_given((&child, key, &hub), &run(4)), childs);
+            let asked = scoped(side, false, &run(5));
+            assert_eq!(markers_given((&asked, key, &hub), &run(5)), later);
+        }
+    }
+
     /// A blocked site is refused to a run of every kind, served as the broker
     /// serves one (WO-077): a chat's, a side chat's, a schedule's, a hook's
     /// and a subagent's.
@@ -7181,6 +7300,7 @@ mod recall_ask_tests {
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
+                apart: false,
                 marked: false,
                 cut: None,
                 text: "Ines has gymnastics on Mondays.",

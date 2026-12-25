@@ -213,6 +213,7 @@ fn killed(config: &Config) {
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),
+                past: hatchling_scheduler::Past::Shared,
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);

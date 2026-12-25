@@ -891,7 +891,7 @@ same commit.
   - `not_this_run`: they weren't searched, as the run isn't one answering the owner in their chat.
   - `unreadable`: they couldn't be searched. It's never an empty answer.
   - `no_words`: they weren't searched, as the `query` has no word to look for.
-- **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them.
+- **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them, and nothing says of messages kept to a separate side chat (WO-082) that there are any.
 - **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
 - **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
 - **What's on hold is let go by the owner alone:** a cell's cancel of a schedule or a hook that's on hold is refused (`denied`), and it stays as it is. The owner's app cancels either with `ScheduleOp::Cancel`, a hook by its `hk-` id, also one whose record can't be read.

@@ -127,7 +127,6 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (schedule(ScheduleOp::List { after: None }), false),
         (schedule(ScheduleOp::ListParked { after: None }), false),
         (schedule(ScheduleOp::ListHeldHooks { after: None }), false),
-        (memory(KeptOp::List { after: None }), false),
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
         (
@@ -177,6 +176,18 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::ManageRuns { op: RunsOp::List }, false),
     ] {
         assert_eq!(counts(&action), there, "{action:?}");
+    }
+}
+
+/// Nor is reading what's remembered for every chat, or in one (WO-082).
+#[test]
+fn reading_the_list_of_memories_isnt_being_there() {
+    for chat_id in [None, Some(String::from("chat-1"))] {
+        let op = KeptOp::List {
+            after: None,
+            chat_id,
+        };
+        assert!(!counts(&UiAction::ManageMemory { op }));
     }
 }
 

@@ -7,6 +7,8 @@
 //! - **Only a run answering the owner in their chat** ([`Asks::own`]), that
 //!   the chat registered. A schedule's, a hook's, a subagent's and the
 //!   memory loop's are told they weren't searched.
+//! - **Not what was written in a chat kept apart from the run's** (WO-082,
+//!   [`crate::said_finds`]): it's told nothing of there being any.
 //! - **Not what the run has already,** and not what went to another model
 //!   server, unless this run's is on this computer or the owner allowed it
 //!   ([`Reader::may_read`]). The run is told how many there are like that,
@@ -140,7 +142,7 @@ pub fn search(
     }
     let read = store.read().and_then(|read| {
         Ok(Read {
-            messages: store.still_wanted(read.messages)?,
+            messages: store.still_wanted(those(config, keys, read.messages))?,
             ..read
         })
     });
@@ -167,7 +169,7 @@ pub fn search(
         unread: read.unread || unchecked,
         ..SaidFound::default()
     };
-    let hits = match still_there(&store, &messages, hits) {
+    let hits = match still_there(&store, &messages, hits, |kept| those(config, keys, kept)) {
         Ok(hits) => hits,
         Err(error) => {
             tracing::warn!(%error, "the owner's earlier messages couldn't be read again");
@@ -200,21 +202,34 @@ pub fn search(
     Some(found)
 }
 
-/// Those of `hits` whose messages are kept still: the store isn't locked
-/// while they're ranked, and the owner may have deleted one since, or asked
-/// for all to go.
+/// Of `messages`, those the run `config` is of finds, by their chat (WO-082):
+/// the others are left out before anything is made of them.
+fn those(config: &Config, keys: &dyn OpensStores, mut messages: Vec<Message>) -> Vec<Message> {
+    let finds = crate::said_finds::Finds::of(config, keys);
+    messages.retain(|message| finds.has(message));
+    messages
+}
+
+/// Those of `hits` whose messages are kept still, and are of `those` found:
+/// the store isn't locked while they're ranked, and the owner may have deleted
+/// one since, asked for all to go, or made a chat separate.
 ///
 /// # Errors
 ///
 /// Why that can't be told.
-fn still_there(store: &Said<'_>, messages: &[Message], hits: Vec<Hit>) -> Result<Vec<Hit>, String> {
+fn still_there(
+    store: &Said<'_>,
+    messages: &[Message],
+    hits: Vec<Hit>,
+    those: impl Fn(Vec<Message>) -> Vec<Message>,
+) -> Result<Vec<Hit>, String> {
     let had = |hit: &Hit| messages.get(hit.at);
     let ids: Vec<u64> = hits
         .iter()
         .filter_map(had)
         .map(|message| message.id)
         .collect();
-    let there = store.still_wanted(store.get(&ids)?)?;
+    let there = store.still_wanted(those(store.get(&ids)?))?;
     let is_there = |hit: &Hit| had(hit).is_some_and(|message| there.contains(message));
     Ok(hits.into_iter().filter(is_there).collect())
 }

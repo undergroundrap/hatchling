@@ -576,6 +576,7 @@ fn a_runs_own_configuration_reads_the_owners_mode_and_review_page() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = dir.join("run.sock").to_str().unwrap().parse().unwrap();
     let run = crate::run_launcher::scoped_config(&config, &chat, RUN, socket);

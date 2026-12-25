@@ -742,6 +742,57 @@ fn a_chats_own_names_fit_and_only_a_side_chat_has_any() {
     assert!(!talk.exists(), "nothing was made");
 }
 
+/// What was refused in a chat and doesn't read refuses everything there
+/// (WO-082), and lifting one doesn't start it over; a new refusal does.
+#[test]
+fn a_lift_never_starts_refusals_that_dont_read_over() {
+    use crate::memory_refused::{lift, refuse, refused};
+    let (scratch, _key, root) = sealed("refusals-unread");
+    let (talk, chat) = (scratch.0.join("conversation"), chat(7));
+    let place = Place::of_chat(&root, &talk, &chat);
+    let off = crate::SchedulerConfig::disabled();
+    refuse(&off, place, "One.").unwrap();
+    let sealed = published(place).unwrap();
+    let vault = sealed.vault().unwrap();
+    vault.write(&refused_key(), b"no list").unwrap();
+    assert!(refused(&off, place, "Anything at all."));
+    assert!(lift(&off, place, "One.").is_err());
+    refuse(&off, place, "Two.").unwrap();
+    let are = ["One.", "Two."].map(|words| refused(&off, place, words));
+    assert_eq!(are, [false, true]);
+}
+
+/// A file is what a cut-short write left by its whole name alone. One that's
+/// gone already is removed, and what can't be is said. With no folder yet no
+/// chat keeps any of its own, and one that can't be read says so.
+#[test]
+fn whats_left_of_a_write_is_known_by_its_whole_name() {
+    for (file, of) in [
+        (".dname.77.3.tmp", Some("dname")),
+        (".d.name.77.3.tmp", Some("d.name")),
+        ("dname.77.3.tmp", None),
+        (".dname.77.3", None),
+        (".dname.x7.3.tmp", None),
+        (".dname.77.x3.tmp", None),
+        (".dname..3.tmp", None),
+        (".77.3.tmp", None),
+        (".tmp", None),
+    ] {
+        assert_eq!(piece_of(file), of, "{file:?}");
+    }
+    let (scratch, _key, _root) = sealed("pieces");
+    let dir = &scratch.0;
+    std::fs::write(dir.join("piece"), b"cut short").unwrap();
+    assert_eq!(remove_piece(dir, "piece"), Ok(()));
+    assert!(!dir.join("piece").exists());
+    assert_eq!(remove_piece(dir, "piece"), Ok(()), "gone already");
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    assert!(remove_piece(dir, "folder").is_err());
+    assert!(with_own(&dir.join("none")).unwrap().is_empty());
+    std::fs::write(dir.join("file"), b"no folder").unwrap();
+    assert!(with_own(&dir.join("file")).is_err());
+}
+
 /// The files of the sealed store in `root` that hold the list of what the
 /// agent forgot: its head and its chunks.
 fn list_files(root: &Path) -> Vec<(String, Vec<u8>)> {

@@ -2024,7 +2024,10 @@ pub struct SideChatView {
     pub title: String,
     /// When it was opened, Unix seconds.
     pub opened_at: u64,
-    /// What it shares (WO-082).
+    /// What it shares (WO-082), a [`ChatMemory`]. The schema says only that
+    /// it's a word: an app that checks what it's sent by it can still read
+    /// the list with a word of a later version in it.
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub memory: ChatMemory,
 }
 
@@ -2283,6 +2286,10 @@ pub enum KeptOp {
         /// none for the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
+        /// The side chat whose own to list (v50, WO-082); none for what all
+        /// chats share.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
     /// Forget one: later runs aren't given it.
     Forget {
@@ -2342,7 +2349,12 @@ pub enum KeptOp {
     Usage,
     /// List what the agent forgot in the last 30 days (v41, WO-068), the
     /// newest first: at the owner's word, or with their approval.
-    RecentlyForgotten,
+    RecentlyForgotten {
+        /// The side chat whose own to list (v50, WO-082); none for what all
+        /// chats share.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+    },
     /// Keep one of those again, as it was (v41): the agent is given it
     /// from the next run, and its words may be kept automatically again.
     /// The owner's alone.
@@ -2638,6 +2650,10 @@ pub enum KeptResult {
         /// (v37, #863); none on the last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// The side chats that keep some of their own, by id, with the first
+        /// page of what all chats share (v50, WO-082): never what they keep.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        in_chats: Vec<String>,
     },
     /// It was forgotten, and with it, for good, what the owner had written
     /// in their chats that says it (v50, WO-081).
@@ -7272,6 +7288,7 @@ mod tests {
             &UiAction::ManageMemory {
                 op: KeptOp::List {
                     after: Some(s("10/user/kept-1")),
+                    chat_id: None,
                 },
             },
             &json!({"action": "manage_memory", "op": {"op": "list", "after": "10/user/kept-1"}}),
@@ -7281,9 +7298,10 @@ mod tests {
                 outcome: KeptResult::Listed {
                     kept: Vec::new(),
                     next: Some(s("10/user/kept-1")),
+                    in_chats: vec![s("chat-1")],
                 },
             },
-            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1"}}),
+            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1", "in_chats": ["chat-1"]}}),
         );
         pinned(
             &UiActionResult::Refused {
@@ -7297,7 +7315,10 @@ mod tests {
     fn what_is_kept_travels_as_its_ops_and_results() {
         pinned(
             &UiAction::ManageMemory {
-                op: KeptOp::List { after: None },
+                op: KeptOp::List {
+                    after: None,
+                    chat_id: None,
+                },
             },
             &json!({"action": "manage_memory", "op": {"op": "list"}}),
         );
@@ -7348,6 +7369,7 @@ mod tests {
                 outcome: KeptResult::Listed {
                     kept: vec![old, recorded],
                     next: None,
+                    in_chats: Vec::new(),
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "listed", "kept": [
@@ -7390,9 +7412,17 @@ mod tests {
     fn what_the_agent_forgot_is_on_the_wire() {
         pinned(
             &UiAction::ManageMemory {
-                op: KeptOp::RecentlyForgotten,
+                op: KeptOp::RecentlyForgotten { chat_id: None },
             },
             &json!({"action": "manage_memory", "op": {"op": "recently_forgotten"}}),
+        );
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::RecentlyForgotten {
+                    chat_id: Some(s("chat-1")),
+                },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "recently_forgotten", "chat_id": "chat-1"}}),
         );
         pinned(
             &UiAction::ManageMemory {

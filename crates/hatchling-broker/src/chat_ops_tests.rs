@@ -1114,6 +1114,12 @@ fn what_was_asked_in_a_side_chat_is_kept_for_later() {
         };
         world.delete(&gone);
         assert_eq!(keeps("run-gone"), SuggestionResult::NotFound);
+        // The Ideas page is every chat's: nothing goes there from one that's
+        // separate (WO-082).
+        let set = |memory| world.sides.set_memory(&stays, memory).unwrap();
+        set(ChatMemory::Separate);
+        assert_eq!(keeps("run-stays"), SuggestionResult::NotFound);
+        set(ChatMemory::Shared);
         let SuggestionResult::Changed { suggestion } = keeps("run-stays") else {
             unreachable!("it wasn't kept")
         };
