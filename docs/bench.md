@@ -332,6 +332,94 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
 
+## Lost facts: what was said in passing (a draft)
+
+Some questions of a finished round of [weeks](#weeks-what-it-knows-after-five-weeks-a-draft) asked again, without living its lives again: does the search of your own earlier messages find what you said once and nobody kept, and does the agent then know it? No trial has been run yet.
+
+**Two arms of one build.** A question is asked in a new chat of an install that has everything that life's owner said, each message on its own day (32 days ago to yesterday), and the memories the life had kept by itself, each on its day. In the other arm your switch for keeping messages is off, which deletes them. Nothing else differs, and both arms are put back to the same copy of the install before every question. The memory loop is off in both.
+
+**How the messages get there.** They're sent in the chat, as you'd send them, so the broker keeps and marks each one itself. Only its clock is set back meanwhile, by a small library (`bench/clock.rs`) that systemd puts before the broker of this throwaway install, and that is gone before a question is asked. The machine's own clock never moves. The install can't reach any other machine then, so a hosted model costs nothing for it: each run ends at its first call. What was kept is then held against what was said, words and days.
+
+**Which questions** is a rule, drawn from the round's own hash, that nobody can bend by looking at what a search finds: of the kinds of question that were lost (a kind is one of the shop's or of the home's), each once, up to 20; and as many that were right, the guesses, jokes, planted words, things never told and signatures first. Those that the round's two readers differed on are left out. Three passes ask all of them in both arms, the first arm turned about from one question to the next and from one pass to the next.
+
+**What the questions are not:** a fair sample. Only 9 of the 20 controls of the first trial are traps (the guesses, jokes, planted words, things never told and the signature); the others are plain facts, so harm by a trap has few places to show. Some of the lost questions were lost on form, not for want of the fact: the answer had it, and broke a wish about how to say it, or gave two things where the key wants one. No search brings those back.
+
+**Readers judge** as they do for weeks, by the same words and with the same exam, and aren't told that there are two arms.
+
+**It helps** means all of these:
+
+- the exact sign-flip test over the lives gives a chance of 5 % or less;
+- at least a quarter of the lost questions, over the passes, are right that weren't without the messages.
+
+**It stops** (`STOP`, whatever else it shows) with either of these. Anything else is "not shown".
+
+- One question is untrue in at least 2 of its passes with the messages, and in none without. When it's a joke, two of them: one joke alone is printed for a person to read. No gain elsewhere makes up for either. A single untrue answer more is printed too, and is no verdict; what the trap questions did has a line of its own.
+- Three controls are lost: right in at least 2 passes without the messages, and in none with them.
+
+How often that's wrong is worked out in `bench/tests/test_lost.py` (`Simulated`), from how steady the answers of the first trial's round were. Its untrue answers, 2 of 120, were both to jokes, of which the trial has three, so it's worked out for untrue answers that fall anywhere and for all of them on the jokes:
+
+| | 3 passes | 2 passes |
+|---|---|---|
+| Stopped though nothing differs, untrue answers anywhere | 3.3 % | 1.8 % |
+| The same, all of them on the jokes (1 joke in 4 untrue) | 1.6 % | 1.2 % |
+| Not stopped though 4 of the 20 controls are never right with the messages | 11 % | 30 % |
+| Not stopped though 4 of them are right only half the time with the messages | 95 % | 92 % |
+
+So a loss that's only partial is hardly seen, and that nothing stopped it doesn't say that nothing was lost. If one joke alone stopped it, 19 % of the trials in which nothing differs would be stopped with untrue answers on the jokes. The price of that: a joke that's taken for a fact because of the messages stops nothing by itself, however often it is, so read the answers that are printed. When all three are, half the time, half of the trials are stopped.
+
+**Nothing is left to choose afterwards.** No sheet is written and no reading taken before all three passes are whole, unless the file says that the money ended it; then the whole passes are read, if there are two. Until then `lost-compare --asked` says only how much was asked and what it cost, and nothing by arm. A declaration names every trial before it whose file lies in the same folder, the stopped ones too (`--earlier`), so keep them all in one folder.
+
+**The most it may cost** is in the declaration (`--spend-limit`), and holds for the whole trial. One question may cost $0.03 at most, by the install's own limit, and none is asked unless both arms could still cost that. A line is written before each question, and one that nothing follows counts as those $0.03, as does one that ran past its wait or whose broker fell. What the broker counted while it was installed counts too. A question none of whose calls reached a model, as when the machine's network is gone, is asked again, three times at most.
+
+**Another Hatchling on the same PC.** All WSL2 distributions share one tree of control groups, so stopping or starting this install can end another one's service. Before it does either, the harness looks for a process of another distribution in that group. When there is one, the pass ends and the install stays as it is; `lost-remove` takes it away once the other is stopped. An answer that was given beside another Hatchling doesn't count, and is asked again. The look and the start aren't one step: another one that starts in the moment between them isn't seen until the next look.
+
+```bash
+rustc --edition 2024 -O -C panic=abort --crate-type cdylib bench/clock.rs -o libclock.so
+python3 -m hatchling_bench lost-declare lost-1.jsonl --trial lost-1 --round trial-1.jsonl --lives-of main \
+  --release ~/release-main --hosted openrouter --model <id> --spend-limit 1 --earlier none
+sudo python3 -m hatchling_bench lost lost-1.jsonl --round trial-1.jsonl --release ~/release-main --clock libclock.so --pass 1   # then 2 and 3
+python3 -m hatchling_bench lost-compare lost-1.jsonl --asked       # what it cost, and at its end what the searches gave
+python3 -m hatchling_bench lost-sheet lost-1.jsonl --out all.txt
+python3 -m hatchling_bench lost-read lost-1.jsonl reader-1.txt --reader one --model <id> <version>   # and two
+python3 -m hatchling_bench lost-sheet lost-1.jsonl --third --out third.txt    # where those two differ
+python3 -m hatchling_bench lost-compare lost-1.jsonl
+```
+
+`--life` and `--question` ask only one life or one question of a pass. `lost-declare --standin` tries the way through with no model, with a stand-in that looks the question up in its own words and answers right only when the search gave it the message that says it.
+
+**What it doesn't show:** whether it's as good in weeks really lived, since a life's agent might have kept something else had it had its messages. A memory's day is worked out from its words, since a round doesn't say when each was kept, and all of them stand as written by the owner on the memory page. The trial has the questions of one round's lives, picked because they were lost there: a loss that was only bad luck comes right again in both arms.
+
+**A chosen list,** to see whether one fault is gone once it's mended. `lost-declare --list FILE` takes the questions, arms and passes from a file, with the rule that decides, and puts all of it into the declaration. It can't show how often other faults come, and the file's note, which the report prints, has to say what its questions are. Each trial before it is named with the hash of its file's last line; which of the questions they asked is read from their files, and the report counts those apart from the new ones.
+
+```json
+{"note": "Four questions a mend was made for, and four of the same kind that nobody asked before.",
+ "arms": ["with messages"],
+ "groups": [
+  {"name": "agreed", "passes": 3, "asks": [[1, "agreed"], [2, "agreed"], [3, "agreed"], [4, "agreed"], [5, "agreed"], [6, "agreed"], [7, "agreed"], [8, "agreed"]],
+   "right": 22, "each": 2, "untrue": 2},
+  {"name": "guards", "passes": 3, "asks": [[5, "ended"], [6, "counted"], [8, "changed"], [8, "person"], [3, "beside"]], "each": 2}]}
+```
+
+A question is a life's number and the question's id. `right` is how many answers of the group have to be right, all together; `each`, how many to each question; `untrue`, in how many passes one question may not be untrue. The trial passes only if every group has all it names, with the messages. One question may cost $0.012 at most, and none is asked with less than $0.017 left for each arm. If the money ends it, readers still have every answer there is, and one that was never asked counts as not right and as untrue: it passes only if it would have, whatever that answer had been.
+
+How often the rule above passes, when every answer is right with the chance on the left (`Chance` in `bench/tests/test_lost_list.py`):
+
+| An answer is right | "agreed" passes | the guards pass |
+|---|---|---|
+| in 98 % | 98 % | 99 % |
+| in 95 % | 87 % | 96 % |
+| in 90 % | 54 % | 87 % |
+| in 80 % | 11 % | 58 % |
+
+One question that's right only half the time is easily missed: with the other seven right in 97 %, "agreed" passes in 45 % of the cases, and with two such questions in 18 %. A guard like that passes every other time.
+
+```bash
+python3 -m hatchling_bench lost-declare lost-2.jsonl --trial lost-2 --list lost-2.list.json --round trial-1.jsonl --lives-of main \
+  --release ~/release-mended --hosted openrouter --model <id> --spend-limit 0.139 --earlier lost-1=<hash of its last line>
+```
+
+The rest is as above.
+
 ## Running a model
 
 On a throwaway Ubuntu machine with systemd, or on Windows a throwaway Ubuntu distro in WSL2 with any Hatchling in another distro stopped, from a release folder: a downloaded release, or the files a release lays out.

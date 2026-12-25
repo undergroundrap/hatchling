@@ -31,6 +31,18 @@
       jobs, scored on what its answers say. Paid for: run it where its key
       is in ANTHROPIC_API_KEY, on a throwaway machine.
 
+  python3 -m hatchling_bench lost-declare FILE --trial NAME --round ROUND_FILE \\
+      --lives-of ARM --release DIR --hosted openrouter --model NAME --spend-limit 1 \\
+      --earlier none
+  sudo python3 -m hatchling_bench lost FILE --round ROUND_FILE --release DIR \\
+      --clock LIBRARY --pass 1
+  sudo python3 -m hatchling_bench lost-remove FILE
+  python3 -m hatchling_bench lost-sheet, lost-read, lost-compare FILE
+      A draft: some questions of a finished round of weeks asked again, with
+      the owner's own messages in the store and without them. With --list
+      FILE and --earlier NAME=HASH, a trial of the questions that file names,
+      by the rule it has: whether one fault is gone.
+
   python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
       --earlier none \\
       --one ARM DIR --two ARM DIR --hosted openrouter --model NAME
@@ -60,9 +72,9 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, promises, results, rival, signed_in, soak, suites, weeks, weeks_round, weeks_run, wire
+from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_round, weeks_run, wire
 from .api import Api, ApiError, fresh_nonce, nonce_for
-from .install import Existing, Install, InstallError, owner
+from .install import Existing, Install, InstallError, owner, present
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
 
@@ -735,6 +747,150 @@ def cmd_weeks_compare(args):
     return 0
 
 
+def lost_trial(args):
+    """The trial `args` names, checked against this harness."""
+    trial = lost_list.opened(args.file)
+    trial.same_code()
+    return trial
+
+
+def cmd_lost_declare(args):
+    if bool(args.standin) == bool(args.model and args.hosted):
+        raise SystemExit("either --standin, or --hosted and --model name the model")
+    args.state = None
+    limit = None if args.standin else spend_limit(args)
+    if not args.standin and not limit:
+        raise SystemExit("--spend-limit says the most the whole trial may cost, in dollars")
+    round_ = weeks_round.Round(args.round)
+    by = (args.release, args.model or "stand-in", args.hosted, limit, clone_commit(), args.wait, args.earlier, args.standin)
+    if args.list:
+        with open(args.list, encoding="utf-8") as file:
+            try:
+                listed = json.load(file)
+            except ValueError as why:
+                raise weeks_round.NotARound(f"its list isn't JSON: {why}") from None
+        hash_ = lost_list.declare(args.file, args.trial, round_, args.lives_of, listed, *by)
+        sys.stdout.write(lost_list.report(lost_list.Listed(args.file)))
+        for one in lost_list.Listed(args.file).declared["asks"]:
+            say(f"  life {one['life']:>2} {one['question']:<11} {one['group']}, {one['passes']} times, "
+                + (f"asked before in {', '.join(one['before'])}" if one["before"] else "new"))
+        say(f"declared: {args.trial}; its hash, to post before the first: {hash_}")
+        return 0
+    hash_ = lost.declare(args.file, args.trial, round_, args.lives_of, *by)
+    for one in lost.Trial(args.file).declared["asks"]:
+        say(f"  life {one['life']:>2} {one['question']:<11} {'was lost' if one['was'] == 'lost' else 'was right'}")
+    say(f"declared: {args.trial}, {lost.PASSES} passes, each question in both arms; its hash, to post before the first: {hash_}")
+    return 0
+
+
+def cmd_lost(args):
+    trial = lost_trial(args)
+    declared, round_ = trial.declared, weeks_round.Round(args.round)
+    if clone_commit() != declared["harness_commit"]:
+        raise weeks_round.NotARound(f"declared at harness commit {declared['harness_commit']}, and this is {clone_commit()}")
+    if round_.hash != declared["round_hash"] or weeks_round.print_of(args.release) != declared["print"]:
+        raise weeks_round.NotARound("it was declared with another round, or another release")
+    if trial.given("all"):
+        raise weeks_round.NotARound("its readers have begun: nothing more is asked")
+    listed = isinstance(trial, lost_list.Listed)
+    if max(args.passes) > (most := trial.passes if listed else lost.PASSES):
+        raise weeks_round.NotARound(f"it was declared with {most} passes")
+    asks = trial.due(args.passes, args.life, args.question)
+    if not asks:
+        say("all of that was asked already, or it isn't one of its questions")
+        return 0
+    if not trial.room():
+        why = f"${trial.left() / 1_000_000:.4f} is left of its limit: nothing more is asked"
+        if not trial.ended():
+            weeks_round.add(args.file, {"line": "stopped", "why": why, "money": True})
+        raise SystemExit(why)
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, end_the_life)
+    standin = player = control = None
+    endpoint = stopped = None
+    if declared["standin"]:
+        standin, player = StandIn(0), lost.Looker()
+        endpoint = f"http://localhost:{standin.port}/v1"
+    log = open(f"{args.file}.install.log", "a", encoding="utf-8")
+
+    def connect(before):
+        # A new one each time: run names come again in a state put back.
+        if before:
+            before.close()
+        return Api(control.state_dir)
+
+    try:
+        lost_run.alone()
+        if there := present():
+            raise SystemExit(f"this machine has Hatchling installed already ({', '.join(there[:3])}): lost-remove takes away one that a trial left")
+        weeks_round.add(args.file, {"line": "installing"})
+        control = lost_run.Apart(args.release, model_endpoint=endpoint, model=declared["model"], hosted=declared["hosted"], log=log)
+        stopped = (lost_list if listed else lost_run).go(trial, round_, asks, control, connect, args.clock, declared["wait"], standin, player, say)
+    except lost_run.Neighbour as why:
+        stopped = str(why)
+    finally:
+        weeks_run.no_more_stops()
+        lost_gone(args.file, control)
+        if standin:
+            standin.close()
+        log.close()
+    trial = lost_list.opened(args.file)
+    say("the file's {} lines, the last one's hash: {}".format(*trial.last))
+    say(f"stopped: {stopped}" if stopped else f"all of that is asked; whole passes: {trial.whole()}")
+    return 1 if stopped else 0
+
+
+def lost_gone(path, control):
+    """Removes a trial's install, unless another Hatchling runs beside it:
+    the file then says that it was left."""
+    if control:
+        try:
+            control.remove()
+            weeks_round.add(path, {"line": "removed"})
+        except lost_run.Neighbour:
+            pass
+    if lost_list.opened(path).install() == "installing" and present():
+        weeks_round.add(path, {"line": "left", "why": "its install is still there: once the other Hatchling is stopped, lost-remove takes it away"})
+        say("its install is left as it is: once the other Hatchling is stopped, take it away with lost-remove")
+
+
+def cmd_lost_remove(args):
+    if lost_list.opened(args.file).install() != "left":
+        raise weeks_round.NotARound("it left no install")
+    with open(f"{args.file}.install.log", "a", encoding="utf-8") as log:
+        try:
+            lost_run.Apart.left(log).remove()
+        except lost_run.Neighbour:
+            raise SystemExit("another Hatchling runs on this PC still: nothing was removed") from None
+    weeks_round.add(args.file, {"line": "removed"})
+    say("its install is removed")
+    return 0
+
+
+def cmd_lost_sheet(args):
+    text, digest = lost.sheet(lost_list.readable(lost_trial(args)), args.third)
+    with open(args.out, "x", encoding="utf-8", newline="\n") as out:
+        out.write(text)
+    say(f"sheet {digest}: {text.count(chr(10) + '=== ')} lines in {args.out}")
+    return 0
+
+
+def cmd_lost_read(args):
+    with open(args.reading, encoding="utf-8") as file:
+        text = file.read()
+    trial = lost_list.readable(lost_trial(args))
+    say(lost.give(trial, args.third, text, args.reader, "a person" if args.person else "{}, version {}".format(*args.model)))
+    say("the file's {} lines, the last one's hash: {}".format(*lost_list.opened(args.file).last))
+    return 0
+
+
+def cmd_lost_compare(args):
+    trial = lost_trial(args)
+    by = lost_list if isinstance(trial, lost_list.Listed) else lost
+    sys.stdout.write(by.report(trial, None if args.asked else by.compare(trial)))
+    return 0
+
+
 def weeks_checked(command):
     """`command`, with what's wrong with a round said plainly."""
     def run(args):
@@ -938,6 +1094,59 @@ def main(argv=None):
     judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than the other, by the rule")
     judged.add_argument("file", help="the round's file")
     judged.set_defaults(func=weeks_checked(cmd_weeks_compare))
+
+    fixed = sub.add_parser("lost-declare", help="a draft: which questions of a finished round of weeks are asked again, with what "
+                           "the owner said in the store and without it")
+    fixed.add_argument("file", help="the trial's own file, which this makes")
+    fixed.add_argument("--trial", required=True, help="its name")
+    fixed.add_argument("--round", required=True, metavar="FILE", help="the finished round's file")
+    fixed.add_argument("--earlier", nargs="+", required=True, metavar="TRIAL",
+                       help="every trial before this one, those stopped or undecided too, whose files lie beside this one's; or: none")
+    fixed.add_argument("--lives-of", required=True, metavar="ARM", help="the arm of that round whose lives and memories are taken")
+    fixed.add_argument("--list", metavar="FILE", help="ask the questions this file names, and judge them by the rule in it (docs/bench.md); "
+                       "each earlier trial is then named as NAME=HASH, the hash of its last line")
+    fixed.add_argument("--release", required=True, help="the release's folder")
+    fixed.add_argument("--hosted", help="a hosted provider install.sh knows")
+    fixed.add_argument("--model")
+    fixed.add_argument("--standin", action="store_true", help="no model: a scripted stand-in, to prove the way through")
+    fixed.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most the whole trial may cost; a paid model needs it")
+    fixed.add_argument("--wait", type=int, default=WAIT, help="seconds a question's run may take")
+    fixed.set_defaults(func=weeks_checked(cmd_lost_declare))
+
+    again = sub.add_parser("lost", help="ask a trial's questions on a throwaway install: whole passes, or one life or one question of them")
+    again.add_argument("file", help="the trial's file")
+    again.add_argument("--round", required=True, metavar="FILE", help="the finished round's file")
+    again.add_argument("--release", required=True, help="the release's folder it was declared with")
+    again.add_argument("--clock", required=True, metavar="LIBRARY", help="bench/clock.rs, built")
+    again.add_argument("--pass", dest="passes", type=int, nargs="+", required=True, choices=range(1, lost_list.MOST + 1))
+    again.add_argument("--life", type=int)
+    again.add_argument("--question", metavar="ID")
+    again.set_defaults(func=weeks_checked(cmd_lost))
+
+    taken = sub.add_parser("lost-remove", help="remove the install that a trial left since another Hatchling ran beside it")
+    taken.add_argument("file", help="the trial's file")
+    taken.set_defaults(func=weeks_checked(cmd_lost_remove))
+
+    pages = sub.add_parser("lost-sheet", help="write what a reader judges: every answer, not saying which arm's it is")
+    pages.add_argument("file", help="the trial's file")
+    pages.add_argument("--out", required=True)
+    pages.add_argument("--third", action="store_true", help="the lines the two readings that count differ on")
+    pages.set_defaults(func=weeks_checked(cmd_lost_sheet))
+
+    taken = sub.add_parser("lost-read", help="put a reader's reading into the trial's file, whether it counts or not")
+    taken.add_argument("file", help="the trial's file")
+    taken.add_argument("reading", metavar="READING")
+    taken.add_argument("--reader", required=True, help="who read it, by a name nobody else in the trial has")
+    by = taken.add_mutually_exclusive_group(required=True)
+    by.add_argument("--person", action="store_true")
+    by.add_argument("--model", nargs=2, metavar=("NAME", "VERSION"))
+    taken.add_argument("--third", action="store_true")
+    taken.set_defaults(func=weeks_checked(cmd_lost_read))
+
+    shows = sub.add_parser("lost-compare", help="what a trial shows, by its rule")
+    shows.add_argument("file", help="the trial's file")
+    shows.add_argument("--asked", action="store_true", help="only what was asked, what it cost and what the searches gave")
+    shows.set_defaults(func=weeks_checked(cmd_lost_compare))
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
     beside.add_argument("file")
