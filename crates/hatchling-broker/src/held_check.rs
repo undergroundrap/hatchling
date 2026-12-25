@@ -707,7 +707,19 @@ mod tests {
         let hit = HeldHit::default();
         hit.waits_for_marks();
         let began = Instant::now();
-        assert!(!hit.until_marked(&on, short), "nobody noted anything");
+        // One that never ends by itself is stopped here, so this fails and
+        // doesn't hang.
+        let last = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| hit.until_marked(&last, short));
+            let gave_up = (0..2000).any(|_| {
+                std::thread::sleep(short / 2);
+                session.is_finished()
+            });
+            last.store(true, Ordering::Release);
+            assert!(gave_up, "nobody noted anything, and its time was up");
+            assert!(!session.join().unwrap());
+        });
         assert!(!hit.until_marked(&off, long), "its session is stopped");
         assert!(began.elapsed() < long, "and that ended the wait");
 
