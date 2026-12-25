@@ -125,6 +125,12 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
             ),
+            Some(RunFailure::NoSuchModel) => format!(
+                "The model's server{named} answered, but with \"not found\". Most often it doesn't have this model, or not for your account: choose another in Settings, or, if its server runs on this computer, get the model there first. If that isn't it, the server's address may be wrong: `sudo hatchling-broker doctor` tests it."
+            ),
+            Some(RunFailure::ServerFault) => format!(
+                "The model's server{named} answered, but with an error of its own. Try again in a while, or switch to another model in Settings. If the server runs on this computer, its own log may say what went wrong."
+            ),
             Some(RunFailure::RequestRefused) => format!(
                 "The model's server{named} refused Hatchling's request as it was sent: it doesn't take something in it. Most often that's how hard the model was asked to think: choose Default for it in Settings, beside the model, or change HATCHLING_SCHEDULER_MODEL_REASONING (HATCHLING_SCHEDULER_MODEL_OTHER_REASONING for the second server). Otherwise its server's reply is in this run's activity, under What the model saw, while traces are kept, and `sudo hatchling-broker doctor` checks the setup."
             ),
@@ -384,6 +390,12 @@ pub trait Keeps {
         server: Option<&str>,
     );
 
+    /// Tells the owner when the last answer couldn't be kept, once, and that
+    /// the conversation is kept again once it has been for a while at `now`
+    /// (#1265). Called at the end of each turn, answered or not: by then
+    /// they were shown the answer it speaks of.
+    fn tell_unkept(&self, _now: Timestamp) {}
+
     /// Keeps that the conversation `sent_in` read from outside (WO-057),
     /// while it's still the chat's.
     fn taint(&self, sent_in: u64);
@@ -454,6 +466,12 @@ impl<K: Keeps> Keeps for Option<K> {
     ) {
         if let Some(keeps) = self {
             keeps.keep(sent_in, kept, run, record, server);
+        }
+    }
+
+    fn tell_unkept(&self, now: Timestamp) {
+        if let Some(keeps) = self {
+            keeps.tell_unkept(now);
         }
     }
 
@@ -1688,7 +1706,7 @@ pub fn chat_forever<'scope, 'env>(
     // held, or one that couldn't be read (WO-069).
     let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
     let carried = carried_at_start(store.as_ref());
-    let keeps = store.map(|store| SealedConversation::new(store, hub).with_said(config));
+    let keeps = store.map(|store| SealedConversation::new(store, hub, config));
     let mut chat = Chat::resuming(grants, open, kept, keeps)
         .tainted(tainted)
         .begun(begun)
@@ -1787,6 +1805,7 @@ where
             offer.conversation,
         );
     }
+    chat.keeps.tell_unkept(now);
     // What waits is kept whenever it changed, however it did (#1193):
     // sent through the ingress, or taken by a session's channel.
     chat.keeps.kept_waiting();
@@ -3663,7 +3682,7 @@ mod tests {
         let started = || {
             let store = ConversationStore::of(&config, &key);
             let carried = carried_at_start(store.as_ref());
-            let keeps = store.map(|store| SealedConversation::new(store, &hub));
+            let keeps = store.map(|store| SealedConversation::new(store, &hub, &config));
             let kept = Conversation::default();
             Chat::<Spent, _>::resuming(vec![send_local()], hub.conversation(), kept, keeps)
                 .with_follow_ups(&hub)
@@ -3933,6 +3952,53 @@ mod tests {
             ["carried 1", kept.as_str(), "shown this far", "note cleared"]
         );
         assert_eq!((answered, offered), (false, true));
+    }
+
+    /// The owner is told that an answer couldn't be kept once the answer has
+    /// been given to them, whether or not it reached them, and every turn has
+    /// what's to be told looked at, as time alone may end it (#1265).
+    #[test]
+    fn an_unkept_answer_is_told_of_after_it() {
+        struct Says<'a>(&'a Answers, &'a RefCell<Vec<usize>>);
+        impl Keeps for Says<'_> {
+            fn keep(
+                &self,
+                _: u64,
+                _: &Conversation,
+                _: Option<&str>,
+                _: Option<&RunRecord>,
+                _: Option<&str>,
+            ) {
+            }
+            fn tell_unkept(&self, now: Timestamp) {
+                assert_eq!(now, Timestamp::UNIX_EPOCH);
+                self.1.borrow_mut().push(self.0.delivered.borrow().len());
+            }
+            fn taint(&self, _: u64) {}
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+        }
+        for (refuse, step) in [(false, Step::Answered), (true, Step::Undelivered)] {
+            let answers = Answers {
+                refuse,
+                ..Answers::default()
+            };
+            let after = RefCell::default();
+            let launches = Launches::default();
+            launches.outcomes.borrow_mut().push(Ok(answering("hi")));
+            let mut chat = Chat::resuming(
+                vec![send_local()],
+                0,
+                Conversation::default(),
+                Some(Says(&answers, &after)),
+            );
+            let config = crate::api_auth::tests::owner_config(None);
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let _ = hub.inject(message("hello"));
+            let now = Timestamp::UNIX_EPOCH;
+            let mut turn = || chat_turn(&mut chat, &config, &hub, &launches, &answers, now);
+            assert_eq!([turn(), turn(), turn()], [Step::Started, step, Step::Idle]);
+            assert_eq!(*after.borrow(), [0, 1, 1], "{refuse}");
+        }
     }
 
     /// An answer the gate replaced is never kept: what its run did is
@@ -5192,7 +5258,7 @@ mod tests {
         let owner = crate::said::tests::Owner::new("chat-run");
         let keeps = || {
             let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-            SealedConversation::new(store, &owner.hub).with_said(&owner.config)
+            SealedConversation::new(store, &owner.hub, &owner.config)
         };
         let kept = Conversation::default;
         let mut failing = Chat::<EndedIn, _>::resuming(vec![send_local()], 0, kept(), keeps())
@@ -5221,7 +5287,7 @@ mod tests {
         let file = "[a file: notes.txt] The plumber comes at nine.";
         owner.hub.note(String::from("0001-a"), String::from(file));
         let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
         let mut chat =
             Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                 .with_follow_ups(&owner.hub);
@@ -5253,7 +5319,7 @@ mod tests {
         owner.sends("before", "The car is a Fiat.");
         owner.plants("said-0", b"{");
         let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
         let mut chat =
             Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                 .with_follow_ups(&owner.hub);
@@ -5270,12 +5336,60 @@ mod tests {
         assert!(!owner.told().contains(&String::from(crate::said::UNKEPT)));
     }
 
+    /// With the disk full, the owner is told once that what they wrote may not
+    /// be found later, and, after the answer, that it and they may not be in
+    /// the conversation (#1265). That it's kept again they're told an hour on,
+    /// with nothing more sent.
+    #[test]
+    fn an_owner_whose_message_and_answer_cant_be_kept_is_told_of_each() {
+        use crate::said::{NOW_KEPT, UNKEPT};
+        use conversation_store::{KEPT_AGAIN, UNKEPT_ANSWER};
+        use hatchling_vault::fault::{Step as At, fail_from, fail_no_more};
+        const T0: i64 = 1_798_034_700;
+        let owner = crate::said::tests::Owner::new("chat-disk-full");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let (launches, answers) = (SpentSeen::default(), Answers::default());
+        let mut turn = |at: i64| {
+            let now = Timestamp::from_second(T0 + at).unwrap();
+            chat_turn(
+                &mut chat,
+                &owner.config,
+                &owner.hub,
+                &launches,
+                &answers,
+                now,
+            )
+        };
+        let mut answered = |cell: &'static str, at| {
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let _ = owner.hub.inject(message("The hall is free."));
+            assert_eq!([turn(at), turn(at)], [Step::Started, Step::Answered]);
+        };
+        answered("run-said-room-left", 0);
+        assert_eq!(owner.told(), [NOW_KEPT]);
+        fail_from(At::TempWrite, 0, usize::MAX);
+        answered("run-said-disk-full", 1);
+        assert_eq!(owner.told(), [NOW_KEPT, UNKEPT, UNKEPT_ANSWER]);
+        answered("run-said-still-full", 2);
+        assert!(fail_no_more(), "nothing failed");
+        answered("run-said-room-again", 3);
+        assert_eq!(turn(3_602), Step::Idle);
+        assert_eq!(owner.told().len(), 3, "once each");
+        assert_eq!(turn(3_603), Step::Idle);
+        assert_eq!(turn(9_000), Step::Idle);
+        assert_eq!(owner.told().get(3..), Some([KEPT_AGAIN.into()].as_slice()));
+    }
+
     /// WO-081: the owner said it, though no run could be given it.
     #[test]
     fn what_the_owner_sent_is_kept_though_no_run_starts() {
         let owner = crate::said::tests::Owner::new("chat-no-run");
         let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
         let mut chat =
             Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                 .with_follow_ups(&owner.hub);
@@ -5305,7 +5419,7 @@ mod tests {
         use hatchling_core::run_failure::RunFailure;
         let owner = crate::said::tests::Owner::new("chat-failed-hit");
         let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
         let mut chat =
             Chat::<EndedIn, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                 .with_follow_ups(&owner.hub);
@@ -5350,7 +5464,7 @@ mod tests {
                 &[held.to_owned()],
             )
             .unwrap();
-        let keeps = SealedConversation::new(store(), &owner.hub).with_said(&owner.config);
+        let keeps = SealedConversation::new(store(), &owner.hub, &owner.config);
         let mut chat =
             Chat::<Spent, _>::resuming(vec![send_local()], 1, Conversation::default(), keeps)
                 .with_follow_ups(&owner.hub);
@@ -5401,7 +5515,7 @@ mod tests {
             let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
             let begun = resumes_held(Some(&store()), &hub).unwrap();
             assert_eq!(begun, before, "{name}");
-            let keeps = SealedConversation::new(store(), &hub).with_said(&owner.config);
+            let keeps = SealedConversation::new(store(), &hub, &owner.config);
             let mut chat =
                 Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                     .begun(begun)
@@ -5416,41 +5530,6 @@ mod tests {
             );
             let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
             assert_eq!(marked, !before, "{name}");
-        }
-    }
-
-    /// An answer that can't be kept is told, once until the next start, and
-    /// so is one that waits for the conversation's mark: the owner would
-    /// count on it being there after a restart. One that's kept isn't.
-    #[test]
-    fn the_owner_is_told_that_an_answer_wasnt_kept() {
-        use crate::said::UNKEPT_ANSWER;
-        use hatchling_vault::fault::{Step, fail_from, fail_no_more};
-        for owed in [false, true] {
-            let owner = crate::said::tests::Owner::new(&format!("chat-unkept-{owed}"));
-            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-            let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
-            let sent_in = owner.hub.conversation();
-            let mut talk = Conversation::default();
-            let mut answers = |user: &str| {
-                let exchange = ChatExchange {
-                    user: user.to_owned(),
-                    assistant: String::from("Yes."),
-                };
-                talk.push(exchange, &Bounds::LEAST);
-                keeps.keep(sent_in, &talk, None, None, None);
-            };
-            answers("Hello.");
-            assert!(owner.told().is_empty(), "{owed}: it was kept");
-            fail_from(Step::TempWrite, 0, usize::MAX);
-            if owed {
-                keeps.taint(sent_in);
-            }
-            answers("The car is a Fiat.");
-            answers("The hall is free.");
-            assert!(fail_no_more(), "{owed}: nothing failed");
-            answers("Bye.");
-            assert_eq!(owner.told(), [UNKEPT_ANSWER], "{owed}");
         }
     }
 
@@ -5673,6 +5752,32 @@ mod tests {
             told.starts_with("There wasn't enough memory for this")
                 && told.contains("when less is running"),
             "{told}"
+        );
+    }
+
+    /// A run whose model's server answered, and not with its model, says so,
+    /// and what can help (#1276).
+    #[test]
+    fn a_failed_run_is_explained_by_what_its_server_said() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
+        // It answered, so nobody is sent to look whether it runs (#1276).
+        let gone = chat_failed(exited(RunFailure::NoSuchModel), Some("qwen3.5:9b"));
+        assert!(
+            gone.starts_with("The model's server (qwen3.5:9b) answered, but with \"not found\".")
+                && gone.contains("doesn't have this model, or not for your account")
+                && gone.contains("choose another in Settings")
+                && !gone.contains("running and reachable"),
+            "{gone}"
+        );
+        let fault = chat_failed(exited(RunFailure::ServerFault), None);
+        assert!(
+            fault.starts_with(
+                "The model's server answered, but with an error of its own. Try again in a while"
+            ) && !fault.contains("running and reachable")
+                && !fault.contains("doctor"),
+            "{fault}"
         );
     }
 
@@ -6440,7 +6545,7 @@ mod tests {
             let owner = crate::said::tests::Owner::new(&format!("chat-may-keep-{has}"));
             let keeps = has.then(|| {
                 let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-                SealedConversation::new(store, &owner.hub).with_said(&owner.config)
+                SealedConversation::new(store, &owner.hub, &owner.config)
             });
             let mut chat =
                 Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)

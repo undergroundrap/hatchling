@@ -2286,7 +2286,7 @@ fn why_not_typed(
 
 /// What the agent is told when the page changed while the owner decided
 /// on an act there: the yes was for the page as it was.
-const CHANGED_SINCE: &str = "the page changed while the owner decided, so nothing was done. Look at the page again, and ask for it once more only if it still needs doing: the owner is then shown the page as it is now";
+pub(crate) const CHANGED_SINCE: &str = "the page changed while the owner decided, so nothing was done. Look at the page again, and ask for it once more only if it still needs doing: the owner is then shown the page as it is now";
 
 /// A field of the broker's own words.
 fn broker_field(label: &str, value: &str) -> ConfirmationField {

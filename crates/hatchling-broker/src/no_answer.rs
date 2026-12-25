@@ -11,12 +11,23 @@ use hatchling_core::chat_stream::THINKING_FIELDS;
 use hatchling_model::stream::is_stream;
 use serde_json::Value;
 
-/// Whether `body`, a model's reply that came with success, holds an error and
-/// nothing the model said before it: a stream's, or one JSON reply's. One that
-/// can't be read as either isn't known to.
-pub(crate) fn failed_unsaid(body: &[u8]) -> bool {
+use crate::held_check::ServerSaid;
+
+/// An error in place of an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Failed {
+    /// What it says of the model's server, when it's one of these: nothing of
+    /// a limit, the key or the credit, which aren't an error of its own.
+    pub said: Option<ServerSaid>,
+}
+
+/// The error in `body`, a model's reply that came with success, when it holds
+/// one and nothing the model said before it: a stream's, or one JSON reply's.
+/// One that can't be read as either isn't known to.
+pub(crate) fn failed_unsaid(body: &[u8]) -> Option<Failed> {
     if !is_stream(body) {
-        return serde_json::from_slice(body).is_ok_and(|reply| is_error(&reply));
+        let reply = serde_json::from_slice(body).ok()?;
+        return is_error(&reply).then(|| Failed { said: said(&reply) });
     }
     let text = String::from_utf8_lossy(body);
     let mut data = String::new();
@@ -26,14 +37,62 @@ pub(crate) fn failed_unsaid(body: &[u8]) -> bool {
         } else if line.is_empty() && !data.is_empty() {
             let event = serde_json::from_str(&std::mem::take(&mut data)).unwrap_or_default();
             if is_error(&event) {
-                return true;
+                return Some(Failed { said: said(&event) });
             }
             if says_something(&event) {
-                return false;
+                return None;
             }
         }
     }
-    false
+    None
+}
+
+/// The codes and types that say a call was turned away for a limit, the key
+/// or the credit.
+const TURNED_AWAY: [&str; 10] = [
+    "401",
+    "402",
+    "403",
+    "429",
+    "authentication_error",
+    "billing_error",
+    "permission_error",
+    "rate_limit_error",
+    "rate_limit_exceeded",
+    "insufficient_quota",
+];
+
+/// The code and the type that say there's no such model.
+const NOT_FOUND: [&str; 2] = ["404", "not_found_error"];
+
+/// What `event`, an error, says of the model's server (#1276). A relay gives
+/// the status its server answered with as the error's `code`, and an API that
+/// names an error by its type has one for each status: either means what the
+/// status does. Nothing is known of one that turned the call away for a limit,
+/// the key or the credit; anything else is an error of the server's own.
+fn said(event: &Value) -> Option<ServerSaid> {
+    let names = |these: &[&str]| {
+        [
+            "/error/code",
+            "/error/type",
+            "/code",
+            "/response/error/code",
+        ]
+        .iter()
+        .filter_map(|at| event.pointer(at))
+        .any(|name| {
+            let number = name.as_u64().map(|code| code.to_string());
+            let text = number.as_deref().or_else(|| name.as_str());
+            text.is_some_and(|text| these.contains(&text.trim()))
+        })
+    };
+    if names(&TURNED_AWAY) {
+        None
+    } else if names(&NOT_FOUND) {
+        Some(ServerSaid::NoSuchModel)
+    } else {
+        Some(ServerSaid::Fault)
+    }
 }
 
 /// The type a Messages or a Responses event names; empty for a chat
@@ -92,6 +151,8 @@ mod tests {
     #[test]
     fn an_error_in_place_of_an_answer_is_none() {
         let starts = r#"{"choices":[{"delta":{"role":"assistant","content":"","tool_calls":[]}}]}"#;
+        let failed = |said| Some(Failed { said });
+        let fault = failed(Some(ServerSaid::Fault));
         for events in [
             &[TOLD][..],
             &[starts, TOLD],
@@ -101,17 +162,65 @@ mod tests {
                 r#"{"type":"error","error":{"type":"rate_limit_error"}}"#,
             ],
             &[r#"{"type":"error","code":"rate_limit_exceeded","message":"m"}"#],
-            &[
-                r#"{"type":"response.created","response":{"error":null}}"#,
-                r#"{"type":"response.failed","response":{"error":{"code":"server_error"}}}"#,
-            ],
         ] {
-            assert!(failed_unsaid(&stream(events)), "{events:?}");
+            assert_eq!(failed_unsaid(&stream(events)), failed(None), "{events:?}");
         }
+        let events = [
+            r#"{"type":"response.created","response":{"error":null}}"#,
+            r#"{"type":"response.failed","response":{"error":{"code":"server_error"}}}"#,
+        ];
+        assert_eq!(failed_unsaid(&stream(&events)), fault);
         let split = b"data: {\"error\":\r\ndata: {\"code\":429}}\r\n\r\n";
-        assert!(failed_unsaid(split));
-        assert!(failed_unsaid(b"data: {\"error\":{}}"), "its last line");
-        assert!(failed_unsaid(br#"{"error":{"code":502}}"#));
+        assert_eq!(failed_unsaid(split), failed(None));
+        let last = failed_unsaid(b"data: {\"error\":{}}");
+        assert_eq!(last, fault, "its last line");
+        assert_eq!(failed_unsaid(br#"{"error":{"code":502}}"#), fault);
+    }
+
+    /// Only a 404, by its code or its type, says that the model isn't there,
+    /// wherever an API's error has one. One for a limit, the key or the credit
+    /// is no answer either, and says nothing of the server; any other, or
+    /// none, is a fault (#1276).
+    #[test]
+    fn an_error_says_what_its_code_does() {
+        let gone = Some(ServerSaid::NoSuchModel);
+        let fault = Some(ServerSaid::Fault);
+        for (event, says) in [
+            (r#"{"error":{"code":404,"message":"no endpoints"}}"#, gone),
+            (r#"{"error":{"code":" 404 "}}"#, gone),
+            (r#"{"type":"error","code":"404"}"#, gone),
+            (
+                r#"{"response":{"error":{"code":404}},"type":"response.failed"}"#,
+                gone,
+            ),
+            (
+                r#"{"type":"error","error":{"type":"not_found_error"}}"#,
+                gone,
+            ),
+            (r#"{"error":{"code":429,"message":"limit"}}"#, None),
+            (r#"{"error":{"code":"401"}}"#, None),
+            (r#"{"error":{"code":402}}"#, None),
+            (r#"{"error":{"code":403}}"#, None),
+            (r#"{"error":{"type":"authentication_error"}}"#, None),
+            (r#"{"error":{"type":"billing_error"}}"#, None),
+            (r#"{"error":{"type":"permission_error"}}"#, None),
+            (r#"{"error":{"type":"rate_limit_error"}}"#, None),
+            (r#"{"type":"error","code":"rate_limit_exceeded"}"#, None),
+            (
+                r#"{"error":{"type":"insufficient_quota","code":null}}"#,
+                None,
+            ),
+            (r#"{"error":{"type":"overloaded_error"}}"#, fault),
+            (r#"{"error":{"code":400}}"#, fault),
+            (r#"{"error":{"code":4040}}"#, fault),
+            (r#"{"error":{"code":"model_not_found"}}"#, fault),
+            (r#"{"error":{"message":"404"}}"#, fault),
+            (r#"{"error":"404"}"#, fault),
+        ] {
+            let says = Some(Failed { said: says });
+            assert_eq!(failed_unsaid(&stream(&[event])), says, "{event}");
+            assert_eq!(failed_unsaid(event.as_bytes()), says, "{event}");
+        }
     }
 
     /// An error after the model began to answer came of a call that was
@@ -127,11 +236,11 @@ mod tests {
             r#"{"type":"response.output_item.added","item":{}}"#,
             r#"{"type":"response.output_text.delta","delta":"He"}"#,
         ] {
-            assert!(!failed_unsaid(&stream(&[said, TOLD])), "{said}");
+            assert_eq!(failed_unsaid(&stream(&[said, TOLD])), None, "{said}");
         }
-        assert!(!failed_unsaid(&stream(&["{}", "[DONE]"])));
+        assert_eq!(failed_unsaid(&stream(&["{}", "[DONE]"])), None);
         for whole in [&b"{}"[..], br#"{"error":null,"output":[]}"#, b"busy", b""] {
-            assert!(!failed_unsaid(whole), "{whole:?}");
+            assert_eq!(failed_unsaid(whole), None, "{whole:?}");
         }
     }
 
@@ -140,6 +249,6 @@ mod tests {
     #[test]
     fn an_event_is_read_whole_with_other_fields_within_its_data() {
         let told = "event: error\ndata: {\"error\":\nid: 7\ndata: {\"code\":429}}\n\n";
-        assert!(failed_unsaid(told.as_bytes()));
+        assert_eq!(failed_unsaid(told.as_bytes()), Some(Failed { said: None }));
     }
 }
