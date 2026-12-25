@@ -785,7 +785,9 @@ fn past_the_most_the_oldest_go_first() {
     let text = long();
     let first = keep(&said, &new(&text));
     // As if a year had filled it: the last page's number stands for them.
-    let page = |id| {
+    // Only that one is near its bound: the others are short, as each is
+    // sealed once and opened many times.
+    let page = |id, text: &str| {
         let kept = Page {
             next: 1,
             said: vec![Message {
@@ -796,14 +798,25 @@ fn past_the_most_the_oldest_go_first() {
                 to: String::new(),
                 marked: false,
                 cut: None,
-                text: text.clone(),
+                text: String::from(text),
             }],
         };
         Said::encoded(&kept).unwrap()
     };
-    for number in 1..1024 {
-        plant(&config, &key, &page_name(number), &page(number * NUMBERS));
+    for number in 1..1023 {
+        plant(
+            &config,
+            &key,
+            &page_name(number),
+            &page(number * NUMBERS, "It rained."),
+        );
     }
+    plant(
+        &config,
+        &key,
+        &page_name(1023),
+        &page(1023 * NUMBERS, &text),
+    );
     // What the app is told of it: whether some went, and since when they're
     // there.
     let told = || {
