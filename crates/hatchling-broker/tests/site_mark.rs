@@ -296,7 +296,7 @@ fn a_run_that_asks_before_its_chat_noted_it_waits_for_that() {
     let runs = chat(
         &config(&base),
         &[("fetch:https://b.test/y", 0), ("fetch:https://b.test/y", 0)],
-        Duration::from_millis(1500),
+        Duration::from_secs(1),
     );
     let [clean, later] = <[_; 2]>::try_from(runs).unwrap();
     let site = String::from("https://b.test");
