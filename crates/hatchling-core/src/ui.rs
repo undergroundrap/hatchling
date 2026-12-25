@@ -6884,7 +6884,8 @@ mod tests {
         );
     }
 
-    /// What a message says is in no debug print, so in no log.
+    /// What a message says is in no debug print, so in no log: which it is,
+    /// and how long, are.
     #[test]
     fn a_messages_words_are_not_in_its_debug() {
         let kept = SaidKept {
@@ -6903,6 +6904,11 @@ mod tests {
         };
         let shown = format!("{kept:?}{hit:?}");
         assert!(!shown.contains("quillmere"));
+        let which = r#"{ id: "said/7", bytes: 9, .. }"#;
+        assert!(
+            shown == format!("SaidKept {which}SaidHit {which}"),
+            "a debug print doesn't say which message it is"
+        );
     }
 
     /// v37 (#863): what's too long for one answer.

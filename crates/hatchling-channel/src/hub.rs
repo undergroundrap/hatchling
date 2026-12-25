@@ -942,6 +942,8 @@ mod tests {
             });
         };
         assert!(!hub.takes_put(0));
+        // One more there than in the next, or either's count would do.
+        sends();
         sends();
         hub.new_conversation();
         sends();
