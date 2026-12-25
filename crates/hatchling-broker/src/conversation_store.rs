@@ -1690,6 +1690,13 @@ fn show_with(bus: &Bus, resumed: &Resumed, runs: &[String]) {
     }
 }
 
+/// What the owner is told when an answer, with what they wrote before it,
+/// couldn't be kept in the conversation (#1265).
+pub const UNKEPT_ANSWER: &str = "The last answer, and what you wrote before it, may not have been kept on this computer. The conversation goes on, but they may be missing from it once Hatchling starts again. The disk may be full or failing. What comes next may not be kept either: you're told when it is, unless Hatchling starts again first.";
+
+/// What they're told once an answer is kept again.
+pub const KEPT_AGAIN: &str = "The conversation is kept on this computer again. What was said while it couldn't be may still be missing from it once Hatchling starts again.";
+
 /// The chat's sealed conversation: each exchange kept while the local
 /// hub's conversation is still the one it was sent in.
 #[derive(Debug)]
@@ -1705,6 +1712,12 @@ pub struct SealedConversation<'k> {
     /// The conversation whose taint couldn't be kept, plus one: none is
     /// zero. It's kept before any more of that conversation is.
     untainted: std::sync::atomic::AtomicU64,
+    /// Whose app is told when an answer can't be kept (#1265).
+    telling: Option<&'k Config>,
+    /// Whether the last answer couldn't be kept.
+    is_unkept: std::sync::atomic::AtomicBool,
+    /// Whether the owner was told that, and not yet of its end.
+    is_told: std::sync::atomic::AtomicBool,
 }
 
 impl<'k> SealedConversation<'k> {
@@ -1717,7 +1730,18 @@ impl<'k> SealedConversation<'k> {
             kept_at: std::sync::atomic::AtomicU64::new(0),
             unkept_at: std::sync::atomic::AtomicU64::new(0),
             untainted: std::sync::atomic::AtomicU64::new(0),
+            telling: None,
+            is_unkept: std::sync::atomic::AtomicBool::new(false),
+            is_told: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The owner of `config` told, in the chat, when an answer can't be kept,
+    /// and when one is again (#1265).
+    #[must_use]
+    pub const fn telling(mut self, config: &'k Config) -> Self {
+        self.telling = Some(config);
+        self
     }
 
     /// Whether the taint of the conversation `sent_in` couldn't be kept yet.
@@ -1750,12 +1774,37 @@ impl Keeps for SealedConversation<'_> {
         record: Option<&RunRecord>,
         server: Option<&str>,
     ) {
-        if !self.may_keep(sent_in) {
+        let current = || self.hub.conversation() == sent_in;
+        let is_unkept = if self.may_keep(sent_in) {
+            match self.store.keep_if(current, kept, run, record, server) {
+                Ok(true) => false,
+                // One the owner left meanwhile isn't kept, and none is lost.
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "the conversation can't be kept");
+                    true
+                }
+            }
+        } else {
+            true
+        };
+        self.is_unkept
+            .store(is_unkept, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn tell_unkept(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let is_unkept = self.is_unkept.load(SeqCst);
+        if is_unkept == self.is_told.load(SeqCst) {
             return;
         }
-        let current = || self.hub.conversation() == sent_in;
-        if let Err(error) = self.store.keep_if(current, kept, run, record, server) {
-            tracing::warn!(%error, "the conversation can't be kept");
+        let words = if is_unkept { UNKEPT_ANSWER } else { KEPT_AGAIN };
+        // One that couldn't be told is tried again after the next answer.
+        if self
+            .telling
+            .is_some_and(|config| crate::held_notice::tell(config, words))
+        {
+            self.is_told.store(is_unkept, SeqCst);
         }
     }
 
@@ -1838,6 +1887,8 @@ pub(crate) mod tests {
     pub(crate) fn kept(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
         let scratch = crate::api_auth::tests::scratch(&format!("conversation-{name}"));
         let mut config = crate::api_auth::tests::owner_config(None);
+        // An app is told by its broker's vault: this one's is its own.
+        config.vault.root = scratch.0.join("vault");
         config.scheduler.conversation = scratch.0.join("conversation");
         // Scheduling on, as the memory loop runs only then (#797).
         config.scheduler.root = scratch.0.join("schedules");
@@ -2887,6 +2938,119 @@ pub(crate) mod tests {
         assert!(store.hold_waited().unwrap().is_some());
         store.start_new(|| {}).unwrap();
         assert_eq!(store.waited().unwrap(), None);
+    }
+
+    /// While its store is `away`, nothing can be kept there or read.
+    struct Away(std::path::PathBuf);
+
+    impl Away {
+        fn of(config: &Config) -> Self {
+            let root = config.scheduler.conversation.clone();
+            std::fs::rename(&root, root.with_extension("away")).unwrap();
+            std::fs::write(&root, b"").unwrap();
+            Self(root)
+        }
+
+        fn back(self) {
+            std::fs::remove_file(&self.0).unwrap();
+            std::fs::rename(self.0.with_extension("away"), &self.0).unwrap();
+        }
+    }
+
+    /// An answer that can't be kept is told of, once however many follow, and
+    /// so is one that waits for its conversation's mark; and once more when
+    /// one is kept again (#1265). Each spell is told of by itself.
+    #[test]
+    fn the_owner_is_told_when_answers_cant_be_kept_and_when_they_are_again() {
+        for owes in [false, true] {
+            let (config, _scratch, key) = kept(&format!("unkept-told-{owes}"));
+            let bus = std::sync::Arc::new(Bus::starting_at(1));
+            crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let sealed = SealedConversation::new(store, &hub).telling(&config);
+            let sent_in = hub.conversation();
+            let mut talk = Conversation::default();
+            let mut answers = |user: &str| {
+                talk.push(exchange(user, "Yes."), &Bounds::LEAST);
+                sealed.keep(sent_in, &talk, None, None, None);
+                sealed.tell_unkept();
+                sealed.tell_unkept();
+            };
+            answers("Hello.");
+            assert_eq!(system_said(&bus), Vec::<String>::new(), "it was kept");
+            let away = Away::of(&config);
+            if owes {
+                sealed.taint(sent_in);
+            }
+            answers("The car is a Fiat.");
+            answers("The hall is free.");
+            assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "{owes}");
+            away.back();
+            answers("Bye.");
+            answers("Hello again.");
+            assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN], "{owes}");
+            let away = Away::of(&config);
+            answers("Once more.");
+            away.back();
+            answers("And again.");
+            assert_eq!(
+                system_said(&bus),
+                [UNKEPT_ANSWER, KEPT_AGAIN, UNKEPT_ANSWER, KEPT_AGAIN],
+                "{owes}"
+            );
+        }
+    }
+
+    /// An answer in a conversation the owner has left is neither kept nor
+    /// lost: nothing's told of it, and a spell goes on. With no app open,
+    /// what's to be told waits for one (#1265).
+    #[test]
+    fn an_answer_in_a_conversation_left_tells_nothing() {
+        let (config, _scratch, key) = kept("unkept-left");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(store, &hub).telling(&config);
+        let sent_in = hub.conversation();
+        let talk = holding(&[exchange("Hello.", "Hi.")]);
+        let answers = |sent_in| {
+            sealed.keep(sent_in, &talk, None, None, None);
+            sealed.tell_unkept();
+        };
+        answers(sent_in);
+        let away = Away::of(&config);
+        answers(sent_in);
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        answers(sent_in);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "once there's an app");
+        away.back();
+        answers(sent_in.wrapping_add(1));
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER], "not kept, nor lost");
+        answers(sent_in);
+        answers(sent_in.wrapping_add(1));
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN]);
+        // Without an owner to tell, it keeps all the same.
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let quiet = SealedConversation::new(store, &hub);
+        let away = Away::of(&config);
+        quiet.keep(sent_in, &talk, None, None, None);
+        quiet.tell_unkept();
+        away.back();
+        assert_eq!(system_said(&bus).len(), 2);
+    }
+
+    /// What `bus` was told in the chat, as Hatchling.
+    fn system_said(bus: &Bus) -> Vec<String> {
+        let mut said = Vec::new();
+        for event in bus.after(None) {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                if message.author == ChatAuthor::System {
+                    said.push(message.text);
+                }
+            }
+        }
+        said
     }
 
     /// The chat's sealed conversation keeps what waits in its hub (#1193).

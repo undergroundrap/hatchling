@@ -80,8 +80,10 @@ export class ChatBook {
     readonly #trails = new Map<string, Trail>();
     /** The run behind each answer in the owner's own chat that ran out of steps, by the answer's id. */
     readonly #unfinished = new Map<string, string>();
-    /** The last thing said by the owner, or answered by a run, in the owner's own chat: only that answer can be carried on from. What a schedule says there leaves it. */
-    #lastSaid = '';
+    /** What the owner said and runs answered in the owner's own chat, in order: only the last answer to them can be carried on from. */
+    #said: string[] = [];
+    /** Whether each run answered the owner, by its record: a schedule's answers nobody. */
+    readonly #isAnswer = new Map<string, boolean>();
     /** The answers the owner had the agent carry on from. */
     readonly #going = new Set<string>();
     /** The runs whose unfinished asks the owner kept. */
@@ -95,7 +97,7 @@ export class ChatBook {
         this.#updated.set(appChat(entry.chat_id), at);
         this.#messages.set(entry.message_id, message(entry, at));
         if ((entry.author === 'user' || typeof entry.run === 'string') && entry.chat_id === BROKER_MAIN_CHAT)
-            this.#lastSaid = entry.message_id;
+            this.#said.push(entry.message_id);
         if (entry.author === 'system' && entry.chat_id === BROKER_MAIN_CHAT && entry.text.startsWith(NEW_CONVERSATION))
             this.settled();
         if (entry.author === 'system' && typeof entry.remembered === 'string')
@@ -135,10 +137,15 @@ export class ChatBook {
     }
     /** There's nothing to carry on from now, as after a new conversation: the offer goes. */
     settled(): void {
-        this.#lastSaid = '';
+        this.#said = [];
     }
     #mayGoOn(answer: string): boolean {
-        return answer === this.#lastSaid && this.#unfinished.has(answer);
+        return this.#unfinished.has(answer) && answer === this.#said.findLast(id => this.#isTheirs(id));
+    }
+    /** Whether the owner said `id` in their chat, or a run answered them with it. A run's record may come after its words: until then only one that stopped at a limit is known to be theirs, as the broker says that of no schedule's. */
+    #isTheirs(id: string): boolean {
+        const run = this.#runs.get(id);
+        return run === undefined || (this.#isAnswer.get(run) ?? this.#unfinished.has(id));
     }
     /** The run an offer to keep is for, by the offer's id; none for any other message. */
     keepable(id: string): string | undefined {
@@ -158,8 +165,10 @@ export class ChatBook {
     }
     /** A run's record, a chat's or scheduled work's: the line under the answer it wrote, opening the record. */
     trail(event: ActivityEvent): void {
-        if (event.event === 'run_summary')
-            this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did) });
+        if (event.event !== 'run_summary')
+            return;
+        this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did) });
+        this.#isAnswer.set(event.cell_id, event.chat);
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */
     attach(entry: Attachment, at: string): void {

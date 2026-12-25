@@ -125,6 +125,12 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
             ),
+            Some(RunFailure::NoSuchModel) => format!(
+                "The model's server{named} answered, but with \"not found\". Most often it doesn't have this model, or not for your account: choose another in Settings, or, if its server runs on this computer, get the model there first. If that isn't it, the server's address may be wrong: `sudo hatchling-broker doctor` tests it."
+            ),
+            Some(RunFailure::ServerFault) => format!(
+                "The model's server{named} answered, but with an error of its own. Try again in a while, or switch to another model in Settings. If the server runs on this computer, its own log may say what went wrong."
+            ),
             Some(RunFailure::RequestRefused) => format!(
                 "The model's server{named} refused Hatchling's request as it was sent: it doesn't take something in it. Most often that's how hard the model was asked to think: choose Default for it in Settings, beside the model, or change HATCHLING_SCHEDULER_MODEL_REASONING (HATCHLING_SCHEDULER_MODEL_OTHER_REASONING for the second server). Otherwise its server's reply is in this run's activity, under What the model saw, while traces are kept, and `sudo hatchling-broker doctor` checks the setup."
             ),
@@ -384,6 +390,11 @@ pub trait Keeps {
         server: Option<&str>,
     );
 
+    /// Tells the owner when the last answer couldn't be kept, once until one
+    /// is, and then that it is again (#1265). Called once they were shown the
+    /// answer, as that's what it speaks of.
+    fn tell_unkept(&self) {}
+
     /// Keeps that the conversation `sent_in` read from outside (WO-057),
     /// while it's still the chat's.
     fn taint(&self, sent_in: u64);
@@ -450,6 +461,12 @@ impl<K: Keeps> Keeps for Option<K> {
     ) {
         if let Some(keeps) = self {
             keeps.keep(sent_in, kept, run, record, server);
+        }
+    }
+
+    fn tell_unkept(&self) {
+        if let Some(keeps) = self {
+            keeps.tell_unkept();
         }
     }
 
@@ -1183,6 +1200,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             }
         };
         let shown = delivery.deliver_kept(&local, &answer, cell.as_deref(), offered, &mut keep);
+        self.keeps.tell_unkept();
         if current && kept.is_none() {
             self.unshown(spent, record);
         }
@@ -1567,7 +1585,7 @@ pub fn chat_forever<'scope, 'env>(
     // held, or one that couldn't be read (WO-069).
     let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
     let carried = carried_at_start(store.as_ref());
-    let keeps = store.map(|store| SealedConversation::new(store, hub));
+    let keeps = store.map(|store| SealedConversation::new(store, hub).telling(config));
     let mut chat = Chat::resuming(grants, open, kept, keeps)
         .tainted(tainted)
         .skills_told(skills_told)
@@ -3813,6 +3831,46 @@ mod tests {
         assert_eq!((answered, offered), (false, true));
     }
 
+    /// The owner is told that an answer couldn't be kept once the answer has
+    /// been given to them, whether or not it reached them (#1265).
+    #[test]
+    fn an_unkept_answer_is_told_of_after_it() {
+        struct Says<'a>(&'a Answers, &'a RefCell<Vec<usize>>);
+        impl Keeps for Says<'_> {
+            fn keep(
+                &self,
+                _: u64,
+                _: &Conversation,
+                _: Option<&str>,
+                _: Option<&RunRecord>,
+                _: Option<&str>,
+            ) {
+            }
+            fn tell_unkept(&self) {
+                self.1.borrow_mut().push(self.0.delivered.borrow().len());
+            }
+            fn taint(&self, _: u64) {}
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+        }
+        for (refuse, step) in [(false, Step::Answered), (true, Step::Undelivered)] {
+            let answers = Answers {
+                refuse,
+                ..Answers::default()
+            };
+            let after = RefCell::default();
+            let launches = Launches::default();
+            launches.outcomes.borrow_mut().push(Ok(answering("hi")));
+            let mut chat = Chat::resuming(
+                vec![send_local()],
+                0,
+                Conversation::default(),
+                Some(Says(&answers, &after)),
+            );
+            assert_eq!(exchange(&mut chat, "hello", &launches, &answers), step);
+            assert_eq!(*after.borrow(), [1], "{refuse}");
+        }
+    }
+
     /// An answer the gate replaced is never kept: what its run did is
     /// carried to the next. One too long to keep clears its run's note
     /// before anything else is said, so it isn't said not answered.
@@ -5236,6 +5294,32 @@ mod tests {
             told.starts_with("There wasn't enough memory for this")
                 && told.contains("when less is running"),
             "{told}"
+        );
+    }
+
+    /// A run whose model's server answered, and not with its model, says so,
+    /// and what can help (#1276).
+    #[test]
+    fn a_failed_run_is_explained_by_what_its_server_said() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
+        // It answered, so nobody is sent to look whether it runs (#1276).
+        let gone = chat_failed(exited(RunFailure::NoSuchModel), Some("qwen3.5:9b"));
+        assert!(
+            gone.starts_with("The model's server (qwen3.5:9b) answered, but with \"not found\".")
+                && gone.contains("doesn't have this model, or not for your account")
+                && gone.contains("choose another in Settings")
+                && !gone.contains("running and reachable"),
+            "{gone}"
+        );
+        let fault = chat_failed(exited(RunFailure::ServerFault), None);
+        assert!(
+            fault.starts_with(
+                "The model's server answered, but with an error of its own. Try again in a while"
+            ) && !fault.contains("running and reachable")
+                && !fault.contains("doctor"),
+            "{fault}"
         );
     }
 
