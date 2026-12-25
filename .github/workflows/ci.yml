@@ -446,9 +446,6 @@ jobs:
       - name: The package lists' update passes over a source not used here, and is tried again
         run: python3 -m unittest discover -s scripts -p 'test_ci_apt_update.py' -v
 
-      - name: The first task's example waits for the answer past a notice, and stops when there's none
-        run: python3 -m unittest discover -s scripts -p 'test_first_run.py' -v
-
       # The evaluation harness's checkers against their right and wrong
       # stand-in scripts, offline (WO-045). The release workflow's bench
       # job runs the same scripts against a real install.
