@@ -44,6 +44,8 @@ struct Flight {
 /// The chat runs in flight, oldest first.
 pub struct FollowUps {
     flights: Vec<Flight>,
+    /// The most at once: [`MAX_FLIGHTS`], but for the one tests share.
+    most: usize,
 }
 
 impl Default for FollowUps {
@@ -56,7 +58,7 @@ impl std::fmt::Debug for FollowUps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FollowUps")
             .field("flights", &self.flights.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -64,8 +66,14 @@ impl FollowUps {
     /// None in flight.
     #[must_use]
     pub const fn new() -> Self {
+        Self::holding(MAX_FLIGHTS)
+    }
+
+    /// As [`FollowUps::new`], at most `most` in flight.
+    const fn holding(most: usize) -> Self {
         Self {
             flights: Vec::new(),
+            most,
         }
     }
 
@@ -73,7 +81,7 @@ impl FollowUps {
     /// conversation `sent_in`, and the owner's messages wait in `hub`.
     pub fn began(&mut self, cell: &str, hub: &LocalHub, sent_in: u64) {
         self.flights.retain(|flight| flight.cell != cell);
-        if self.flights.len() >= MAX_FLIGHTS {
+        if self.flights.len() >= self.most {
             self.flights.remove(0);
         }
         self.flights.push(Flight {
@@ -116,6 +124,16 @@ impl FollowUps {
         Some((now, flight.hub.clone()))
     }
 
+    /// Where `cell`'s run was sent its message, and the hub that waits in:
+    /// `None` when it isn't a chat run in flight.
+    #[must_use]
+    pub fn sent_in(&self, cell: &str) -> Option<(LocalHub, u64)> {
+        self.flights
+            .iter()
+            .find(|flight| flight.cell == cell)
+            .map(|flight| (flight.hub.clone(), flight.sent_in))
+    }
+
     /// Whether `cell`'s run is the chat's in flight, and its own message
     /// was sent in the conversation open now: `None` when it isn't a chat
     /// run in flight.
@@ -153,7 +171,11 @@ fn written(text: &str) -> usize {
 }
 
 /// The broker's own.
-static SHARED: Mutex<FollowUps> = Mutex::new(FollowUps::new());
+static SHARED: Mutex<FollowUps> = Mutex::new(FollowUps::holding(SHARED_FLIGHTS));
+
+/// The most the broker's own holds. Tests run in one process start more
+/// chats at once than a broker does, and one mustn't let go of another's.
+const SHARED_FLIGHTS: usize = if cfg!(test) { 4096 } else { MAX_FLIGHTS };
 
 fn shared() -> MutexGuard<'static, FollowUps> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -177,6 +199,12 @@ pub fn more_held(cell: &str) -> (Vec<String>, Option<LocalHub>) {
     shared()
         .more_held(cell)
         .map_or_else(|| (Vec::new(), None), |(more, hub)| (more, Some(hub)))
+}
+
+/// [`FollowUps::sent_in`], of the broker's own.
+#[must_use]
+pub fn sent_in(cell: &str) -> Option<(LocalHub, u64)> {
+    shared().sent_in(cell)
 }
 
 /// [`FollowUps::open_for`], of the broker's own.
@@ -228,6 +256,23 @@ mod tests {
             hub.inject(message),
             hatchling_channel::IngressEvent::Queued,
             "{text}"
+        );
+    }
+
+    /// What the owner wrote is in no debug form, so in no log: how many runs
+    /// are in flight is.
+    #[test]
+    fn a_debug_form_says_how_many_and_never_the_words() {
+        let hub = hub();
+        let mut flights = FollowUps::new();
+        flights.began("cell-a", &hub, hub.conversation());
+        send(&hub, "quillmere");
+        assert_eq!(flights.more("cell-a").len(), 1);
+        let shown = format!("{flights:?}");
+        assert!(!shown.contains("quillmere"));
+        assert!(
+            shown == "FollowUps { flights: 1, .. }",
+            "a debug form doesn't say how many there are"
         );
     }
 
@@ -423,7 +468,7 @@ mod tests {
         send(&hub, "second");
         assert!(flights.more("cell-0").is_empty(), "the oldest was dropped");
         assert_eq!(flights.more("cell-1"), ["second"], "the next oldest wasn't");
-        assert_eq!(format!("{flights:?}"), "FollowUps { flights: 8 }");
+        assert_eq!(format!("{flights:?}"), "FollowUps { flights: 8, .. }");
     }
 
     /// The broker's own is one for the process: a cell of its own in each

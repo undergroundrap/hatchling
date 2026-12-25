@@ -103,6 +103,13 @@ impl Owner {
         crate::memory_apply::state(&self.config.scheduler, &self.key).unwrap()
     }
 
+    /// The owner deletes what they said that has `word` in it.
+    fn forgets(&self, word: &str) {
+        let said = crate::conversation_store::said::Said::of(&self.config, &self.key).unwrap();
+        said.forget_what_says(|_| false, &|said| said.contains(word))
+            .unwrap();
+    }
+
     /// The exchanges still set aside, or in the conversation open now.
     fn held(&self) -> Vec<u64> {
         let held = self.store().for_loop().unwrap();
@@ -268,6 +275,88 @@ fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
     }
 }
 
+/// The handle of the memory `run` is given that says `words`.
+fn memory_that_says(run: &MemoryRun<'_, '_>, words: &str) -> String {
+    run.reads
+        .snapshot
+        .records()
+        .find(|record| {
+            matches!(record.handle, Handle::Memory { .. }) && record.text.contains(words)
+        })
+        .unwrap()
+        .handle
+        .to_string()
+}
+
+/// WO-081: all that the run of a conversation that read from outside finds
+/// waits for the owner, or isn't done: a memory and a correction wait, on a
+/// card that says the words may be somebody else's, and a merge and a question
+/// leave the memories they're about as they were. In a clean run each is done.
+#[test]
+fn nothing_a_marked_run_finds_is_done_without_the_owner() {
+    for marked in [true, false] {
+        let mut owner = Owner::new(&format!("all-waits-{marked}"));
+        owner.has("The build runs on the sandbox.", "work");
+        owner.has("Notes live in the wiki.", "pointer");
+        owner.has("Notes live in the team wiki.", "pointer");
+        owner.has("The garage opens at nine.", "work");
+        owner.says("The build runs on CI now. My dog is called Rook.");
+        if marked {
+            owner.reads_outside();
+        }
+        let mut run = owner.run();
+        let [build, notes, team, garage] =
+            ["sandbox", "in the wiki", "team", "garage"].map(|words| memory_that_says(&run, words));
+        let cites = |quote: &str| json!([{"handle": "message:chat/0-owner", "quote": quote}]);
+        let claims = json!([
+            {"claim": "merge", "memories": [notes, team], "keep": team,
+             "cites": [{"handle": notes}, {"handle": team}]},
+            {"claim": "correct", "memory": build, "words": "The build runs on CI.",
+             "cites": cites("The build runs on CI now.")},
+            {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+             "cites": cites("My dog is called Rook.")},
+            {"claim": "check", "memory": garage, "why": "It's a while ago.",
+             "cites": [{"handle": garage}]},
+        ]);
+        let (judged, _) = run.judge_said(&line(&claims), unix_now()).unwrap();
+        let made: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
+        let left = Verdict::Drop(Dropped::LeftForClean);
+        let expected = if marked {
+            [left, WAITS, WAITS, left]
+        } else {
+            [APPLY; 4]
+        };
+        assert_eq!(made, expected, "marked: {marked}");
+        let recalled = || {
+            let there = crate::memory_keep::recalled(&owner.config, unix_now()).unwrap();
+            let mut items: Vec<_> = there.into_iter().map(|(_, item)| item).collect();
+            items.sort_by(|a, b| a.content.cmp(&b.content));
+            items
+        };
+        let before = recalled();
+        run.done(&judged, false, "run-1");
+        let applied = run.applied().unwrap();
+        let did = (
+            applied.merged,
+            applied.corrected,
+            applied.kept,
+            applied.asked,
+        );
+        if marked {
+            assert_eq!((did, applied.waiting), ((0, 0, 0, 0), 2));
+            assert_eq!((applied.dropped, applied.reasons.tidying), (2, 2));
+            assert!(recalled() == before, "a memory changed");
+            let cards =
+                crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key).unwrap();
+            assert_eq!(cards.len(), 2);
+            let says_whose = |why: &str| why.contains("They may be somebody else's");
+            assert!(cards.iter().all(|card| says_whose(&card.why)));
+        } else {
+            assert_eq!((did, applied.waiting), ((1, 1, 1, 1), 0));
+        }
+    }
+}
+
 /// What a run read is judged by its own exchanges' marks: another
 /// conversation's reading from outside meanwhile changes nothing, and its own
 /// does. So does a store that can't say.
@@ -301,9 +390,154 @@ fn only_what_a_run_read_makes_its_finds_wait() {
         hatchling_vault::Store::CONVERSATION,
     )
     .unwrap();
+    vault.remove(&"user-0".parse().unwrap()).unwrap();
+    assert!(spoiled.store().for_loop().is_err());
+    assert_eq!(verdicts(&run, &rook(0)), [WAITS], "its mark can't be read");
+    // What they deleted can't be told either: nothing comes of it.
     let secret = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
     vault.store(&"index".parse().unwrap(), &secret).unwrap();
-    assert_eq!(verdicts(&run, &rook(0)), [WAITS], "its mark can't be read");
+    let came = run.judge_said(&line(&rook(0)), NOW);
+    assert_eq!(came.map(drop), Err(NothingCame::Untold));
+}
+
+/// WO-081: the owner deletes a message in the night. A run that was given it
+/// stops, as if it hadn't started, whatever it found, and the next is given
+/// the rest. One left for the other part stops nothing: that part is given
+/// the rest of it.
+#[test]
+fn a_message_deleted_in_the_night_stops_only_the_run_given_it() {
+    let mut owner = Owner::new("deleted");
+    for user in ["My cat is called Pepper.", "My tent is green."] {
+        owner.says(user);
+    }
+    owner.reads_outside();
+    owner.new_conversation();
+    for user in ["My dog is called Rook.", "The hall is free."] {
+        owner.says(user);
+    }
+    let mut given_it = owner.run();
+    assert_eq!(given_it.reads.next, [0, 1]);
+    let before = owner.state();
+    owner.forgets("Pepper");
+    assert_eq!(verdicts(&given_it, &rook(2)), [APPLY], "not its own");
+    owner.forgets("Rook");
+    let ended = ends(&mut given_it, "night-deleted", &line(&rook(2)));
+    assert_eq!(ended, Outcome::Stopped);
+    assert!(!given_it.more() && given_it.applied().is_none());
+    drop(given_it);
+    assert_eq!(owner.state(), before, "nothing's read");
+    let mut first = owner.run();
+    assert_eq!(handles(&first), both_sides(3));
+    assert_eq!(first.reads.next, [1]);
+    first.done(&[], false, "run-1");
+    assert!(first.more());
+    drop(first);
+    let marked = owner.run();
+    assert_eq!(handles(&marked), ["message:chat/1-owner"]);
+}
+
+/// WO-081: the owner deletes all they wrote, and a step of it fails: a run
+/// already reading it comes to nothing, and no later one, of either part, is
+/// given any of it, whatever they were told.
+#[test]
+fn deleting_all_that_fails_half_way_teaches_the_night_nothing() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let mut under_way = false;
+    for (step, times) in [(Step::Read, 3), (Step::Remove, 1), (Step::TempWrite, 1)] {
+        for nth in 0.. {
+            let mut owner = Owner::new(&format!("deleted-all-{step:?}-{nth}"));
+            owner.says("My cat is called Pepper.");
+            owner.reads_outside();
+            owner.new_conversation();
+            owner.says("My dog is called Rook.");
+            let mut reading = owner.run();
+            assert_eq!(handles(&reading), both_sides(1));
+            fail_from(step, nth, times);
+            let said =
+                crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+            let is_done = said.clear().is_ok();
+            if !fail_no_more() {
+                assert!(is_done);
+                break;
+            }
+            if !is_done && !under_way {
+                under_way = true;
+                let ended = ends(&mut reading, "night-deleted-all", &line(&rook(1)));
+                assert_eq!(ended, Outcome::Stopped);
+            }
+            drop(reading);
+            let next = owner.run();
+            assert!(next.reads.nothing() && !next.more(), "{step:?} {nth}");
+            assert!(nth < 400);
+        }
+    }
+    assert!(under_way);
+}
+
+/// WO-081: the newest the first part read is deleted before the second: the
+/// second is given the marked ones alone, and nothing's read twice.
+#[test]
+fn deleting_the_newest_between_the_parts_has_nothing_read_again() {
+    let mut owner = Owner::new("deleted-between");
+    owner.says("My cat is called Pepper.");
+    owner.reads_outside();
+    owner.new_conversation();
+    for user in ["My dog is called Rook.", "The hall is free."] {
+        owner.says(user);
+    }
+    let mut first = owner.run();
+    assert_eq!(handles(&first), [both_sides(1), both_sides(2)].concat());
+    first.done(&[], false, "run-1");
+    drop(first);
+    owner.forgets("hall");
+    assert_eq!(owner.held(), [0, 1], "the newest is one it read");
+    let mut second = owner.run();
+    assert_eq!(handles(&second), ["message:chat/0-owner"]);
+    second.done(&[], false, "run-2");
+    drop(second);
+    let state = owner.state();
+    assert_eq!((state.read_to, state.waiting), (Some(2), Vec::new()));
+    assert!(owner.run().reads.nothing());
+}
+
+/// WO-081: what the owner said once, that no memory was made of, is found by a
+/// search once a night has read it and let it go, and Hatchling has started
+/// again.
+#[test]
+fn what_was_said_is_found_after_a_night_and_a_restart() {
+    use crate::conversation_store::said::{New, Said};
+    let mut owner = Owner::new("found-later");
+    let passing = "Book the dentist, and by the way Ines has gymnastics on Mondays.";
+    let sent = New {
+        chat: "",
+        at: 1_797_500_000,
+        to: Some(LOCAL),
+        marked: false,
+        cut: None,
+        text: passing,
+    };
+    let said = Said::of(&owner.config, &owner.key).unwrap();
+    said.keep(&sent, || true, || 0).unwrap();
+    owner.says(passing);
+    owner.new_conversation();
+    let (read, _) = night(&owner, None, |_, run| well(run));
+    assert_eq!(read.get("message:chat/0-owner"), Some(&1));
+    assert_eq!(owner.held(), Vec::<u64>::new(), "the night let it go");
+    // Started again: each store is opened anew, and the run is the first.
+    let store = owner.store();
+    let _ = store.resume_or_start_new();
+    assert!(store.hold_interrupted(1_798_000_000, |_| {}).is_ok());
+    let cell = "run-night-found-later";
+    crate::conversation_taint::began(cell, false, false);
+    crate::conversation_taint::given(cell, "When does Ines train?");
+    let asks = crate::said_search::Asks { cell, own: true };
+    let now = hatchling_scheduler::Timestamp::from_second(1_798_113_600).unwrap();
+    let found = crate::said_search::search(&owner.config, &owner.key, asks, "Ines gymnastics", now)
+        .unwrap();
+    assert_eq!(found.own.len(), 1);
+    let hit = found.own.first().unwrap();
+    assert!(hit.text == passing && hit.day.contains("days ago"));
+    let _ = crate::conversation_taint::ended(cell);
 }
 
 /// In a conversation that read from outside, a message shaped like a paste is
@@ -409,6 +643,21 @@ fn a_run_on_its_last_try_is_known_as_one() {
             assert_eq!(hit.map(|hit| hit.is_last_try()), Some(last));
         }
     });
+}
+
+/// How `run` ends once its cell has handed back `said`, looked at as the
+/// clock does.
+fn ends(run: &mut MemoryRun<'_, '_>, tag: &str, said: &str) -> Outcome {
+    let cell = crate::run_launcher::tests::run_that_says(tag, said);
+    run.cell = Some((cell, HeldHit::default()));
+    let since = std::time::Instant::now();
+    loop {
+        if let Some(outcome) = run.poll() {
+            return outcome;
+        }
+        assert!(since.elapsed().as_secs() < 20, "never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Runs the loop until nothing's left, on `window`, ending each run with
@@ -611,16 +860,7 @@ fn a_refused_output_is_counted_as_the_clock_looks_at_the_run() {
     owner.reads_outside();
     let ends = |said: &str| {
         let mut run = owner.run();
-        let cell = crate::run_launcher::tests::run_that_says("night-refused", said);
-        run.cell = Some((cell, HeldHit::default()));
-        let since = std::time::Instant::now();
-        let outcome = loop {
-            if let Some(outcome) = run.poll() {
-                break outcome;
-            }
-            assert!(since.elapsed().as_secs() < 20, "never ended");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
+        let outcome = ends(&mut run, "night-refused", said);
         let runs = owner.state().failing.map(|failing| failing.runs);
         (outcome, run.more(), runs)
     };
@@ -1385,6 +1625,7 @@ fn what_is_left_out_is_counted_by_why() {
         (Dropped::Unknown, 2),
         (Dropped::LosesWords, 3),
         (Dropped::TooMany, 4),
+        (Dropped::LeftForClean, 5),
     ]
     .into_iter()
     .flat_map(|(reason, times)| {
@@ -1420,15 +1661,15 @@ fn what_is_left_out_is_counted_by_why() {
             refused: 5,
             secret: 6,
             unfit: 7,
-            tidying: 10,
+            tidying: 15,
         };
         let only = Applied {
-            dropped: 37,
+            dropped: 42,
             reasons,
             ..Applied::default()
         };
         assert_eq!(applied, only);
-        assert_eq!(applied.and(applied).reasons.tidying, 20);
+        assert_eq!(applied.and(applied).reasons.tidying, 30);
         // A merge is a tidying, whatever it was dropped for.
         for reason in [
             Dropped::NotTheOwners,
@@ -1475,6 +1716,6 @@ fn a_cleared_store_forgets_the_window_that_was_refused() {
         NOW,
     );
     assert_eq!(refused.failing.map(|failing| failing.runs), Some(1));
-    assert_eq!(refused.clone().of(&[(1, ())]), refused, "it waits still");
-    assert_eq!(refused.of(&[(0, ()), (2, ())]).failing, None);
+    assert_eq!(refused.clone().of(Some(9)), refused, "it waits still");
+    assert_eq!(refused.of(Some(2)).failing, None);
 }

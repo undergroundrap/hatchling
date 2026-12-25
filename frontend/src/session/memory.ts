@@ -123,6 +123,8 @@ export type MemorySave = {
     readonly forgotten: number;
     readonly text: string;
     readonly version: string;
+    /** What became of the owner's messages that say what it forgot (WO-081), in the page's words: none when nothing did. */
+    readonly messages?: string;
 } | {
     /** The memories changed since the version saved from: nothing applied. The document as it now is. */
     readonly kind: 'changed_since';

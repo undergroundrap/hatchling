@@ -1,0 +1,771 @@
+//! What the owner said, kept past its conversation (WO-081): what goes in,
+//! with which marks, and what leaves.
+//!
+//! Each message the owner sends is kept as it's given to a run, in the one
+//! way both places it's given at have ([`keep`]): as a chat run starts, and
+//! as one at work takes more. So one is kept whose run then fails, one added
+//! while a run works, and one spoken in a call; and no answer, tool's result
+//! or file's contents ever is, since none passes there.
+//!
+//! - **Marked when its words may be somebody else's** ([`others_words`]): it
+//!   looks pasted, or quotes. Of a marked one only the start and the end are
+//!   kept ([`MOST_MARKED`]). The mark is made here, once: a search gives a
+//!   passage of a line, which no longer looks like what it was.
+//! - **One that holds a secret of the vault's isn't kept,** nor one with a
+//!   private key in it. A search looks again before it gives one, since the
+//!   owner may have saved the secret after ([`crate::said_search`]).
+//! - **Nothing here is the owner's word now.** What asks whether the owner
+//!   said something ([`crate::memory_keep`], [`crate::memory_forget`], every
+//!   approval) reads the message being answered, never this store. **The
+//!   threat is an old message used as a new one:** what they once asked for,
+//!   or pasted, must not remember, forget or approve anything today.
+//! - **Forgetting a memory reaches the messages that say it**
+//!   ([`forget_with`]), whole and for good: those with every term of it in
+//!   one passage, which says nothing else when they're one or two. One that
+//!   says only some of it, or mentions it, stays, and is counted and shown
+//!   to the owner.
+//! - **On unless the owner turns it off** ([`keeps`]): the choice is a file
+//!   in the owner directory, beside the memory mode's, and one that doesn't
+//!   read means off. They're told once, when the first is kept.
+//!
+//! **No word of a message is in a log line or an error here.**
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+use hatchling_channel::LocalHub;
+use hatchling_vault::OpensStores;
+
+use crate::Config;
+use crate::config::SchedulerConfig;
+use crate::conversation_store::ConversationStore;
+use crate::conversation_store::said::{MAIN, Message, New, Said};
+use crate::held_check::CheckFor;
+
+/// The most bytes kept of a marked message: half of its start, half of its
+/// end.
+pub const MOST_MARKED: usize = 4096;
+
+/// What stands where a marked message's middle was, a paragraph of its own.
+const LEFT_OUT: &str = "\n\n\u{2026}\n\n";
+
+/// The most bytes of the owner's messages one run is given by its searches,
+/// in all, whatever it asks for and however often (WO-081).
+///
+/// The threat is a page that has a run read out everything they wrote, a
+/// search at a time.
+pub const MOST_A_RUN: usize = 24_576;
+
+/// The most searches of the owner's messages one run may make (WO-081).
+///
+/// Eight that find a lot fill [`MOST_A_RUN`]: three times that leaves room
+/// for those that find little. The threat is a cell somebody took over: each
+/// search opens every page kept, so one after the other would keep the
+/// computer busy, whatever they find.
+pub const MOST_SEARCHES: u32 = 24;
+
+/// The most bytes of what it was given a run holds, to leave out of a search
+/// what it has already: the newest.
+const MOST_HAD: usize = 524_288;
+
+/// How many of a message's first bytes are looked up before it's looked for.
+const FIRST: usize = 8;
+
+/// The file in the owner directory that says whether messages are kept.
+pub const CHOICE_FILE: &str = "said.json";
+
+/// The largest such file read.
+const MAX_FILE_BYTES: u64 = 256;
+
+/// The owner's choice, as it's kept.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    on: bool,
+}
+
+/// Whether the owner's messages are kept, where `scheduler` keeps their
+/// choice: they are until it says otherwise.
+///
+/// They aren't when it doesn't read (logged), or when there's no place to
+/// keep it, and so no chat.
+#[must_use]
+pub fn keeps(scheduler: &SchedulerConfig) -> bool {
+    if !scheduler.enabled() {
+        return false;
+    }
+    let file = match std::fs::File::open(scheduler.owner_dir().join(CHOICE_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            tracing::error!(%error, "whether to keep the owner's messages can't be read: none is");
+            return false;
+        }
+    };
+    let mut text = Vec::new();
+    let read = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut text);
+    let whole = u64::try_from(text.len()).is_ok_and(|len| len <= MAX_FILE_BYTES);
+    match serde_json::from_slice::<Choice>(&text) {
+        Ok(choice) if read.is_ok() && whole => choice.on,
+        _ => {
+            tracing::error!("whether to keep the owner's messages doesn't read: none is");
+            false
+        }
+    }
+}
+
+/// Keeps `on` as the owner's choice.
+///
+/// # Errors
+///
+/// Why it couldn't be kept: there's no place to
+/// ([`std::io::ErrorKind::Unsupported`]), or the write failed.
+pub fn choose(scheduler: &SchedulerConfig, on: bool) -> std::io::Result<()> {
+    if !scheduler.enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "scheduling is off: there's no place to keep whether messages are kept",
+        ));
+    }
+    let text = serde_json::to_vec(&Choice { on })?;
+    crate::memory_mode::put(&scheduler.owner_dir(), CHOICE_FILE, &text)
+}
+
+/// What the owner is told when the list beside their messages started again.
+pub const LIST_AGAIN: &str = "What Hatchling notes beside the messages of yours it keeps couldn't be read, so it was started again. The messages are as they were. Whether the oldest had been let go for want of room isn't known any more.";
+
+/// Tells the owner, once, that the list beside their messages started again
+/// ([`Said::take_healed`]).
+pub fn tell_healed(config: &Config, store: &Said<'_>) {
+    if store.take_healed() {
+        crate::approval_board::board(config).tell_owner(LIST_AGAIN);
+    }
+}
+
+/// What the owner is told once, in the chat, as the first is kept.
+pub const NOW_KEPT: &str = "What you write here is now kept on this computer, encrypted, so the agent can find it in later conversations. On your Memory page you can search it, delete any of it, or turn this off.";
+
+/// What the owner is told when a message of theirs couldn't be kept.
+pub const UNKEPT: &str = "What you wrote just now may not have been kept on this computer, so the agent may not find it in later conversations. Hatchling couldn't check it or write it down: the disk may be full or failing. You're told this once until Hatchling starts again, and what you write until then may not be kept either.";
+
+/// What the owner is told when an answer, with what they wrote before it,
+/// couldn't be kept in the conversation.
+pub const UNKEPT_ANSWER: &str = "The last answer, and what you wrote before it, may not have been kept on this computer. The conversation goes on, but they may be missing from it once Hatchling starts again. The disk may be full or failing. You're told this once until Hatchling starts again, and what comes until then may not be kept either.";
+
+/// Which of [`UNKEPT`] and [`UNKEPT_ANSWER`] the owner was told since this
+/// broker started, by where their conversation is.
+static TOLD_UNKEPT: Mutex<BTreeSet<(PathBuf, &'static str)>> = Mutex::new(BTreeSet::new());
+
+/// Tells the owner `what` once, in the chat: a log alone would leave them
+/// counting on what isn't there.
+pub fn tell_unkept(config: &Config, what: &'static str) {
+    let of = (config.scheduler.conversation.clone(), what);
+    let mut told = TOLD_UNKEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_new = told.insert(of);
+    drop(told);
+    if is_new {
+        crate::approval_board::board(config).tell_owner(what);
+    }
+}
+
+/// Whether `text`, a message of the owner's, may hold somebody else's words:
+/// it looks pasted, or quotes.
+#[must_use]
+pub fn others_words(text: &str) -> bool {
+    crate::conversation_taint::pasted(text) || crate::memory_forget::quoted(text)
+}
+
+/// A message of the owner's, as it's given to a run.
+#[derive(Clone, Copy)]
+pub struct Sent<'t> {
+    /// The run's cell: empty for a message whose run couldn't start.
+    pub cell: &'t str,
+    /// What it says.
+    pub text: &'t str,
+    /// The model server the run calls, when that's known. For one whose run
+    /// couldn't start, it's the one the owner meant it for.
+    pub to: Option<&'t str>,
+    /// When, in Unix seconds.
+    pub at: i64,
+    /// Whether the words are known not to be the owner's own, or not all,
+    /// whatever they look like: then they're held for the conversation too
+    /// ([`hold`]).
+    pub others: bool,
+}
+
+impl std::fmt::Debug for Sent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sent")
+            .field("cell", &self.cell)
+            .field("bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The chat a message is kept as sent in, for the run `config` is of: empty
+/// for the main one, the only one there is.
+#[must_use]
+pub const fn chat_of(_config: &Config) -> &'static str {
+    MAIN
+}
+
+/// The model server the chat's runs call, as `config` has it.
+fn server_of(config: &Config) -> Option<String> {
+    config
+        .scheduler
+        .model_endpoint
+        .as_deref()
+        .and_then(crate::model_choice::destination)
+}
+
+/// Keeps `sent`, given to a run answering the conversation of `hub`'s it was
+/// sent in, `sent_in`, as `config` and the store `keys` opens say.
+///
+/// One that can't be is logged, and the owner told once: the chat goes on.
+pub fn keep(
+    config: &Config,
+    keys: &dyn OpensStores,
+    hub: &LocalHub,
+    sent_in: u64,
+    sent: &Sent<'_>,
+) {
+    // With no run, nobody was given it: no answer may reword it.
+    let ran = !sent.cell.is_empty();
+    if sent.others && ran {
+        hold(config, keys, sent.cell, sent.text);
+    } else if ran {
+        begun(config, keys, hub, sent_in);
+    }
+    let meant = server_of(config).filter(|_| !ran);
+    let sent = &Sent {
+        to: sent.to.or(meant.as_deref()),
+        ..*sent
+    };
+    match keep_checked(config, keys, hub, sent_in, sent) {
+        Ok(Some(id)) => {
+            let asked = crate::memory_forget::asks_to_forget(sent.text);
+            crate::conversation_taint::said(sent.cell, |run| run.sent.push((id, asked)));
+            told_once(config);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "a message of the owner's wasn't kept");
+            if keeps(&config.scheduler.owners()) {
+                tell_unkept(config, UNKEPT);
+            }
+        }
+    }
+    if let Some(store) = Said::of(config, keys) {
+        tell_healed(config, &store);
+    }
+}
+
+/// [`keep`], of `text`, which the run in `cell` took into the task it's on
+/// (`ChatOp::More`).
+pub fn keep_more(config: &Config, keys: &dyn OpensStores, cell: &str, text: &str) {
+    let Some((hub, sent_in)) = crate::follow_ups::sent_in(cell) else {
+        return;
+    };
+    let to = server_of(config);
+    let sent = Sent {
+        cell,
+        text,
+        to: to.as_deref(),
+        at: hatchling_scheduler::Timestamp::now().as_second(),
+        others: others_sent(&hub, sent_in, text),
+    };
+    keep(config, keys, &hub, sent_in, &sent);
+}
+
+/// Tells the owner, the first time, that what they write is kept: until
+/// their choice is, which this keeps. One they make meanwhile stands.
+fn told_once(config: &Config) {
+    let owners = config.scheduler.owners();
+    let first = serde_json::to_vec(&Choice { on: true })
+        .map_err(std::io::Error::other)
+        .and_then(|on| crate::memory_mode::put_first(&owners.owner_dir(), CHOICE_FILE, &on));
+    match first {
+        Ok(true) => crate::approval_board::board(config).tell_owner(NOW_KEPT),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, "the owner wasn't told their messages are kept: the next one says it");
+        }
+    }
+}
+
+fn keep_checked(
+    config: &Config,
+    keys: &dyn OpensStores,
+    hub: &LocalHub,
+    sent_in: u64,
+    sent: &Sent<'_>,
+) -> Result<Option<u64>, String> {
+    let owners = config.scheduler.owners();
+    // What the app sends for the owner's press of a button says nothing.
+    if sent.text == crate::chat_run::KEEP_GOING_TEXT {
+        return Ok(None);
+    }
+    let Some(store) = Said::of(config, keys) else {
+        return Ok(None);
+    };
+    if holds_secret(config, keys, Some(sent.cell), sent.text)? {
+        tracing::info!("a message of the owner's wasn't kept: it holds a secret");
+        return Ok(None);
+    }
+    let marked = sent.others || others_words(sent.text);
+    let (text, cut) = if marked {
+        ends_of(sent.text)
+    } else {
+        (sent.text.to_owned(), None)
+    };
+    store.keep(
+        &New {
+            chat: chat_of(config),
+            at: sent.at,
+            to: sent.to,
+            marked,
+            cut,
+            text: &text,
+        },
+        // Asked with the store locked: turned off meanwhile, what's there is
+        // about to go, and this would stay.
+        || keeps(&owners),
+        || hub.conversation().wrapping_sub(sent_in),
+    )
+}
+
+/// `text`, or its start and its end past [`MOST_MARKED`], and where its
+/// middle was.
+fn ends_of(text: &str) -> (String, Option<usize>) {
+    if text.len() <= MOST_MARKED {
+        return (text.to_owned(), None);
+    }
+    let half = (MOST_MARKED - LEFT_OUT.len()) / 2;
+    let edge = |from: usize, step: fn(usize) -> usize| {
+        let mut at = from;
+        while !text.is_char_boundary(at) {
+            at = step(at);
+        }
+        at
+    };
+    let start = edge(half, |at| at - 1);
+    let end = edge(text.len() - half, |at| at + 1);
+    let kept = format!(
+        "{}{LEFT_OUT}{}",
+        text.get(..start).unwrap_or_default(),
+        text.get(end..).unwrap_or_default()
+    );
+    (kept, Some(start))
+}
+
+/// Whether `text` holds a secret the vault holds, or a private key.
+///
+/// # Errors
+///
+/// Why that can't be told: a caller treats it as holding one.
+pub(crate) fn holds_secret(
+    config: &Config,
+    keys: &dyn OpensStores,
+    cell: Option<&str>,
+    text: &str,
+) -> Result<bool, String> {
+    if crate::output_gate::private_key_block(text).is_some() {
+        return Ok(true);
+    }
+    let cell = cell.and_then(|cell| cell.parse().ok());
+    crate::held_check::check(
+        crate::keeper::keeper(),
+        config,
+        keys,
+        CheckFor::Said,
+        cell.as_ref(),
+        text.as_bytes(),
+    )
+}
+
+/// Holds `words`, which the run in `cell` was given and aren't the owner's
+/// own, as a paste's are.
+///
+/// A memory they support waits for the owner, in this run and in each later
+/// one of its conversation, which is given answers that may reword them. The
+/// conversation isn't tainted by them.
+///
+/// Where they can't be held for the later ones, the run counts as one that
+/// read from outside, and its conversation with it.
+pub fn hold(config: &Config, keys: &dyn OpensStores, cell: &str, words: &str) {
+    crate::conversation_taint::held(cell, words);
+    let Some((hub, sent_in)) = crate::follow_ups::sent_in(cell) else {
+        crate::conversation_taint::unheld(cell);
+        return;
+    };
+    if let Err(error) = hold_in(config, keys, &hub, sent_in, words) {
+        tracing::warn!(%error, "words that aren't the owner's own can't be held for the conversation: it counts as one that read from outside");
+        crate::conversation_taint::unheld(cell);
+    }
+    begun(config, keys, &hub, sent_in);
+}
+
+/// Notes, past a restart too, that a run was given a message of the owner's
+/// in the conversation `sent_in` of `hub`'s, when words are held there: what
+/// they write after it isn't taken for those ([`crate::chat_run`]).
+fn begun(config: &Config, keys: &dyn OpensStores, hub: &LocalHub, sent_in: u64) {
+    if hub.held_words(sent_in).is_empty() {
+        return;
+    }
+    let noted = ConversationStore::of(config, keys).map_or(Ok(()), |store| {
+        store.begin_held(chat_of(config), || hub.conversation() == sent_in)
+    });
+    if let Err(error) = noted {
+        tracing::warn!(%error, "that the conversation has begun wasn't noted: after a restart its next message counts as its first");
+    }
+}
+
+/// Holds `words` in the conversation `sent_in` of `hub`'s, for its runs from
+/// the next on, and past a restart.
+///
+/// # Errors
+///
+/// Why they aren't held past a restart.
+pub fn hold_in(
+    config: &Config,
+    keys: &dyn OpensStores,
+    hub: &LocalHub,
+    sent_in: u64,
+    words: &str,
+) -> Result<(), String> {
+    if !hub.hold_words(sent_in, words) {
+        return Err(String::from("more are held than fit"));
+    }
+    ConversationStore::of(config, keys).map_or(Ok(()), |store| {
+        store.hold_if(chat_of(config), || hub.conversation() == sent_in, words)
+    })
+}
+
+/// Whether `text`, a message now taken that was sent in the conversation
+/// `sent_in` of `hub`'s, may not be the owner's own words, or not all of it.
+///
+/// It has words held there in it, or it may be what the app put in the chat
+/// box, however the owner changed that.
+#[must_use]
+pub fn others_sent(hub: &LocalHub, sent_in: u64, text: &str) -> bool {
+    let put = hub.takes_put(sent_in);
+    put || has_held(text, &hub.held_words(sent_in))
+}
+
+/// Whether `text` has any of `held` in it, as it stands or changed: at least
+/// half of its words, when they're [`LEAST_WORDS`] or more.
+#[must_use]
+pub fn has_held(text: &str, held: &[String]) -> bool {
+    let of = words(text);
+    held.iter().any(|held| {
+        let all = words(held);
+        let shared = all.intersection(&of).count();
+        (!held.is_empty() && text.contains(held.as_str()))
+            || (all.len() >= LEAST_WORDS && shared.saturating_mul(2) >= all.len())
+    })
+}
+
+/// The fewest different words that say whether a message has them changed.
+const LEAST_WORDS: usize = 4;
+
+/// The different words of `text`, in small letters, but the shortest: those
+/// are in any message.
+fn words(text: &str) -> HashSet<String> {
+    text.split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| word.chars().count() > 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// What one run was given of what the owner said (WO-081), now and by its
+/// searches. The broker's own count: a cell that connects again, or says
+/// otherwise, changes none of it.
+#[derive(Default, Clone)]
+pub struct InRun {
+    /// The messages it was given to answer, and those before them.
+    had: Vec<String>,
+    /// The numbers its own messages are kept by, and whether each asks to
+    /// forget something.
+    pub(crate) sent: Vec<(u64, bool)>,
+    /// The passages its searches gave it, each with its message's number.
+    given: Vec<(u64, String)>,
+    /// How many searches it made.
+    searches: u32,
+}
+
+impl std::fmt::Debug for InRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InRun")
+            .field("had", &self.had.len())
+            .field("given", &self.given.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl InRun {
+    /// It was given `text`, a message of the owner's.
+    pub fn given(&mut self, text: &str) {
+        self.had.push(text.to_owned());
+        while self.had.iter().map(String::len).sum::<usize>() > MOST_HAD {
+            self.had.remove(0);
+        }
+    }
+
+    /// Of each of `messages`, whether it was given what it says already, but
+    /// by a search: alone, or among others it was given as one.
+    #[must_use]
+    pub fn has(&self, messages: &[Message]) -> Vec<bool> {
+        // What it was given is gone through once, whatever a year of
+        // messages is: at each place, only the texts with the first letters
+        // there are looked at, and the same one once.
+        let starts: Vec<&str> = messages.iter().map(Message::start).collect();
+        let mut wanted: HashMap<&[u8], HashSet<&str>> = HashMap::new();
+        let mut had: HashSet<&str> = HashSet::new();
+        for &text in &starts {
+            match text.as_bytes().get(..FIRST) {
+                Some(first) => {
+                    wanted.entry(first).or_default().insert(text);
+                }
+                None if had.contains(text) => {}
+                None if self.had.iter().any(|given| given.contains(text)) => {
+                    had.insert(text);
+                }
+                None => {}
+            }
+        }
+        for given in &self.had {
+            for (at, first) in given.as_bytes().windows(FIRST).enumerate() {
+                if let Some(texts) = wanted.get_mut(first) {
+                    let here = given.as_bytes().get(at..).unwrap_or_default();
+                    texts.retain(|text| {
+                        let there = here.starts_with(text.as_bytes());
+                        if there {
+                            had.insert(text);
+                        }
+                        !there
+                    });
+                }
+            }
+        }
+        messages
+            .iter()
+            .zip(&starts)
+            .map(|(message, start)| {
+                self.sent.iter().any(|(id, _)| *id == message.id) || had.contains(*start)
+            })
+            .collect()
+    }
+
+    /// Whether a search gave it the message `id`.
+    #[must_use]
+    pub fn found(&self, id: u64) -> bool {
+        self.given.iter().any(|(given, _)| *given == id)
+    }
+
+    /// It searches once more: whether it may, being within
+    /// [`MOST_SEARCHES`].
+    pub const fn searches(&mut self) -> bool {
+        self.searches = self.searches.saturating_add(1);
+        self.searches <= MOST_SEARCHES
+    }
+
+    /// Gives it `passages`, each of the message with that number, all or
+    /// none: whether it has room for those it hadn't already, within
+    /// [`MOST_A_RUN`].
+    pub fn give(&mut self, passages: &[(u64, &str)]) -> bool {
+        let new: Vec<(u64, String)> = passages
+            .iter()
+            .filter(|(id, passage)| {
+                !self
+                    .given
+                    .iter()
+                    .any(|(of, given)| of == id && given == passage)
+            })
+            .map(|(id, passage)| (*id, (*passage).to_owned()))
+            .collect();
+        let given: usize = self.given.iter().map(|(_, given)| given.len()).sum();
+        let more: usize = new.iter().map(|(_, given)| given.len()).sum();
+        if given + more > MOST_A_RUN {
+            return false;
+        }
+        self.given.extend(new);
+        true
+    }
+
+    /// The numbers of its own messages that asked to forget something.
+    #[must_use]
+    pub fn asking(&self) -> Vec<u64> {
+        self.sent
+            .iter()
+            .filter(|(_, asked)| *asked)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+}
+
+/// What went of the owner's messages with a memory they forgot.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Went {
+    /// How many went.
+    pub messages: u32,
+    /// How many others mention it, or a part of it, and stayed.
+    pub alike: u32,
+    /// Whether some couldn't be read or removed, so one that says it may
+    /// stay.
+    pub unread: bool,
+    /// The newest of those that stayed, the newest first: at most
+    /// [`hatchling_core::ui::MOST_STAYED`].
+    pub stayed: Vec<Message>,
+}
+
+/// What the owner is told when a deletion couldn't read some of them.
+pub const MAY_STAY: &str =
+    " Some of your messages couldn't be read, so one that says it may still be there.";
+
+impl Went {
+    /// What the owner is told of it, after what they're told of the memory:
+    /// nothing when none went and none is like it.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let mut told = String::new();
+        match self.messages {
+            0 => {}
+            1 => told.push_str(" One message of yours went with it, for good."),
+            more => {
+                let _ = write!(told, " {more} messages of yours went with it, for good.");
+            }
+        }
+        match self.alike {
+            0 => {}
+            1 => told.push_str(" One other mentions it or a part of it, and is still kept: search for it on your Memory page."),
+            more => {
+                let _ = write!(told, " {more} others mention it or a part of it, and are still kept: search for them on your Memory page.");
+            }
+        }
+        if self.unread {
+            told.push_str(MAY_STAY);
+        }
+        told
+    }
+}
+
+/// `text` in lower case, letter by letter, its two forms of a small sigma
+/// one: what of it is one word doesn't change that then.
+fn folded(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .collect()
+}
+
+/// A memory's words, and what its terms begin with: looked for first, since
+/// 32 MiB of messages take seconds to compare word by word.
+struct Looked<'a> {
+    words: &'a str,
+    begins: Vec<String>,
+}
+
+impl<'a> Looked<'a> {
+    fn of(words: &'a str) -> Self {
+        let begins = crate::memory_loop::begins_of(words);
+        Self {
+            words,
+            begins: begins.iter().map(|begins| folded(begins)).collect(),
+        }
+    }
+
+    /// Whether `text`, `folded` too, says them all.
+    fn all_in(&self, text: &str, folded: &str) -> bool {
+        self.begins.iter().all(|begins| folded.contains(begins))
+            && crate::memory_loop::says_all(text, self.words)
+    }
+
+    /// Whether `text`, `folded` too, mentions them, says some of them or
+    /// names them: each needs one of its terms at least.
+    fn near(&self, text: &str, folded: &str) -> bool {
+        self.begins.iter().any(|begins| folded.contains(begins))
+            && (crate::memory_loop::says_some(text, self.words)
+                || crate::memory_loop::names(text, self.words)
+                || crate::memory_loop::mentions_all(text, self.words))
+    }
+}
+
+/// Deletes the owner's messages that say `words`, a memory they forgot and
+/// what it had replaced, in any chat, whole and for good, and those numbered
+/// in `asking`, which asked for it. What became of them.
+///
+/// A message says one of `words` when it has all of it in one passage
+/// ([`crate::memory_loop::says_all`]); one with only part of it, or that
+/// only mentions it, stays, and is counted. The exchanges the memory loop
+/// hasn't read go by the same rule, so what they forgot isn't proposed again
+/// from one.
+///
+/// It's the owner's own forget that reaches here, done at their word or once
+/// they approved it. One that only waits deletes nothing.
+#[must_use]
+pub fn forget_with(
+    config: &Config,
+    keys: &dyn OpensStores,
+    words: &[String],
+    asking: &[u64],
+) -> Went {
+    let Some(store) = Said::of(config, keys) else {
+        return Went::default();
+    };
+    let mut alike = 0_u32;
+    let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let says = |text: &str| {
+        let folded = folded(text);
+        looked.iter().any(|looked| looked.all_in(text, &folded))
+    };
+    let near = |text: &str| {
+        let folded = folded(text);
+        looked.iter().any(|looked| looked.near(text, &folded))
+    };
+    let goes = |message: &Message| {
+        if asking.contains(&message.id) || says(&message.text) {
+            return true;
+        }
+        if near(&message.text) {
+            alike = alike.saturating_add(1);
+            stayed.push_front(message.clone());
+            stayed.truncate(hatchling_core::ui::MOST_STAYED);
+        }
+        false
+    };
+    let gone = store.forget_what_says(goes, &says);
+    tell_healed(config, &store);
+    match gone {
+        Ok(gone) => {
+            tracing::info!(
+                messages = gone.messages,
+                "the owner's messages that say what they forgot were deleted"
+            );
+            Went {
+                messages: u32::try_from(gone.messages).unwrap_or(u32::MAX),
+                alike,
+                unread: gone.unread,
+                stayed: stayed.into(),
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "the owner's messages that say what they forgot weren't all deleted");
+            Went {
+                unread: true,
+                ..Went::default()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "said_tests.rs"]
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: the search's and the page's tests share its owner"
+)]
+pub(crate) mod tests;

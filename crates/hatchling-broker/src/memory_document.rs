@@ -530,7 +530,7 @@ pub fn save(
     version: &str,
     confirm: bool,
 ) -> KeptResult {
-    save_checked(config, text, version, confirm, &|words: &str| {
+    let holds = |words: &str| {
         // Not known is yes: a check that can't be made refuses the save.
         crate::held_check::check(
             crate::keeper::keeper(),
@@ -541,16 +541,31 @@ pub fn save(
             words.as_bytes(),
         )
         .unwrap_or(true)
-    })
+    };
+    // The owner's messages that say one taken out go with it (WO-081).
+    // They read it in the chat too, whatever this is answered to.
+    let took_out = |words: &[String]| {
+        let went = crate::said::forget_with(config, key, words, &[]);
+        let told = went.told();
+        if !told.is_empty() {
+            crate::approval_board::board(config)
+                .tell_owner(&format!("You took something out of your memory.{told}"));
+        }
+        went
+    };
+    save_checked(config, text, version, confirm, &holds, &took_out)
 }
 
-/// [`save`], with `holds` saying whether words hold a secret Hatchling keeps.
+/// [`save`], with `holds` saying whether words hold a secret Hatchling keeps,
+/// and `took_out` given the words of the memories it forgot, if it did any:
+/// what became of the owner's messages that say them.
 fn save_checked(
     config: &Config,
     text: &str,
     version: &str,
     confirm: bool,
     holds: &dyn Fn(&str) -> bool,
+    took_out: &dyn Fn(&[String]) -> crate::said::Went,
 ) -> KeptResult {
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;
@@ -605,14 +620,34 @@ fn save_checked(
         Ok(again) => return changed_since(&again),
         Err(result) => return result,
     }
+    let out: Vec<String> = planned
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Forget { id } => Some(crate::memory_keep::words_of(config, id)),
+            Change::Keep { .. } | Change::Correct { .. } | Change::Rekind { .. } => None,
+        })
+        .flatten()
+        .collect();
     if let Err(error) = apply(config, &store, &principal, &planned, now) {
         tracing::error!(%error, "the owner's memory file was saved only in part");
         return KeptResult::Failed;
     }
+    let went = if out.is_empty() {
+        crate::said::Went::default()
+    } else {
+        took_out(&out)
+    };
     match listed(&store, &principal, now) {
         Ok(after) => {
             let (text, version) = render(&after);
+            let room = crate::memory_keep::PAGE_BYTES
+                .saturating_sub(crate::memory_keep::sent_bytes(&text));
             KeptResult::Saved {
+                messages: went.messages,
+                alike: went.alike,
+                unread: went.unread,
+                stayed: crate::said_ops::that_fit(&went.stayed, room),
                 kept,
                 changed,
                 forgotten,
@@ -724,7 +759,7 @@ fn apply(
                     config,
                     &hatchling_core::ui::KeptOp::Forget { id: id.clone() },
                 );
-                if !matches!(forgot, KeptResult::Forgotten | KeptResult::NotFound) {
+                if !matches!(forgot, KeptResult::Forgotten { .. } | KeptResult::NotFound) {
                     return Err(String::from("a memory to forget wasn't forgotten"));
                 }
             }

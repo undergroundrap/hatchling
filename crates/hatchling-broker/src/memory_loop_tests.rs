@@ -1157,6 +1157,48 @@ fn a_correction_from_a_conversation_that_read_from_outside_waits() {
         .map(|judged| judged.verdict)
         .collect();
     assert_eq!(verdicts, [Verdict::Wait(Waits::ReadFromOutside)]);
+    // Of what the owner approved, too: they're told whose words they may be.
+    let approved = json!([{"claim": "correct", "memory": "memory:user/m3", "words": "The owner lives in Leeds.",
+                           "cites": quoted("We moved to Leeds on 2026-11-02.")}]);
+    for (facts, waits) in [
+        (&tainted, Waits::ReadFromOutside),
+        (&facts(&run), Waits::OwnersOwn),
+    ] {
+        let judged = judged_with(&approved, &run, facts);
+        assert_eq!(judged.first().unwrap().verdict, Verdict::Wait(waits));
+    }
+}
+
+/// Why the owner is asked about a memory is shown and kept, so it holds no
+/// secret either, as it's said or as it's shown, in either run.
+#[test]
+fn a_secret_in_a_checks_reason_drops_it() {
+    let run = run();
+    let secret = |words: &str| words.contains("hunter2 rides") || words.contains("tab\there");
+    for tainted in [false, true] {
+        let facts = Facts {
+            holds_secret: &secret,
+            tainted,
+            ..facts(&run)
+        };
+        let otherwise = if tainted {
+            Verdict::Drop(Dropped::LeftForClean)
+        } else {
+            Verdict::Apply
+        };
+        let dropped = Verdict::Drop(Dropped::Secret);
+        for (why, expected) in [
+            ("They moved.", otherwise),
+            ("They said hunter2 rides again.", dropped),
+            ("They said hunter2\n  rides again.", dropped),
+            ("They said tab\there.", dropped),
+        ] {
+            let check = json!([{"claim": "check", "memory": "memory:user/m3", "why": why,
+                                "cites": quoted("We moved")}]);
+            let judged = judged_with(&check, &run, &facts);
+            assert!(judged.first().unwrap().verdict == expected, "{tainted}");
+        }
+    }
 }
 
 #[test]

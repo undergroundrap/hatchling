@@ -115,6 +115,40 @@ test('a row for each thing kept says its use, how it goes, and leads to where it
         assert.ok(text(computer).includes(words), words);
     assert.ok(!text(computer).includes(ON_WINDOWS));
 });
+test('what they’ve said is counted, said to stay after a new conversation, and leads to where it’s deleted (WO-081)', (t) => {
+    const said = (listed, keeping = null, detail = '') => ({ listed: () => listed, keeping: () => keeping, detail: () => detail, measure: () => Promise.resolve() });
+    const keeping = (more = {}) => ({ isOn: true, count: 40, since: 'Nov 1, 2026', isFull: false, isSomeUnread: false, ...more });
+    const made = install();
+    const asked = [];
+    made.ctx.whatYouSaid = { ...said('read', keeping({ isSomeUnread: true })), measure: () => { asked.push('said'); return Promise.resolve(); } };
+    const root = shown(t, made);
+    assert.deepEqual(asked, ['said'], 'counted as it opens');
+    t.mock.timers.tick(120000);
+    assert.deepEqual(asked, ['said'], 'and not each minute: all of it is read for that');
+    const words = text(row(root, 'What you’ve said'));
+    assert.match(words, /40 messages, from Nov 1, 2026 on\. Some may be there that can’t be listed\./u);
+    assert.match(words, /Kept until you delete them, there’s no more room for the oldest, or you reset the conversation or the agent\./u);
+    assert.match(text(row(root, 'Your conversation')), /What you wrote in it stays, below, unless you choose to delete that too\./u);
+    page.focused.length = 0;
+    byId(root, 'kept-open-said').fire('click');
+    assert.deepEqual([made.went, page.focused.splice(0)], [[['closed'], ['memory']], ['memory-said']]);
+    for (const [port, use] of [
+        [said('unread'), 'Counting your messages…'],
+        [said('failed', keeping(), 'No answer came.'), 'No answer came.'],
+        [said('read', keeping({ isOn: false, count: 0 })), 'Off: what you write isn’t kept for later.'],
+        [said('read', keeping({ count: 0, since: null })), 'No messages.'],
+    ]) {
+        const one = install();
+        one.ctx.whatYouSaid = port;
+        assert.ok(text(row(liveDataControls(one.ctx, one.nested), 'What you’ve said')).includes(use), use);
+    }
+    const none = install();
+    none.ctx.whatYouSaid = said('off');
+    assert.equal(row(liveDataControls(none.ctx, none.nested), 'What you’ve said'), undefined);
+    // What goes to a model, and what's sealed, names them too.
+    assert.match(privacyNote(null, null), /what you wrote in earlier conversations/u);
+    assert.match(privacyNote(null, null), /the conversation, what you wrote in earlier ones, the Library/u);
+});
 test('what wasn’t read has no number, and what this install doesn’t keep has no row', (t) => {
     const made = install({ tokens: null, usage: { kind: 'failed' }, disk: undefined }), root = shown(t, made);
     assert.doesNotMatch(text(row(root, 'Your conversation')), /tokens/u);

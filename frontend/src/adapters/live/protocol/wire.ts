@@ -336,6 +336,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         },
                         "type": "array"
                     },
+                    "said": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "skills": {
                         "items": {
                             "type": "string"
@@ -818,6 +822,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "list_folder",
+                "type": "string"
+            },
+            {
+                "const": "manage_said",
                 "type": "string"
             }
         ]
@@ -3770,9 +3778,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "alike": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "messages": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "result": {
                         "const": "forgotten",
                         "type": "string"
+                    },
+                    "stayed": {
+                        "items": {
+                            "$ref": "#/$defs/SaidKept"
+                        },
+                        "type": "array"
+                    },
+                    "unread": {
+                        "type": "boolean"
                     }
                 },
                 "required": [
@@ -3873,6 +3898,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "alike": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "changed": {
                         "minimum": 0,
                         "type": "integer"
@@ -3885,12 +3914,25 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "minimum": 0,
                         "type": "integer"
                     },
+                    "messages": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "result": {
                         "const": "saved",
                         "type": "string"
                     },
+                    "stayed": {
+                        "items": {
+                            "$ref": "#/$defs/SaidKept"
+                        },
+                        "type": "array"
+                    },
                     "text": {
                         "type": "string"
+                    },
+                    "unread": {
+                        "type": "boolean"
                     },
                     "version": {
                         "type": "string"
@@ -5452,6 +5494,223 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "properties": {
                     "result": {
                         "const": "not_kept",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "off",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "failed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "SaidKept": {
+        "properties": {
+            "at": {
+                "type": "integer"
+            },
+            "chat_id": {
+                "type": "string"
+            },
+            "cut": {
+                "type": "boolean"
+            },
+            "id": {
+                "type": "string"
+            },
+            "pasted": {
+                "type": "boolean"
+            },
+            "text": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "id",
+            "at",
+            "chat_id",
+            "text"
+        ],
+        "type": "object"
+    },
+    "SaidOp": {
+        "oneOf": [
+            {
+                "properties": {
+                    "after": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "find": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "op": {
+                        "const": "list",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "forget",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "forget_all",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "op": {
+                        "const": "keep",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "on"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "SaidResult": {
+        "oneOf": [
+            {
+                "properties": {
+                    "count": {
+                        "minimum": 0,
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "full": {
+                        "type": "boolean"
+                    },
+                    "messages": {
+                        "items": {
+                            "$ref": "#/$defs/SaidKept"
+                        },
+                        "type": "array"
+                    },
+                    "next": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "result": {
+                        "const": "listed",
+                        "type": "string"
+                    },
+                    "since": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "unread": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "result",
+                    "on",
+                    "messages"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "forgotten",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "result": {
+                        "const": "kept",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "on"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_found",
                         "type": "string"
                     }
                 },
@@ -8301,6 +8560,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "chat_id": {
                         "type": "string"
                     },
+                    "forget": {
+                        "type": "boolean"
+                    },
                     "idea": {
                         "type": [
                             "string",
@@ -8715,6 +8977,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "op": {
                         "$ref": "#/$defs/KeptOp"
+                    }
+                },
+                "required": [
+                    "action",
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "manage_said",
+                        "type": "string"
+                    },
+                    "op": {
+                        "$ref": "#/$defs/SaidOp"
                     }
                 },
                 "required": [
@@ -9725,6 +10003,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "result": {
                         "const": "memory",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
+                        "$ref": "#/$defs/SaidResult"
+                    },
+                    "result": {
+                        "const": "said",
                         "type": "string"
                     }
                 },

@@ -471,7 +471,7 @@ fn normalized_secret(secret: &str) -> Zeroizing<String> {
 /// The first PEM private-key block in `text`: from its `-----BEGIN...
 /// PRIVATE KEY...-----` line to the end of its `-----END` line, or to the
 /// end of the text when it is cut short.
-fn private_key_block(text: &str) -> Option<&str> {
+pub(crate) fn private_key_block(text: &str) -> Option<&str> {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
     const DASHES: &str = "-----";

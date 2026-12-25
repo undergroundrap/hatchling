@@ -90,6 +90,9 @@ pub struct Trail {
     /// Model calls that went with thinking turned off after one went
     /// with it on (#876).
     thinking_off: u32,
+    /// How many of the owner's earlier messages its searches gave it
+    /// (WO-081).
+    said: u32,
     /// What it did outside itself, counted from its record (WO-053).
     did: hatchling_core::run_record::Did,
     peak_input_tokens: u64,
@@ -155,6 +158,7 @@ impl Trail {
             model_calls_refused: 0,
             thought: false,
             thinking_off: 0,
+            said: 0,
             did: hatchling_core::run_record::Did::default(),
             peak_input_tokens: 0,
             peak_parts: None,
@@ -683,8 +687,18 @@ impl Trail {
     }
 
     /// Notes the skills `response` tells the session of (WO-069), by name,
-    /// each once, at most [`crate::conversation_taint::MAX_TOLD`].
+    /// each once, at most [`crate::conversation_taint::MAX_TOLD`], and how
+    /// many of the owner's earlier messages it gives (WO-081): never which.
     pub fn told(&mut self, response: &SessionResponse) {
+        if let SessionResponse::Memory(MemoryResult::Recalled {
+            said: Some(found), ..
+        }) = response
+        {
+            let given = found.own.len() + found.pasted.len();
+            self.said = self
+                .said
+                .saturating_add(u32::try_from(given).unwrap_or(u32::MAX));
+        }
         let SessionResponse::Skill(SkillResult::Listed { skills, .. }) = response else {
             return;
         };
@@ -780,6 +794,7 @@ impl Trail {
                 peak_input_tokens: self.peak_input_tokens,
                 output_tokens: self.output_tokens,
                 thinking_off: self.thinking_off,
+                said: self.said,
                 did: self.did,
                 context_window: self.context_window,
                 model_on_cpu: self.model_on_cpu,
@@ -1356,6 +1371,47 @@ mod tests {
             unreachable!("no summary");
         };
         assert_eq!(skills.len(), crate::conversation_taint::MAX_TOLD);
+    }
+
+    /// WO-081: a run's record says how many of the owner's earlier messages
+    /// its searches gave it, and none of what they say.
+    #[test]
+    fn a_runs_record_counts_the_owners_messages_it_was_given() {
+        let hit = |id: &str| hatchling_core::SaidHit {
+            id: id.to_owned(),
+            day: String::from("24 December, today"),
+            elsewhere: false,
+            text: String::from("Quillmere"),
+        };
+        let recalled = |said| {
+            SessionResponse::Memory(MemoryResult::Recalled {
+                index_json: Vec::new(),
+                items_json: Vec::new(),
+                left_out: 0,
+                waiting_json: Vec::new(),
+                subjects_json: Vec::new(),
+                said,
+            })
+        };
+        let mut trail = Trail::new(None, "run", "cell");
+        trail.told(&recalled(None));
+        trail.told(&recalled(Some(hatchling_core::SaidFound {
+            own: vec![hit("said/1"), hit("said/2")],
+            pasted: vec![hit("said/3")],
+            ..hatchling_core::SaidFound::default()
+        })));
+        trail.told(&recalled(Some(hatchling_core::SaidFound {
+            own: vec![hit("said/1")],
+            ..hatchling_core::SaidFound::default()
+        })));
+        trail.model_call(Some(10), Some(1));
+        let summary = trail.summary();
+        let Some(SubagentEvent::RunSummary { said, .. }) = &summary else {
+            unreachable!("no summary");
+        };
+        assert_eq!(*said, 4);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("Quillmere") && !json.contains("said/"));
     }
 
     #[test]
@@ -2280,6 +2336,7 @@ mod tests {
                 peak_input_tokens: 5400,
                 output_tokens: 320,
                 thinking_off: 0,
+                said: 0,
                 did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
@@ -2497,6 +2554,7 @@ mod tests {
                 peak_input_tokens: 40,
                 output_tokens: 2,
                 thinking_off: 0,
+                said: 0,
                 did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
@@ -2578,6 +2636,7 @@ mod tests {
             failed.summary(),
             Some(SubagentEvent::RunSummary {
                 thinking_off: 0,
+                said: 0,
                 ..
             })
         ));

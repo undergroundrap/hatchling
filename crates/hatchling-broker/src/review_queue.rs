@@ -554,7 +554,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
     let done = match op {
         ReviewOp::List => list(&config.scheduler, key).map(|items| ReviewResult::Listed {
             items: page(
-                items
+                crate::memory_forget::with_messages(config, key, items)
                     .into_iter()
                     .map(|item| shown(&config.scheduler, key, item))
                     .collect(),

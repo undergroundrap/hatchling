@@ -11,7 +11,9 @@
 //!   by those marks, not by the conversation open now. The marked ones are
 //!   passed over, and read by a run right after
 //!   ([`background::Run::more`]): it's given the owner's own typed messages
-//!   alone, and what it finds waits for the owner.
+//!   alone, and all it finds waits for the owner, or isn't done: what it
+//!   would keep or correct waits, and what it would merge or ask about is
+//!   left to the next clean run.
 //! - **Its cell.** A scheduled run's, with no grants and no follow-up, its
 //!   packet in its cell config: the memory kind's prompt, the loop's
 //!   assignment and its records. The cell runs `seat memory`.
@@ -82,6 +84,13 @@ pub enum NothingCame {
     RefusedTwice(Broke),
     /// It never handed anything back.
     Unfinished,
+    /// The owner deleted what they said in one of the exchanges it was
+    /// given, while it read them (WO-081): the rest is read again, without.
+    Deleted,
+    /// Whether they did can't be told: the store can't be read. A failure,
+    /// as any is: one that lasts would have it read, and paid for, again at
+    /// once each time.
+    Untold,
     /// Its model's provider refused Hatchling's key, as the broker saw it
     /// (#1444).
     KeyRefused,
@@ -119,15 +128,20 @@ impl NothingCame {
         }
     }
 
-    /// How the clock takes it: a run whose model's provider turned it away
-    /// is no try, and runs again once that's over.
+    /// How the clock takes it. A run whose words the owner deleted is as if
+    /// it hadn't started: it runs again at once with what's left. One whose
+    /// model's provider turned it away is no try, and runs again once that's
+    /// over. Any other failed, and waits for its time.
     const fn outcome(self) -> Outcome {
         match self {
+            Self::Deleted => Outcome::Stopped,
             Self::KeyRefused => Outcome::KeyRefused,
             Self::CallsUsedUp { until } => Outcome::CallsUsedUp { until },
-            Self::Unsaid | Self::Refused(_) | Self::RefusedTwice(_) | Self::Unfinished => {
-                Outcome::Failed
-            }
+            Self::Untold
+            | Self::Unsaid
+            | Self::Refused(_)
+            | Self::RefusedTwice(_)
+            | Self::Unfinished => Outcome::Failed,
         }
     }
 }
@@ -143,6 +157,10 @@ impl std::fmt::Display for NothingCame {
                 write!(f, "its output was refused twice: it broke {broke}")
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
+            Self::Deleted => f.write_str("the owner deleted some of what it was given"),
+            Self::Untold => {
+                f.write_str("whether the owner deleted any of what it was given can't be read")
+            }
             Self::KeyRefused => f.write_str("the model's provider refused Hatchling's key"),
             Self::CallsUsedUp { .. } => f.write_str("the model's calls are used up for now"),
         }
@@ -280,12 +298,11 @@ fn reads(
     // Before the exchanges are listed: all said before it's among them. When
     // it can't be told, what's found waits ([`MemoryRun::ideas_lost`]).
     let lost = crate::suggestions::set_aside(&config.scheduler).unwrap_or_default();
-    let exchanges = match crate::conversation_store::ConversationStore::of(config, key) {
-        Some(store) => store.for_loop()?,
-        None => Vec::new(),
+    let (exchanges, newest) = match crate::conversation_store::ConversationStore::of(config, key) {
+        Some(store) => (store.for_loop()?, store.last_number()?),
+        None => (Vec::new(), None),
     };
-    let newest = exchanges.last().map(|(number, _)| *number);
-    let state = state.of(&exchanges).beside(lost, newest);
+    let state = state.of(newest).beside(lost, newest);
     let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
     let unread = state.unread(exchanges);
     read_past(config, &state, unread.iter().map(|(number, _)| *number));
@@ -540,6 +557,23 @@ impl MemoryRun<'_, '_> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
+        // Before anything is read by its number: one that's gone comes to
+        // nothing, and one that only can't be read has its finds wait.
+        let read: Vec<u64> = self
+            .reads
+            .unread
+            .iter()
+            .filter(|(_, could)| *could)
+            .map(|(number, _)| *number)
+            .collect();
+        match store.as_ref().map(|store| store.loop_still_has(&read)) {
+            Some(Ok(false)) => return Err(NothingCame::Deleted),
+            Some(Err(reason)) => {
+                tracing::warn!(%reason, "what the owner deleted can't be told");
+                return Err(NothingCame::Untold);
+            }
+            Some(Ok(true)) | None => {}
+        }
         // The skill descriptions held (WO-069): unreadable, every keep
         // waits, as from a conversation that read from outside.
         let described = store.as_ref().map_or_else(

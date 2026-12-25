@@ -740,6 +740,44 @@ fn a_run_that_follows_another_runs_again_once_stopped() {
     }
 }
 
+/// WO-081: a run may end as stopped when nobody stopped it, as when the owner
+/// deleted what it was given, or as refused for the key (#1444). It's as if it
+/// hadn't started: what it follows still left something, it isn't counted
+/// among the runs that followed, and the next is due at once. Only the first
+/// is still one that the owner asked for.
+#[test]
+fn a_run_that_stops_by_itself_is_as_if_it_hadnt_started() {
+    let chatting = Gate {
+        chat_active: true,
+        ..open()
+    };
+    for (outcome, asked) in [(Outcome::Stopped, true), (Outcome::KeyRefused, false)] {
+        let mut rig = started_after_a_chat();
+        let first = rig.kept("memory").started;
+        let _ = rig.store.update(&mut |state| {
+            if let Some(kept) = state.loops.get_mut("memory") {
+                kept.asked = true;
+            }
+        });
+        rig.leaves_more(Outcome::Done);
+        let mut now = T0 + HOUR + 60;
+        for _ in 0..3 {
+            assert_eq!(rig.tick(now, open()).started, Some(memory_starts()));
+            assert_eq!(rig.kept("memory").followed, 1);
+            // It says that it left nothing, which isn't so.
+            rig.finish(outcome);
+            now += 60;
+            let ended = rig.tick(now, chatting).ended;
+            assert_eq!(ended, Some((String::from("memory"), outcome)));
+            let kept = rig.kept("memory");
+            assert!(kept.more, "{outcome:?}");
+            assert_eq!((kept.followed, kept.asked), (0, asked), "{outcome:?}");
+            assert_eq!((kept.started, kept.due), (first, Some(now)));
+            now += 60;
+        }
+    }
+}
+
 /// A restart between the two runs: the one that follows still does. A
 /// restart during it: what it had to read waits for the next chat, as a run
 /// an earlier broker left always has, and isn't forgotten.
