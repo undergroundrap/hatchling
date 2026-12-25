@@ -1357,12 +1357,20 @@ impl<R: Run, K: Keeps> Chat<R, K> {
 
     /// Marks the run in `cell`, for a message sent in `sent_in`, by what it
     /// was given: a conversation that read from outside `earlier`, `files`,
-    /// and what the owner `said` (#794).
-    fn marks(&self, cell: &str, sent_in: u64, said: &[String], earlier: bool, files: bool) {
+    /// and what the owner `said` (#794), the message itself first, which may
+    /// not be all their own words (`others`).
+    fn marks(
+        &self,
+        cell: &str,
+        sent_in: u64,
+        (said, others): (&[String], bool),
+        earlier: bool,
+        files: bool,
+    ) {
         // Held before it's registered: no run counts as clean that its pastes
         // aren't held for.
-        for text in said {
-            if crate::conversation_taint::pasted(text) {
+        for (at, text) in said.iter().enumerate() {
+            if (at == 0 && others) || crate::conversation_taint::pasted(text) {
                 crate::conversation_taint::held(cell, text);
             }
         }
@@ -1460,10 +1468,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
-                    if others {
-                        crate::conversation_taint::held(&cell, &message.text);
-                    }
-                    self.marks(&cell, sent_in, &said, earlier, files);
+                    self.marks(&cell, sent_in, (&said, others), earlier, files);
                     self.begun_for(&cell, sent_in);
                     // Noted before what it was given is kept, so whoever
                     // deletes that finds the run it was given to (WO-081).
