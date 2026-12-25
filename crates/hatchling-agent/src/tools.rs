@@ -572,7 +572,7 @@ const FORGOTTEN: &str = "Forgotten: you aren't given it from now on, and the own
 const FORGET_ASKED: &str = "The owner was asked to approve forgetting it, on their Memory page. Until they do, it's still kept: tell them it waits for their OK, not that it's forgotten.";
 
 /// What a message of the owner's has its id start with (WO-081).
-const MESSAGE: &str = "said/";
+const MESSAGE: &str = hatchling_memory::SAID_ID;
 
 /// What the agent is told of a message of theirs deleted at once (WO-081).
 const MESSAGE_FORGOTTEN: &str = "Deleted for good: the whole message, and the one that asked for it. The owner was told in the chat, and can't restore it. This conversation still has what you read of it, until they start a new one: don't repeat it, since your answers here are read for their memory at night. Tell them it's deleted.";
@@ -897,6 +897,12 @@ impl Tool for MemoryReadTool<'_> {
                     tool: self.name().to_owned(),
                     reason: String::from("missing or invalid 'id' argument"),
                 })?;
+        if id.starts_with(hatchling_memory::SAID_ID) {
+            return Ok(ToolOutput::Ok(json!({
+                "found": false,
+                "reason": "that id is for a message of the owner's, not a memory, and it can't be read whole: for another part of it, use memory_search with words from that part"
+            })));
+        }
         if !self.looks.take() {
             return Ok(no_looks_left());
         }
@@ -2046,7 +2052,10 @@ impl Tool for ReadTool<'_> {
         let lines = optional_number(self.name(), &arguments, "lines")?;
         let op = RoomOp::Read {
             path: string_argument(self.name(), &arguments, "path")?.to_owned(),
-            from: optional_number(self.name(), &arguments, "from_line")?,
+            // The broker reads no number past this one, and no file has as
+            // many lines: one sent as it is would end the run's session.
+            from: optional_number(self.name(), &arguments, "from_line")?
+                .map(|from| from.min(hatchling_core::action::MAX_SAFE_INTEGER.unsigned_abs())),
             // More than can be counted is more than may be asked for: the
             // broker says so.
             lines: lines.map(|lines| u32::try_from(lines).unwrap_or(u32::MAX)),
@@ -5905,6 +5914,11 @@ pub(crate) mod tests {
             Some(&json!(["id"]))
         );
         assert!(read.execute(json!({})).is_err(), "no id");
+        // A message's id, which the search gives beside a memory's: it says
+        // how to see more of it, asks nothing of the broker and costs no look.
+        let message = listed(read.execute(json!({"id": "said/14"})).unwrap());
+        let reason = message.get("reason").and_then(Value::as_str).unwrap();
+        assert!(reason.contains("memory_search"), "{reason}");
         // A read: its id on the wire, the item whole; or why not.
         let (agent, broker) = remembered(recalled(&["kept-1"], &["kept-1"]));
         let whole = listed(
@@ -6868,7 +6882,9 @@ pub(crate) mod tests {
         // More lines than can be counted are asked for as the most there
         // is to ask: the broker is who says that is too many.
         assert!(matches!(
-            read.execute(json!({ "path": "big", "lines": 5_000_000_000_u64 })),
+            read.execute(
+                json!({ "path": "big", "from_line": u64::MAX, "lines": 5_000_000_000_u64 })
+            ),
             Ok(ToolOutput::Ok(_))
         ));
         let asked = |path: &str, from, lines| {
@@ -6884,7 +6900,7 @@ pub(crate) mod tests {
                 asked("notes.txt", None, None),
                 asked("/workspace/notes.txt", Some(9), Some(50)),
                 asked("absent", None, None),
-                asked("big", None, Some(u32::MAX)),
+                asked("big", Some(9_007_199_254_740_991), Some(u32::MAX)),
             ]
         );
         // What isn't a path or a whole number is the model's error, and

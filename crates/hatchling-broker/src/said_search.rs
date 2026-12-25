@@ -52,7 +52,7 @@ pub const MOST_A_SEARCH: usize = 3072;
 pub const MOST_OF_ONE: usize = 400;
 
 /// What a hit's id starts with, before its message's number.
-pub const ID: &str = "said/";
+pub const ID: &str = hatchling_memory::SAID_ID;
 
 /// Who searches.
 #[derive(Debug, Clone, Copy)]
