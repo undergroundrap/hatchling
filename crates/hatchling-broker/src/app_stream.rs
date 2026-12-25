@@ -21,6 +21,10 @@ use crate::api_stream::Bus;
 pub const KEPT: &str =
     "It didn't finish, or its result couldn't be delivered: it's kept for you to review.";
 
+/// The detail of a run turned away again less than a day after its owner was
+/// told of that (#1444).
+pub const FAILED_AGAIN: &str = "Its calls to the model were turned away again, as you were told less than a day ago: this time isn't kept.";
+
 /// One broker's stream to the owner's app, once the API has attached it.
 #[derive(Debug, Default)]
 pub struct AppStream {
@@ -76,7 +80,13 @@ impl AppStream {
             .chain(report.parked.iter().map(|id| ScheduleNotice::Failed {
                 schedule_id: id.clone(),
                 detail: String::from(KEPT),
-            }));
+            }))
+            .chain(
+                (report.failed_again.iter()).map(|id| ScheduleNotice::Failed {
+                    schedule_id: id.clone(),
+                    detail: String::from(FAILED_AGAIN),
+                }),
+            );
         for notice in notices {
             bus.push(Timestamp::now().to_string(), UiEventBody::Schedule(notice));
         }
@@ -297,6 +307,7 @@ mod tests {
             launched: vec![(String::from("sch-1"), false)],
             delivered: vec![String::from("sch-2")],
             parked: vec![String::from("sch-3")],
+            failed_again: vec![String::from("sch-4")],
             removed: vec![String::from("sch-2")],
             ..TickReport::default()
         };
@@ -318,11 +329,15 @@ mod tests {
                     schedule_id: String::from("sch-3"),
                     detail: String::from(KEPT)
                 },
+                ScheduleNotice::Failed {
+                    schedule_id: String::from("sch-4"),
+                    detail: String::from(FAILED_AGAIN)
+                },
             ]
         );
         // A quiet tick says nothing.
         assert!(stream.tell(&TickReport::default()));
-        assert_eq!(notices(&bus).len(), 3);
+        assert_eq!(notices(&bus).len(), 4);
     }
 
     #[test]

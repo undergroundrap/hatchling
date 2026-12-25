@@ -279,7 +279,7 @@ class SaidTests(unittest.TestCase):
         expect(self.page.locator('#chat-new-conversation')).to_be_visible()
         expect(self.page.locator('#chat-new-ways')).to_have_count(0)
 
-    def test_198_a_deletion_of_all_that_failed_can_be_asked_again_after_a_reload_too(self):
+    def test_202_a_deletion_of_all_that_failed_can_be_asked_again_after_a_reload_too(self):
         self.open()
         section, again = self.page.locator('.memory-said'), self.page.locator('#said-forget-all')
         self.page.evaluate("window.__broker.fails.add('forget_all')")

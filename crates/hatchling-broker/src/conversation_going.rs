@@ -22,14 +22,18 @@
 //! - **It goes last,** once all the rest went. Until then the owner's page
 //!   says that some may be left, past a reload and a restart, and offers to
 //!   delete it ([`super::said::Said::leaves_some`]).
-//! - **What it can't say is covered.** One that's damaged, or was written
-//!   while the store couldn't say how far it reaches, covers all there is for
-//!   as long as it's there.
+//! - **What it can't say is covered, up to what comes next.** One that's
+//!   damaged, or was written while the store couldn't say how far it reaches,
+//!   covers all there is. Before the next message or exchange is given its
+//!   number, that number becomes the end ([`ConversationStore::bound_going`]):
+//!   what the owner says later is never hidden by it.
+//! - **A run at work is told apart from what comes after it.** Its exchange
+//!   has no number yet, so it's known by the run ([`super::at_work`]), and one
+//!   that makes none takes nothing from the next.
 
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Entries, IN_FLIGHT};
-use crate::in_flight::Note;
+use super::{ConversationStore, Entries, at_work};
 
 /// The entry. Not one of the pages: it has no number.
 pub(super) const GOING: &str = "said-going";
@@ -70,6 +74,48 @@ impl ConversationStore<'_> {
         }))
     }
 
+    /// Gives a deletion of all that isn't finished, and doesn't say how far
+    /// it reaches, its end in the entries of one chat: the number its next
+    /// exchange will have, as `exchanges` tells, and one past each message
+    /// there is, as `messages` does. Called with the
+    /// store locked before a message or an exchange is kept: those come after
+    /// it. Where `messages` can't tell, the next message kept gives their
+    /// end. A new conversation gives no number, so it needs none.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read, or written: what comes would be covered too, so
+    /// it isn't kept.
+    pub(super) fn bound_going(
+        vault: &Entries<'_>,
+        exchanges: impl FnOnce() -> Result<u64, String>,
+        messages: impl FnOnce() -> Result<Option<u64>, String>,
+    ) -> Result<(), String> {
+        let Some(going) = Self::going(vault)? else {
+            return Ok(());
+        };
+        let bounded = Going {
+            exchanges: match going.exchanges {
+                Some(end) => Some(end),
+                None => Some(exchanges()?),
+            },
+            messages: match going.messages {
+                Some(end) => Some(end),
+                None => messages()?,
+            },
+        };
+        if bounded == going {
+            return Ok(());
+        }
+        Self::write_going(vault, &bounded)
+    }
+
+    /// Everything rests on it: one write that failed is tried again.
+    fn write_going(vault: &Entries<'_>, going: &Going) -> Result<(), String> {
+        let write = || Self::write_json(vault, GOING, going);
+        write().or_else(|_| write())
+    }
+
     /// Notes in the entries of one chat that all the owner wrote is to go:
     /// each message numbered below `messages`, when that's known, and each
     /// exchange there is of that chat, that of a run at work too.
@@ -77,25 +123,22 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be noted: then nothing may be deleted.
-    pub(super) fn begin_going(vault: &Entries<'_>, messages: Option<u64>) -> Result<(), String> {
+    pub(super) fn begin_going(
+        &self,
+        vault: &Entries<'_>,
+        messages: Option<u64>,
+    ) -> Result<(), String> {
         let going = Going {
-            exchanges: Self::next_known(vault).map_or_else(
-                |error| {
-                    tracing::warn!(%error, "a deletion of all the owner wrote covers every exchange there is until it's done");
-                    None
-                },
-                |next| {
-                    // The exchange a run at work will make has the next one.
-                    let note = Self::read_json::<Note>(vault, IN_FLIGHT);
-                    let at_work = !matches!(note, Ok(None));
-                    Some(next.saturating_add(u64::from(at_work)))
-                },
-            ),
+            exchanges: Self::next_known(vault)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "a deletion of all the owner wrote covers every exchange there is until the next is kept");
+                })
+                .ok(),
             messages,
         };
-        let write = || Self::write_json(vault, GOING, &going);
-        // Everything rests on it: one write that failed is tried again.
-        write().or_else(|_| write())
+        Self::write_going(vault, &going)?;
+        at_work::all_deleted(&self.run_slot());
+        Ok(())
     }
 
     /// Notes that all of it went.

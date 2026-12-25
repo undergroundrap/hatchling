@@ -100,6 +100,10 @@ pub const YOU_PAUSED: &str = "You paused Hatchling, so it stopped this run.";
 /// refused Hatchling's key (#1444).
 pub const KEY_REFUSED: &str = "The model's provider refused Hatchling's key partway: it may be wrong, out of credit or over a spending limit. What the run had done stands, so it isn't run again by itself.";
 
+/// What a run that nobody waited for came to, its model's calls having been
+/// used up before one was answered (#1444): it's put back, so this is logged.
+pub const CALLS_USED_UP: &str = "The model's provider turns Hatchling's calls away for now, as a limit on them is used up. The run waits, still due.";
+
 /// What the person is told when a chat run failed as `ending` says.
 ///
 /// In plain words, and what they can do about it, naming `model`, the
@@ -118,6 +122,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
         Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
         Some(hatchling_scheduler::Ending::KeyRefused { .. }) => String::from(KEY_REFUSED),
+        Some(hatchling_scheduler::Ending::CallsUsedUp { .. }) => String::from(CALLS_USED_UP),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
@@ -1252,17 +1257,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     // when the model was still loading: its notes go to the
                     // next run. One told twice is told of a file still there.
                     notes.give_back(given);
-                    let reached = self.reached(now);
-                    let model = crate::model_choice::named(
-                        self.choice.as_deref(),
-                        self.endpoint.as_deref(),
-                        self.model.as_deref(),
-                        &self.others,
-                    );
                     let quiet = cell
                         .as_deref()
                         .is_some_and(crate::machine::took_quiet_model);
-                    let told = failed_with(ending, model.as_deref(), reached.as_ref(), quiet);
+                    let told = self.failure_told(ending, server.as_deref(), quiet, now);
                     let step = answer_with(delivery, &told);
                     self.failed_note(cell.as_deref());
                     return step;
@@ -1286,6 +1284,37 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             return Step::Idle;
         };
         self.answer(message, sent_in, notes, launcher, delivery, now)
+    }
+
+    /// What the owner is told of a run that failed as `ending` says at
+    /// `now`: until when its model's calls are used up, when that's why and
+    /// its provider said (#1444), else as [`failed_with`] says. `server` is
+    /// the one it called: what's known of another's calls isn't told of it.
+    fn failure_told(
+        &self,
+        ending: Option<hatchling_scheduler::Ending>,
+        server: Option<&str>,
+        quiet: bool,
+        now: Timestamp,
+    ) -> String {
+        use hatchling_core::run_failure::RunFailure;
+        let (choice, endpoint) = (self.choice.as_deref(), self.endpoint.as_deref());
+        let model =
+            crate::model_choice::named(choice, endpoint, self.model.as_deref(), &self.others);
+        let busy = matches!(
+            ending,
+            Some(hatchling_scheduler::Ending::Exited(code))
+                if RunFailure::from_code(code) == Some(RunFailure::ModelBusy)
+        );
+        let used_up = || {
+            let endpoint = crate::model_choice::endpoint(choice, endpoint, &self.others)?;
+            let own = crate::model_hold::Connection::of(&endpoint, model.as_deref()?)?;
+            let called = server.is_none_or(|server| own.is_at(server));
+            called.then(|| crate::used_up::chat_told(&own, now))?
+        };
+        busy.then(used_up).flatten().unwrap_or_else(|| {
+            failed_with(ending, model.as_deref(), self.reached(now).as_ref(), quiet)
+        })
     }
 
     /// Shows the owner the answer of the run that `ended`, kept in its
@@ -1570,6 +1599,12 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
                     run.begun();
+                    // Noted before what it was given is kept, so whoever
+                    // deletes that finds the run it was given to (WO-081).
+                    let text = &message.text;
+                    if !self.keeps.began(sent_in, &cell, text, at, apart) {
+                        self.unnoted = Some(cell.clone());
+                    }
                     self.keeps.said(
                         sent_in,
                         &crate::said::Sent {
@@ -1582,10 +1617,6 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         },
                     );
                 }
-                self.unnoted = run.cell_id().filter(|cell| {
-                    let said = &message.text;
-                    !self.keeps.began(sent_in, cell, said, at, apart)
-                });
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
             }
@@ -1749,6 +1780,30 @@ fn as_started<T>(open: u64, kept: impl FnOnce() -> Option<T>) -> Option<T> {
     if open == 0 { kept() } else { None }
 }
 
+/// What a chat goes on with as it starts: whether its conversation counts as
+/// one that read from outside, as `start` says when it was read then, and
+/// whether a run has begun there since it was opened with words held
+/// ([`resumes_held`]). Nothing is held of one the owner has opened since the
+/// broker started: the first is numbered 0.
+fn starts_held(
+    store: Option<&ConversationStore<'_>>,
+    hub: &LocalHub,
+    open: u64,
+    start: Option<&AtStart>,
+) -> (bool, bool) {
+    let held = if open == 0 {
+        resumes_held(store, hub)
+    } else {
+        Some(false)
+    };
+    let read = start.map_or_else(
+        || conversation_store::resumes_tainted(store),
+        |start| start.tainted(store),
+    );
+    let tainted = read || held.is_none();
+    (tainted, held.unwrap_or_default())
+}
+
 /// Holds in `hub`'s first conversation, the one `store` kept of its chat,
 /// what was held in it as not the owner's own words ([`crate::said::hold`]).
 /// Whether a run has begun there since: none when what's held can't be read,
@@ -1794,16 +1849,7 @@ fn served<'k, R: Run>(
     let side = side.map(str::to_owned);
     let store = ConversationStore::of(config, key).map(|store| store.in_chat(side.clone()));
     let kept = goes_on_with(open, || start.map(|start| &start.resumed));
-    let held = if open == 0 {
-        resumes_held(store.as_ref(), hub)
-    } else {
-        Some(false)
-    };
-    let tainted = held.is_none()
-        || start.map_or_else(
-            || conversation_store::resumes_tainted(store.as_ref()),
-            |start| start.tainted(store.as_ref()),
-        );
+    let (tainted, begun) = starts_held(store.as_ref(), hub, open, start);
     // A conversation going on may hold answers that reword a description
     // held, or one that couldn't be read (WO-069).
     let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
@@ -1812,7 +1858,7 @@ fn served<'k, R: Run>(
     let mut chat = Chat::resuming(grants, open, kept, keeps)
         .of_side(side.clone())
         .tainted(tainted)
-        .begun(held.unwrap_or_default())
+        .begun(begun)
         .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
         .with_others(config.scheduler.other_models.clone())
@@ -5516,6 +5562,51 @@ mod tests {
         assert_eq!(seen.1.borrow().len(), 2);
     }
 
+    /// A run is noted before what it was given is kept (WO-081): whoever
+    /// deletes a message finds the run that was given it.
+    #[test]
+    fn a_run_is_noted_before_what_it_was_given_is_kept() {
+        #[derive(Default)]
+        struct Order(RefCell<Vec<(&'static str, String)>>);
+        impl Keeps for &Order {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn began(&self, _in: u64, run: &str, _said: &str, _at: i64, _apart: bool) -> bool {
+                self.0.borrow_mut().push(("noted", run.to_owned()));
+                true
+            }
+
+            fn said(&self, _sent_in: u64, sent: &crate::said::Sent<'_>) {
+                self.0.borrow_mut().push(("kept", sent.cell.to_owned()));
+            }
+        }
+        let order = Order::default();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &order);
+        let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-noted-first"))));
+        let step = chat.step(
+            || Some((message("first"), 0)),
+            0,
+            &launches,
+            &Answers::default(),
+            Timestamp::now(),
+        );
+        assert_eq!(step, Step::Started);
+        let run = String::from("run-noted-first");
+        assert_eq!(*order.0.borrow(), [("noted", run.clone()), ("kept", run)]);
+    }
+
     /// Each turn keeps what waits, however it changed (#1193): sent
     /// through the ingress while a run works, which no step takes.
     #[test]
@@ -5742,6 +5833,63 @@ mod tests {
         assert!(owner.has_kept(&[first, second]));
     }
 
+    /// WO-081: of a run that was given a file, read a page and ran a tool, what
+    /// the owner typed is kept, and nothing else.
+    #[test]
+    fn nothing_a_run_read_is_kept_as_the_owners() {
+        let owner = crate::said::tests::Owner::new("chat-read");
+        let file = "[a file: notes.txt] The plumber comes at nine.";
+        owner.hub.note(String::from("0001-a"), String::from(file));
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let launches = SpentSeen::default();
+        let cell = "run-said-read";
+        launches.runs.borrow_mut().push(spent(None, cell));
+        let (answers, now) = (Answers::default(), Timestamp::now());
+        let sent = "Read this.";
+        let taken = || Some((message(sent), 0));
+        let step = chat.step_noted(taken, &owner.hub, 0, &launches, &answers, now);
+        assert_eq!(step, Step::Started);
+        // What a page and a tool gave it, as its session marks them.
+        crate::conversation_taint::unheld(cell);
+        crate::conversation_taint::held(cell, "The tool said the hall is free.");
+        assert_eq!(
+            chat.step(|| None, 0, &launches, &answers, now),
+            Step::Answered
+        );
+        let run = launches.requests.borrow().len();
+        assert_eq!((run, answers.delivered.borrow().len()), (1, 1));
+        assert!(owner.has_kept(&[sent]), "more than they typed");
+    }
+
+    /// WO-081: messages that can't be read keep no run from answering: it
+    /// starts, its answer is kept, and what the owner sent is too.
+    #[test]
+    fn the_chat_answers_though_the_messages_cant_be_read() {
+        let owner = crate::said::tests::Owner::new("chat-damaged");
+        owner.sends("before", "The car is a Fiat.");
+        owner.plants("said-0", b"{");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let run = spent(None, "run-said-damaged");
+        let sent = "The dentist is on Friday.";
+        run_through(&mut chat, &SpentSeen::default(), run, sent, 0);
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let answered = store.for_loop().unwrap();
+        assert!(answered.iter().any(|(_, kept)| kept.exchange.user == sent));
+        let said = conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+        let read = said.read().unwrap();
+        assert!(read.unread, "it's said that some can't be read");
+        assert!(read.messages.iter().any(|kept| kept.text == sent));
+        assert!(!owner.told().contains(&String::from(crate::said::UNKEPT)));
+    }
+
     /// WO-081: the owner said it, though no run could be given it.
     #[test]
     fn what_the_owner_sent_is_kept_though_no_run_starts() {
@@ -5888,6 +6036,41 @@ mod tests {
             );
             let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
             assert_eq!(marked, !before, "{name}");
+        }
+    }
+
+    /// An answer that can't be kept is told, once until the next start, and
+    /// so is one that waits for the conversation's mark: the owner would
+    /// count on it being there after a restart. One that's kept isn't.
+    #[test]
+    fn the_owner_is_told_that_an_answer_wasnt_kept() {
+        use crate::said::UNKEPT_ANSWER;
+        use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+        for owed in [false, true] {
+            let owner = crate::said::tests::Owner::new(&format!("chat-unkept-{owed}"));
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+            let sent_in = owner.hub.conversation();
+            let mut talk = Conversation::default();
+            let mut answers = |user: &str| {
+                let exchange = ChatExchange {
+                    user: user.to_owned(),
+                    assistant: String::from("Yes."),
+                };
+                talk.push(exchange, &Bounds::LEAST);
+                keeps.keep(sent_in, &talk, None, None, None);
+            };
+            answers("Hello.");
+            assert!(owner.told().is_empty(), "{owed}: it was kept");
+            fail_from(Step::TempWrite, 0, usize::MAX);
+            if owed {
+                keeps.taint(sent_in);
+            }
+            answers("The car is a Fiat.");
+            answers("The hall is free.");
+            assert!(fail_no_more(), "{owed}: nothing failed");
+            answers("Bye.");
+            assert_eq!(owner.told(), [UNKEPT_ANSWER], "{owed}");
         }
     }
 
@@ -6260,6 +6443,51 @@ mod tests {
             "{told}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run turned away as its model's calls are used up says until when;
+    /// one whose server is busy with no time given, or that failed another
+    /// way, or called another model, says what it always did (#1444).
+    #[test]
+    fn a_run_turned_away_for_used_up_calls_says_until_when() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        const SERVER: &str = "https://chat.used.test/v1";
+        let told = |model: &str, code: RunFailure| {
+            let ending = Ending::Exited(code.code().into());
+            let launches = OneEnded(RefCell::new(Some(Ended(ending))));
+            let answers = Answers::default();
+            let mut chat = Chat::new(vec![send_local()])
+                .with_model(Some(String::from(model)))
+                .with_endpoint(Some(String::from(SERVER)));
+            let now = Timestamp::now();
+            chat.step(|| Some((message("one"), 0)), 0, &launches, &answers, now);
+            chat.step(|| None, 0, &launches, &answers, now);
+            let delivered = answers.delivered.borrow();
+            let first = delivered.first().map(|(_, told)| told.clone());
+            first.unwrap_or_default()
+        };
+        assert_eq!(told("m", RunFailure::ModelBusy), model_busy(Some("m")));
+        let now = Timestamp::now().as_second();
+        let own = crate::model_hold::Connection::of(SERVER, "m").unwrap();
+        let why = crate::model_hold::Why::UsedUp { until: now + 7200 };
+        crate::model_hold::turned_away(&own, why, now, now);
+        let said = told("m", RunFailure::ModelBusy);
+        assert!(
+            said.starts_with("chat.used.test:443 turns Hatchling's calls to m away until ")
+                && said.contains("Try again then"),
+            "{said}"
+        );
+        assert_eq!(told("n", RunFailure::ModelBusy), model_busy(Some("n")));
+        // The server it called may not be the one in use by now.
+        let chat = Chat::<Ended>::new(vec![send_local()])
+            .with_model(Some(String::from("m")))
+            .with_endpoint(Some(String::from(SERVER)));
+        let busy = Some(Ending::Exited(RunFailure::ModelBusy.code().into()));
+        let of = |server| chat.failure_told(busy, Some(server), false, Timestamp::now());
+        assert_eq!(of("chat.used.test:443"), said);
+        assert_eq!(of("before.used.test:443"), model_busy(Some("m")));
+        assert!(told("m", RunFailure::ToolsMisused).starts_with("The model (m) kept"));
     }
 
     #[test]
@@ -6819,5 +7047,68 @@ mod tests {
         sends(&hub, "two");
         drop(chat);
         assert_eq!(at_work(&bus), [None, Some(String::from("one")), None]);
+    }
+
+    /// WO-081: with a store or without, a chat goes on; with one, what the
+    /// owner said is kept in it.
+    #[test]
+    fn a_chat_that_may_have_a_store_keeps_what_was_said() {
+        for (has, cell) in [
+            (true, "run-said-may-keep"),
+            (false, "run-said-may-not-keep"),
+        ] {
+            let owner = crate::said::tests::Owner::new(&format!("chat-may-keep-{has}"));
+            let keeps = has.then(|| {
+                let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+                SealedConversation::new(store, &owner.hub).with_said(&owner.config)
+            });
+            let mut chat =
+                Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .with_follow_ups(&owner.hub);
+            let run = spent(None, cell);
+            let launches = SpentSeen::default();
+            run_through(&mut chat, &launches, run, "The dentist is on Friday.", 0);
+            assert_eq!(owner.kept().len(), usize::from(has));
+        }
+    }
+
+    /// WO-081: the conversation a broker starts with counts as one that read
+    /// from outside when it did, or when what's held in it can't be read;
+    /// one opened since holds nothing and no run has begun there.
+    #[test]
+    fn a_chat_starts_with_what_was_held_unless_another_was_opened() {
+        let owner = crate::said::tests::Owner::new("chat-starts-held");
+        let store = || ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let fresh = || LocalHub::new(hatchling_channel::OutputGate::disabled());
+        assert_eq!(starts_held(None, &fresh(), 0, None), (false, false));
+        assert_eq!(
+            starts_held(Some(&store()), &fresh(), 0, None),
+            (false, false)
+        );
+        let held = "A run plan: three runs a week.";
+        assert!(owner.hub.hold_words(0, held));
+        let stays = conversation_store::said::Before::Stays;
+        store()
+            .start_new_with(|| {}, stays, &[held.to_owned()])
+            .unwrap();
+        owner.sends("1", "Where's the hall?");
+        let hub = fresh();
+        assert_eq!(starts_held(Some(&store()), &hub, 0, None), (false, true));
+        assert!(!hub.held_words(0).is_empty());
+        let hub = fresh();
+        assert_eq!(starts_held(Some(&store()), &hub, 1, None), (false, false));
+        assert!(hub.held_words(0).is_empty() && hub.held_words(1).is_empty());
+        assert!(store().taint_if(|| true).unwrap());
+        assert_eq!(starts_held(Some(&store()), &fresh(), 0, None), (true, true));
+        store().start_new(|| {}).unwrap();
+        assert_eq!(
+            starts_held(Some(&store()), &fresh(), 0, None),
+            (false, false)
+        );
+        owner.plants("held-words", b"{");
+        assert_eq!(
+            starts_held(Some(&store()), &fresh(), 0, None),
+            (true, false)
+        );
     }
 }

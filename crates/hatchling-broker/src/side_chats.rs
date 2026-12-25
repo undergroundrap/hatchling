@@ -29,7 +29,7 @@ use super::open::{NOTED, OPEN};
 use super::said::Said;
 use super::{
     AtStart, CARRIED, ConversationStore, Entries, HELD_WORDS, IN_FLIGHT, INDEX, INTERRUPTED, SLOTS,
-    STORE, UNANSWERED, WAITED, WAITING,
+    STORE, UNANSWERED, WAITED, WAITING, at_work,
 };
 use crate::Config;
 use crate::memory_sealed::{piece_of, remove_own, remove_piece};
@@ -333,7 +333,9 @@ impl ConversationStore<'_> {
                 remove_piece(self.root, name)?;
             }
         }
-        remove_own(&vault, self.root, is_it).map(|_| ())
+        remove_own(&vault, self.root, is_it)?;
+        at_work::starts(&self.run_slot());
+        Ok(())
     }
 
     /// Removes the memory of side chats that aren't in the list any more

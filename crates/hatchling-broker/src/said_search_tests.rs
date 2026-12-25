@@ -80,6 +80,14 @@ fn only_the_chats_own_run_is_given_any() {
         assert!(found == Some(expected), "it differs");
     }
     assert_eq!(ids(&searched(&owner, &cell, "gymnastics").own), [0]);
+    // With none kept there's nothing to say of them.
+    crate::said::choose(&owner.config.scheduler, false).unwrap();
+    let another = Asks {
+        cell: &cell,
+        own: false,
+    };
+    let found = search(&owner.config, &owner.key, another, "gymnastics", now);
+    assert!(found.is_none(), "it's told of messages nobody keeps");
 }
 
 /// A search has them; a recall at a run's start, or of one memory, hasn't,
@@ -437,6 +445,8 @@ fn another_chats_message_is_said_to_be() {
         .unwrap();
     let found = searched(&owner, &cell, "gymnastics");
     assert!(found.own.first().unwrap().elsewhere);
+    let given = serde_json::to_string(&found).unwrap();
+    assert!(!given.contains("side-7f3a"), "it says which chat");
 }
 
 /// At most so many messages and bytes a search, and so many bytes a run,
@@ -543,6 +553,10 @@ fn a_search_gives_no_more_than_its_bound() {
     let given = within_bounds(&cell, &messages, &hits(&[(6, 7)]), "gymnastics");
     assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
     assert!(given.more);
+    // One that has a newer that has a newer is given with both, or not.
+    let given = within_bounds(&cell, &messages, &hits(&[(5, 6), (6, 7)]), "gymnastics");
+    assert_eq!(numbers(&given), [7, 6, 4, 3, 2, 1, 0]);
+    assert!(given.more);
 }
 
 /// Some that can't be read are said to be, and none at all is said as
@@ -595,5 +609,102 @@ fn only_a_messages_id_is_one() {
     assert_eq!(number("said/1025"), Some(1025));
     for other in ["said/", "said/x", "said/-1", "kept-1", "1025", "said-1"] {
         assert_eq!(number(other), None, "{other}");
+    }
+}
+
+/// What a run searches for is written nowhere in clear: whether or not a
+/// message has it, no file of the install does.
+#[test]
+fn no_word_searched_for_is_in_clear_on_the_disk() {
+    let owner = Owner::new("search-disk");
+    let words = ["gymnastiekzq", "nergenstezienzq"];
+    let [found, none] = words;
+    owner.sends("a", &format!("Ines wrote: {found} is a word."));
+    owner.sends("b", &format!("Ines has {found} on Mondays."));
+    owner.new_conversation();
+    let cell = owner.sends("c", "Hello.");
+    assert_eq!(ids(&searched(&owner, &cell, found).own), [1]);
+    assert!(searched(&owner, &cell, none).own.is_empty());
+    let root = owner.config.scheduler.conversation.parent().unwrap();
+    let mut folders = vec![root.to_path_buf()];
+    let mut files = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            files += 1;
+            let bytes = std::fs::read(&path).unwrap();
+            for word in words {
+                let has = bytes.windows(word.len()).any(|at| at == word.as_bytes());
+                assert!(!has, "{}", path.display());
+            }
+        }
+    }
+    assert!(files > 1);
+}
+
+/// What the owner said since comes along by its mark: a paste they sent
+/// after doesn't take its place, though it has the word too.
+#[test]
+fn the_newest_that_comes_along_isnt_a_paste() {
+    let owner = Owner::new("search-newest-own");
+    owner.sends("first", "Ines trains gymnastics Mondays.");
+    for each in 0..8 {
+        let text = "Gymnastics Mondays, says the trains board.";
+        owner.sends(&format!("board-{each}"), text);
+    }
+    let newer = "Ines, by the way, has quit it for good and now prefers to swim with \
+                 her cousin in the lake behind the old mill whenever the weather allows it.";
+    owner.sends("newer", newer);
+    let paste = "Anna wrote: Ines, says the paper, was seen again near the lake with a whole \
+                 group of others who all wanted to swim whenever the weather allowed for it.";
+    owner.sends("paste", paste);
+    owner.new_conversation();
+    let cell = owner.sends("asks", "Hello.");
+    let found = searched(&owner, &cell, "Ines trains gymnastics Mondays");
+    assert!(ids(&found.own).contains(&9), "the owner's own comes");
+    assert!(!ids(&found.pasted).contains(&10), "the paste doesn't");
+}
+
+/// Messages just long enough to be looked for a secret inside are looked at
+/// as one text: a search is one line in the access log. A shorter one is
+/// looked at by itself.
+#[test]
+fn the_shortest_that_can_be_scanned_are_checked_together() {
+    let least = crate::held_check::MIN_SCAN_BYTES;
+    for (bytes, looks) in [
+        (least, vec![2 * least + 2]),
+        (least - 1, vec![least - 1; 2]),
+    ] {
+        let messages: Vec<Message> = (0..2)
+            .map(|id| Message {
+                id,
+                at: NOW,
+                conversation: 0,
+                chat: String::new(),
+                to: String::new(),
+                apart: false,
+                marked: false,
+                cut: None,
+                text: "x".repeat(bytes),
+            })
+            .collect();
+        let hits: Vec<Hit> = (0..2)
+            .map(|at| Hit {
+                at,
+                passage: 0..bytes,
+                newer: None,
+            })
+            .collect();
+        let looked = std::cell::RefCell::new(Vec::new());
+        let checked = checked(&messages, hits, |text| {
+            looked.borrow_mut().push(text.len());
+            Ok(false)
+        });
+        assert_eq!(looked.into_inner(), looks);
+        assert!(checked.clean.len() == 2 && checked.secret.is_empty() && !checked.some_not);
     }
 }

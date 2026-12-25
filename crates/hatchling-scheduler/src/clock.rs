@@ -124,6 +124,18 @@ mod tests {
         );
     }
 
+    /// On the machine's own calendar, whichever that is here.
+    #[test]
+    fn a_day_is_said_on_the_machines_calendar() {
+        let now = Timestamp::from_second(1_798_081_200).unwrap();
+        let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+        for ago in [0, 4 * 60 * 60, 6 * 24 * 60 * 60] {
+            let at = now.as_second() - ago;
+            assert_eq!(day_and_age(at, now), day_and_age_in(at, now, &zone));
+        }
+        assert!(day_and_age(now.as_second(), now).ends_with(" December, today"));
+    }
+
     #[test]
     fn the_machines_stamp_is_in_its_own_zone() {
         let at = Timestamp::from_second(1_795_692_660).unwrap();

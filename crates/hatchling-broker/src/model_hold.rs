@@ -34,11 +34,15 @@
 //!   the one before is over. An event that waited is lost, as any is.
 //! - **Told once** ([`Notice`]), in the chat, and once when it's over.
 //!
-//! A provider's used-up day would hold the same: another [`Why`].
+//! Calls that are used up until a time the provider gives hold the same,
+//! until then ([`crate::used_up`]): another [`Why`], with a note of its own,
+//! so that neither one's end is taken for the other's. While both are known
+//! the refused key goes first. A provider that counts a call against such a
+//! limit took the key: calls used up since the key was refused let go of that.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use hatchling_scheduler::{ModelHold, Timestamp};
 
@@ -50,10 +54,15 @@ const TRY_SECS: u64 = 3600;
 
 /// How long after a call was answered the owner is told that it's over, if
 /// none was refused again: ten minutes.
-const OVER_SECS: u64 = 600;
+pub(crate) const OVER_SECS: u64 = 600;
+
+/// How far behind a note's last call the clock may be, in seconds, before it
+/// was put back since. Two calls that end at once may be noted out of order,
+/// and a clock is set right by seconds now and then.
+pub(crate) const PUT_BACK_SECS: i64 = 120;
 
 /// The most connections noted: the one refused longest ago goes past it.
-const MAX_NOTES: usize = 32;
+pub(crate) const MAX_NOTES: usize = 32;
 
 /// The file in the owner's directory that says when a key was last changed,
 /// in Unix seconds. `secret add` is a program of its own, and the broker
@@ -92,9 +101,19 @@ impl Connection {
         self.destination == destination
     }
 
+    /// Its server, as the egress names it.
+    pub(crate) fn destination(&self) -> &str {
+        &self.destination
+    }
+
+    /// Its model.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Who runs its server, as the owner is told: the provider's name when
     /// it's a known one, else the server's address.
-    fn who(&self) -> &str {
+    pub(crate) fn who(&self) -> &str {
         crate::prices::provider_of(&self.destination)
             .map_or(self.destination.as_str(), |provider| provider.name())
     }
@@ -105,6 +124,12 @@ impl Connection {
 pub(crate) enum Why {
     /// It refuses the key: wrong, out of credit, or over a limit.
     Key,
+    /// The model's calls are used up until then, in Unix seconds, as it says
+    /// itself ([`crate::used_up::until`]).
+    UsedUp {
+        /// When it says to come back.
+        until: i64,
+    },
 }
 
 /// Whose run is begun to find out whether the key is taken again.
@@ -116,10 +141,9 @@ pub(crate) enum Tries {
     Background,
 }
 
-/// What's known against one connection, in Unix seconds.
+/// What's known of one connection whose key is refused, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Note {
-    why: Why,
     /// When it was first turned away.
     first: i64,
     /// When it last was.
@@ -146,8 +170,18 @@ impl Note {
 static NOTES: Mutex<BTreeMap<Connection, Note>> = Mutex::new(BTreeMap::new());
 
 fn notes() -> MutexGuard<'static, BTreeMap<Connection, Note>> {
-    NOTES.lock().unwrap_or_else(PoisonError::into_inner)
+    locked(&NOTES)
 }
+
+/// `list`, kept for the whole process, locked.
+#[cfg(not(test))]
+pub(crate) fn locked<T>(list: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    list.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) use crate::own_lists::locked;
 
 /// The call that let a connection go, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +198,7 @@ struct Answer {
 static ANSWERED: Mutex<BTreeMap<Connection, Answer>> = Mutex::new(BTreeMap::new());
 
 fn answers() -> MutexGuard<'static, BTreeMap<Connection, Answer>> {
-    ANSWERED.lock().unwrap_or_else(PoisonError::into_inner)
+    locked(&ANSWERED)
 }
 
 /// Takes the note of `connection` out of `notes`, and keeps why: a call
@@ -213,9 +247,20 @@ pub(crate) fn refuses_key(status: u16, body: &[u8]) -> bool {
 /// Notes that `connection`'s provider turned a call sent at `sent` away at
 /// `at`, for `why`.
 pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64) {
+    if let Why::UsedUp { until } = why {
+        crate::used_up::turned_away(connection, until, sent, at);
+        // It took the key, to count the call: what waits, waits for the time.
+        if key_taken(connection, sent, at) {
+            tracing::info!(
+                server = %connection.destination,
+                model = %connection.name,
+                "the model's provider takes Hatchling's key again, and its calls are used up"
+            );
+        }
+        return;
+    }
     let mut notes = notes();
     if let Some(note) = notes.get_mut(connection) {
-        note.why = why;
         note.last = at;
         note.sent = note.sent.max(sent);
         return;
@@ -229,13 +274,11 @@ pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64)
     tracing::warn!(
         server = %connection.destination,
         model = %connection.name,
-        ?why,
         "the model's provider refuses Hatchling's key: what nobody waits for waits until it takes it again"
     );
     notes.insert(
         connection.clone(),
         Note {
-            why,
             first: at,
             last: at,
             sent,
@@ -249,13 +292,8 @@ pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64)
 /// success at `at`. One that was on its way as another was turned away says
 /// nothing about now.
 pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
-    let mut notes = notes();
-    let over = notes
-        .get(connection)
-        .is_some_and(|note| sent > note.last || at < note.last);
-    if over {
-        forget(&mut notes, connection, Some(at));
-        drop(notes);
+    crate::used_up::answered(connection, sent, at);
+    if key_taken(connection, sent, at) {
         tracing::info!(
             server = %connection.destination,
             model = %connection.name,
@@ -264,29 +302,60 @@ pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
     }
 }
 
+/// Lets go of `connection`'s refused key, as a call sent at `sent` and
+/// answered at `at` shows it was taken, and returns whether there was one.
+/// Not for one that was on its way as another was refused, unless the clock
+/// was put back since.
+fn key_taken(connection: &Connection, sent: i64, at: i64) -> bool {
+    let mut notes = notes();
+    let taken = notes
+        .get(connection)
+        .is_some_and(|note| sent > note.last || at < note.last.saturating_sub(PUT_BACK_SECS));
+    if taken {
+        forget(&mut notes, connection, Some(at));
+    }
+    drop(notes);
+    taken
+}
+
 /// Lets go what runs call now, as the owner chose the model or its server:
 /// whatever was known against it, they've looked at it since.
 pub(crate) fn let_go(scheduler: &SchedulerConfig) {
     if let Some(connection) = Connection::in_use(scheduler) {
         forget(&mut notes(), &connection, None);
+        crate::used_up::let_go(&connection);
     }
 }
 
 /// Whether what nobody waits for may be begun at `now`, with the connection
-/// a run would use. A key changed since the refused call was sent lets it
-/// go, however late that call was answered; a change dated later than now
-/// says nothing, or it would let go every time.
+/// a run would use: not while its key is refused, but for one try an hour,
+/// nor while its calls are used up, when there's none.
 pub(crate) fn hold(scheduler: &SchedulerConfig, now: Timestamp) -> ModelHold {
     let Some(connection) = Connection::in_use(scheduler) else {
         return ModelHold::Off;
     };
+    let changed = keys_changed(&scheduler.owner_dir());
+    let key = hold_for_key(&connection, changed, now);
+    if key != ModelHold::Off {
+        return key;
+    }
+    if crate::used_up::holds(&connection, changed, now.as_second()) {
+        ModelHold::On
+    } else {
+        ModelHold::Off
+    }
+}
+
+/// [`hold`] for a refused key alone. A key `changed` since the refused call
+/// was sent lets it go, however late that call was answered; a change dated
+/// later than now says nothing, or it would let go every time.
+fn hold_for_key(connection: &Connection, changed: Option<i64>, now: Timestamp) -> ModelHold {
     let mut notes = notes();
-    let Some(note) = notes.get(&connection).copied() else {
+    let Some(note) = notes.get(connection).copied() else {
         return ModelHold::Off;
     };
-    let changed = keys_changed(&scheduler.owner_dir());
     if changed.is_some_and(|changed| changed >= note.sent && changed <= now.as_second()) {
-        forget(&mut notes, &connection, None);
+        forget(&mut notes, connection, None);
         drop(notes);
         tracing::info!(server = %connection.destination, "a key was changed since the model's provider refused it: what waited can run");
         return ModelHold::Off;
@@ -335,6 +404,23 @@ pub(crate) fn background_waits(scheduler: &SchedulerConfig, waits: bool) {
     }
 }
 
+/// Notes that something due waits for the model, whose calls may be used up:
+/// the owner hears of that only then ([`crate::used_up`]).
+pub(crate) fn waits(scheduler: &SchedulerConfig) {
+    if let Some(connection) = Connection::in_use(scheduler) {
+        crate::used_up::waits(&connection);
+    }
+}
+
+/// What a run started now would call: the model, its server, and the key there
+/// is, as far as when one was last changed says. To be compared with another
+/// alone: how often a run was turned away says nothing of what it calls next
+/// ([`hatchling_scheduler::Dispatcher::runs_call`]).
+pub(crate) fn runs_call(scheduler: &SchedulerConfig) -> String {
+    let changed = keys_changed(&scheduler.owner_dir());
+    format!("{:?} {changed:?}", Connection::in_use(scheduler))
+}
+
 /// When a key was last changed, as [`KEYS_FILE`] in `dir` says.
 fn keys_changed(dir: &Path) -> Option<i64> {
     use std::io::Read as _;
@@ -370,27 +456,51 @@ pub(crate) struct Notice {
     /// The connection they were told of, and since when it was turned away:
     /// they haven't been told that it's over.
     told: Option<(Connection, i64)>,
+    /// What they were told of calls used up.
+    used_up: crate::used_up::Told,
 }
 
 impl Notice {
-    /// Looks at `now` at what runs call: tells the owner once that its
-    /// provider refuses the key, and once when that's over. While no app can
-    /// be told it's tried again, and what's over by then is never told of.
-    /// Over because a call was answered, it's told of [`OVER_SECS`] later;
-    /// refused again before that, it's the refusal they were told of.
+    /// Looks at `now` at what runs call, and tells the owner what they're to
+    /// know of it: that its provider refuses the key, or that its calls are
+    /// used up, and when that's over.
     pub(crate) fn look(&mut self, config: &Config, now: Timestamp) {
         if !config.scheduler.enabled() {
             return;
         }
         let own = Connection::in_use(&config.scheduler);
-        let refused = own.as_ref().and_then(|connection| {
+        let own = own.as_ref();
+        let used_up = own.is_some_and(|own| crate::used_up::holds(own, None, now.as_second()));
+        self.look_at_key(config, own, used_up, now);
+        let refused = own.is_some_and(|own| notes().contains_key(own));
+        self.used_up.look(config, own, refused, now);
+        if used_up && !refused && self.used_up.waiting() {
+            // What waited for the key waits for that now: its end is theirs.
+            self.told = None;
+        }
+    }
+
+    /// Looks at `now` at the key of `own`: tells the owner once that its
+    /// provider refuses the key, and once when that's over. While no app can
+    /// be told it's tried again, and what's over by then is never told of.
+    /// Over because a call was answered, it's told of [`OVER_SECS`] later;
+    /// refused again before that, it's the refusal they were told of. Not
+    /// while its calls are `used_up`: what waited can't run yet.
+    fn look_at_key(
+        &mut self,
+        config: &Config,
+        own: Option<&Connection>,
+        used_up: bool,
+        now: Timestamp,
+    ) {
+        let refused = own.and_then(|connection| {
             let first = notes().get(connection)?.first;
             Some((connection.clone(), first))
         });
-        if refused == self.told {
+        if refused == self.told || (refused.is_none() && used_up) {
             return;
         }
-        if let Some(answered) = self.answered(config, own.as_ref(), now) {
+        if let Some(answered) = self.answered(config, own, now) {
             // Until when: it was refused again, or now.
             let until = refused
                 .as_ref()
@@ -444,22 +554,26 @@ fn over_words(who: &str) -> String {
     format!("What waited because {who} refused Hatchling's key can run again.")
 }
 
-/// `since` as the owner's clock shows it: the time alone on the day of
-/// `now`, with the date before it on another.
+/// `since` as the owner's clock shows it ([`clock`]).
 fn said_time(since: i64, now: i64, zone: Option<&str>) -> String {
+    clock(since, now, zone).unwrap_or_else(|| String::from("a while ago"))
+}
+
+/// The time `at` as the owner's clock shows it, in `zone`, or in UTC when
+/// that isn't known: the time alone on the day of `now`, with the date before
+/// it on another. `None` when there's no such time.
+pub(crate) fn clock(at: i64, now: i64, zone: Option<&str>) -> Option<String> {
     let read = |at| {
         zone.and_then(|zone| Some((hatchling_scheduler::local_time(at, zone)?, "")))
             .or_else(|| Some((hatchling_scheduler::local_time(at, "UTC")?, " UTC")))
     };
-    let (Some((since, suffix)), Some((now, _))) = (read(since), read(now)) else {
-        return String::from("a while ago");
-    };
+    let ((at, suffix), (now, _)) = (read(at)?, read(now)?);
     let today = now.split_once(' ').map(|(day, _)| day);
-    let said = since
+    let said = at
         .split_once(' ')
         .filter(|(day, _)| Some(*day) == today)
-        .map_or(since.as_str(), |(_, time)| time);
-    format!("{said}{suffix}")
+        .map_or(at.as_str(), |(_, time)| time);
+    Some(format!("{said}{suffix}"))
 }
 
 #[cfg(test)]

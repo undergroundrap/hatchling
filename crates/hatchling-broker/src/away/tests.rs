@@ -192,10 +192,10 @@ fn reading_the_list_of_memories_isnt_being_there() {
     }
 }
 
-/// So does what they do with what they've written; reading the list of it
-/// doesn't (WO-081).
+/// Deleting what they wrote before, or turning keeping it off, is the
+/// owner's being there; the app reading the list isn't (WO-081).
 #[test]
-fn deleting_what_was_written_counts_as_being_there_and_the_list_does_not() {
+fn deleting_what_was_said_counts_as_being_there_and_the_list_does_not() {
     let list = SaidOp::List {
         find: Some(String::from("w")),
         after: None,
@@ -205,8 +205,7 @@ fn deleting_what_was_written_counts_as_being_there_and_the_list_does_not() {
         (SaidOp::ForgetAll, true),
         (SaidOp::Keep { on: false }, true),
     ] {
-        let action = UiAction::ManageSaid { op };
-        assert_eq!(counts(&action), there, "{action:?}");
+        assert_eq!(counts(&UiAction::ManageSaid { op }), there);
     }
 }
 

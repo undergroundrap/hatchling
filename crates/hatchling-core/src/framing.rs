@@ -18,7 +18,9 @@ use crate::Error;
 /// v47 lets a proposal of scheduled work name a Python file, which the
 /// broker then runs by itself, with no agent (`ScheduleOp::Propose`'s
 /// `script`, WO-079), and a listing says what an approved one is and how it
-/// has gone (`ScheduleSummary`'s `script`).
+/// has gone (`ScheduleSummary`'s `script`). And a run's memory search is
+/// given the owner's own earlier messages (`MemoryResult::Recalled`'s
+/// `said`, WO-081).
 /// v46 retires the vault session (#1282): a cell asks for nothing in the
 /// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
 /// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an
@@ -28,8 +30,6 @@ use crate::Error;
 /// `ScheduleResult::HeldHooks`), refused to a cell's session, and a schedule
 /// on hold with grants it lacks (`ScheduleSummary`'s `grants_not_shown`,
 /// #1293).
-/// It gives a run's memory search the owner's own earlier messages
-/// (`MemoryResult::Recalled`'s `said`, WO-081).
 /// v45 lets the owner mark a schedule they created to keep running while
 /// Hatchling is paused for their being away (`ScheduleOp::KeepRunning`,
 /// answered `ScheduleResult::KeepsRunning`, WO-070), and a listing says

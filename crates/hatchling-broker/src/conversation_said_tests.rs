@@ -1,6 +1,7 @@
 //! WO-081: what the owner said is kept in the conversation's store, across
 //! conversations, whatever stops it. No message is in an assertion's output.
 
+use hatchling_core::ui::{SaidOp, SaidResult};
 use hatchling_vault::{MasterKey, SealedVault, Secret, Store};
 
 use super::*;
@@ -691,7 +692,12 @@ fn what_was_looked_at_ahead_is_of_its_conversation_alone() {
         let found = ahead.found_of(ended);
         (found.go.len(), found.next)
     };
-    assert_eq!([of(3), of(4), of(6)], [(1, 9), (0, 0), (0, 9)]);
+    // The last one a message was sent in, when it isn't the one noted, may
+    // have messages that weren't found: it looks at all of them again.
+    assert_eq!(
+        [of(3), of(4), of(5), of(6)],
+        [(1, 9), (0, 0), (0, 0), (0, 9)]
+    );
 }
 
 /// A page that goes while a deletion looks through them isn't one that
@@ -791,28 +797,56 @@ fn past_the_most_the_oldest_go_first() {
     let text = long();
     let first = keep(&said, &new(&text));
     // As if a year had filled it: the last page's number stands for them.
-    let page = |id| {
+    // Only that one is near its bound: the others are short, as each is
+    // sealed once and opened many times.
+    let page = |id, text: &str| {
         let kept = Page {
             next: 1,
             said: vec![Message {
                 id,
-                at: 1,
+                at: i64::try_from(id).unwrap(),
                 conversation: 0,
                 chat: String::new(),
                 to: String::new(),
                 apart: false,
                 marked: false,
                 cut: None,
-                text: text.clone(),
+                text: String::from(text),
             }],
         };
         Said::encoded(&kept).unwrap()
     };
-    for number in 1..1024 {
-        plant(&config, &key, &page_name(number), &page(number * NUMBERS));
+    for number in 1..1023 {
+        plant(
+            &config,
+            &key,
+            &page_name(number),
+            &page(number * NUMBERS, "It rained."),
+        );
     }
+    plant(
+        &config,
+        &key,
+        &page_name(1023),
+        &page(1023 * NUMBERS, &text),
+    );
+    // What the app is told of it: whether some went, and since when they're
+    // there.
+    let told = || {
+        let op = SaidOp::List {
+            find: None,
+            after: None,
+        };
+        let listed = crate::said_ops::handle(&config, &key, &op);
+        let SaidResult::Listed { full, since, .. } = listed else {
+            unreachable!("not a list");
+        };
+        (full, since)
+    };
     assert_eq!(said.full(), Ok(false));
-    assert_eq!(ids(&said.read().unwrap()).first(), Some(&first));
+    let read = said.read().unwrap();
+    assert_eq!(ids(&read).first(), Some(&first));
+    assert_eq!(told(), (false, read.messages.first().map(|first| first.at)));
     keep(&said, &new(&text));
     assert_eq!(
         said.pages().unwrap().len(),
@@ -824,6 +858,8 @@ fn past_the_most_the_oldest_go_first() {
     assert_eq!(said.pages().unwrap().len(), PAGES);
     assert_eq!(ids(&read).first(), Some(&NUMBERS));
     assert_eq!((said.full(), read.unread), (Ok(true), false));
+    let since = i64::try_from(NUMBERS).unwrap();
+    assert_eq!(told(), (true, Some(since)), "since the oldest left");
     said.clear().unwrap();
     assert_eq!(said.full(), Ok(false));
 }
@@ -948,7 +984,7 @@ fn a_stop_between_two_writes_loses_nothing() {
 }
 
 /// Nothing a message says is on the disk in clear, nor in what's written
-/// when one is shown for debugging.
+/// when one is shown for debugging: which it is, and how long, are.
 #[test]
 fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     let (config, scratch, key) = kept("said-clear");
@@ -958,6 +994,12 @@ fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     let read = said.read().unwrap();
     let shown = format!("{sent:?}{read:?}");
     assert!(!shown.contains(WORDS));
+    assert!(
+        shown
+            == "New { marked: false, bytes: 13, .. }\
+                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false }",
+        "a debug form doesn't say which message it is"
+    );
     let mut folders = vec![scratch.0.clone()];
     let mut files = 0;
     while let Some(folder) = folders.pop() {
@@ -1010,4 +1052,236 @@ fn deleting_what_was_written_reaches_what_is_set_aside_of_it() {
         left.first().unwrap().1.exchange.user == "first",
         "it differs"
     );
+}
+
+/// A key that deletes a page as it opens the store: once the pages are
+/// listed, and before any is read.
+#[derive(Debug)]
+struct DeletesFirst<'k> {
+    key: &'k MasterKey,
+    page: PathBuf,
+}
+
+impl OpensStores for DeletesFirst<'_> {
+    fn key_for(
+        &self,
+        vault: &hatchling_vault::Vault,
+        root: &std::path::Path,
+        store: Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        std::fs::remove_file(&self.page).unwrap();
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(Store, &std::path::Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
+/// A page deleted since the pages were listed isn't one that couldn't be
+/// read: nothing the owner still has is missing from what's found.
+#[test]
+fn a_page_deleted_since_it_was_listed_isnt_unread() {
+    let (config, _scratch, key) = kept("said-listed-gone");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..4 {
+        keep(&said, &new(&long()));
+    }
+    let page = config.scheduler.conversation.join("said-1");
+    assert!(page.is_file());
+    let deletes = DeletesFirst { key: &key, page };
+    let read = Said::of(&config, &deletes).unwrap().read().unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![0, 1], false));
+}
+
+/// What's read before a message is no more than was asked for: neither the
+/// pages after it nor, once there's enough, the ones further back.
+#[test]
+fn what_is_read_before_one_is_no_more_than_asked() {
+    let (config, _scratch, key) = kept("said-before");
+    let said = Said::of(&config, &key).unwrap();
+    let text = long();
+    for _ in 0..6 {
+        keep(&said, &new(&text));
+    }
+    let whole = said.read_before(2049, text.len() + 1).unwrap();
+    assert_eq!((ids(&whole), whole.unread), (vec![1024, 1025, 2048], false));
+    // With pages that can't be read, one looked at says so.
+    plant(&config, &key, "said-2", b"not a page");
+    let read = said.read_before(1025, 1 << 20).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![0, 1, 1024], false));
+    plant(&config, &key, "said-0", b"not a page");
+    let read = said.read_before(1025, text.len()).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![1024], false), "enough");
+    let read = said.read_before(1025, text.len() + 1).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![1024], true), "not enough");
+}
+
+/// A deletion that looked at a page it couldn't read looks from the one
+/// after it on, once the store is locked: no message there is passed over.
+#[test]
+fn what_was_looked_at_ends_where_the_next_page_begins() {
+    let (config, _scratch, key) = kept("said-looked");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..4 {
+        keep(&said, &new(&long()));
+    }
+    let look = || {
+        let found = said.look(&vault(&config, &key), &mut |_| true).unwrap();
+        (found.go.len(), found.next, found.unread)
+    };
+    assert_eq!(look(), (4, 1026, false));
+    plant(&config, &key, "said-1", b"not a page");
+    assert_eq!(look(), (2, 2 * NUMBERS, true));
+}
+
+/// The number after the last message there is: none only when that can't be
+/// told.
+#[test]
+fn the_next_message_has_the_number_after_the_last() {
+    let (config, _scratch, key) = kept("said-next");
+    let said = Said::of(&config, &key).unwrap();
+    let next = || said.next_message(&vault(&config, &key));
+    assert_eq!(next(), Some(0));
+    keep(&said, &new("one"));
+    keep(&said, &new("two"));
+    assert_eq!(next(), Some(2));
+    plant(&config, &key, "said-0", b"{");
+    assert_eq!(next(), None);
+}
+
+/// Once every message is deleted, none went for want of room, also where no
+/// page is left; numbers go on from where they were.
+#[test]
+fn a_list_with_no_page_left_isnt_full() {
+    let (config, _scratch, key) = kept("said-full");
+    let said = Said::of(&config, &key).unwrap();
+    plant(&config, &key, LIST, br#"{"next":4,"full":true}"#);
+    said.clear().unwrap();
+    let list = ConversationStore::read_json::<List>(&vault(&config, &key), LIST);
+    let list = list.unwrap().unwrap().unwrap();
+    assert_eq!((list.next, list.full), (4, false));
+}
+
+/// Two stores whose lists start again are each told of, whichever was first.
+#[test]
+fn each_store_tells_of_its_own_list() {
+    let names = ["said-heals-one", "said-heals-two"];
+    let stores = names.map(|name| {
+        let (config, scratch, key) = kept(name);
+        keep(&Said::of(&config, &key).unwrap(), &new("one"));
+        plant(&config, &key, LIST, b"{");
+        keep(&Said::of(&config, &key).unwrap(), &new("two"));
+        (config, scratch, key)
+    });
+    for (config, _scratch, key) in &stores {
+        assert!(Said::of(config, key).unwrap().take_healed());
+    }
+}
+
+/// With nothing noted, a conversation is counted past the messages that came
+/// since on the page last looked at, too.
+#[test]
+fn a_conversation_not_noted_is_counted_past_the_same_page() {
+    let (config, _scratch, key) = kept("said-ahead-same");
+    let said = Said::of(&config, &key).unwrap();
+    keep(&said, &new("one"));
+    keep(&said, &new("two"));
+    std::fs::remove_file(config.scheduler.conversation.join("said-open")).unwrap();
+    let ahead = said.ahead(MAIN, false);
+    keep(&said, &new(GOES));
+    let opened = vault(&config, &key);
+    let counted = Said::first_talk(&opened, &said.pages().unwrap(), MAIN, &ahead).number;
+    assert_eq!(counted, 2);
+}
+
+/// A new conversation that deletes nothing looks through no message, however
+/// many there are: it reads as much as with one page.
+#[test]
+fn a_new_conversation_that_deletes_nothing_reads_no_message() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let reads = |pages: u64| {
+        (0..100).find(|nth| {
+            let (config, _scratch, key) = kept(&format!("said-reads-{pages}-{nth}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let said = Said::of(&config, &key).unwrap();
+            for _ in 0..2 * pages {
+                keep(&said, &new(&long()));
+            }
+            fail_nth(Step::Read, *nth);
+            let _ = store.start_new(|| {});
+            !fail_no_more()
+        })
+    };
+    let one = reads(1);
+    assert!(one.is_some_and(|many| many > 0));
+    assert_eq!(reads(3), one);
+}
+
+/// While the index doesn't read, which conversation is open can't be told:
+/// what was written in it isn't deleted, and no new one starts, so that the
+/// owner is told. One that deletes nothing starts.
+#[test]
+fn an_index_that_doesnt_read_keeps_what_was_written() {
+    let (config, _scratch, key) = kept("said-index-shut");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let mut talk = hatchling_core::conversation::Conversation::default();
+    answers(&store, &said, &mut talk, STAYS);
+    let index = config.scheduler.conversation.join("index");
+    std::fs::write(&index, b"not sealed").unwrap();
+    let mut started = false;
+    let goes = store.start_new_with(|| started = true, Before::Goes, &[]);
+    assert!(goes.is_err() && !started);
+    assert_eq!(ids(&said.read().unwrap()), [0]);
+    store
+        .start_new_with(|| started = true, Before::Stays, &[])
+        .unwrap();
+    assert!(started);
+    assert_eq!(ids(&said.read().unwrap()), [0]);
+}
+
+/// A new conversation that can't start leaves the last one as it was: with
+/// nothing held in it, it isn't one that read from outside.
+#[test]
+fn a_start_that_fails_marks_nothing_where_nothing_was_held() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut failed = 0;
+    for nth in 0..20 {
+        let (config, _scratch, key) = kept(&format!("said-unmarked-{nth}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        answers(&store, &said, &mut talk, STAYS);
+        fail_nth(Step::TempWrite, nth);
+        failed += usize::from(store.start_new(|| {}).is_err());
+        let came = fail_no_more();
+        assert!(!store.tainted().unwrap(), "{nth}");
+        if !came {
+            break;
+        }
+    }
+    assert!((1..20).contains(&failed), "{failed}");
+}
+
+/// That a run has begun where words are held is noted once: for each message
+/// after, nothing is written.
+#[test]
+fn that_a_run_has_begun_is_written_once() {
+    let (config, _scratch, key) = kept("said-begun");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let path = config.scheduler.conversation.join(HELD_WORDS);
+    store.begin_held(|| true).unwrap();
+    assert!(!path.exists(), "nothing is held");
+    store.hold_if(|| true, "Somebody else's.").unwrap();
+    assert!(!store.held_begun().unwrap());
+    store.begin_held(|| true).unwrap();
+    assert!(store.held_begun().unwrap());
+    // Sealed anew, the same words would be other bytes.
+    let before = std::fs::read(&path).unwrap();
+    store.begin_held(|| true).unwrap();
+    assert!(std::fs::read(&path).unwrap() == before, "written again");
 }

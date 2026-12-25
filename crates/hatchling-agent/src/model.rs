@@ -11,12 +11,12 @@
 
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hatchling_loop::LoopResult;
 use hatchling_model::{
-    ChatCompletionsProvider, Endpoint, MessagesProvider, ProviderConfig, Redactor,
-    ResponsesProvider, Transport, TransportError,
+    ChatCompletionsProvider, ComeBack, Endpoint, LONGEST_WAIT, MessagesProvider, ProviderConfig,
+    Redactor, ResponsesProvider, Transport, TransportError,
 };
 
 use crate::cell::{Cell, Ready};
@@ -33,10 +33,6 @@ pub const MODEL_SURROGATE_TTL_SECS: u64 = 3600;
 /// three minutes in all (#1066).
 const WAITS: [u64; 7] = [2, 5, 10, 20, 40, 60, 60];
 
-/// The longest a server may ask a request to wait and still have it asked
-/// again: past this, as at a free model's daily cap, it's let fail.
-const LONGEST_WAIT: Duration = Duration::from_secs(120);
-
 /// How long a request turned away for the `turn`th time, from 0, waits: the
 /// longer of [`WAITS`] and what its server `said`. `None` when it isn't to
 /// be asked again.
@@ -46,19 +42,19 @@ fn waits(turn: u32, said: Option<Duration>) -> Option<Duration> {
     (wait <= LONGEST_WAIT).then_some(wait)
 }
 
-/// How long `response` says to wait before asking again: its `Retry-After`
-/// in seconds, and forever when the account is out of credit, which
-/// `OpenAI` says with a 429 too.
-fn retry_after(response: &EgressResponse) -> Option<Duration> {
-    let said = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap_or_default();
-    if said.pointer("/error/code").and_then(|code| code.as_str()) == Some("insufficient_quota") {
-        return Some(Duration::MAX);
-    }
-    let (_, value) = response
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
-    value.trim().parse().ok().map(Duration::from_secs)
+/// How long `response`, come at `at` in Unix seconds, says to wait before
+/// asking again. The broker reads the same of it ([`ComeBack`]): a time
+/// past [`LONGEST_WAIT`] ends the asking here, and what nobody waits for
+/// waits for it there (#1444).
+fn retry_after(response: &EgressResponse, at: i64) -> Option<Duration> {
+    let said = ComeBack::read(response.status, &response.headers, &response.body, at);
+    said.map(|said| said.away(at))
+}
+
+/// Now, in Unix seconds.
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    i64::try_from(since.unwrap_or_default().as_secs()).unwrap_or(i64::MAX)
 }
 
 /// [`Transport`][hatchling_model::Transport] over the agent's broker
@@ -145,7 +141,10 @@ impl Transport for EgressTransport<'_> {
             headers,
             body,
         );
-        let said = result.as_ref().ok().and_then(retry_after);
+        let said = result
+            .as_ref()
+            .ok()
+            .and_then(|response| retry_after(response, now()));
         *self
             .retry_after
             .lock()
@@ -869,30 +868,130 @@ mod tests {
         assert_eq!(waits(7, Some(secs(1))), None);
     }
 
-    /// What an answer says of when to ask again is read from its header,
-    /// in seconds; one that says the account is out of credit says never.
+    /// What an answer says of when to ask again is read as the broker reads
+    /// it: a short wait is waited out, whichever header gives it, and one
+    /// that's longer, or an account out of credit, ends the asking.
     #[test]
     fn when_to_ask_again_is_read_from_the_answer() {
+        let at = 1_798_034_700;
         let said = |headers: &[(&str, &str)], body: &str| {
-            retry_after(&EgressResponse {
-                headers: headers
-                    .iter()
-                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                    .collect(),
+            let headers = headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+            let answer = EgressResponse {
+                headers: headers.collect(),
                 body: body.as_bytes().to_vec(),
                 ..response(429)
-            })
+            };
+            waits(0, retry_after(&answer, at))
         };
-        let busy = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
         let secs = |secs| Some(Duration::from_secs(secs));
+        let busy = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
         assert_eq!(said(&[("x", "1"), ("retry-After", " 7 ")], busy), secs(7));
-        for none in ["", "-1", "1.5", "Mon, 07 Dec 2026 23:00:00 GMT"] {
-            assert_eq!(said(&[("Retry-After", none)], busy), None, "{none}");
+        let date = |date| said(&[("Retry-After", date)], busy);
+        assert_eq!(date("Wed, 23 Dec 2026 14:05:30 GMT"), secs(30));
+        assert_eq!(date("Wed, 23 Dec 2026 14:07:01 GMT"), None);
+        let openrouter = |millis| {
+            let headers = [
+                ("X-RateLimit-Remaining", "0"),
+                ("X-RateLimit-Reset", millis),
+            ];
+            said(&headers, busy)
+        };
+        assert_eq!(openrouter("1798034740000"), secs(40));
+        assert_eq!(openrouter("1798070400000"), None, "tomorrow");
+        let anthropic = |reset| {
+            let headers = [
+                ("anthropic-ratelimit-requests-remaining", "0"),
+                ("anthropic-ratelimit-requests-reset", reset),
+            ];
+            said(&headers, busy)
+        };
+        assert_eq!(anthropic("2026-12-23T14:05:50Z"), secs(50));
+        assert_eq!(anthropic("2026-12-23T15:05:00Z"), None);
+        // With no time, or one that's past, it waits as long as it does.
+        for ours in ["", "-1", "1.5", "0", "Wed, 23 Dec 2026 14:00:00 GMT"] {
+            assert_eq!(date(ours), secs(2), "{ours}");
         }
-        assert_eq!(said(&[], "busy"), None);
+        assert_eq!(said(&[], "busy"), secs(2));
         let spent = r#"{"error":{"code":"insufficient_quota"}}"#;
-        assert_eq!(said(&[("Retry-After", "7")], spent), Some(Duration::MAX));
-        assert_eq!(waits(0, said(&[], spent)), None);
+        assert_eq!(said(&[("Retry-After", "7")], spent), None);
+    }
+
+    /// Asks a model through the transport, each answer a 429 with `headers`
+    /// but for the `last`th: how many calls its server got.
+    fn calls_made(headers: Vec<(String, String)>, last: usize) -> usize {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{EgressResult, SessionResponse, encode_secret};
+        use hatchling_loop::{Message, Model as _};
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let broker = std::thread::spawn(move || {
+            let mut calls = 0;
+            while read_frame(&theirs).is_ok() {
+                calls += 1;
+                let turned_away = calls < last;
+                let reply = br#"{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#;
+                let answer = SessionResponse::Egress(EgressResult::Ok {
+                    status: if turned_away { 429 } else { 200 },
+                    headers: if turned_away {
+                        headers.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    body_b64: encode_secret(if turned_away { b"{}" } else { reply }),
+                    more: 0,
+                });
+                write_frame(&theirs, &serde_json::to_vec(&answer).unwrap()).unwrap();
+            }
+            calls
+        });
+        let config = ProviderConfig {
+            endpoint: String::from("https://models.example.com/v1"),
+            model: String::from("m"),
+            bearer: None,
+            context_window: None,
+        };
+        // Asked again and again, it's over in seconds all the same.
+        let soon = Instant::now().checked_add(Duration::from_secs(8));
+        let transport = idle_transport(&ours).until(soon);
+        let provider = ChatCompletionsProvider::new(config, transport).unwrap();
+        let answered = provider.next_action(&[Message::User(String::from("hi"))], &[]);
+        assert_eq!(answered.is_ok(), last < 9, "{answered:?}");
+        drop(provider);
+        drop(ours);
+        broker.join().unwrap()
+    }
+
+    /// How long a provider's time to come back is away goes by the clock.
+    #[test]
+    fn now_is_by_the_clock() {
+        let clock = || {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH);
+            i64::try_from(since.unwrap().as_secs()).unwrap()
+        };
+        let before = clock();
+        let said = now();
+        assert!((before..=clock()).contains(&said), "{said}");
+    }
+
+    /// A call turned away until tomorrow, as `OpenRouter` says it of a day's
+    /// calls, is the only one: each more could count against the limit. A
+    /// time soon is waited for once, in place of guessing (#1444).
+    #[test]
+    fn a_call_turned_away_until_tomorrow_is_the_only_one() {
+        let until = |secs: i64| {
+            let millis = now().saturating_add(secs).saturating_mul(1000);
+            vec![
+                (String::from("X-RateLimit-Limit"), String::from("50")),
+                (String::from("X-RateLimit-Remaining"), String::from("0")),
+                (String::from("X-RateLimit-Reset"), millis.to_string()),
+            ]
+        };
+        let began = Instant::now();
+        assert_eq!(calls_made(until(9 * 3600), 9), 1);
+        assert!(began.elapsed() < Duration::from_secs(2), "it waited");
+        assert_eq!(calls_made(until(4), 2), 2);
+        assert!(began.elapsed() >= Duration::from_secs(3), "it asked early");
     }
 
     /// The transport waits as the last answer said to, and not at all when

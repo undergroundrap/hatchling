@@ -220,7 +220,13 @@ pub use surfaces::{
 /// schedule that is an approved script's says so, with how its last run
 /// went, `script`; a confirmation's field that is a program's text, `code`;
 /// the action `read_schedule_script`, answered `schedule_script`; and the
-/// activity event `script_ran` (WO-079).
+/// activity event `script_ran` (WO-079). `set_model` and
+/// `set_model_reasoning` name the `server` and `endpoint` the owner was
+/// shown, and change nothing once another answers (#1441). What the owner
+/// wrote before (WO-081): the action `manage_said`, answered `said`;
+/// `new_conversation`'s `forget`; a run summary's `said`; and what went and
+/// what stayed of it, when a memory is `forgotten` or the memory document
+/// is `saved`.
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -3436,14 +3442,36 @@ pub enum UiAction {
         /// the operator set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The server the owner was shown the model on, by its name, as
+        /// [`ModelState::server`] said it: none only when it said none. Once
+        /// another answers, the choice is refused, and nothing changes: it
+        /// was made for this one (v50, #1441).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        /// Where that server answers, as [`ModelState::endpoint`] said it:
+        /// one the operator has since moved elsewhere is refused too (v50).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
     },
     /// Choose how hard the model in use thinks, from the next run on,
     /// answered with the model as it then stands: the owner's alone
-    /// (WO-063). The choice is kept for this server and model.
+    /// (WO-063). The choice is kept for this server and model. Only the
+    /// server is checked against what the owner was shown, not the model on
+    /// it.
     SetModelReasoning {
         /// The effort; none goes back to the one the operator set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<crate::ModelReasoning>,
+        /// The server the owner was shown the model on, by its name, as
+        /// [`ModelState::server`] said it: none only when it said none. Once
+        /// another answers, the choice is refused, and nothing changes: it
+        /// was made for this one (v50, #1441).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        /// Where that server answers, as [`ModelState::endpoint`] said it:
+        /// one the operator has since moved elsewhere is refused too (v50).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
     },
     /// Switch to another model's server the operator set up, or back to
     /// their first, from the next run on, answered with the model as it
@@ -6533,21 +6561,33 @@ mod tests {
         pinned(
             &UiAction::SetModel {
                 name: Some(s("gemma4:12b")),
+                server: Some(s("first")),
+                endpoint: Some(s("http://localhost:11434/v1")),
             },
-            &json!({"action": "set_model", "name": "gemma4:12b"}),
+            &json!({"action": "set_model", "name": "gemma4:12b", "server": "first", "endpoint": "http://localhost:11434/v1"}),
         );
         pinned(
-            &UiAction::SetModel { name: None },
+            &UiAction::SetModel {
+                name: None,
+                server: None,
+                endpoint: None,
+            },
             &json!({"action": "set_model"}),
         );
         pinned(
             &UiAction::SetModelReasoning {
                 reasoning: Some(crate::ModelReasoning::High),
+                server: Some(s("first")),
+                endpoint: Some(s("http://localhost:11434/v1")),
             },
-            &json!({"action": "set_model_reasoning", "reasoning": "high"}),
+            &json!({"action": "set_model_reasoning", "reasoning": "high", "server": "first", "endpoint": "http://localhost:11434/v1"}),
         );
         pinned(
-            &UiAction::SetModelReasoning { reasoning: None },
+            &UiAction::SetModelReasoning {
+                reasoning: None,
+                server: None,
+                endpoint: None,
+            },
             &json!({"action": "set_model_reasoning"}),
         );
         pinned(
@@ -7291,7 +7331,8 @@ mod tests {
         );
     }
 
-    /// What a message says is in no debug print, so in no log.
+    /// What a message says is in no debug print, so in no log: which it is,
+    /// and how long, are.
     #[test]
     fn a_messages_words_are_not_in_its_debug() {
         let kept = SaidKept {
@@ -7310,6 +7351,11 @@ mod tests {
         };
         let shown = format!("{kept:?}{hit:?}");
         assert!(!shown.contains("quillmere"));
+        let which = r#"{ id: "said/7", bytes: 9, .. }"#;
+        assert!(
+            shown == format!("SaidKept {which}SaidHit {which}"),
+            "a debug print doesn't say which message it is"
+        );
     }
 
     /// v37 (#863): what's too long for one answer.

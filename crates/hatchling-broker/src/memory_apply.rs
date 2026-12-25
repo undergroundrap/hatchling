@@ -463,9 +463,12 @@ impl Applied {
             Dropped::Refused => &mut why.refused,
             Dropped::Secret => &mut why.secret,
             Dropped::Unfit => &mut why.unfit,
-            Dropped::DifferentKinds | Dropped::Unknown | Dropped::LosesWords | Dropped::TooMany => {
-                &mut why.tidying
-            }
+            // Each is a tidying it may not do, as the page says it.
+            Dropped::DifferentKinds
+            | Dropped::Unknown
+            | Dropped::LosesWords
+            | Dropped::TooMany
+            | Dropped::LeftForClean => &mut why.tidying,
         };
         *count = count.saturating_add(1);
     }
@@ -801,10 +804,12 @@ impl Writer<'_> {
         };
         // One citing words from before the owner's last curation, or
         // resting only on ones read late (#806), says so on its card (#868).
-        // So does one that waits because the agent's ideas can't be read.
+        // So does one that waits because the agent's ideas can't be read, or
+        // because its words may be somebody else's (WO-081).
         let heard = match judged.verdict {
             Verdict::Wait(Waits::BeforeCuration) => crate::memory_keep::Heard::Earlier,
             Verdict::Wait(Waits::IdeasUnread) => crate::memory_keep::Heard::IdeasUnread,
+            Verdict::Wait(Waits::ReadFromOutside) => crate::memory_keep::Heard::MaybeAnothers,
             Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
                 crate::memory_keep::Heard::Outside
             }
@@ -859,7 +864,7 @@ impl Writer<'_> {
 /// (#857): its model's words, each run of spaces and control characters one
 /// space, cut to [`crate::memory_proposal::MAX_REASON_BYTES`] at a
 /// character's edge, as a reason the agent gives is held to.
-fn reason_shown(why: &str) -> String {
+pub(crate) fn reason_shown(why: &str) -> String {
     let said = why
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())

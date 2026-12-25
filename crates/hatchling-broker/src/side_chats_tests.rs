@@ -334,7 +334,15 @@ fn a_removed_side_chat_leaves_nothing() {
         !left_of(&config, &gone.id).is_empty(),
         "until its run ended"
     );
+    let at_work = || {
+        [&gone.id, &stays.id].map(|id| {
+            let store = of(&config, &key, id);
+            at_work::of(&store.run_slot()).is_some()
+        })
+    };
+    assert_eq!(at_work(), [true, true]);
     chats.finish(&gone.id);
+    assert_eq!(at_work(), [false, true], "nor its run");
     assert_eq!(left_of(&config, &gone.id), [""; 0]);
     // One who sent as it went writes nothing back.
     assert!(!of(&config, &key, &gone.id).keep_waiting(&gone.hub).unwrap());

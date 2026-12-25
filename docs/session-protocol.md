@@ -58,7 +58,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | none | none | v2 to v45; gone in v46: a `vault` frame is a kind no session reads, and ends the session |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44, its `said` v47; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -871,12 +871,20 @@ same commit.
 - **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
 - **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.
 
-## v47 — A script on a schedule
+## v47 — A script on a schedule, and what the owner said before
 
 - **`ScheduleOp::Propose` gains `script`** (WO-079, #1453): the path of one Python file under `/workspace`, from a chat's run whose computer the broker can ask. Left out, it's a task for an agent, as before. The broker takes the file once and shows it whole on the card. On a yes it runs that copy by itself at the time given, alone in a fresh Room, with no agent and no model. A yes for a file that has a script on the schedule already replaces that one, and the card says so.
 - **`Unasked` with a reason** when it can't be put to the owner: no such file, more than 16 KiB, text the owner wouldn't see as what Python runs, or a session that isn't a chat's own.
 - **A listing says what an approved one is:** `ScheduleSummary` gains `script` (`ScriptSummary`): the file's `path`, the approved copy's `sha256` and `bytes`, `limit_secs`, how its last run went (`last`), its `failures` in a row and whether it's `stopped`. What it printed, and its text, are never in it.
 - **A stopped one** has failed three times in a row, or came back from a backup. It isn't due until the owner's `Retry`.
+- **A memory search gives the owner's own earlier messages too** (WO-081): `MemoryResult::Recalled` gains `said`, in the answer to a `RecallBudgeted` with a `query` alone, and left out when the owner's messages aren't kept. Its `state`:
+  - `searched`: `own`, the messages in the owner's words, the newest first, and `pasted`, those that may hold somebody else's. Each has its `id` (`said/<number>`), its `day` as someone would say it ("18 December, 6 days ago"), `elsewhere` when it was in another chat, and its `text`, a passage of at most 400 bytes. `held_back` is how many went to another model server than the run's and aren't given, whatever was searched for. `unread` says some couldn't be read or checked, `spent` that the run has been given as much as one run is, or has searched as often as one may, and `more` that more match than one search gives. One that a newer message may contradict is never given without that one.
+  - `not_this_run`: they weren't searched, as the run isn't one answering the owner in their chat.
+  - `unreadable`: they couldn't be searched. It's never an empty answer.
+  - `no_words`: they weren't searched, as the `query` has no word to look for.
+- **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them, and nothing says of messages kept to a separate side chat (WO-082) that there are any.
+- **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
+- **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
 
 ## v46 — A cell asks the vault for nothing
 
@@ -886,14 +894,6 @@ same commit.
 - **Secrets still reach the outside the same ways:** an egress destination's secret is added by the proxy, a channel account's by the broker, a sign-in's by the keeper. No cell is given any.
 - **A page lost for want of memory says so** (#1352): `BrowserFailure::OutOfMemory` (`out_of_memory`), in place of whichever failure the cell's controller gave, when the kernel has counted a program killed for memory in the browser's cell since it last showed its page, or was last told to open one. The broker decides it by that count alone, never by what the cell's controller says. It's the count of the browser cell's own group, so another cell's program stopped meanwhile says nothing of this one. A browser that's gone whole takes its group with it: only then is the count for every cell read, so another cell's program stopped in the same time could be taken for it. The run is told that the page may have been lost, that a click or what it typed or sent may have gone through all the same, so it's to read the page again and check before doing it again, and that a page that's gone will probably end the same way.
 - **The owner's app can list the hooks on hold** (#1293): `ScheduleOp::ListHeldHooks` (`{"op":"list-held-hooks"}`), answered `ScheduleResult::HeldHooks`, each with its id and event and never its task. When some can't be read, those that can are listed, the last page still names a `next`, and asking for that is `ScheduleError`. It's the owner's alone, as `list-parked` is: a cell's session is refused it (`denied`).
-- **A memory search gives the owner's own earlier messages too** (WO-081): `MemoryResult::Recalled` gains `said`, in the answer to a `RecallBudgeted` with a `query` alone, and left out when the owner's messages aren't kept. Its `state`:
-  - `searched`: `own`, the messages in the owner's words, the newest first, and `pasted`, those that may hold somebody else's. Each has its `id` (`said/<number>`), its `day` as someone would say it ("18 December, 6 days ago"), `elsewhere` when it was in another chat, and its `text`, a passage of at most 400 bytes. `held_back` is how many went to another model server than the run's and aren't given, whatever was searched for. `unread` says some couldn't be read or checked, `spent` that the run has been given as much as one run is, or has searched as often as one may, and `more` that more match than one search gives. One that a newer message may contradict is never given without that one.
-  - `not_this_run`: they weren't searched, as the run isn't one answering the owner in their chat.
-  - `unreadable`: they couldn't be searched. It's never an empty answer.
-  - `no_words`: they weren't searched, as the `query` has no word to look for.
-- **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them, and nothing says of messages kept to a separate side chat (WO-082) that there are any.
-- **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
-- **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
 - **What's on hold is let go by the owner alone:** a cell's cancel of a schedule or a hook that's on hold is refused (`denied`), and it stays as it is. The owner's app cancels either with `ScheduleOp::Cancel`, a hook by its `hk-` id, also one whose record can't be read.
 - **A listing can say what it leaves out:** `ScheduleSummary` gains `grants_not_shown`, how many of a schedule's grants the owner's app isn't shown, as it doesn't hold them. It's left out when it's 0, and a cell is never sent another number: a schedule it can't see whole isn't in its list.
 

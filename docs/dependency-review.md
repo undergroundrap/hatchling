@@ -288,9 +288,15 @@ validation, deterministic synthesized tool-call ids, and fail-closed
 response parsing. The crate never opens a socket; the agent
 implements `Transport` over the broker-mediated egress path, where
 the proxy swaps the surrogate for the real credential. The broker
-depends on it for its `stream` module alone: a streamed reply is put
-back together to count its usage and keep it in the trace (WO-064). It
-brings the broker nothing that touches keys or the network.
+depends on it so that both read the same thing the same way: a streamed
+reply, which it puts back together to count its usage and keep it in the
+trace (`stream`, WO-064); the address of a model's server (`Endpoint`);
+which answers refuse a key (`refused_key`); and when a provider says to
+come back, with the longest wait the agent sits out itself (`ComeBack`,
+`LONGEST_WAIT`, #1444). It brings the broker nothing that holds keys or
+opens a connection. Its external deps are the reviewed `thiserror`,
+`serde_json`, `zeroize` and `jiff`, the last to read the dates in an
+answer's headers.
 
 ## hatchling-channel
 
@@ -534,7 +540,8 @@ because DST edge cases are exactly where hand-rolled code goes wrong.
 `hatchling-research` also uses it, with `default-features =
 false` and only `std`, to state source fetch times in UTC: no timezone
 database at all. `hatchling-feed` uses it the same way, for the
-times a digest states.
+times a digest states, and `hatchling-model` too, to read the dates at
+which a provider says to come back.
 
 ## syn
 

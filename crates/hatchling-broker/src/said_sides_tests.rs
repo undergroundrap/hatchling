@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hatchling_core::MemoryResult;
 use hatchling_core::conversation::{Bounds, ChatExchange};
 use hatchling_core::ui::{ReviewItem, ReviewOp, ReviewResult, SaidOp, SaidResult};
-use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+use hatchling_vault::fault::{Step, fail_from, fail_no_more, fail_nth};
+use hatchling_vault::{SealedVault, Secret, Store};
 
 use super::*;
 use crate::api_ops::{NEW_CONVERSATION_FORGOTTEN, NEW_CONVERSATION_KEPT};
@@ -188,6 +189,13 @@ fn sides(name: &str, act: impl FnOnce(&World<'_>, &[Chat<'_>; 3])) {
     });
 }
 
+/// Puts `bytes` in the entry `name` of the conversations' store at `root`.
+fn plant(root: &std::path::Path, key: &MasterKey, name: &str, bytes: &[u8]) {
+    let vault = SealedVault::open_in(root, key, Store::CONVERSATION).unwrap();
+    let secret = Secret::new(bytes.to_vec()).unwrap();
+    vault.store(&name.parse().unwrap(), &secret).unwrap();
+}
+
 impl World<'_> {
     /// Whether the messages kept are `texts`, in order, and all of them read.
     fn has_kept(&self, texts: &[&str]) -> bool {
@@ -324,6 +332,80 @@ fn deleting_them_all_reaches_every_chat() {
             chat.says("The hall is free.");
             assert_eq!(chat.loop_reads("The hall is free."), (vec![2], 0));
         }
+    });
+}
+
+/// A deletion of all finds the run at work in each chat, also one it isn't
+/// finished beside: what each makes is read by no loop, though another's
+/// ended meanwhile, and what comes after is.
+#[test]
+fn deleting_them_all_knows_the_run_at_work_in_each_chat() {
+    for is_done in [true, false] {
+        sides(&format!("said-sides-at-work-{is_done}"), |world, chats| {
+            let runs = [0, 1, 2].map(|nth| format!("run-{nth:032x}"));
+            for (chat, run) in chats.iter().zip(&runs) {
+                chat.says("The hall is free.");
+                let note = Note::new(run, "At work.", 100);
+                chat.store().begin_in_flight(&note, || false).unwrap();
+            }
+            if !is_done {
+                fail_from(Step::Remove, 0, usize::MAX);
+            }
+            let done = world.of_the_messages(SaidOp::ForgetAll) == SaidResult::Forgotten;
+            assert_eq!((done, fail_no_more()), (is_done, !is_done));
+            for (chat, run) in chats.iter().zip(&runs) {
+                assert!(chat.answered("At work.", Some(run)));
+                let read = chat.store().for_loop().unwrap().len();
+                assert_eq!(read, 0, "{is_done}: {}", chat.id);
+            }
+            for chat in chats {
+                chat.says("The car is a Fiat.");
+                assert_eq!(chat.loop_reads("The car is a Fiat."), (vec![2], 0));
+            }
+        });
+    }
+}
+
+/// A deletion of all whose notes don't say how far they reach hides nothing
+/// said after it in any chat: a message in a side chat ends what it covers of
+/// the messages, which are one list, and each chat's next exchange what it
+/// covers there.
+#[test]
+fn a_deletion_without_an_end_hides_nothing_said_after_it_in_a_side_chat() {
+    sides("said-sides-endless", |world, [main, taxes, trip]| {
+        for chat in [main, taxes, trip] {
+            chat.says("The hall is free.");
+        }
+        let root = &world.config.scheduler.conversation;
+        for side in [None, Some(&taxes.id), Some(&trip.id)] {
+            let name = side.map_or_else(|| "said-going".into(), |id| format!("{id}-said-going"));
+            plant(root, world.master, &name, b"{}");
+        }
+        let reads = |text: &str| [main, taxes, trip].map(|chat| chat.loop_reads(text).0.len());
+        assert_eq!(reads("The hall is free."), [0; 3]);
+        let cell = taxes.writes("My aunt is called Vera.");
+        assert_eq!(main.finds(&cell, "hall free").len(), 0);
+        let asks = main.writes("Who is my aunt?");
+        assert_eq!(main.finds(&asks, "aunt Vera").len(), 1);
+        for chat in [main, taxes, trip] {
+            assert!(chat.answered("The car is a Fiat.", None));
+        }
+        assert_eq!(reads("The car is a Fiat."), [1; 3]);
+        assert_eq!(reads("The hall is free."), [0; 3], "what was there");
+        assert!(world.page().0, "some may be left");
+    });
+}
+
+/// That a message couldn't be kept is told in the chat it was written in.
+#[test]
+fn a_message_not_kept_is_told_of_where_it_was_written() {
+    sides("said-sides-unkept", |world, [_, taxes, _]| {
+        taxes.writes("Hello.");
+        fail_from(Step::TempWrite, 0, usize::MAX);
+        taxes.writes("The car is a Fiat.");
+        assert!(fail_no_more(), "nothing failed");
+        let last = world.said().pop().unwrap();
+        assert!(last.0 == taxes.id && last.2 == crate::said::UNKEPT);
     });
 }
 

@@ -513,7 +513,6 @@ mod tests {
     /// A failure injected at each step of the atomic write (WO-025): before
     /// the rename, the entry is as it was; at the directory's sync, after
     /// the rename, the new entry is already in place.
-    #[cfg(feature = "fault-injection")]
     #[test]
     fn a_failed_write_changes_the_entry_only_from_its_rename() {
         use crate::fault::{Step, fail_next};

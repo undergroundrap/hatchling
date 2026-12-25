@@ -68,6 +68,8 @@ use crate::chat_run::Keeps;
 
 #[path = "conversation_aside.rs"]
 mod aside;
+#[path = "conversation_at_work.rs"]
+mod at_work;
 #[path = "conversation_given.rs"]
 pub mod given;
 #[path = "conversation_going.rs"]
@@ -481,6 +483,13 @@ pub enum Resumed {
     Unreadable,
 }
 
+/// Why an entry couldn't be read, never what it holds.
+struct Unread {
+    why: String,
+    /// Whether it may be read later: a failure of the disk, not damage.
+    may_pass: bool,
+}
+
 /// The conversation's sealed store.
 pub struct ConversationStore<'k> {
     root: &'k Path,
@@ -589,6 +598,11 @@ impl<'k> ConversationStore<'k> {
     /// for the main one.
     fn chat(&self) -> &str {
         self.side.as_deref().unwrap_or(said::MAIN)
+    }
+
+    /// Where its run at work is noted.
+    fn run_slot(&self) -> at_work::At {
+        at_work::At::new(self.root, self.chat())
     }
 
     /// The chat's own entries.
@@ -839,18 +853,36 @@ impl<'k> ConversationStore<'k> {
 
     /// Side `side`, its parts read in order until one isn't there.
     fn read_side(vault: &Entries<'_>, side: &str) -> Result<String, String> {
+        Self::read_judged(vault, side).map_err(|unread| unread.why)
+    }
+
+    /// [`Self::read_side`], whether what kept it from being read may pass:
+    /// not when it's damaged, as nothing will ever be read there. Judged by
+    /// the read that failed: another one tells of another moment, and would
+    /// have a failure that passed meanwhile taken for damage.
+    fn read_judged(vault: &Entries<'_>, side: &str) -> Result<String, Unread> {
         let mut bytes = Vec::new();
         for at in 0..PARTS {
             let name = Self::part(side, at);
-            match vault.fetch(&vault.name(&name)?) {
+            let entry = vault.name(&name).map_err(|why| Unread {
+                why,
+                may_pass: false,
+            })?;
+            match vault.fetch(&entry) {
                 Ok(secret) => bytes.extend_from_slice(secret.as_bytes()),
                 Err(hatchling_vault::Error::NotFound { .. }) if at > 0 => break,
                 Err(error) => {
-                    return Err(format!("the conversation's {name} can't be read: {error}"));
+                    return Err(Unread {
+                        why: format!("the conversation's {name} can't be read: {error}"),
+                        may_pass: !Self::never_reads(&error),
+                    });
                 }
             }
         }
-        String::from_utf8(bytes).map_err(|_| format!("the conversation's {side} isn't text"))
+        String::from_utf8(bytes).map_err(|_| Unread {
+            why: format!("the conversation's {side} isn't text"),
+            may_pass: false,
+        })
     }
 
     /// The conversation kept, oldest first; nothing when none is.
@@ -995,6 +1027,12 @@ impl<'k> ConversationStore<'k> {
         }
         // Whether the owner deleted what they said in it while its run worked
         // (WO-081): said before the index names it.
+        Self::bound_going(
+            &vault,
+            || Ok(number),
+            // The messages are the install's, one list for all its chats.
+            || Ok(self.said().next_message(&self.install()?)),
+        )?;
         if let Some(open) = self.open_beside(&vault, &index)? {
             self.write_open(&vault, &open.with_newest(run, next, kept))?;
         }
@@ -1037,6 +1075,7 @@ impl<'k> ConversationStore<'k> {
             if let Err(error) = ended {
                 tracing::warn!(%error, "a kept run's note can't be cleared");
             }
+            at_work::ended(&self.run_slot(), run);
         }
         Ok(true)
     }
@@ -1301,10 +1340,10 @@ impl<'k> ConversationStore<'k> {
         if let Err(hatchling_vault::Error::NotFound { .. }) = vault.fetch(&vault.name(side)?) {
             return Ok(None);
         }
-        let text = match Self::read_side(vault, side) {
+        let text = match Self::read_judged(vault, side) {
             Ok(text) => text,
-            Err(error) if Self::may_pass(vault, side)? => return Err(error),
-            Err(error) => return Ok(Some(Err(error))),
+            Err(unread) if unread.may_pass => return Err(unread.why),
+            Err(unread) => return Ok(Some(Err(unread.why))),
         };
         Ok(Some(serde_json::from_str(&text).map_err(|error| {
             format!(
@@ -1314,19 +1353,6 @@ impl<'k> ConversationStore<'k> {
                 error.column()
             )
         })))
-    }
-
-    /// Whether what keeps a part of entry `side` from being read may pass:
-    /// not when it's damaged, as nothing will ever be read there.
-    fn may_pass(vault: &Entries<'_>, side: &str) -> Result<bool, String> {
-        for at in 0..PARTS {
-            match vault.fetch(&vault.name(&Self::part(side, at))?) {
-                Ok(_) | Err(hatchling_vault::Error::NotFound { .. }) => {}
-                Err(error) if Self::never_opens(&error) => {}
-                Err(_) => return Ok(true),
-            }
-        }
-        Ok(false)
     }
 
     /// [`ConversationStore::read_json`], what doesn't decode an error.
@@ -1364,6 +1390,14 @@ impl<'k> ConversationStore<'k> {
     /// Why it can't be kept.
     pub fn begin_in_flight(&self, note: &Note, left: impl FnOnce() -> bool) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_open(&note.run);
+        at_work::begins(&self.run_slot(), &note.run);
+        self.begin_noted(note, left)
+            .inspect_err(|_| at_work::untold(&self.run_slot(), &note.run))
+    }
+
+    /// [`Self::begin_in_flight`], the store locked.
+    fn begin_noted(&self, note: &Note, left: impl FnOnce() -> bool) -> Result<(), String> {
         let vault = self.vault()?;
         let mut note = note.clone();
         note.moved |= left();
@@ -1398,6 +1432,14 @@ impl<'k> ConversationStore<'k> {
         change: impl FnOnce(&mut Note),
     ) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_open(run);
+        at_work::heard(&self.run_slot(), run);
+        self.update_noted(run, change)
+            .inspect_err(|_| at_work::untold(&self.run_slot(), run))
+    }
+
+    /// [`Self::update_in_flight`], the store locked.
+    fn update_noted(&self, run: &str, change: impl FnOnce(&mut Note)) -> Result<(), String> {
         let vault = self.vault()?;
         let mut note = Self::read_json::<Note>(&vault, IN_FLIGHT)?
             .and_then(Result::ok)
@@ -1415,6 +1457,7 @@ impl<'k> ConversationStore<'k> {
     /// Why it can't be read or removed.
     pub fn end_in_flight(&self, run: &str) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        at_work::ended(&self.run_slot(), run);
         let vault = self.vault()?;
         // The chat runs one at a time: a note that can't be read is this
         // run's, as far as anyone can tell.
@@ -1453,6 +1496,7 @@ impl<'k> ConversationStore<'k> {
         made: impl FnOnce(&Interrupted),
     ) -> Result<Option<Interrupted>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        at_work::starts(&self.run_slot());
         let vault = self.vault()?;
         match Self::read_json::<Note>(&vault, IN_FLIGHT)? {
             // Its exchange was kept, and Hatchling stopped before the note
@@ -2280,12 +2324,15 @@ impl Keeps for SealedConversation<'_> {
         record: Option<&RunRecord>,
         server: Option<&str>,
     ) {
-        if !self.may_keep(sent_in) {
-            return;
-        }
         let current = || self.hub.conversation() == sent_in;
-        if let Err(error) = self.store.keep_if(current, kept, run, record, server) {
-            tracing::warn!(%error, "the conversation can't be kept");
+        let is_kept = self.may_keep(sent_in)
+            && self
+                .store
+                .keep_if(current, kept, run, record, server)
+                .inspect_err(|error| tracing::warn!(%error, "the conversation can't be kept"))
+                .is_ok();
+        if let Some(config) = self.said_with.as_deref().filter(|_| !is_kept) {
+            crate::said::tell_unkept(config, crate::said::UNKEPT_ANSWER);
         }
     }
 

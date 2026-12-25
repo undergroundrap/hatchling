@@ -1993,6 +1993,82 @@ pub(crate) mod tests {
         assert!(told.unwrap().starts_with("One script"), "nobody is told");
     }
 
+    /// One backup with both: a deletion of all the owner said that had stopped
+    /// half-way (WO-081), and a script on their schedule (WO-079). Restored,
+    /// no run is given what was to go, the script is stopped, and deleting it
+    /// all again takes nothing off the schedule.
+    #[test]
+    fn a_half_way_deletion_and_a_script_come_back_beside_each_other() {
+        use hatchling_core::ui::{SaidOp, SaidResult};
+        use hatchling_scheduler::Store as _;
+        let mut owner = crate::said::tests::Owner::new("beside");
+        owner.config.channels = vec![String::from("local")];
+        let (config, key) = (&owner.config, &owner.key);
+        let place = |name: &str, path: &Path, part: Part| Place {
+            name: String::from(name),
+            path: path.to_owned(),
+            part,
+        };
+        let places = [
+            place(
+                "conversation",
+                &config.scheduler.conversation,
+                Part::Conversation,
+            ),
+            place("schedules", &config.scheduler.root, Part::Mind),
+        ];
+        owner.sends("a", "The car is a Fiat.");
+        // Every message there is was to go.
+        owner.plants("said-going", b"{}");
+        let when = hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 * * * *"),
+            tz: String::from("UTC"),
+        };
+        let script = crate::approved_script::ProposedScript::read(
+            "/workspace/rain.py",
+            b"print(1)\n".to_vec(),
+        );
+        let now = hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap();
+        let script = script.unwrap();
+        let made =
+            crate::schedule_ops::script::create((config, key), &when, ("Rain", None), &script, now);
+        let hatchling_core::ScheduleResult::Created { id } = made else {
+            unreachable!("the schedule wasn't made")
+        };
+        let scratch = Scratch::new("beside");
+        let file = scratch.0.join("hatchling.backup");
+        write_backup(&places, key, b"ring", &file).unwrap();
+
+        // Since then all of it went, from both.
+        let deletes = || crate::said_ops::handle(config, key, &SaidOp::ForgetAll);
+        assert!(deletes() == SaidResult::Forgotten, "it isn't deleted");
+        let schedules = crate::SealedScheduleStore::new(&config.scheduler.root, key);
+        assert!(schedules.remove(&id).unwrap());
+        let mut opened = fs::File::open(&file).unwrap();
+        archive_keyring(&mut opened).unwrap();
+        let mut reader = ArchiveReader::new(opened, key, b"ring").unwrap();
+        let staging = scratch.0.join("staging");
+        let _ = put_back(config, &places, &staging, (&mut reader, key), || Ok(())).unwrap();
+
+        // How many messages there are, and how many of them a run may be
+        // given; and the scripts, and how many of those would run.
+        let messages = || {
+            let store = crate::conversation_store::said::Said::of(config, key).unwrap();
+            let there = store.read().unwrap().messages;
+            (there.len(), store.still_wanted(there).unwrap().len())
+        };
+        let scripts = || {
+            let there = schedules.load().unwrap();
+            let due = there.iter().filter(|there| there.due().is_some()).count();
+            (there.len(), due)
+        };
+        assert_eq!(messages(), (1, 0), "a run is given what was to go");
+        assert_eq!(scripts(), (1, 0), "it isn't back, or it would run");
+        assert!(deletes() == SaidResult::Forgotten, "it can't be deleted");
+        assert_eq!(messages(), (0, 0), "some is left");
+        assert_eq!(scripts(), (1, 0), "the schedule lost something by it");
+    }
+
     /// Two places under one name are refused: a restore would put what's
     /// under it in one of them only.
     #[test]

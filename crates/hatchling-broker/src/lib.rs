@@ -188,6 +188,11 @@ pub mod model_servers;
 pub mod model_switch;
 pub mod model_window;
 pub mod models_cli;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail reads what a reply says"
+)]
+mod no_answer;
 pub mod offered_prices;
 pub mod operator;
 pub mod output_gate;
@@ -286,6 +291,8 @@ pub mod sweep;
 pub mod trace_store;
 pub use space_ops::{EndAdmissions, MediaMeta, SealedSpaceStore, SpaceSession, handle_space_op};
 #[cfg(test)]
+mod own_lists;
+#[cfg(test)]
 mod test_log;
 #[cfg(test)]
 mod test_port;
@@ -296,6 +303,7 @@ mod test_source;
 pub mod trust_roots;
 pub mod unlock_relay;
 pub mod usage;
+pub mod used_up;
 pub mod vault_access;
 pub mod vault_keyring;
 pub mod vault_ops;

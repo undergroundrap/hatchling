@@ -17,8 +17,8 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
 }
 
-/// A broker's settings of its own, its model on `server`: notes are kept by
-/// server for the whole process, so each test names servers no other does.
+/// A broker's settings of its own, its model on `server`. Notes are kept by
+/// server, in lists of the test's own (`own_lists`).
 fn config(name: &str, server: &str) -> (Config, crate::api_auth::tests::Scratch) {
     let scratch = crate::api_auth::tests::scratch(&format!("model-hold-{name}"));
     let root = scratch.0.join("schedules");
@@ -116,9 +116,12 @@ fn a_call_answered_since_lets_it_go() {
     assert_eq!(hold(&config.scheduler, at(T0 + 12)), ModelHold::On);
     answered(&server, T0 + 10, T0 + 12);
     assert_eq!(hold(&config.scheduler, at(T0 + 13)), ModelHold::Off);
-    // Answered before the refusal, by a clock set back since: it's newer.
+    // Answered seconds before the refusal, it may be noted out of order. By
+    // minutes, the clock was set back since: it's newer.
     turned_away(&server, Why::Key, T0 + 20, T0 + 20);
-    answered(&server, T0 - 3, T0 - 2);
+    answered(&server, T0 - 101, T0 - 100);
+    assert_eq!(hold(&config.scheduler, at(T0 + 21)), ModelHold::On);
+    answered(&server, T0 - 102, T0 - 101);
     assert_eq!(hold(&config.scheduler, at(T0 + 21)), ModelHold::Off);
     // Why each went is kept for each.
     let other = of("answered.second.test");
@@ -165,6 +168,29 @@ fn a_changed_key_lets_it_go() {
     key_changed(&config.scheduler, None, at(T0)).unwrap();
 }
 
+/// What runs call is told apart by the model, the server and when a key was
+/// last changed, and by nothing else.
+#[test]
+fn what_runs_call_changes_with_the_model_the_server_and_the_key() {
+    let (mut config, _dir) = config("calls", "calls.refused.test");
+    let first = runs_call(&config.scheduler);
+    turned_away(&of("calls.refused.test"), Why::Key, T0, T0);
+    let_go(&config.scheduler);
+    assert_eq!(runs_call(&config.scheduler), first);
+    config.scheduler.model_name = Some(String::from("other"));
+    let model = runs_call(&config.scheduler);
+    config.scheduler.model_endpoint = Some(String::from("https://calls.other.test/v1"));
+    let server = runs_call(&config.scheduler);
+    key_changed(&config.scheduler, None, at(T0)).unwrap();
+    let key = runs_call(&config.scheduler);
+    key_changed(&config.scheduler, None, at(T0 + 1)).unwrap();
+    let again = runs_call(&config.scheduler);
+    let all = [first, model, server, key, again.clone()];
+    let apart: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(apart.len(), 5, "{all:?}");
+    assert_eq!(runs_call(&config.scheduler), again);
+}
+
 /// The owner choosing the model or its server lets go what runs call now.
 #[test]
 fn choosing_the_model_lets_it_go() {
@@ -209,13 +235,16 @@ fn a_refusal_of_what_was_asked_is_not_of_the_key() {
     }
 }
 
-/// What's kept is bounded: the connection refused longest ago goes first.
+/// What's kept is bounded: the connection refused longest ago goes first. What
+/// a test beside this one notes takes no place.
 #[test]
 fn the_notes_are_bounded() {
-    // Long ago, so another test's never goes for these.
     for n in 0..100_i64 {
         let newest = of(&format!("bounded-{n}.test"));
         turned_away(&newest, Why::Key, n, n);
+        if n == 50 {
+            crate::own_lists::forty_servers_beside();
+        }
         let notes = notes();
         assert!(notes.len() <= MAX_NOTES);
         assert!(notes.contains_key(&newest));
@@ -229,6 +258,9 @@ fn the_notes_are_bounded() {
         let newest = of(&format!("bounded-{n}.test"));
         turned_away(&newest, Why::Key, n, n);
         answered(&newest, n + 1, n + 1);
+        if n == 50 {
+            crate::own_lists::forty_servers_beside();
+        }
         let kept = answers().get(&newest).map(|answer| answer.at);
         assert_eq!(kept, Some(n + 1));
         assert!(answers().len() <= MAX_NOTES);

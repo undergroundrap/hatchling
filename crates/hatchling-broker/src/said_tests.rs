@@ -591,6 +591,32 @@ fn a_choice_the_owner_made_stands() {
     assert_eq!(owner.told(), [NOW_KEPT], "once");
 }
 
+/// A message that can't be kept is told, once until the next start, without
+/// a word of it, and one that's kept after isn't. With keeping turned off
+/// nothing is told: none was to be.
+#[test]
+fn the_owner_is_told_that_a_message_wasnt_kept() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("unkept");
+    let sends_unwritten = |run: &str| {
+        fail_from(Step::TempWrite, 0, usize::MAX);
+        owner.sends(run, "The car is a Fiat.");
+        assert!(fail_no_more(), "nothing failed");
+    };
+    owner.sends("a", "Hello.");
+    sends_unwritten("b");
+    assert!(owner.has_kept(&["Hello."]));
+    assert_eq!(owner.told(), [NOW_KEPT, UNKEPT]);
+    sends_unwritten("c");
+    owner.sends("d", "The hall is free.");
+    assert_eq!(owner.told(), [NOW_KEPT, UNKEPT], "once");
+    let off = Owner::new("unkept-off");
+    choose(&off.config.scheduler, false).unwrap();
+    std::fs::write(&off.config.vault.root, b"").unwrap();
+    off.sends("a", "The car is a Fiat.");
+    assert!(off.told().is_empty());
+}
+
 /// The list beside the messages started again: they're kept as before, and
 /// the owner is told, once.
 #[test]
@@ -640,6 +666,49 @@ fn the_owner_is_told_what_went() {
     assert_eq!(beyond.told(), NOT_LOOKED_AT);
 }
 
+/// When what says a forgotten memory can't be deleted, it's still kept, and
+/// the owner is told that some may be: not that it all went.
+#[test]
+fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("forget-fails");
+    owner.sends("a", "My parking spot is B14.");
+    let words = [String::from("Their parking spot is B14.")];
+    fail_from(Step::TempWrite, 0, usize::MAX);
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
+    assert!(fail_no_more(), "nothing failed");
+    assert!(owner.has_kept(&["My parking spot is B14."]));
+    assert!(
+        went.told() == MAY_STAY,
+        "the owner isn't told what may stay"
+    );
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
+    assert_eq!(went.told(), " One message of yours went with it, for good.");
+}
+
+/// What a message says is in no debug form, so in no log: whose it is, how
+/// long and how many are.
+#[test]
+fn a_debug_form_says_which_and_never_the_words() {
+    let sent = Sent {
+        cell: "run-1",
+        text: WORDS,
+        to: None,
+        at: 0,
+        apart: false,
+        others: false,
+    };
+    let mut run = InRun::default();
+    run.given(WORDS);
+    assert!(run.give(&[(7, WORDS), (8, WORDS)]), "it fits");
+    let shown = format!("{sent:?}{run:?}");
+    assert!(!shown.contains(WORDS));
+    assert!(
+        shown == r#"Sent { cell: "run-1", bytes: 13, .. }InRun { had: 1, given: 2, .. }"#,
+        "a debug form doesn't say what it's of"
+    );
+}
+
 /// No word the owner wrote is in a log line, whatever becomes of it.
 #[test]
 fn no_word_of_a_message_is_logged() {
@@ -664,4 +733,83 @@ fn no_word_of_a_message_is_logged() {
     });
     assert!(logged.lines().count() > 4, "it logged what it did");
     assert!(!logged.contains(WORDS), "a word was logged");
+}
+
+/// No choice made is a yes; one that can't be looked for isn't.
+#[test]
+fn a_choice_that_cant_be_looked_for_keeps_none() {
+    let owner = Owner::new("choice-unread");
+    let scheduler = &owner.config.scheduler;
+    assert!(keeps(scheduler), "none was made");
+    let folder = scheduler.owner_dir();
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    std::fs::write(&folder, "no folder").unwrap();
+    assert!(!keeps(scheduler));
+}
+
+/// What's left of a long message is its start and its end, to the byte, and
+/// less only where a letter would be cut.
+#[test]
+fn a_long_message_keeps_as_much_as_there_is_room_for() {
+    let half = (MOST_MARKED - LEFT_OUT.len()) / 2;
+    for (letter, start) in [("x", half), ("\u{2026}", half - half % 3)] {
+        let long = letter.repeat(MOST_MARKED + 1);
+        let (cut, at) = ends_of(&long);
+        assert_eq!(at, Some(start), "{letter}");
+        assert_eq!(cut.len(), 2 * start + LEFT_OUT.len(), "{letter}");
+        assert!(cut.starts_with(letter) && cut.ends_with(letter));
+    }
+}
+
+/// What a run was given is looked through as far back as there's room for,
+/// to the byte: the oldest goes first. So it is with what a search gives it.
+#[test]
+fn a_run_has_as_much_as_there_is_room_for() {
+    let mut run = InRun::default();
+    run.given("The car is a Fiat.");
+    run.given(&"x".repeat(MOST_HAD - "The car is a Fiat.".len()));
+    assert_eq!(run.had.len(), 2, "just as much");
+    run.given("y");
+    assert_eq!(run.had.len(), 2, "the oldest went");
+    assert!(run.had.last().is_some_and(|last| last == "y"));
+    let most = "x".repeat(MOST_A_RUN);
+    assert!(run.give(&[(1, &most)]), "just as much");
+    assert!(!run.give(&[(2, "y")]));
+}
+
+/// Words held are found in a message as they stand, however few they are;
+/// none held, or an empty one, is in no message.
+#[test]
+fn a_few_words_held_are_found_as_they_stand() {
+    let held = |words: &str| [words.to_owned()];
+    assert!(has_held("Is it true? Call Rook now.", &held("Call Rook")));
+    assert!(!has_held("Is it true? Call Ines now.", &held("Call Rook")));
+    assert!(!has_held("Call Rook now.", &held("")));
+    assert!(!has_held("Call Rook now.", &[]));
+}
+
+/// A message whose first letters stand earlier in what a run was given is
+/// still found where it stands whole.
+#[test]
+fn a_message_is_found_past_one_that_begins_as_it_does() {
+    let mut run = InRun::default();
+    run.given("The hall is shut today. The hall is free tomorrow.");
+    let message = |id, text: &str| Message {
+        id,
+        at: 0,
+        conversation: 0,
+        chat: String::new(),
+        to: String::new(),
+        apart: false,
+        marked: false,
+        cut: None,
+        text: text.to_owned(),
+    };
+    let has = run.has(&[
+        message(1, "The hall is free tomorrow."),
+        message(2, "The hall is gone."),
+    ]);
+    assert_eq!(has, [true, false]);
 }

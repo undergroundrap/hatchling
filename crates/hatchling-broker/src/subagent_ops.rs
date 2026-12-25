@@ -900,7 +900,11 @@ mod tests {
         }];
         assert!(parent.scheduler.enabled());
         crate::model_choice::switch(&parent.scheduler, true, &|_| true).unwrap();
-        crate::model_choice::set_reasoning(&parent.scheduler, Some(High)).unwrap();
+        let shown = crate::model_choice::Shown {
+            server: Some("other"),
+            endpoint: Some("http://localhost:11434/v1"),
+        };
+        crate::model_choice::set_reasoning(&parent.scheduler, Some(High), shown).unwrap();
         let run = child_run(&parent, "t", 3, &[]);
         assert_eq!(
             (

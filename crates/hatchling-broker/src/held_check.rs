@@ -176,16 +176,32 @@ struct Tree {
     seen: Seen,
 }
 
-/// What the broker saw a tree do, for one whose key is refused (#1444).
+/// What a tree's model call was turned away for by its provider, when that
+/// holds for every call (#1444).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnedAway {
+    /// Hatchling's key.
+    Key,
+    /// The model's calls are used up.
+    UsedUp {
+        /// Until when, in Unix seconds.
+        until: i64,
+    },
+}
+
+/// What the broker saw a tree do, for one that's turned away by its model's
+/// provider (#1444).
 #[derive(Debug, Default)]
 struct Seen {
-    /// Whether its last model call was turned away for the key, none before
-    /// it having been answered.
-    key_refused: bool,
+    /// What its last model call was turned away for, none before it having
+    /// been answered.
+    turned_away: Option<TurnedAway>,
     /// Whether one of its model calls was answered.
     answered: bool,
     /// Whether it has done something, or may have: more than read.
     acted: bool,
+    /// Whether it isn't put back once more ([`HeldHit::last_try`]).
+    last_try: bool,
 }
 
 impl Tree {
@@ -306,10 +322,29 @@ impl HeldHit {
         tree.to.is_some() || tree.owner || tree.paused
     }
 
-    /// Notes whether the tree's last model call was turned away for the key,
-    /// as the broker saw its server answer (#1444).
+    /// Notes a model call of the tree, and whether it was turned away for the
+    /// key, as the broker saw its server answer (#1444).
     pub(crate) fn key_told(&self, refused: bool) {
-        self.tree().seen.key_refused = refused;
+        self.tree().seen.turned_away = refused.then_some(TurnedAway::Key);
+    }
+
+    /// Notes that the model call just noted ([`Self::key_told`]) was turned
+    /// away as the model's calls are used up `until` then.
+    pub(crate) fn used_up_told(&self, until: i64) {
+        self.tree().seen.turned_away = Some(TurnedAway::UsedUp { until });
+    }
+
+    /// Notes that the run has been put back as often as one may be, its
+    /// model's calls used up each time: its own call may be too large to ever
+    /// pass. Turned away once more, it isn't put back, and nothing waits for
+    /// what its provider said to it.
+    pub(crate) fn last_try(&self) {
+        self.tree().seen.last_try = true;
+    }
+
+    /// Whether it's its last try ([`Self::last_try`]).
+    pub(crate) fn is_last_try(&self) -> bool {
+        self.tree().seen.last_try
     }
 
     /// Notes that one of the tree's model calls was answered: from then on
@@ -326,7 +361,17 @@ impl HeldHit {
     /// Whether its last model call was turned away for the key, with none
     /// answered before it.
     pub(crate) fn key_refused(&self) -> bool {
-        self.tree().seen.key_refused
+        self.tree().seen.turned_away == Some(TurnedAway::Key)
+    }
+
+    /// Until when its model's calls are used up, when its last was turned away
+    /// for that, with none answered before it.
+    pub(crate) fn used_up(&self) -> Option<i64> {
+        let turned_away = self.tree().seen.turned_away;
+        match turned_away {
+            Some(TurnedAway::UsedUp { until }) => Some(until),
+            Some(TurnedAway::Key) | None => None,
+        }
     }
 
     /// Notes that the tree did something, or may have: it isn't started over.
@@ -1011,5 +1056,24 @@ mod tests {
             on_record(&dir.0.join("vault"), asked, None, 1, Ok(true)),
             Ok(true)
         );
+    }
+
+    /// The access log's word for each check, which the owner reads: none is
+    /// changed or lost by accident.
+    #[test]
+    fn each_check_has_its_own_word_in_the_access_log() {
+        for (check, purpose) in [
+            (CheckFor::Harness, "harness-check"),
+            (CheckFor::Web, "web-check"),
+            (CheckFor::Search, "search-check"),
+            (CheckFor::Typed, "typed-check"),
+            (CheckFor::FileIn, "file-in-check"),
+            (CheckFor::FileOut, "file-out-check"),
+            (CheckFor::Record, "record-check"),
+            (CheckFor::MemoryEdit, "memory-edit-check"),
+            (CheckFor::Said, "said-check"),
+        ] {
+            assert_eq!(check.purpose(), purpose);
+        }
     }
 }

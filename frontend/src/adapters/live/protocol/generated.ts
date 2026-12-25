@@ -3217,7 +3217,7 @@ export type MemoryResult = {
     readonly result: 'recalled';
     /**
      * What a search found of what the owner sent in earlier
-     * conversations (v46, WO-081): none when it was no search, or they
+     * conversations (v47, WO-081): none when it was no search, or they
      * aren't kept.
      */
     readonly said?: SaidFound | null;
@@ -7589,16 +7589,40 @@ export type UiAction = {
 } | {
     readonly action: 'set_model';
     /**
+     * Where that server answers, as [`ModelState::endpoint`] said it:
+     * one the operator has since moved elsewhere is refused too (v50).
+     */
+    readonly endpoint?: string | null;
+    /**
      * The model, by its id on the server; none goes back to the one
      * the operator set.
      */
     readonly name?: string | null;
+    /**
+     * The server the owner was shown the model on, by its name, as
+     * [`ModelState::server`] said it: none only when it said none. Once
+     * another answers, the choice is refused, and nothing changes: it
+     * was made for this one (v50, #1441).
+     */
+    readonly server?: string | null;
 } | {
     readonly action: 'set_model_reasoning';
+    /**
+     * Where that server answers, as [`ModelState::endpoint`] said it:
+     * one the operator has since moved elsewhere is refused too (v50).
+     */
+    readonly endpoint?: string | null;
     /**
      * The effort; none goes back to the one the operator set.
      */
     readonly reasoning?: ModelReasoning | null;
+    /**
+     * The server the owner was shown the model on, by its name, as
+     * [`ModelState::server`] said it: none only when it said none. Once
+     * another answers, the choice is refused, and nothing changes: it
+     * was made for this one (v50, #1441).
+     */
+    readonly server?: string | null;
 } | {
     readonly action: 'switch_model_server';
     /**

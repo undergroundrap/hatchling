@@ -5,8 +5,9 @@
 //! any, what and how much; the agent's cell only asks.
 //!
 //! - **Only a run answering the owner in their chat** ([`Asks::own`]), that
-//!   the chat registered. A schedule's, a hook's, a subagent's and the
-//!   memory loop's are told they weren't searched.
+//!   the chat registered. A schedule's, a hook's and a subagent's are told
+//!   they weren't searched. The memory loop's run is told nothing: it may
+//!   recall nothing at all, so its search is refused before this.
 //! - **Not what was written in a chat kept apart from the run's** (WO-082,
 //!   [`crate::said_finds`]): it's told nothing of there being any.
 //! - **Not what the run has already,** and not what went to another model
@@ -95,20 +96,24 @@ pub fn with_said(
 /// `recalled`, fit for one frame: the memories given whole make room, the
 /// last first. The agent asks for none with a search; a cell can.
 fn in_a_frame(mut recalled: MemoryResult) -> MemoryResult {
-    loop {
+    let MemoryResult::Recalled { items_json, .. } = &recalled else {
+        return recalled;
+    };
+    for _ in 0..items_json.len() {
         let reply = SessionResponse::Memory(recalled.clone());
-        let fits = serde_json::to_vec(&reply).is_ok_and(|frame| frame.len() <= MAX_FRAME_BYTES);
-        let MemoryResult::Recalled { items_json, .. } = &mut recalled else {
-            return recalled;
-        };
-        if fits || items_json.pop().is_none() {
-            return recalled;
+        if serde_json::to_vec(&reply).is_ok_and(|frame| frame.len() <= MAX_FRAME_BYTES) {
+            break;
+        }
+        if let MemoryResult::Recalled { items_json, .. } = &mut recalled {
+            items_json.pop();
         }
     }
+    recalled
 }
 
 /// What `query` finds of the owner's earlier messages for the run `asks`:
-/// none when they aren't kept.
+/// none when they aren't kept. A run that isn't given any is told that they
+/// weren't searched, never that nothing matches.
 #[must_use]
 pub fn search(
     config: &Config,
@@ -117,18 +122,21 @@ pub fn search(
     query: &str,
     now: Timestamp,
 ) -> Option<SaidFound> {
-    let store = Said::of(config, keys)?;
-    if !crate::said::keeps(&config.scheduler.owners()) {
-        return None;
-    }
     let only = |state| {
         Some(SaidFound {
             state,
             ..SaidFound::default()
         })
     };
+    // Before the store is looked for: no other run's settings name it.
     if !asks.own || crate::conversation_taint::said(asks.cell, |_| ()).is_none() {
-        return only(SaidState::NotThisRun);
+        return may_be_kept(&config.scheduler)
+            .then(|| only(SaidState::NotThisRun))
+            .flatten();
+    }
+    let store = Said::of(config, keys)?;
+    if !crate::said::keeps(&config.scheduler.owners()) {
+        return None;
     }
     if !said_rank::askable(query) {
         return only(SaidState::NoWords);
@@ -164,7 +172,6 @@ pub fn search(
     let hits = said_rank::find(&said, query);
     let (hits, unchecked) = without_secrets(config, keys, &store, asks.cell, &messages, hits);
     let mut found = SaidFound {
-        state: SaidState::Searched,
         held_back,
         unread: read.unread || unchecked,
         ..SaidFound::default()
@@ -200,6 +207,12 @@ pub fn search(
         "a search was given messages of the owner's"
     );
     Some(found)
+}
+
+/// Whether the owner's messages may be kept, as far as a run that isn't given
+/// any can tell. A subagent's settings don't say where the owner's choice is.
+fn may_be_kept(scheduler: &crate::SchedulerConfig) -> bool {
+    scheduler.subagent_depth > 0 || crate::said::keeps(&scheduler.owners())
 }
 
 /// Of `messages`, those the run `config` is of finds, by their chat (WO-082):
@@ -369,16 +382,18 @@ fn within_bounds<'m>(cell: &str, messages: &'m [Message], hits: &[Hit], query: &
     let mut given = Given::default();
     let mut had: Vec<usize> = Vec::new();
     for hit in hits.iter().take(MOST_HITS) {
-        // It, the one newer, and the one newer than that.
-        let mut together = Vec::new();
-        let mut next = Some(hit);
-        while let Some(hit) = next.filter(|hit| !had.contains(&hit.at)) {
-            if let Some(message) = messages.get(hit.at) {
+        // It, the one newer, and the one newer than that: a search follows
+        // no more of them.
+        let newer = |hit: &&Hit| hits.iter().find(|newer| Some(newer.at) == hit.newer);
+        let together: Vec<(&Message, String, usize)> = std::iter::successors(Some(hit), newer)
+            .take(1 + FOLLOWED)
+            .take_while(|hit| !had.contains(&hit.at))
+            .filter_map(|hit| {
+                let message = messages.get(hit.at)?;
                 let text = said_rank::excerpt(&message.text, &hit.passage, query, MOST_OF_ONE);
-                together.push((message, text, hit.at));
-            }
-            next = hits.iter().find(|newer| Some(newer.at) == hit.newer);
-        }
+                Some((message, text, hit.at))
+            })
+            .collect();
         let bytes = together.iter().map(|(_, text, _)| text.len()).sum();
         let Some(rest) = left.checked_sub(bytes) else {
             given.more = true;

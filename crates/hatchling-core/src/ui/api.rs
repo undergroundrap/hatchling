@@ -501,11 +501,19 @@ mod tests {
                 ApiRequest::SetAway,
             ),
             (
-                action(UiAction::SetModel { name: None }),
+                action(UiAction::SetModel {
+                    name: None,
+                    server: None,
+                    endpoint: None,
+                }),
                 ApiRequest::SetModel,
             ),
             (
-                action(UiAction::SetModelReasoning { reasoning: None }),
+                action(UiAction::SetModelReasoning {
+                    reasoning: None,
+                    server: None,
+                    endpoint: None,
+                }),
                 ApiRequest::SetModelReasoning,
             ),
             (

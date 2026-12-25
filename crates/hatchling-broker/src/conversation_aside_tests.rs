@@ -631,3 +631,34 @@ fn a_list_naming_no_slot_or_a_number_twice_is_corrupt() {
         assert_eq!(matches!(read, Ok(Listed::Read(_))), whole, "{list}");
     }
 }
+
+/// A list that never will open, damaged on the disk, starts over as one that
+/// doesn't decode: neither the next conversation nor the loop waits for it.
+#[test]
+fn a_list_that_never_opens_starts_over() {
+    let (config, _scratch, key) = kept("list-shut");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let _ = keep(&store, Conversation::default(), 0..2);
+    let path = config.scheduler.conversation.join(ASIDE);
+    std::fs::write(&path, b"not sealed").unwrap();
+    let list = ConversationStore::read_aside(&vault(&config, &key));
+    assert!(matches!(list, Ok(Listed::Corrupt(_))));
+    store.start_new(|| {}).unwrap();
+    assert_eq!(read(&store), numbers(0, 2, false));
+}
+
+/// One set aside that goes keeps no other from waiting: the loop passed over
+/// both, and the one the conversation still holds is set aside as it ends.
+#[test]
+fn one_that_goes_keeps_no_other_from_waiting() {
+    let (config, _scratch, key) = kept("waits-on");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let _ = keep(&store, Conversation::default(), 0..1);
+    store.start_new(|| {}).unwrap();
+    let _ = keep(&store, Conversation::default(), 1..2);
+    store.release(1, &[0, 1]).unwrap();
+    let vault = vault(&config, &key);
+    ConversationStore::let_go_aside(&vault, |held, _| held.number() == 0).unwrap();
+    store.start_new(|| {}).unwrap();
+    assert_eq!(read(&store), numbers(1, 2, false));
+}

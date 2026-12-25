@@ -3,6 +3,7 @@
 // line leads to something there is.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 let stored = new Map();
 globalThis.window = { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } } };
 const { FILES_A_DAY, LiveHappenings, MAX_KEPT } = await import('../../dist/app/adapters/live/happenings.js');
@@ -98,6 +99,23 @@ test('a run whose schedule isn’t known says why, and never leads to the chat, 
     from.summaries = [];
     ran('completed', 'once', at(3));
     assert.equal(live.items().length, 1, 'the post it wrote is its own line');
+});
+test('a run turned away again says so, and work that starts on an event isn’t called one that left the list (#1444)', () => {
+    const source = readFileSync('../crates/hatchling-broker/src/app_stream.rs', 'utf8');
+    const [, again] = /const FAILED_AGAIN: &str = "([^"]+)";/u.exec(source);
+    const { live, ran } = stand({ summaries: [summary('a')] });
+    const details = () => live.items().map(({ title, detail, opens }) => [title, detail, opens.page]);
+    ran('failed', 'a', at(1));
+    assert.deepEqual(details(), [['Scheduled work didn’t finish', 'Do a', 'schedule']]);
+    live.scheduled({ outcome: 'failed', schedule_id: 'a', detail: again }, at(2), 50);
+    assert.deepEqual(details(), [['Scheduled work didn’t finish, 2 times', 'Do a · Its calls to the model were turned away again', 'schedule']]);
+    // The last one's words are the line's.
+    ran('failed', 'a', at(3));
+    assert.deepEqual(details(), [['Scheduled work didn’t finish, 3 times', 'Do a', 'schedule']]);
+    live.scheduled({ outcome: 'failed', schedule_id: 'hk-1', detail: again }, at(4), 51);
+    ran('completed', 'hk-1', at(5));
+    const hook = 'Work that starts on an event (its task isn’t shown: you didn’t write it here)';
+    assert.deepEqual(details().slice(0, 2), [['Scheduled work ran', hook, 'schedule'], ['Scheduled work didn’t finish', `${hook} · Its calls to the model were turned away again`, 'schedule']]);
 });
 test('work that runs again and again in a day is one line, with how often and the last time', () => {
     const { live, ran } = stand({ summaries: [summary('a')] });

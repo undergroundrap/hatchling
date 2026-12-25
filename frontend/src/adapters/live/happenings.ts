@@ -15,6 +15,7 @@
 // line a day, so that none of it pushes an answer cut short off the page.
 import type { AgentFilesState } from '../../session/agent-files.js';
 import type { FeedState } from '../../session/feed.js';
+import { HIDDEN_HOOK } from '../../session/attention.js';
 import type { Happening, HappeningPlace, HappeningsPort } from '../../session/happenings.js';
 import { sizeWords } from '../../session/inbox.js';
 import { givenThread, stoppedThread } from './activity.js';
@@ -48,6 +49,10 @@ const NOT_NAMED: Readonly<Record<ScheduleNames, string>> = {
     failed: 'Hatchling couldn’t read its name.',
     off: 'Scheduled work is off, so its name isn’t known.',
 };
+/** How the broker says that a run was turned away again, and that its owner isn't told of it in the chat: it has no other mark. */
+const TURNED_AWAY_AGAIN = 'Its calls to the model were turned away again, as you were told less than a day ago: this time isn\'t kept.';
+/** Work that starts on an event is never in the list of schedules: its id says that it's such. */
+const isHook = (id: string): boolean => id.startsWith('hk-');
 /** Why a file didn't reach the owner, and why several didn't; one that did is the Library's to list. */
 const NOT_GIVEN: Readonly<Record<Exclude<FileOutEnded, 'offered'>, {
     readonly one: string;
@@ -89,6 +94,8 @@ interface Often<About> {
 interface Ended {
     readonly schedule: string;
     readonly failed: boolean;
+    /** Whether it was turned away again, as the owner knew: the broker keeps nothing of it. */
+    readonly again: boolean;
 }
 /** A run of an approved script (WO-079), which says itself how it went. */
 interface Scripted {
@@ -168,7 +175,7 @@ export class LiveHappenings implements HappeningsPort {
     scheduled(notice: ScheduleNotice, at: string, seq: number): void {
         this.#learn();
         if (notice.outcome === 'completed' || notice.outcome === 'failed')
-            this.#again(this.#ended, `${notice.outcome}:${notice.schedule_id}`, at, String(seq), { schedule: notice.schedule_id, failed: notice.outcome === 'failed' });
+            this.#again(this.#ended, `${notice.outcome}:${notice.schedule_id}`, at, String(seq), { schedule: notice.schedule_id, failed: notice.outcome === 'failed', again: notice.outcome === 'failed' && notice.detail === TURNED_AWAY_AGAIN });
     }
     activity(event: ActivityEvent): void {
         if (event.event === 'run_interrupted')
@@ -328,8 +335,8 @@ export class LiveHappenings implements HappeningsPort {
                 at,
                 kind: about.failed ? 'unfinished' : 'ran',
                 title: `${about.failed ? 'Scheduled work didn’t finish' : 'Scheduled work ran'}${each.size === 1 ? '' : `, ${each.size} times`}`,
-                detail: known?.name ?? NOT_NAMED[this.#sources.named()],
-                // What a failed run left is kept with the schedules. Where an unknown one's result went isn't known.
+                detail: `${known?.name ?? (isHook(about.schedule) ? HIDDEN_HOOK : NOT_NAMED[this.#sources.named()])}${about.again ? ' · Its calls to the model were turned away again' : ''}`,
+                // What a failed run left is kept with the schedules, or of one turned away again, what the one before it left. Where an unknown one's result went isn't known.
                 opens: about.failed || known === undefined ? { page: 'schedule', item: '' } : placeOf(known.channel),
             };
         });

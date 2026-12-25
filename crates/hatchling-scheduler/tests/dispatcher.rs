@@ -37,6 +37,9 @@ struct MemStore {
     /// Whether the place for parked results is full: every park fails
     /// while it is.
     full: RefCell<bool>,
+    /// Whether every write that lets a fire go fails, until it's unset: a
+    /// tick may try more than once.
+    stuck: RefCell<bool>,
 }
 
 impl MemStore {
@@ -166,6 +169,9 @@ impl Store for MemStore {
     }
 
     fn resolve(&self, id: &str, due: i64, parked: Option<&Parked>) -> Result<bool, String> {
+        if *self.stuck.borrow() {
+            return Err(String::from("the disk is full"));
+        }
         let holds = self
             .schedules
             .borrow()
@@ -253,7 +259,15 @@ impl Store for MemStore {
         if self.fails("park") || *self.full.borrow() {
             return Err(String::from("the disk is full"));
         }
-        self.parked.borrow_mut().push(parked.clone());
+        let mut kept = self.parked.borrow_mut();
+        let same = |old: &Parked| {
+            (&old.schedule_id, old.due, &old.text)
+                == (&parked.schedule_id, parked.due, &parked.text)
+        };
+        if !kept.iter().any(same) {
+            kept.retain(|earlier| !parked.replaces(earlier));
+            kept.push(parked.clone());
+        }
         Ok(())
     }
 }
@@ -263,6 +277,8 @@ impl Store for MemStore {
 struct FakeRun {
     outcome: Rc<RefCell<Option<Result<String, String>>>>,
     ending: Rc<RefCell<Option<Ending>>>,
+    /// Whether its model answered it, though it failed after.
+    answered: Rc<RefCell<bool>>,
 }
 
 impl FakeRun {
@@ -282,6 +298,14 @@ impl FakeRun {
         *self.ending.borrow_mut() = Some(Ending::KeyRefused { acted });
         self.finish(Err("the model's provider refused Hatchling's key"));
     }
+
+    /// Ends it as a run whose model's calls were used up before one was
+    /// answered, `until` then.
+    fn use_up(&self, until: &str) {
+        let until = ts(until).as_second();
+        *self.ending.borrow_mut() = Some(Ending::CallsUsedUp { until });
+        self.finish(Err("the model's calls are used up"));
+    }
 }
 
 impl Run for FakeRun {
@@ -291,6 +315,10 @@ impl Run for FakeRun {
 
     fn ending(&self) -> Option<Ending> {
         *self.ending.borrow()
+    }
+
+    fn answered(&self) -> bool {
+        *self.answered.borrow()
     }
 }
 
@@ -304,6 +332,8 @@ struct FakeLauncher {
     scripts: RefCell<Vec<String>>,
     /// Whether the computer that runs scripts is in use.
     busy: bool,
+    /// The runs that were told it's their last try, by their place.
+    last_tries: RefCell<Vec<usize>>,
 }
 
 impl Launcher for FakeLauncher {
@@ -317,6 +347,11 @@ impl Launcher for FakeLauncher {
         let run = FakeRun::default();
         self.runs.borrow_mut().push(run.clone());
         Ok(run)
+    }
+
+    fn launch_last(&self, request: RunRequest) -> Result<FakeRun, String> {
+        self.last_tries.borrow_mut().push(self.runs.borrow().len());
+        self.launch(request)
     }
 
     fn script_may_start(&self) -> bool {
@@ -621,7 +656,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, too_large: 0, calls: false }"
     );
     schedule(
         &world.store,
@@ -632,7 +667,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, too_large: 0, calls: false }"
     );
 }
 
@@ -2925,7 +2960,7 @@ fn one_try_is_the_one_due_longest_that_can_start() {
     let report = world.tick(&minute(63));
     assert_eq!(report.launched, [(String::from("sch-c"), true)]);
     assert_eq!(report.tried.as_deref(), Some("sch-c"));
-    assert_eq!(report.model_waits, ["sch-a", "sch-b"]);
+    assert_eq!(report.model_waits, ["sch-b"], "sch-a's last run is out");
 }
 
 /// A run refused before it did anything is put back: due as it was, with
@@ -2972,6 +3007,821 @@ fn a_run_refused_before_it_did_anything_is_put_back() {
     assert_eq!(world.ticks(64, 66), [(64, String::from("sch-once"))]);
     world.launcher.run(2).finish(Ok("done"));
     assert_eq!(world.ticks(66, 67), [(66, String::from("hook-1"))]);
+}
+
+/// So is one whose model's calls were used up before it did anything, and
+/// it starts once they aren't (#1444).
+#[test]
+fn a_run_whose_calls_were_used_up_is_put_back() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-once", once, "2026-09-05T00:00:00Z");
+    assert_eq!(world.ticks(60, 61), [(60, String::from("sch-once"))]);
+    world.launcher.run(0).use_up(&minute(62));
+    world.model = ModelHold::On;
+    assert_eq!(world.tick(&minute(61)).put_back, ["sch-once"]);
+    assert_eq!(world.tick(&minute(62)).model_waits, ["sch-once"]);
+    assert_eq!(
+        world.next_due("sch-once").as_deref(),
+        Some("2026-09-05T09:00:00Z")
+    );
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    assert_eq!(*world.store.parked.borrow(), []);
+    world.model = ModelHold::Off;
+    assert_eq!(world.ticks(63, 65), [(63, String::from("sch-once"))]);
+}
+
+impl World {
+    /// The run at `place` ends as its model's calls are used up, in the
+    /// minute `at`, which hold it, and are over in the next.
+    fn used_up(&mut self, place: usize, at: u32) -> TickReport {
+        self.used_up_until(place, at, at + 1)
+    }
+
+    /// The same, but they're used up until the minute `until`, and a call
+    /// that's answered lets go of that at once.
+    fn used_up_until(&mut self, place: usize, at: u32, until: u32) -> TickReport {
+        self.launcher.run(place).use_up(&minute(until));
+        self.model = ModelHold::On;
+        let report = self.tick(&minute(at));
+        self.model = ModelHold::Off;
+        report
+    }
+
+    /// The runs started as a last try, by their place.
+    fn last_tries(&self) -> Vec<usize> {
+        self.launcher.last_tries.borrow().clone()
+    }
+
+    /// How many times each failed run the owner was told of was tried, and
+    /// whether that was all.
+    fn told_tries(&self) -> Vec<(Option<u32>, bool)> {
+        let failures = self.delivery.failures.borrow();
+        failures
+            .iter()
+            .map(|told| (told.tries, told.last))
+            .collect()
+    }
+}
+
+/// Stores a schedule of one fire, at 09:00, the minute 60.
+fn once(world: &World, id: &str) {
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, id, once, "2026-09-05T00:00:00Z");
+}
+
+/// The same fire is put back three times in a row at most as its model's
+/// calls are used up, and an hour on the fourth is told it's the last: turned
+/// away again it failed, its owner is told how often it was tried, and a
+/// one-off is over (#1444). So its finishing starts what's on it.
+#[test]
+fn a_fire_used_up_three_times_in_a_row_has_one_last_try() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    let finished = HookSource::ScheduleRunFinished {
+        schedule_id: String::from("sch-once"),
+    };
+    world.hook("hook-1", finished, vec![send("local")]);
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1), [(at, String::from("sch-once"))]);
+        let report = world.used_up(time, at + 1);
+        assert_eq!(report.put_back, ["sch-once"], "{time}");
+    }
+    assert_eq!(world.ticks(120, 121).len(), 1, "59 minutes on");
+    assert_eq!(world.last_tries(), Vec::<usize>::new());
+    assert_eq!(world.used_up(3, 121).put_back, ["sch-once"]);
+    // The owner paused and went on: it's due as it was, so it's the same fire.
+    world.pauses += 1;
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [4]);
+    let report = world.used_up(4, 131);
+    assert_eq!(report.put_back, Vec::<String>::new());
+    assert_eq!(report.removed, ["sch-once"], "{report:?}");
+    assert_eq!(world.told_tries(), [(Some(5), true)]);
+    let parked = world.store.parked.borrow().clone();
+    let kept: Vec<_> = parked.iter().map(|parked| parked.text.as_str()).collect();
+    assert_eq!(
+        kept,
+        [
+            "It was tried 5 times, and its calls were turned away each time: a limit on them was used up."
+        ]
+    );
+    assert_eq!(world.ticks(132, 133), [(132, String::from("hook-1"))]);
+}
+
+/// How often a fire was put back is kept while its run goes on, over ticks at
+/// which the schedule's due time is its next fire's (#1444).
+#[test]
+fn a_fire_used_up_by_runs_of_some_minutes_has_one_last_try() {
+    let mut world = World::new();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    let fire = world.next_due("s");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 3).len(), 1, "{at}");
+        assert_ne!(world.next_due("s"), fire, "{at}");
+        assert_eq!(world.used_up(time, at + 3).put_back, ["s"], "{at}");
+        assert_eq!(world.next_due("s"), fire, "{at}");
+    }
+    assert_eq!(world.ticks(143, 146).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.used_up(3, 146).parked, ["s"]);
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+}
+
+/// A last try that ends any other way is told of as any that failed, and one
+/// that isn't a one-off runs at its next fire, counted anew (#1444).
+#[test]
+fn a_last_try_that_fails_otherwise_says_what_it_did() {
+    let mut world = World::new();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    world.launcher.run(3).finish(Err("the model is busy"));
+    assert_eq!(world.tick(&minute(131)).parked, ["s"]);
+    assert_eq!(world.told_tries(), [(None, false)]);
+    assert_eq!(world.ticks(240, 241).len(), 1, "noon, its next");
+    assert_eq!(world.used_up(4, 241).put_back, ["s"]);
+    assert_eq!(world.last_tries(), [3]);
+}
+
+/// A schedule every three hours, whose fire at 09:00 is put back three times
+/// and turned away on its last try too, at 10:10 (#1444).
+fn turned_away_on_its_last_try(world: &mut World) {
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.used_up(3, 131).parked, ["s"]);
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+}
+
+/// Once a schedule's last try was turned away, each of its next fires is a
+/// last try as well, which holds nothing back: turned away it failed, and it
+/// isn't kept, as its owner heard of it already. A run that fails with no
+/// answer says nothing of that, and one that gets an answer ends it, whether
+/// it failed after or not (#1444).
+#[test]
+fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered() {
+    for failed in [false, true] {
+        let mut world = World::new();
+        turned_away_on_its_last_try(&mut world);
+        assert_eq!(world.ticks(240, 241).len(), 1, "noon");
+        assert_eq!(world.last_tries(), [3, 4]);
+        let report = world.used_up(4, 241);
+        assert_eq!(report.failed_again, ["s"], "{report:?}");
+        let other = (report.put_back, report.parked, report.delivered);
+        assert_eq!(other, Default::default(), "nothing else");
+        assert_eq!(world.told_tries().len(), 1, "less than a day ago");
+        assert_eq!(world.store.parked.borrow().len(), 1, "the one told of");
+        assert_eq!(world.ticks(420, 421).len(), 1, "15:00");
+        world.launcher.run(5).finish(Err("no room"));
+        assert_eq!(world.tick(&minute(421)).parked, ["s"]);
+        assert_eq!(world.told_tries(), [(Some(4), false), (None, false)]);
+        assert_eq!(world.ticks(600, 601).len(), 1, "18:00");
+        assert_eq!(world.last_tries(), [3, 4, 5, 6]);
+        let run = world.launcher.run(6);
+        *run.answered.borrow_mut() = failed;
+        run.finish(if failed { Err("no room") } else { Ok("done") });
+        let _ = world.tick(&minute(601));
+        assert_eq!(world.ticks(780, 781).len(), 1, "21:00");
+        assert_eq!(world.last_tries(), [3, 4, 5, 6], "{failed}");
+        assert_eq!(world.used_up(7, 781).put_back, ["s"], "{failed}");
+    }
+}
+
+/// A schedule asked for in a side chat is that chat's as often as it's put
+/// back: each run is told where it was asked. Once the chat is deleted, the
+/// last try's answer names it, and so does its failure. What's kept of that is
+/// known as such the next time, so it isn't kept twice (WO-078, #1444).
+#[test]
+fn one_put_back_stays_its_chats_and_names_it_once_deleted() {
+    for answered in [true, false] {
+        let mut world = World::new();
+        let often = cron("0 */3 * * *", "UTC");
+        let mut asked = schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+        let mut aside = hatchling_scheduler::AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: None,
+        };
+        asked.asked_in = Some(aside.clone());
+        let _ = world.store.schedules.borrow_mut().insert("s".into(), asked);
+        for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+        }
+        aside.deleted = Some(String::from("Taxes"));
+        if let Some(schedule) = world.store.schedules.borrow_mut().get_mut("s") {
+            schedule.asked_in = Some(aside.clone());
+        }
+        assert_eq!(world.ticks(130, 131).len(), 1);
+        let sides: Vec<Option<String>> = world.requests().into_iter().map(|run| run.side).collect();
+        assert_eq!(sides, vec![Some(String::from("chat-1")); 4]);
+        let named = |run: &RunRequest| run.task.contains("Taxes");
+        assert!(!world.requests().iter().any(named), "no run is told that");
+        assert_eq!(world.last_tries(), [3]);
+        if answered {
+            world.launcher.run(3).finish(Ok("the summary"));
+            let _ = world.tick(&minute(131));
+            let named = "Asked in a chat you deleted, “Taxes”.\n\nthe summary";
+            let said = world.delivery.delivered.borrow();
+            let said: Vec<&str> = said.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(said, [named]);
+            continue;
+        }
+        assert_eq!(world.used_up(3, 131).parked, ["s"]);
+        assert_eq!(world.ticks(240, 241).len(), 1, "noon");
+        assert_eq!(world.used_up(4, 241).failed_again, ["s"]);
+        let failures = world.delivery.failures.borrow();
+        let told: Vec<_> = failures
+            .iter()
+            .map(|told| (told.tries, told.asked_in.clone()))
+            .collect();
+        assert_eq!(told, [(Some(4), Some(aside))]);
+        assert_eq!(world.store.parked.borrow().len(), 1);
+    }
+}
+
+/// A run that doesn't say whether its model answered it.
+struct Unsaid(FakeRun);
+
+impl Run for Unsaid {
+    fn poll(&mut self) -> Option<Result<String, String>> {
+        self.0.poll()
+    }
+
+    fn ending(&self) -> Option<Ending> {
+        self.0.ending()
+    }
+}
+
+#[derive(Default)]
+struct LaunchesUnsaid(FakeLauncher);
+
+impl Launcher for LaunchesUnsaid {
+    type Run = Unsaid;
+
+    fn launch(&self, request: RunRequest) -> Result<Unsaid, String> {
+        self.0.launch(request).map(Unsaid)
+    }
+
+    fn launch_last(&self, request: RunRequest) -> Result<Unsaid, String> {
+        self.0.launch_last(request).map(Unsaid)
+    }
+
+    fn launch_script(&self, request: RunRequest, _: &ScheduledScript) -> Result<Unsaid, String> {
+        self.launch(request)
+    }
+}
+
+/// One that failed and doesn't say isn't taken for one that was answered: the
+/// next fire is a last try still (#1444).
+#[test]
+fn a_run_that_does_not_say_leaves_the_next_fire_a_last_try() {
+    let store = MemStore::default();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&store, "s", often, "2026-09-05T08:59:00Z");
+    let (launcher, delivery) = (LaunchesUnsaid::default(), FakeDelivery::default());
+    let (held, authenticated) = (held(), BTreeSet::from([String::from("local")]));
+    let mut dispatcher = Dispatcher::default();
+    let mut started = |at: u32| {
+        let services = Services {
+            store: &store,
+            launcher: &launcher,
+            delivery: &delivery,
+            held: &held,
+            events: &[],
+            authenticated: &authenticated,
+            paused: Pause::Off,
+            pauses: 0,
+            memory_low: false,
+            model: ModelHold::Off,
+        };
+        let report = dispatcher.tick(ts(&minute(at)), &services).unwrap();
+        report.launched.len()
+    };
+    for (place, at) in [(0, 60), (1, 61), (2, 62), (3, 122)] {
+        assert_eq!(started(at), 1, "{at}");
+        launcher.0.run(place).use_up(&minute(at + 1));
+    }
+    assert_eq!(started(123), 0, "its last try was turned away");
+    assert_eq!(started(240), 1, "noon");
+    launcher.0.run(4).finish(Err("no room"));
+    assert_eq!(started(241), 0);
+    assert_eq!(started(420), 1, "15:00");
+    assert_eq!(*launcher.0.last_tries.borrow(), [3, 4, 5]);
+}
+
+/// Its owner hears of it once a day at most: at the first, and at the first
+/// fire a day later. What's kept is the last they were told of, and that alone
+/// (#1444).
+#[test]
+fn one_turned_away_at_each_fire_is_told_of_once_a_day() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    // 10:11 on the 5th; its fires are at each third hour from noon on.
+    let mut told = Vec::new();
+    for fire in 0..18_u32 {
+        let hour = 12 + 3 * fire;
+        let (day, hour) = (5 + hour / 24, hour % 24);
+        let time = |minute: u32| format!("2026-09-{day:02}T{hour:02}:{minute:02}:00Z");
+        let place = 4 + usize::try_from(fire).unwrap();
+        assert_eq!(world.tick(&time(0)).launched.len(), 1, "{day} {hour}");
+        let before = world.told_tries().len();
+        world.launcher.run(place).use_up(&time(2));
+        let report = world.tick(&time(1));
+        let is_told = world.told_tries().len() > before;
+        if is_told {
+            told.push((day, hour));
+        }
+        let ended = (report.parked.len(), report.failed_again.len());
+        assert_eq!(ended, if is_told { (1, 0) } else { (0, 1) }, "{day} {hour}");
+        assert_eq!(world.store.parked.borrow().len(), 1, "{day} {hour}");
+    }
+    assert_eq!(told, [(6, 12), (7, 12)]);
+    assert_eq!(world.told_tries().last(), Some(&(Some(1), false)));
+    let parked = world.store.parked.borrow().clone();
+    let kept: Vec<_> = parked
+        .iter()
+        .map(|parked| (parked.text.as_str(), parked.due))
+        .collect();
+    let last = "2026-09-07T12:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(
+        kept,
+        [(
+            "It was tried again, and its calls were turned away again: a limit on them was used up.",
+            last.as_second()
+        )]
+    );
+}
+
+/// One its owner isn't told of, which can't be let go in the store yet, isn't
+/// told of or kept on the next tick either: it goes then (#1444).
+#[test]
+fn one_turned_away_again_that_cannot_be_let_go_yet_stays_untold() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    let kept = world.store.parked.borrow().clone();
+    assert_eq!(world.ticks(240, 241).len(), 1, "noon");
+    *world.store.stuck.borrow_mut() = true;
+    assert_eq!(world.used_up(4, 241).failed_again, [""; 0]);
+    let waits = fire_of(&world, "s").unwrap().state;
+    assert!(
+        matches!(waits, OccurrenceState::Finished { .. }),
+        "{waits:?}"
+    );
+    *world.store.stuck.borrow_mut() = false;
+    let report = world.tick(&minute(242));
+    assert_eq!(report.failed_again, ["s"], "{report:?}");
+    assert_eq!(fire_of(&world, "s"), None);
+    assert_eq!(world.told_tries().len(), 1, "the first");
+    assert_eq!(*world.store.parked.borrow(), kept);
+}
+
+/// One its owner couldn't be told of is kept all the same, in the place of the
+/// one before, and they're told at the next. One they were told of that can't
+/// be kept yet is kept once it can be, and isn't told of again (#1444).
+#[test]
+fn one_turned_away_again_that_nobody_was_told_of_is_kept() {
+    let mut world = World::new();
+    world.delivery.unheard = true;
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    for (place, at) in [(3, 130), (4, 240), (5, 420)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(place, at + 1).parked, ["s"], "{at}");
+        assert_eq!(world.store.parked.borrow().len(), 1, "{at}");
+    }
+    assert_eq!(world.told_tries(), []);
+    world.delivery.unheard = false;
+    *world.store.full.borrow_mut() = true;
+    assert_eq!(world.ticks(600, 601).len(), 1, "18:00");
+    let report = world.used_up(6, 601);
+    assert_eq!((report.parked.len(), report.failed_again.len()), (0, 0));
+    assert_eq!(world.told_tries(), [(Some(1), false)]);
+    *world.store.full.borrow_mut() = false;
+    assert_eq!(world.tick(&minute(602)).parked, ["s"], "kept now");
+    assert_eq!(world.told_tries().len(), 1);
+    let kept: Vec<i64> = (world.store.parked.borrow().iter())
+        .map(|parked| parked.due)
+        .collect();
+    let last = "2026-09-05T18:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(kept, [last.as_second()]);
+}
+
+/// What's kept of a run turned away on its last try takes the place of the
+/// same schedule's before it, and of nothing else (#1444).
+#[test]
+fn only_a_schedules_own_turned_away_one_is_replaced() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    let first = world.store.parked.borrow().first().unwrap().clone();
+    let again = Parked {
+        text: String::from(
+            "It was tried again, and its calls were turned away again: a limit on them was used up.",
+        ),
+        due: first.due + 1,
+        ..first.clone()
+    };
+    assert!(again.replaces(&first) && first.replaces(&again));
+    for other in [
+        Parked {
+            schedule_id: String::from("other"),
+            ..first.clone()
+        },
+        Parked {
+            text: String::from("the run exited 1"),
+            ..first.clone()
+        },
+        // An answer that says the same words.
+        Parked {
+            reason: String::from("delivery failed twice: no client"),
+            ..first
+        },
+    ] {
+        assert!(!again.replaces(&other), "{other:?}");
+        assert!(!other.replaces(&again), "{other:?}");
+    }
+}
+
+/// A schedule its owner changed is another, and so is one that was removed: its
+/// fires are counted anew, and its owner is told. One nobody changed isn't
+/// another as its time moves on (#1444).
+#[test]
+fn a_schedule_changed_since_its_last_try_is_counted_anew() {
+    for change in ["time", "task", "grants", "channel", "removed", "none"] {
+        let mut world = World::new();
+        turned_away_on_its_last_try(&mut world);
+        {
+            let mut schedules = world.store.schedules.borrow_mut();
+            let kept = schedules.get_mut("s").unwrap();
+            match change {
+                "time" => kept.when = cron("0 */2 * * *", "UTC"),
+                "task" => kept.task = String::from("a smaller one"),
+                "grants" => kept.grants = vec![send("local")],
+                "channel" => kept.channel = String::from("other"),
+                _ => {}
+            }
+        }
+        if change == "removed" {
+            let removed = world.store.schedules.borrow_mut().remove("s").unwrap();
+            assert_eq!(world.ticks(200, 201), []);
+            let mut schedules = world.store.schedules.borrow_mut();
+            schedules.insert(String::from("s"), removed);
+        }
+        assert_eq!(world.ticks(240, 241).len(), 1, "{change}");
+        let last = if change == "none" { 2 } else { 1 };
+        assert_eq!(world.last_tries().len(), last, "{change}");
+    }
+}
+
+/// So is each once runs call another model, server or key, and after a
+/// restart: that's the count of one that was put back as well (#1444).
+#[test]
+fn another_model_or_a_restart_ends_the_last_tries() {
+    for change in ["model", "restart"] {
+        let mut world = World::new();
+        world.dispatcher.runs_call("one");
+        turned_away_on_its_last_try(&mut world);
+        world.dispatcher.runs_call("one");
+        assert_eq!(world.ticks(240, 241).len(), 1);
+        assert_eq!(world.last_tries(), [3, 4], "the same one");
+        assert_eq!(world.used_up(4, 241).failed_again, ["s"]);
+        if change == "model" {
+            world.dispatcher.runs_call("other");
+        } else {
+            world.dispatcher = Dispatcher::default();
+        }
+        for (time, at) in [(5, 420), (6, 430), (7, 440)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"], "{change}");
+        }
+        if change == "restart" {
+            // Three, and the first was over an hour ago.
+            world.dispatcher = Dispatcher::default();
+            assert_eq!(world.ticks(500, 501).len(), 1);
+            assert_eq!(world.last_tries(), [3, 4], "it begins anew");
+            assert_eq!(world.used_up(8, 501).put_back, ["s"]);
+        } else {
+            assert_eq!(world.ticks(500, 501).len(), 1);
+            assert_eq!(world.last_tries(), [3, 4, 8]);
+        }
+    }
+}
+
+/// A last try whose key is refused is put back as any, and nobody is told of a
+/// failure. That says nothing of its calls: the count of what was put back
+/// begins anew with it, and one whose last try was turned away before has no
+/// other kind still (#1444).
+#[test]
+fn a_last_try_whose_key_is_refused_is_put_back() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    let refused = |world: &mut World, place: usize, at: u32| {
+        world.launcher.run(place).refuse(false);
+        world.model = ModelHold::On;
+        let report = world.tick(&minute(at));
+        world.model = ModelHold::Off;
+        (report.put_back, report.parked.len())
+    };
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    let put_back = (vec![String::from("sch-once")], 0);
+    assert_eq!(refused(&mut world, 3, 131), put_back);
+    assert_eq!(world.ticks(132, 133).len(), 1);
+    assert_eq!(world.last_tries(), [3], "anew");
+    assert_eq!(world.told_tries(), []);
+
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    assert_eq!(world.ticks(240, 241).len(), 1);
+    assert_eq!(refused(&mut world, 4, 241), (vec![String::from("s")], 0));
+    assert_eq!(world.ticks(242, 243).len(), 1);
+    assert_eq!(world.last_tries(), [3, 4, 5], "as before");
+    assert_eq!(world.told_tries().len(), 1);
+}
+
+/// A hook's next event after a last try that was turned away is a last try as
+/// well, told of once a day, until one gets an answer or the hook is gone
+/// (#1444).
+#[test]
+fn the_events_after_a_hooks_last_try_turned_away_are_last_tries() {
+    for gone in [false, true] {
+        let mut world = World::new();
+        let local = || message("local");
+        world.hook("hook-1", local(), vec![send("local")]);
+        assert_eq!(world.tick_with(&minute(60), &[local()]).launched.len(), 1);
+        for (time, at) in [(0, 61), (1, 63), (2, 121)] {
+            assert_eq!(world.used_up(time, at).put_back, ["hook-1"]);
+            assert_eq!(world.ticks(at + 1, at + 2).len(), 1, "{time}");
+        }
+        assert_eq!(world.used_up(3, 123).parked, ["hook-1"]);
+        assert_eq!(world.told_tries(), [(Some(4), false)]);
+        if gone {
+            // Another of the same name, once an event found this one gone.
+            world.store.hooks.borrow_mut().clear();
+            assert_eq!(world.tick_with(&minute(125), &[local()]).launched, []);
+            world.hook("hook-1", local(), vec![send("local")]);
+        }
+        let next = world.tick_with(&minute(130), &[local()]);
+        assert_eq!(next.launched.len(), 1);
+        if gone {
+            assert_eq!(world.last_tries(), [3]);
+            continue;
+        }
+        assert_eq!(world.last_tries(), [3, 4]);
+        let report = world.used_up(4, 131);
+        assert_eq!(report.failed_again, ["hook-1"], "not put back");
+        assert_eq!(report.parked, Vec::<String>::new());
+        assert_eq!(world.told_tries().len(), 1, "they know");
+        assert_eq!(world.store.parked.borrow().len(), 1);
+        let _ = world.tick_with(&minute(140), &[local()]);
+        world.launcher.run(5).finish(Ok("done"));
+        assert_eq!(world.tick(&minute(141)).delivered, ["hook-1"]);
+        let _ = world.tick_with(&minute(150), &[local()]);
+        assert_eq!(world.last_tries(), [3, 4, 5]);
+        assert_eq!(world.used_up(6, 151).put_back, ["hook-1"]);
+    }
+}
+
+/// Put back again before the time its provider gave, as a chat message was
+/// answered meanwhile, a fire isn't counted once more: only what comes after
+/// that time is (#1444).
+#[test]
+fn a_fire_used_up_again_before_its_time_is_not_counted() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    for (time, at) in [(0, 60), (1, 100), (2, 125), (3, 200)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        let report = world.used_up_until(time, at + 1, 600);
+        assert_eq!(report.put_back, ["sch-once"], "{time}");
+    }
+    for (time, at) in [(4, 599), (5, 610)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.last_tries(), Vec::<usize>::new(), "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(620, 621).len(), 1);
+    assert_eq!(world.last_tries(), [6]);
+    assert_eq!(world.used_up(6, 621).removed, ["sch-once"]);
+    assert_eq!(world.told_tries(), [(Some(7), true)]);
+}
+
+/// In a row is of one fire, and for that alone: a run that ends any other
+/// way begins the count anew, one whose key is refused too, and so does the
+/// next fire of a schedule that moved on (#1444).
+#[test]
+fn how_often_a_fire_was_used_up_is_counted_in_a_row() {
+    for between in ["done", "refused", "moved on"] {
+        let mut world = World::new();
+        let hourly = cron("0 * * * *", "UTC");
+        schedule(&world.store, "s", hourly, "2026-09-05T08:59:00Z");
+        for (time, at) in [(0, 60), (1, 62)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{between}: {at}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+        }
+        assert_eq!(world.ticks(64, 65).len(), 1);
+        match between {
+            "done" => {
+                world.launcher.run(2).finish(Ok("done"));
+                assert_eq!(world.tick(&minute(65)).delivered, ["s"]);
+            }
+            "refused" => {
+                world.launcher.run(2).refuse(false);
+                world.model = ModelHold::On;
+                assert_eq!(world.tick(&minute(65)).put_back, ["s"], "still due");
+                world.model = ModelHold::Off;
+            }
+            _ => {
+                // Put back three times, and moved on, as a pause does.
+                assert_eq!(world.used_up(2, 65).put_back, ["s"]);
+                if let Some(moved) = world.store.schedules.borrow_mut().get_mut("s") {
+                    moved.next_due = ts(&minute(125)).as_second();
+                }
+            }
+        }
+        for (time, at) in [(3, 125), (4, 130)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{between}: {at}");
+            assert_eq!(world.last_tries(), Vec::<usize>::new(), "{between}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+        }
+    }
+}
+
+/// Once runs call another model, server or key, how often a run was turned
+/// away says nothing: it's counted anew, and one that was running then isn't
+/// counted, nor over if it was its last try (#1444).
+#[test]
+fn another_model_begins_every_used_up_count_anew() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    world.dispatcher.runs_call("one");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        world.dispatcher.runs_call("one");
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    world.dispatcher.runs_call("other");
+    assert_eq!(world.used_up(3, 131).put_back, ["sch-once"], "its last");
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    for (time, at) in [(4, 132), (5, 140)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(200, 201).len(), 1, "two that count");
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.used_up(6, 201).put_back, ["sch-once"]);
+    // Three, and none was running as runs called a third.
+    world.dispatcher.runs_call("a third");
+    assert_eq!(world.ticks(210, 211).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+}
+
+/// An event's run that's turned away as its model's calls are used up is put
+/// back: the event waits, for its own hook, and starts it once more after.
+/// Three times in a row at most, as a schedule's (#1444).
+#[test]
+fn an_events_run_used_up_is_put_back_with_its_event() {
+    let mut world = World::new();
+    let local = || message("local");
+    world.hook("hook-1", local(), vec![send("local")]);
+    let first = world.tick_with(&minute(60), &[local()]);
+    assert_eq!(first.launched.len(), 1);
+    world.hook("hook-2", local(), vec![send("local")]);
+    for (time, at) in [(0, 61), (1, 63), (2, 121)] {
+        let report = world.used_up(time, at);
+        assert_eq!(report.put_back, ["hook-1"], "{time}");
+        assert_eq!(report.model_waits, ["hook-1"], "{time}");
+        assert_eq!(world.ticks(at + 1, at + 2).len(), 1, "{time}");
+    }
+    assert_eq!(world.last_tries(), [3]);
+    let events: Vec<_> = world
+        .requests()
+        .iter()
+        .map(|run| run.event.clone())
+        .collect();
+    assert_eq!(
+        events,
+        vec![Some(local()); 4],
+        "the event it was started for"
+    );
+    world.launcher.run(3).use_up(&minute(124));
+    // The next message is another event, though it's come as that one ended,
+    // and both hooks are on it. For the first it's a last try as well.
+    let report = world.tick_with(&minute(124), &[local()]);
+    assert_eq!((report.launched.len(), report.parked.len()), (2, 1));
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+    let place = |place: usize| world.requests().get(place).unwrap().schedule_id.clone();
+    let last: Vec<_> = world.last_tries().into_iter().map(place).collect();
+    assert_eq!(last, ["hook-1", "hook-1"]);
+}
+
+/// How often a hook's run was put back is of the event it was for: once that
+/// one is gone, by a pause or as the hook is held for the owner, the next is
+/// counted anew, though it's of the same kind and comes at once (#1444).
+#[test]
+fn a_hooks_count_goes_with_its_event() {
+    for gone in ["paused", "held"] {
+        let mut world = World::new();
+        let local = || message("local");
+        world.hook("hook-1", local(), vec![send("local")]);
+        world.hook("hook-2", local(), vec![send("local")]);
+        let first = world.tick_with(&minute(60), &[local()]);
+        assert_eq!(first.launched.len(), 2);
+        let mine = |world: &World, from: usize| {
+            let requests = world.requests();
+            let mut own = requests.iter().enumerate().skip(from);
+            own.find(|(_, run)| run.schedule_id == "hook-1")
+                .map(|(place, _)| place)
+                .unwrap()
+        };
+        let mut place = mine(&world, 0);
+        for at in [61, 63, 121] {
+            assert_eq!(world.used_up(place, at).put_back, ["hook-1"], "{at}");
+            if at < 121 {
+                assert_eq!(world.ticks(at + 1, at + 2).len(), 1);
+                place = mine(&world, place + 1);
+            }
+        }
+        let hold = |world: &World, held: bool| {
+            for hook in world.store.hooks.borrow_mut().iter_mut() {
+                hook.held = held && hook.id == "hook-1";
+            }
+        };
+        if gone == "paused" {
+            world.paused = Pause::On;
+            world.pauses += 1;
+        } else {
+            hold(&world, true);
+        }
+        assert_eq!(world.tick(&minute(122)).launched, [], "{gone}");
+        world.paused = Pause::Off;
+        hold(&world, false);
+        let next = world.tick_with(&minute(123), &[local()]);
+        assert_eq!(next.launched, [(String::from("hook-1"), false)]);
+        assert_eq!(world.last_tries(), Vec::<usize>::new(), "{gone}");
+    }
+}
+
+/// Only what would start now waits for the model: not a schedule whose fire
+/// is held for the owner or whose last run is still out, nor a hook that's
+/// held, or out as well (#1444).
+#[test]
+fn what_would_not_start_anyway_does_not_wait_for_the_model() {
+    let mut world = World::new();
+    for id in ["sch-held", "sch-out", "sch-due"] {
+        let often = cron("*/5 * * * *", "UTC");
+        schedule(&world.store, id, often, "2026-09-05T08:59:00Z");
+    }
+    world.hook("hook-held", message("local"), vec![send("local")]);
+    world.hook("hook-out", message("local"), vec![send("local")]);
+    let first = world.tick_with(&minute(60), &[message("local")]);
+    assert_eq!(first.launched.len(), 5);
+    for (place, request) in world.requests().iter().enumerate() {
+        match request.schedule_id.as_str() {
+            "sch-held" | "hook-held" => world.launcher.run(place).stop(),
+            "sch-due" => world.launcher.run(place).finish(Ok("done")),
+            _ => {}
+        }
+    }
+    let held = world.tick(&minute(61)).held;
+    assert_eq!(held.len(), 2, "{held:?}");
+    world.model = ModelHold::On;
+    let report = world.tick_with(&minute(65), &[message("local")]);
+    assert_eq!(report.launched, []);
+    assert_eq!(report.model_waits, ["sch-due"]);
+    for place in 0..5 {
+        world.launcher.run(place).finish(Ok("done"));
+    }
+    let report = world.tick(&minute(66));
+    let mut waits = report.model_waits;
+    waits.sort();
+    assert_eq!(waits, ["hook-out", "sch-due", "sch-out"]);
 }
 
 /// Each that waits has its turn at the try, a hook as well: first those not

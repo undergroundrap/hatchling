@@ -871,6 +871,9 @@ fn with_ask_me_the_loop_keeps_nothing_on_its_own() {
         changes,
         ["The build runs on CI.", "The owner has a dog called Rook."]
     );
+    // Clean, so nothing is said of whose words they are.
+    let plain = "Asked by a scheduled or background run, so it's kept only if you approve it.";
+    assert!(waiting.iter().all(|item| item.why.starts_with(plain)));
     assert!(asked.record.unwrap().check_by.is_some());
 }
 
@@ -1036,8 +1039,8 @@ fn the_windows_skipped_are_bounded() {
 }
 
 /// #868: a keep that waits because it rests on words from before the
-/// owner last changed their memory says so on its card; one that waits for
-/// another reason says where it was asked, as before.
+/// owner last changed their memory says so on its card, and one from a
+/// conversation that read from outside says whose its words may be.
 #[test]
 fn a_keep_from_before_a_curation_says_so_on_its_card() {
     let (config, dir, key) = broker("before-curation");
@@ -1081,7 +1084,7 @@ fn a_keep_from_before_a_curation_says_so_on_its_card() {
     );
     assert!(
         whys.iter().any(|(change, why)| *change == "The owner likes tea."
-            && *why == "Asked by a scheduled or background run, so it's kept only if you approve it."),
+            && *why == "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."),
         "{whys:?}"
     );
 }

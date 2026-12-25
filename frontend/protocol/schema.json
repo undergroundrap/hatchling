@@ -7772,7 +7772,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What a search found of what the owner sent in earlier\nconversations (v46, WO-081): none when it was no search, or they\naren't kept."
+              "description": "What a search found of what the owner sent in earlier\nconversations (v47, WO-081): none when it was no search, or they\naren't kept."
             },
             "subjects_json": {
               "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room.",
@@ -18491,8 +18491,22 @@
               "const": "set_model",
               "type": "string"
             },
+            "endpoint": {
+              "description": "Where that server answers, as [`ModelState::endpoint`] said it:\none the operator has since moved elsewhere is refused too (v50).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "name": {
               "description": "The model, by its id on the server; none goes back to the one\nthe operator set.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "server": {
+              "description": "The server the owner was shown the model on, by its name, as\n[`ModelState::server`] said it: none only when it said none. Once\nanother answers, the choice is refused, and nothing changes: it\nwas made for this one (v50, #1441).",
               "type": [
                 "string",
                 "null"
@@ -18505,11 +18519,18 @@
           "type": "object"
         },
         {
-          "description": "Choose how hard the model in use thinks, from the next run on,\nanswered with the model as it then stands: the owner's alone\n(WO-063). The choice is kept for this server and model.",
+          "description": "Choose how hard the model in use thinks, from the next run on,\nanswered with the model as it then stands: the owner's alone\n(WO-063). The choice is kept for this server and model. Only the\nserver is checked against what the owner was shown, not the model on\nit.",
           "properties": {
             "action": {
               "const": "set_model_reasoning",
               "type": "string"
+            },
+            "endpoint": {
+              "description": "Where that server answers, as [`ModelState::endpoint`] said it:\none the operator has since moved elsewhere is refused too (v50).",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "reasoning": {
               "anyOf": [
@@ -18521,6 +18542,13 @@
                 }
               ],
               "description": "The effort; none goes back to the one the operator set."
+            },
+            "server": {
+              "description": "The server the owner was shown the model on, by its name, as\n[`ModelState::server`] said it: none only when it said none. Once\nanother answers, the choice is refused, and nothing changes: it\nwas made for this one (v50, #1441).",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

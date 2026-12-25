@@ -259,7 +259,7 @@ pub enum MemoryResult {
         /// as many as fit the index's room.
         subjects_json: Vec<String>,
         /// What a search found of what the owner sent in earlier
-        /// conversations (v46, WO-081): none when it was no search, or they
+        /// conversations (v47, WO-081): none when it was no search, or they
         /// aren't kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<SaidFound>,

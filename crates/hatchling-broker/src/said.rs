@@ -30,9 +30,11 @@
 //!
 //! **No word of a message is in a log line or an error here.**
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Read as _;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use hatchling_channel::LocalHub;
 use hatchling_vault::OpensStores;
@@ -147,6 +149,31 @@ pub fn tell_healed(config: &Config, store: &Said<'_>) {
 /// What the owner is told once, in the chat, as the first is kept.
 pub const NOW_KEPT: &str = "What you write here is now kept on this computer, encrypted, so the agent can find it in later conversations. On your Memory page you can search it, delete any of it, or turn this off.";
 
+/// What the owner is told when a message of theirs couldn't be kept.
+pub const UNKEPT: &str = "What you wrote just now may not have been kept on this computer, so the agent may not find it in later conversations. Hatchling couldn't check it or write it down: the disk may be full or failing. You're told this once until Hatchling starts again, and what you write until then may not be kept either.";
+
+/// What the owner is told when an answer, with what they wrote before it,
+/// couldn't be kept in the conversation.
+pub const UNKEPT_ANSWER: &str = "The last answer, and what you wrote before it, may not have been kept on this computer. The conversation goes on, but they may be missing from it once Hatchling starts again. The disk may be full or failing. You're told this once until Hatchling starts again, and what comes until then may not be kept either.";
+
+/// Which of [`UNKEPT`] and [`UNKEPT_ANSWER`] the owner was told since this
+/// broker started, by where their conversation is.
+static TOLD_UNKEPT: Mutex<BTreeSet<(PathBuf, &'static str)>> = Mutex::new(BTreeSet::new());
+
+/// Tells the owner `what` once, in the chat the run `config` is of answers,
+/// where they wrote it: a log alone would leave them counting on what isn't
+/// there.
+pub fn tell_unkept(config: &Config, what: &'static str) {
+    let of = (config.scheduler.conversation.clone(), what);
+    let mut told = TOLD_UNKEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_new = told.insert(of);
+    drop(told);
+    if is_new {
+        let chat = config.scheduler.side_chat.as_deref();
+        crate::approval_board::board(config).tell_in(chat, what);
+    }
+}
+
 /// Whether `text`, a message of the owner's, may hold somebody else's words:
 /// it looks pasted, or quotes.
 #[must_use]
@@ -201,8 +228,9 @@ fn server_of(config: &Config) -> Option<String> {
 }
 
 /// Keeps `sent`, given to a run answering the conversation of `hub`'s it was
-/// sent in, `sent_in`, as `config` and the store `keys` opens say. One that
-/// can't be is logged: the chat goes on.
+/// sent in, `sent_in`, as `config` and the store `keys` opens say.
+///
+/// One that can't be is logged, and the owner told once: the chat goes on.
 pub fn keep(
     config: &Config,
     keys: &dyn OpensStores,
@@ -229,7 +257,12 @@ pub fn keep(
             told_once(config);
         }
         Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "a message of the owner's wasn't kept"),
+        Err(error) => {
+            tracing::warn!(%error, "a message of the owner's wasn't kept");
+            if keeps(&config.scheduler.owners()) {
+                tell_unkept(config, UNKEPT);
+            }
+        }
     }
     if let Some(store) = Said::of(config, keys) {
         tell_healed(config, &store);
@@ -323,15 +356,11 @@ fn ends_of(text: &str) -> (String, Option<usize>) {
         return (text.to_owned(), None);
     }
     let half = (MOST_MARKED - LEFT_OUT.len()) / 2;
-    let edge = |from: usize, step: fn(usize) -> usize| {
-        let mut at = from;
-        while !text.is_char_boundary(at) {
-            at = step(at);
-        }
-        at
-    };
-    let start = edge(half, |at| at - 1);
-    let end = edge(text.len() - half, |at| at + 1);
+    let whole = |at: &usize| text.is_char_boundary(*at);
+    let start = (0..=half).rfind(whole).unwrap_or_default();
+    let end = (text.len() - half..text.len())
+        .find(whole)
+        .unwrap_or(text.len());
     let kept = format!(
         "{}{LEFT_OUT}{}",
         text.get(..start).unwrap_or_default(),

@@ -259,6 +259,9 @@ Over a message that's back in its box: "Your message is back here, unsent: you w
 - **What other chats read before a change can't be taken back.** Neither can what a chat was given before it was made separate: a new conversation clears that.
 - **A chat that shares again starts afresh even if nothing was said while it was separate.** The broker doesn't work out which of it was.
 - **What a schedule or a follow-up was sent and answered goes by its age,** 7 days or 200 runs, and not with the chat that asked for it: it's kept as the background work it is, sealed, and only the owner can read it. A chat's own runs' go with the chat.
+- **Two changes to Shared at once that both fail lose the notes** kept for the chat's next run, about work that ended.
+- **A run begun in the very instant of a failed change to Shared may take no more messages.** What's sent to it then waits for the next run.
+- **An attachment doesn't carry the setting it was sent under.** Files attached while the chat was separate and sent once it shares go into it as shared, as do those of a message whose words come back.
 - **The version before doesn't know the setting.** Going back to it hides side chats and leaves their own memories where they are. They're there again with this one.
 
 ## Evidence
