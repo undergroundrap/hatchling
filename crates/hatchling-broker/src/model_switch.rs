@@ -2287,6 +2287,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `use-hosted` and `use-local` forget the model chosen on the old
+    /// server, and leave what says which server a choice is for: the broker,
+    /// not restarted yet, may keep one more, and the new server doesn't take
+    /// it for one of its own (#1441).
+    #[test]
+    fn what_a_choice_is_for_outlives_a_switch_by_command() {
+        use crate::model_choice::{MODEL_FILE, MODEL_FOR_FILE};
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|_| Ok(()),
+            spend_limit: &|_| Err(String::from("neither sets a spend limit")),
+            restart: &|| Ok(()),
+        };
+        let (address, served) = crate::model_window::answering(vec![String::from(
+            "HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"llama3.2:latest\"}]}",
+        )]);
+        let hosted = target(USE_HOSTED, &["openrouter"]).unwrap();
+        let mut here = target(USE_LOCAL, &["--model", "llama3.2"]).unwrap();
+        here.endpoint = format!("http://{address}/v1");
+        for (name, target) in [("for-hosted", hosted), ("for-local", here)] {
+            let (dir, path) = service(name);
+            let owner = dir.join("schedules.owner");
+            let old = r#"{"endpoint":"http://localhost:11434/v1","names":["gemma4:12b"]}"#;
+            std::fs::write(owner.join(MODEL_FOR_FILE), old).unwrap();
+            switch_with(&target, &path, &steps, &mut Vec::new()).unwrap();
+            assert!(!owner.join(MODEL_FILE).exists(), "{name}");
+            assert!(
+                std::fs::read_to_string(owner.join(MODEL_FOR_FILE)).is_ok_and(|kept| kept == old),
+                "{name}: what a choice is for went with it"
+            );
+            // The broker that still runs keeps one right now.
+            std::fs::write(owner.join(MODEL_FILE), r#"{"name":"gemma4:12b"}"#).unwrap();
+            let after = crate::config::SchedulerConfig {
+                root: dir.join("schedules"),
+                model_endpoint: Some(target.endpoint.clone()),
+                model_name: Some(target.model.clone()),
+                ..crate::config::SchedulerConfig::disabled()
+            };
+            assert!(
+                crate::model_choice::server(&after).name.as_ref() == Some(&target.model),
+                "{name}: the new server took the old one's choice"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        served.join().unwrap();
+    }
+
     /// A model Ollama runs on its own servers isn't switched to as a local
     /// one: it's refused by its name, and nothing is changed.
     #[test]

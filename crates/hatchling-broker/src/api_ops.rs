@@ -645,8 +645,7 @@ impl<'a> Ops<'a> {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         let scheduler = &self.config.scheduler;
         let set = crate::model_choice::listed_for(scheduler, shown).and_then(|listed| {
-            let models = listed.as_ref().map(crate::model_choice::Listed::models);
-            crate::model_choice::set(scheduler, name, models, shown)
+            crate::model_choice::set(scheduler, name, listed.as_ref(), shown)
                 .map(|limited| (limited, listed))
         });
         match set {

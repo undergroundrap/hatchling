@@ -111,19 +111,50 @@ test('going back refused says that, and nothing of a name the server doesn\'t ha
     assert.deepEqual(await live.choose(null, SHOWN), { ok: false, message: 'Hatchling didn’t take your choice to go back to the model set up. Look again before you choose.', refused: 'as-asked' });
     assert.equal((await live.choose(null, SHOWN)).message, 'This connection may not choose the model.');
 });
+/** Each choice for the server shown, where `claude-opus-5-5` is set up, and what of the answer is as it asked. */
+const THERE = { ...SHOWN, configured: 'claude-opus-5-5', chosen: null };
+const CHOICES = [
+    [live => live.choose('gemma4:12b', SHOWN), { chosen: 'gemma4:12b' }],
+    [live => live.choose(null, SHOWN), {}],
+    [live => live.chooseReasoning('high', THERE), { reasoning_chosen: 'high' }],
+    [live => live.chooseReasoning(null, THERE), {}],
+    [live => live.switchServer(SHOWN.server, SHOWN.endpoint), {}],
+];
+test('a choice taken, as another model was chosen on the same server by the time it\'s answered: it names the one that answers, never the one that doesn\'t', async () => {
+    for (const [choose, taken] of CHOICES) {
+        const { live, changes } = surface([model({ ...WIRE, ...SHOWN, configured: 'claude-opus-5-5', ...taken, chosen: 'third' })]);
+        const { ok, message, overtaken } = await choose(live);
+        assert.deepEqual([ok, overtaken, changes(), live.current().model.chosen], [false, true, 1, 'third']);
+        assert.match(message, /^Hatchling took your choice, but another model answers now\. It’s third, hosted at api\.anthropic\.com\./u);
+    }
+    // The model set up there, as the one chosen was let go of since.
+    const { live } = surface([model({ ...WIRE, ...SHOWN })]);
+    assert.equal((await live.choose('gemma4:12b', SHOWN)).message, 'Hatchling took your choice, but another model answers now. It’s qwen3.5:9b, hosted at api.anthropic.com.');
+    // How hard a model thinks is chosen for the one shown: on another, it's said of that one.
+    const thinks = surface([model({ ...WIRE, ...SHOWN, chosen: 'third', reasoning_chosen: 'high' })]);
+    assert.equal((await thinks.live.chooseReasoning('high', THERE)).message, 'Hatchling took your choice, but another model answers now. It’s third, hosted at api.anthropic.com. It thinks at high.');
+    // The one that was chosen, by its name, is the one set up: that's no other.
+    const same = surface([model({ ...WIRE, ...SHOWN })]);
+    assert.equal((await same.live.choose('qwen3.5:9b', SHOWN)).ok, true);
+});
+test('a level taken, as another was chosen by the time it\'s answered: it says the one that\'s in use', async () => {
+    const at = async (reasoning, wire) => surface([model({ ...WIRE, ...SHOWN, configured: 'claude-opus-5-5', ...wire })]).live.chooseReasoning(reasoning, THERE);
+    for (const [reasoning, wire, level] of [
+        ['high', { reasoning_chosen: 'low' }, 'low'], ['high', { reasoning_configured: 'disabled' }, 'off'], [null, { reasoning_configured: 'disabled', reasoning_chosen: 'low' }, 'low'],
+    ])
+        assert.deepEqual(await at(reasoning, wire), { ok: false, message: `Hatchling took your choice, but how hard the model thinks was changed again since. It thinks at ${level}.`, overtaken: true });
+    // Back to the setting, kept as a choice of the same level: it's what was asked for.
+    assert.equal((await at(null, { reasoning_configured: 'low', reasoning_chosen: 'low' })).ok, true);
+});
 test('a choice taken for the server that was shown, as another answers by the time it\'s answered: it says which, and that it isn\'t what was chosen', async () => {
     const there = { ...WIRE, ...SHOWN, configured: 'claude-opus-5-5' };
-    const choices = [
-        live => live.choose('gemma4:12b', SHOWN), live => live.choose(null, SHOWN), live => live.chooseReasoning('high', SHOWN), live => live.chooseReasoning(null, SHOWN),
-        live => live.switchServer(SHOWN.server, SHOWN.endpoint),
-    ];
-    for (const choose of choices) {
-        assert.equal((await choose(surface([model(there)]).live)).ok, true, 'the one shown answers');
+    for (const [choose, taken] of CHOICES) {
+        assert.equal((await choose(surface([model({ ...there, ...taken })]).live)).ok, true, 'the one shown answers');
         // By its name, or by its address alone.
         for (const now of [{ ...there, server: 'router' }, { ...there, endpoint: 'https://openrouter.ai/api/v1' }]) {
             const { live, changes } = surface([model(now)]);
-            const { ok, message, refused: why } = await choose(live);
-            assert.deepEqual([ok, why, changes(), live.current().model.server, live.current().model.endpoint], [false, undefined, 1, now.server, now.endpoint]);
+            const { ok, message, refused: why, overtaken } = await choose(live);
+            assert.deepEqual([ok, why, overtaken, changes(), live.current().model.server, live.current().model.endpoint], [false, undefined, true, 1, now.server, now.endpoint]);
             assert.match(message, /^Hatchling took your choice for the server you were shown, but another server answers now\. It’s claude-opus-5-5, hosted at /u);
         }
     }
@@ -225,10 +256,10 @@ test('how hard the model thinks is chosen for it, answered with the model as it 
         model({ ...WIRE, reasoning_configured: 'disabled' }),
         model({ reasoning_chosen: 'low' }),
     ]);
-    assert.deepEqual(await live.chooseReasoning('high', SHOWN), { ok: true, message: 'gemma4:12b thinks at high from your next message.' });
+    assert.deepEqual(await live.chooseReasoning('high', { ...THERE, chosen: 'gemma4:12b' }), { ok: true, message: 'gemma4:12b thinks at high from your next message.' });
     assert.equal(live.current().model.reasoningChosen, 'high');
-    assert.deepEqual(await live.chooseReasoning(null, ALONE), { ok: true, message: 'Back to Hatchling’s setting, off, from your next message.' });
-    assert.deepEqual(await live.chooseReasoning('low', NOWHERE), { ok: true, message: 'The model thinks at low from your next message.' });
+    assert.deepEqual(await live.chooseReasoning(null, { ...ALONE, configured: WIRE.configured, chosen: null }), { ok: true, message: 'Back to Hatchling’s setting, off, from your next message.' });
+    assert.deepEqual(await live.chooseReasoning('low', { ...NOWHERE, configured: null, chosen: null }), { ok: true, message: 'The model thinks at low from your next message.' });
     assert.deepEqual(client.sent, [{ action: 'set_model_reasoning', reasoning: 'high', ...SHOWN }, { action: 'set_model_reasoning', endpoint: WIRE.endpoint }, { action: 'set_model_reasoning', reasoning: 'low' }]);
     assert.equal(changes(), 3);
 });

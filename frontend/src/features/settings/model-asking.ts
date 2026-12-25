@@ -7,7 +7,7 @@
 // What the owner sends meanwhile waits for it (`model-wait.ts`), so it's settled
 // in `SETTLED_MS`, whatever Hatchling says.
 import type { AppContext } from '../../app/context.js';
-import { isSameServer, whatAnswers } from '../../session/model.js';
+import { isSameServer, modelInUse as inUse, whatAnswers } from '../../session/model.js';
 import type { ChoiceResult, ModelPort, ModelServerView, ModelState, ModelView, Reasoning, ShownServer } from '../../session/model.js';
 /** What's on its way: the button that sent it, what it asks for, and how far it is. */
 export interface ModelAsked {
@@ -58,7 +58,6 @@ function now(port: ModelPort, asked: ModelAsked | null, ended: ModelEnded | null
         asking.set(port, asked);
     watching.forEach(changed => { changed(ended); });
 }
-const inUse = (model: ModelView): string | null => model.chosen ?? model.configured;
 const same = (one: readonly (string | null)[], other: readonly (string | null)[]): boolean => JSON.stringify(one) === JSON.stringify(other);
 /** Where a choice comes from. */
 export interface ModelFrom {
@@ -121,9 +120,12 @@ async function whyRefused(port: ModelPort, shown: ShownServer, usually: string, 
         return NOT_SEEN;
     return isSameServer(read.model, shown) ? usually : `Nothing was changed: another server answers now than the one you were shown. ${whatAnswers(read.model)} Choose again if you still want to.`;
 }
-/** A choice Hatchling answered only after the owner was told that it hadn't said: once refused, the page shows the model as it is by then, and a toast says why. A choice that was taken shows by itself. */
+/** A choice Hatchling answered only after the owner was told that it hadn't said. Refused, the page shows the model as it is by then, and a toast says why. Taken, it shows by itself; a toast says when something else is in use by then. */
 async function answeredLate(ctx: AppContext, port: ModelPort, shown: ShownServer | null, result: ChoiceResult): Promise<void> {
-    if (result.ok || result.refused === undefined)
+    const tell = (why: string): void => { ctx.toast(`About your earlier choice. ${why}`, true); };
+    if (result.overtaken === true)
+        tell(result.message);
+    if (result.refused === undefined)
         return;
     const { late, over } = inTime();
     try {
@@ -132,7 +134,7 @@ async function answeredLate(ctx: AppContext, port: ModelPort, shown: ShownServer
             why = await whyRefused(port, shown, why, late);
         else
             await Promise.race([port.check(), late]);
-        ctx.toast(`About your earlier choice. ${why}`, true);
+        tell(why);
     }
     finally {
         over();

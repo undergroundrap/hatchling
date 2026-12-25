@@ -77,11 +77,11 @@ test('the chat\'s chip sends a choice the same way', async () => {
     assert.deepEqual([actions(), toasts.at(-1), modelUnsent(port)], [[], ['Nothing was sent, as Hatchling didn’t say which model it uses now. Try again once it answers.', true], null]);
 });
 const ELSEWHERE = 'Nothing was changed: another server answers now than the one you were shown. It’s glm, hosted at openrouter.ai. Choose again if you still want to.';
-/** Each kind of choice, what it asks for once it's sent, and whether the model is read before that. */
+/** Each kind of choice, what it asks for once it's sent, whether the model is read before that, and what of the answer is as it asked. */
 const CHOICES = [
-    ['a model', (one, shown) => askForModel(one.ctx, one.port, shown, 'qwen3.5:9b', from), { action: 'set_model', name: 'qwen3.5:9b' }, false],
-    ['back to the one set up', (one, shown) => askForModel(one.ctx, one.port, shown, 'gemma4:12b', from), { action: 'set_model' }, true],
-    ['how hard it thinks', (one, shown) => askToThink(one.ctx, one.port, shown, 'high', from), { action: 'set_model_reasoning', reasoning: 'high' }, true],
+    ['a model', (one, shown) => askForModel(one.ctx, one.port, shown, 'qwen3.5:9b', from), { action: 'set_model', name: 'qwen3.5:9b' }, false, { chosen: 'qwen3.5:9b' }],
+    ['back to the one set up', (one, shown) => askForModel(one.ctx, one.port, shown, 'gemma4:12b', from), { action: 'set_model' }, true, {}],
+    ['how hard it thinks', (one, shown) => askToThink(one.ctx, one.port, shown, 'high', from), { action: 'set_model_reasoning', reasoning: 'high' }, true, { reasoning_chosen: 'high' }],
 ];
 /** Sends a choice as far as Hatchling's answer to it. */
 async function sentOne(choose, action, isReadFirst) {
@@ -169,7 +169,7 @@ test('taken, and another server answers by then: it\'s no choice of what answers
 /** The same server as `LOCAL`, as the broker says it once it was written by its name, and was alone before. */
 const BY_NAME = { ...LOCAL, endpoint: 'http://localhost:11434/v1', server: undefined, servers: undefined };
 test('the same server spelled another way is the same: a choice is sent as it was shown, and refused, the usual reason is said', async () => {
-    for (const [what, choose, action, isReadFirst] of CHOICES) {
+    for (const [what, choose, action, isReadFirst, asAsked] of CHOICES) {
         const one = await live(), ended = choose(one, one.shown);
         if (isReadFirst)
             await one.next(answer(BY_NAME));
@@ -179,7 +179,7 @@ test('the same server spelled another way is the same: a choice is sent as it wa
         assert.equal(await ended, false);
         assert.doesNotMatch(one.toasts[0][0], /another server/iu, what);
         const taken = await sentOne(choose, action, isReadFirst);
-        await taken.next(answer(BY_NAME));
+        await taken.next(answer({ ...BY_NAME, ...asAsked }));
         assert.equal(await taken.ended, true, what);
     }
 });
@@ -240,6 +240,22 @@ test('refused after its time was over: the model is read again, so the page show
         await settle();
         assert.match(one.toasts[0][0], words);
     }
+    // Taken, and overtaken by another server, model or level since: the page shows that one, and a toast says it.
+    const TOOK = 'About your earlier choice. Hatchling took your choice';
+    for (const [choice, now, said] of [
+        [CHOICES[0], ROUTER, `${TOOK} for the server you were shown, but another server answers now. It’s glm, hosted at openrouter.ai.`],
+        [CHOICES[0], { ...LOCAL, chosen: 'third' }, `${TOOK}, but another model answers now. It’s third, on this machine.`],
+        [CHOICES[1], { ...LOCAL, chosen: 'third' }, `${TOOK}, but another model answers now. It’s third, on this machine.`],
+        [CHOICES[2], { ...LOCAL, reasoning_chosen: 'low' }, `${TOOK}, but how hard the model thinks was changed again since. It thinks at low.`],
+    ]) {
+        const one = await lateOne(...choice.slice(1));
+        await one.next(answer(now));
+        assert.deepEqual([one.toasts, one.actions()], [[[said, true]], []]);
+        assert.equal(one.port.current().model.chosen, now.chosen ?? null);
+    }
+    const switched = await lateSwitch();
+    await switched.next(answer({ ...ROUTER, chosen: 'third' }));
+    assert.deepEqual(switched.toasts, [[`${TOOK}, but another model answers now. It’s third, hosted at openrouter.ai.`, true]]);
     // Taken, or its answer lost, nothing more is said: the page shows a model that was chosen by itself.
     for (const how of [answer({ ...LOCAL, chosen: 'qwen3.5:9b' }), { kind: 'failed', detail: 'The connection was lost before Hatchling answered.' }]) {
         const one = await lateOne(...CHOICES[0].slice(1));
