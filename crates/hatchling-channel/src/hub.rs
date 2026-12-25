@@ -77,6 +77,10 @@ pub struct LetGo {
     notes: VecDeque<(String, String)>,
     taken: Vec<String>,
     continuing: Option<u64>,
+    /// How often it had started afresh then, that time among them.
+    afresh: u64,
+    /// What [`HubState::anew`] and [`HubState::apart_to`] were before it.
+    was: (u64, Option<u64>),
 }
 
 impl std::fmt::Debug for LetGo {
@@ -170,11 +174,14 @@ struct HubState {
     closed: bool,
     /// How often the chat has started afresh ([`LocalHub::start_afresh`]).
     afresh: u64,
-    /// The turn of the last message queued before it last did.
+    /// Which of those times was the last that stood: one it went on after all
+    /// ([`LocalHub::goes_on`]) is none.
+    anew: u64,
+    /// The turn of the last message queued before that one.
     apart_to: Option<u64>,
-    /// The message last taken off the queue: whether it was queued before
-    /// then, and how often the chat had by the time it was taken.
-    took: (bool, u64),
+    /// The message last taken off the queue: its turn, and how often the chat
+    /// had started afresh by the time it was taken.
+    took: (Option<u64>, u64),
     /// What was taken off the queue to answer and isn't yet settled, the
     /// oldest first: still waiting, as far as a copy kept can tell.
     in_hand: VecDeque<String>,
@@ -432,20 +439,30 @@ impl LocalHub {
     #[must_use = "dropped, it's let go of for good"]
     pub fn start_afresh(&self) -> LetGo {
         let mut state = self.state();
+        let was = (state.anew, state.apart_to);
         state.afresh = state.afresh.saturating_add(1);
+        state.anew = state.afresh;
         state.apart_to = state.turns.back().copied().max(state.apart_to);
         LetGo {
             notes: std::mem::take(&mut state.notes),
             taken: std::mem::take(&mut state.taken),
             continuing: state.continuing.take(),
+            afresh: state.afresh,
+            was,
         }
     }
 
     /// The chat stays separate after all: what it let go of as it was to
     /// [`start_afresh`](Self::start_afresh) is there again, ahead of the notes
-    /// kept since.
+    /// kept since, and what was sent and begun before goes on as before. When
+    /// it has started afresh once more since, that stands, and nothing of
+    /// before comes back.
     pub fn goes_on(&self, was: LetGo) {
         let mut state = self.state();
+        if state.afresh != was.afresh {
+            return;
+        }
+        (state.anew, state.apart_to) = was.was;
         let since = std::mem::take(&mut state.notes);
         for (key, line) in was.notes.into_iter().chain(since) {
             state.keep_note(key, line);
@@ -465,8 +482,8 @@ impl LocalHub {
     #[must_use]
     pub fn took_apart(&self) -> bool {
         let state = self.state();
-        let (before, then) = state.took;
-        before || then != state.afresh
+        let (turn, then) = state.took;
+        (turn.is_some() && turn <= state.apart_to) || then < state.anew
     }
 
     /// Whether the chat is gone ([`close`](Self::close)).
@@ -480,7 +497,7 @@ impl LocalHub {
     fn pop(&self, state: &mut HubState) -> Option<(Message, u64)> {
         let taken = state.inbound.pop_front()?;
         let turn = state.turns.pop_front();
-        state.took = (turn.is_some() && turn <= state.apart_to, state.afresh);
+        state.took = (turn, state.afresh);
         self.0.beside.leave(1);
         Some(taken)
     }
@@ -528,7 +545,7 @@ impl LocalHub {
     #[must_use]
     pub fn inject_since(&self, since: u64, msg: Message) -> Option<IngressEvent> {
         let mut state = self.state();
-        (state.afresh == since).then(|| self.queue(&mut state, msg))
+        (since >= state.anew).then(|| self.queue(&mut state, msg))
     }
 
     /// Queues `msg` in `state`, unless it's too long or too many wait.
@@ -618,7 +635,7 @@ impl LocalHub {
         wanted: impl FnOnce(&Message, u64) -> bool,
     ) -> Option<Message> {
         let mut state = self.state();
-        if state.afresh != since {
+        if since < state.anew {
             return None;
         }
         let (message, sent_in) = state.inbound.front()?;
@@ -1146,6 +1163,8 @@ mod tests {
         let _went = hub.start_afresh();
         sends("e");
         assert!(!takes("e"));
+        let _went = hub.start_afresh();
+        assert!(hub.took_apart(), "taken last, with none behind it");
     }
 
     /// A chat that stays separate after all has its notes again, the oldest
@@ -1166,6 +1185,47 @@ mod tests {
         assert!(hub.keeps_going());
         hub.give_back_notes(notes);
         assert_eq!(hub.take_notes(), ["taken", "kept", "since"].map(pair));
+        // Started afresh twice at once, the later stands: nothing comes back.
+        hub.note(String::from("before"), String::from("before"));
+        let first = hub.start_afresh();
+        let _second = hub.start_afresh();
+        hub.goes_on(first);
+        assert!(hub.take_notes().is_empty(), "the later one stood");
+    }
+
+    /// In a chat that stays separate after all, what was sent and taken before
+    /// it was to start afresh, or as it was to, is none sent apart, and a run
+    /// from before is given more, as one written before is queued (WO-082).
+    #[test]
+    fn a_chat_that_stays_separate_goes_on_as_before() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let says = || Message {
+            sender: SenderId(String::from("api")),
+            channel: ChannelId::local(),
+            text: String::from("a"),
+        };
+        let unset = |meanwhile: &dyn Fn()| {
+            let went = hub.start_afresh();
+            meanwhile();
+            hub.goes_on(went);
+        };
+        let sends = || hub.inject_since(0, says()).is_some();
+        // One started afresh for good, before all this.
+        assert!(sends() && sends() && hub.take().is_some());
+        let _went = hub.start_afresh();
+        let since = hub.afresh();
+        unset(&|| ());
+        assert!(!sends() && hub.take_if(0, |_, _| true).is_none());
+        assert!(hub.take().is_some() && hub.took_apart(), "sent before that");
+        let sends = || hub.inject_since(since, says()).is_some();
+        assert!(sends() && sends() && sends() && hub.take().is_some());
+        unset(&|| assert!(hub.took_apart() && !sends()));
+        assert!(!hub.took_apart(), "taken before");
+        assert!(sends() && hub.take_if(since, |_, _| true).is_some());
+        unset(&|| assert!(hub.take().is_some()));
+        assert!(!hub.took_apart(), "taken as it was to start afresh");
+        let now = hub.afresh();
+        assert!(hub.take_if(now, |_, _| true).is_some() && !hub.took_apart());
     }
 
     /// A message written while the chat was separate is queued only until it

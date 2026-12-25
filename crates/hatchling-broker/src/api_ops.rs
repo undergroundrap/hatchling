@@ -72,6 +72,26 @@ enum Unsent {
     NothingToContinue,
 }
 
+/// Queues `message` in `hub`, written while that chat was separate, unless the
+/// chat has started afresh since it had `since` times (WO-082). It may have
+/// been about to share and stayed separate after all, so `still` is asked then:
+/// how often it has by now, when it's separate still. `None`, and nothing
+/// queued, when it isn't.
+fn inject_apart(
+    hub: &LocalHub,
+    message: &Message,
+    mut since: u64,
+    still: impl Fn() -> Option<u64>,
+) -> Option<IngressEvent> {
+    loop {
+        let queued = hub.inject_since(since, message.clone());
+        if queued.is_some() {
+            return queued;
+        }
+        since = still()?;
+    }
+}
+
 /// What of the owner's an API call manages.
 #[derive(Clone, Copy)]
 enum Owned<'a> {
@@ -1180,16 +1200,17 @@ impl<'a> Ops<'a> {
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
-        let since = match self.written_apart(chat_id, memory) {
+        let apart = || self.written_apart(chat_id, memory);
+        let since = match apart() {
             Ok(since) => since,
             Err(reason) => return refused(reason),
         };
         let queue = |hub: &LocalHub, message| {
-            let queued = match since {
-                None => Some(hub.inject(message)),
-                Some(since) => hub.inject_since(since, message),
+            let Some(since) = since else {
+                return Ok(hub.inject(message));
             };
-            queued.ok_or(Unsent::ChatShares)
+            let still = || apart().ok().flatten();
+            inject_apart(hub, &message, since, still).ok_or(Unsent::ChatShares)
         };
         self.send_as(chat_id, text, queue, false, replies)
     }
@@ -2734,6 +2755,25 @@ mod tests {
     use crate::api_auth::tests::{owner_config, scratch};
     use crate::config::{GoalsAction, SkillConfig};
     use hatchling_vault::MasterKey;
+
+    /// Words written in a separate chat that was about to share, and stayed
+    /// separate after all, are queued. Once it shares they aren't (WO-082).
+    #[test]
+    fn what_is_written_as_a_chat_stays_separate_is_queued() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let message = Message {
+            sender: SenderId(String::from("api")),
+            channel: ChannelId::local(),
+            text: String::from("a"),
+        };
+        let since = hub.afresh();
+        let _went = hub.start_afresh();
+        let shares = inject_apart(&hub, &message, since, || None);
+        assert_eq!((shares, hub.waiting().len()), (None, 0));
+        let stays = inject_apart(&hub, &message, since, || Some(hub.afresh()));
+        assert_eq!(stays, Some(IngressEvent::Queued));
+        assert_eq!(hub.waiting().len(), 1, "queued once");
+    }
 
     fn goals(action: &str) -> ScheduleGrant {
         ScheduleGrant::Goals {

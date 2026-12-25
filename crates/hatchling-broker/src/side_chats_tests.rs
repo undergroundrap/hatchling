@@ -743,10 +743,18 @@ fn a_chat_that_cant_be_set_loses_nothing() {
     assert_eq!(to(ChatMemory::Separate), Ok(ChatMemory::Separate));
     side.hub.note(String::from("k"), String::from("a note"));
     side.hub.may_keep_going(side.hub.conversation(), true);
+    let mut flights = crate::follow_ups::FollowUps::new();
+    flights.began("cell-a", &side.hub, side.hub.conversation());
+    let _ = side.hub.inject(message("and more"));
     // Where it starts is written first, and then the list isn't.
     hatchling_vault::fault::fail_nth(Step::TempWrite, 1);
     assert!(matches!(to(ChatMemory::Shared), Err(Refused::Store(_))));
     assert!(side.hub.keeps_going(), "there's nothing to keep going from");
+    assert_eq!(
+        flights.more("cell-a"),
+        ["and more"],
+        "its run is told no more"
+    );
     let left = left_of(&config, &side.id).into_iter();
     assert_eq!(left.filter(|name| name.ends_with("-given-from")).count(), 1);
     assert_eq!(side.hub.take_notes().len(), 1, "the note is gone");

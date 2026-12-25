@@ -197,19 +197,18 @@ export class ChatDelivery {
     }
     resumeRecovered(): void {
         this.pausedAfterRestore = false;
-        // Which chat they were written in, one that shares or one kept separate, is still as it was.
         for (const item of this.items)
-            this.sendNow(item, item.shares);
+            this.sendNow(item);
         this.publish();
         this.pump();
     }
     /** The conversation a message sent in the chat now is for. */
     writtenFor(chatId: string): WrittenFor { return { ...this.conversations.writtenFor(chatId), shares: this.sharing(chatId) }; }
-    /** The owner sends `item` anew: it's for what's chosen, and open, now, and for the chat as it is but where `shares` says how it was. */
-    private sendNow(item: OutboxItem, shares?: ChatSharing | null): void {
+    /** The owner sends `item` anew: it's for what's chosen, and open, now. Its words were written in the chat as that was then: one that was separate and shares now gives them back, with why (WO-082). */
+    private sendNow(item: OutboxItem): void {
         item.isForChoice = this.choosing();
         item.written = this.writtenFor(item.command.chatId);
-        item.shares = shares ?? item.written.shares ?? null;
+        item.shares ??= item.written.shares ?? null;
         item.hasWaited = false;
     }
     /** A choice of a model is settled: what waited for it goes on, where it still fits. Not taken (`why`), what was sent for it is taken out, and returned. */
