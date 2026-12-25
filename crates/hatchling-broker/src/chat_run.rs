@@ -5291,14 +5291,17 @@ mod tests {
 
     /// What a run has of the chat's notes, before the chat keeps its message
     /// and as it's told that all is noted: whether the message it answers is
-    /// held for it, and whether it's the one message it was sent.
-    struct NotedIn(&'static str, std::rc::Rc<RefCell<Vec<(bool, bool)>>>);
+    /// held for it, whether what's held in the conversation is, and whether
+    /// the message is the one it was sent.
+    struct NotedIn(&'static str, std::rc::Rc<RefCell<Vec<(bool, bool, bool)>>>);
 
     impl NotedIn {
         fn look(&self) {
-            let held = crate::conversation_taint::from_paste(self.0, NOTED);
+            let held = |text| crate::conversation_taint::from_paste(self.0, text);
             let sent = crate::conversation_taint::said(self.0, |run| run.sent.len());
-            self.1.borrow_mut().push((held, sent == Some(1)));
+            self.1
+                .borrow_mut()
+                .push((held(NOTED), held(HELD_THERE), sent == Some(1)));
         }
     }
 
@@ -5324,6 +5327,9 @@ mod tests {
     /// The message a [`NotedIn`] answers.
     const NOTED: &str = "The dentist is on Friday at nine.";
 
+    /// Words held in its conversation as not the owner's own.
+    const HELD_THERE: &str = "The hall on Mill Road is free every Monday.";
+
     /// Launches one [`NotedIn`].
     struct OneNotedIn(RefCell<Option<NotedIn>>);
 
@@ -5347,6 +5353,7 @@ mod tests {
                 Chat::<NotedIn, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
                     .with_follow_ups(&owner.hub);
             if put {
+                assert!(owner.hub.hold_words(0, HELD_THERE));
                 owner.hub.put_in_box();
             }
             let seen = std::rc::Rc::default();
@@ -5356,7 +5363,7 @@ mod tests {
             let sent = || Some((message(NOTED), 0));
             let step = chat.step(sent, 0, &launches, &answers, now);
             assert_eq!(step, Step::Started);
-            assert_eq!(*seen.borrow(), [(put, false), (put, true)]);
+            assert_eq!(*seen.borrow(), [(put, put, false), (put, put, true)]);
         }
     }
 

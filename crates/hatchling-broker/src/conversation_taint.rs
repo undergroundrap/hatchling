@@ -1276,9 +1276,11 @@ mod tests {
             let cell = if early { "cell-asked" } else { "cell-noted" };
             if early {
                 runs.unsure(cell);
+                runs.began(cell, false, false);
+            } else {
+                runs.began(cell, false, false);
+                runs.unsure(cell);
             }
-            runs.began(cell, false, false);
-            runs.unsure(cell);
             assert_eq!(runs.before(cell), Before::Unknown);
             assert!(!runs.clean(cell) && runs.ended(cell));
         }
