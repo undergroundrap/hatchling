@@ -49,19 +49,26 @@ function madeFor({ server, endpoint }: ShownServer): {
 interface Expected {
     readonly model: string | null;
     readonly thinks?: Reasoning;
+    /** What's said when another model answers, before which: a switch says it in its own words. */
+    readonly another?: string;
 }
+/** What's said when another model answers than the one chosen. */
+const ANOTHER = 'Hatchling took your choice, but another model answers now.';
+/** The same after a switch: that model may have been chosen on the server since, or before, when it was in use already. */
+const CHOSEN_THERE = 'Hatchling uses that server, but not the model it’s set up with: another one is chosen there.';
 /** How hard the model in use thinks. */
 function thinkingOf(model: ModelView): Reasoning {
     return model.reasoningChosen ?? model.reasoningConfigured;
 }
 /** What was in use instead by the time a choice for the server `shown` was answered, in the owner's words: none when it's what was `expected`. */
 function overtakenBy(model: ModelView, shown: ShownServer, expected: Expected): string | null {
-    const thinks = expected.thinks === undefined ? '' : ` It thinks at ${THINKING[thinkingOf(model)]}.`;
+    const level = thinkingOf(model);
+    const thinks = expected.thinks === undefined ? '' : level === 'disabled' ? ' It answers with thinking off.' : ` It thinks at ${THINKING[level]}.`;
     if (!isSameServer(model, shown))
         return `Hatchling took your choice for the server you were shown, but another server answers now. ${whatAnswers(model)}`;
     if (modelInUse(model) !== expected.model)
-        return `Hatchling took your choice, but another model answers now. ${whatAnswers(model)}${thinks}`;
-    return expected.thinks === undefined || expected.thinks === thinkingOf(model) ? null : `Hatchling took your choice, but how hard the model thinks was changed again since.${thinks}`;
+        return `${expected.another ?? ANOTHER} ${whatAnswers(model)}${thinks}`;
+    return expected.thinks === undefined || expected.thinks === level ? null : `Hatchling took your choice, but how hard the model thinks was changed again since.${thinks}`;
 }
 /** A server, in the app's word. */
 function serverOf(server: WireServer): ModelServerView {
@@ -143,8 +150,8 @@ export class LiveModel implements ModelPort {
         if (reply.result.result !== 'model')
             return { ok: false, message: UNEXPECTED };
         const model = modelOf(reply.result.model);
-        // A switch forgets the model chosen before, so one that's chosen came after it.
-        return this.#taken(model, { server, endpoint }, { model: model.configured }, `Hatchling uses ${model.configured ?? 'the other model'}, ${whereShort(model.endpoint)}, from your next message.`);
+        // A switch forgets the model chosen before, so the one set up there answers. One that's chosen was chosen since, or the server was in use already and nothing changed.
+        return this.#taken(model, { server, endpoint }, { model: model.configured, another: CHOSEN_THERE }, `Hatchling uses ${model.configured ?? 'the other model'}, ${whereShort(model.endpoint)}, from your next message.`);
     }
     async chooseReasoning(reasoning: Reasoning | null, shown: ShownModel): Promise<ChoiceResult> {
         const reply = await this.#client.request(this.#nextId(), { action: 'set_model_reasoning', ...(reasoning === null ? {} : { reasoning }), ...madeFor(shown) });
@@ -158,7 +165,7 @@ export class LiveModel implements ModelPort {
         const name = modelInUse(model) ?? 'The model';
         return this.#taken(model, shown, { model: modelInUse(shown), thinks: reasoning ?? model.reasoningConfigured }, reasoning === null ? `Back to Hatchling’s setting, ${THINKING[model.reasoningConfigured]}, from your next message.` : `${name} thinks at ${THINKING[reasoning]} from your next message.`);
     }
-    /** What came of a choice Hatchling took for the server that was `shown`: `said`, once `model`, as it answers, is what was `expected`. When something else came after it, the choice isn't what answers, and no message goes there by itself. */
+    /** What came of a choice Hatchling took for the server that was `shown`: `said`, once `model`, as it answers, is what was `expected`. When something else answers, no message goes there by itself. */
     #taken(model: ModelView, shown: ShownServer, expected: Expected, said: string): ChoiceResult {
         this.#state = { kind: 'read', model };
         this.#changed();

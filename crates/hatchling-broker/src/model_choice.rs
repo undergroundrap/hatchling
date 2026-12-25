@@ -398,18 +398,27 @@ impl ChoiceHeld {
 /// That's one [`MODEL_FOR_FILE`] says nothing of, as 0.13.0 kept it. From
 /// then on it isn't used on another server that takes this one's place
 /// (#1441). When it can't be written, it's used as it was (logged).
+///
+/// A choice that isn't used on this server, as one it runs [`elsewhere`],
+/// isn't held to it; nor is any when [`SERVER_FILE`] doesn't read, as the
+/// owner may have switched to another than the one in use then. The next
+/// start looks again.
 pub fn hold_to_its_server(scheduler: &SchedulerConfig) {
     if !scheduler.enabled() {
         return;
     }
     let dir = scheduler.owner_dir();
     let _held = writing();
-    let Some(name) = chosen(&dir) else {
+    let switch = held(&dir, SERVER_FILE, MAX_FILE_BYTES);
+    if read_back::<KeptServer>(switch, "the server switched to", MAX_FILE_BYTES).is_err() {
+        return;
+    }
+    let endpoint = server(scheduler).endpoint;
+    let Some(name) = chosen_on(&dir, endpoint.as_deref()) else {
         return;
     };
     let said = said_for(held(&dir, MODEL_FOR_FILE, MAX_FOR_BYTES));
     if said.is_ok_and(|kept| kept.is_none_or(|kept| !kept.names.contains(&name))) {
-        let endpoint = server(scheduler).endpoint;
         let tied = beside_for(&dir, endpoint.as_deref(), vec![name])
             .and_then(|()| in_place(&dir, MODEL_FOR_FILE).map_err(NotSet::Io));
         if let Err(error) = tied {
@@ -727,16 +736,19 @@ const fn unkept(error: std::io::Error, limited: bool) -> NotSet {
 }
 
 /// Writes `kept` whole beside `file` in the owner directory `dir`: all
-/// that needs room on the disk, done before anything in use changes.
+/// that needs room on the disk, done before anything in use changes. It's
+/// on the disk by then, or a machine cut off right after the file is put in
+/// its place could be left with an empty one.
 fn beside(dir: &Path, file: &str, kept: &impl serde::Serialize) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    OpenOptions::new()
+    let mut next = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .mode(0o600)
-        .open(dir.join(format!("{file}.next")))?
-        .write_all(&serde_json::to_vec(kept)?)
+        .open(dir.join(format!("{file}.next")))?;
+    next.write_all(&serde_json::to_vec(kept)?)?;
+    next.sync_all()
 }
 
 /// `done`, with a file that wasn't there no failure.
@@ -1728,6 +1740,10 @@ mod tests {
         released("old");
         hold_to_its_server(&config);
         assert_eq!(told(&config).as_deref(), Some("old"));
+        // Held already, it isn't written at every start.
+        STOPPED.set(Some(std::rc::Rc::new(|| unreachable!("written again"))));
+        hold_to_its_server(&config);
+        STOPPED.set(None);
         hold_to_its_server(&edited);
         assert_eq!(told(&edited), config.model_name, "another server took it");
         assert_eq!(told(&config).as_deref(), Some("old"));
@@ -1762,6 +1778,92 @@ mod tests {
         );
         assert_eq!(told(&config).as_deref(), Some("since"));
         assert_eq!(told(&edited).as_deref(), Some("since"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner had switched, and which server they switched to can't be
+    /// read as the broker starts: the first is used, and the older choice
+    /// isn't held to it. The next start, which reads it, holds it to the
+    /// server really in use.
+    #[test]
+    fn a_start_that_cant_read_the_switch_holds_no_choice() {
+        let dir = scratch("held-unread-switch");
+        let config = SchedulerConfig {
+            other_models: vec![local()],
+            ..scheduler(&dir)
+        };
+        let owner = config.owner_dir();
+        switch(&config, true, &|_| true).unwrap();
+        std::fs::write(owner.join(MODEL_FILE), r#"{"name":"old"}"#).unwrap();
+        let (file, aside) = (owner.join(SERVER_FILE), dir.join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        let unheld = || {
+            hold_to_its_server(&config);
+            assert!(
+                !owner.join(MODEL_FOR_FILE).exists(),
+                "the start held it to a server that may be another"
+            );
+        };
+        std::fs::write(&file, "not json").unwrap();
+        unheld();
+        std::fs::remove_file(&file).unwrap();
+        // One that can't be opened, by root either.
+        std::os::unix::fs::symlink(SERVER_FILE, &file).unwrap();
+        unheld();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        hold_to_its_server(&config);
+        assert_eq!(told(&config).as_deref(), Some("old"));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(told(&config), config.model_name, "the first took it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A model a hosted server runs, chosen with 0.13.0, isn't used while
+    /// the settings name this machine, and a start then doesn't hold it to
+    /// it: back on the hosted server it's used again, and held to that one.
+    #[test]
+    fn a_choice_that_isnt_used_on_a_server_isnt_held_to_it() {
+        let dir = scratch("held-unused");
+        let config = scheduler(&dir);
+        let at = |endpoint: &str| SchedulerConfig {
+            model_endpoint: Some(endpoint.to_owned()),
+            ..config.clone()
+        };
+        let here = at("http://localhost:11434/v1");
+        let owner = config.owner_dir();
+        std::fs::create_dir_all(&owner).unwrap();
+        std::fs::write(owner.join(MODEL_FILE), r#"{"name":"glm:cloud"}"#).unwrap();
+        hold_to_its_server(&here);
+        assert!(!owner.join(MODEL_FOR_FILE).exists());
+        assert_eq!(told(&here), config.model_name);
+        assert_eq!(told(&config).as_deref(), Some("glm:cloud"));
+        hold_to_its_server(&config);
+        assert_eq!(told(&config).as_deref(), Some("glm:cloud"));
+        assert_eq!(told(&at("https://other.example/v1")), config.model_name);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What's written beside a file is on the disk before it's put in its
+    /// place: when it can't be, as on `/dev/null`, which takes any write and
+    /// no sync, nothing that's in use changes.
+    #[test]
+    fn a_choice_that_cant_be_synced_isnt_put_in_its_place() {
+        let dir = scratch("unsynced");
+        let config = scheduler(&dir);
+        let owner = config.owner_dir();
+        set(&config, Some("big"), None).unwrap();
+        for file in [MODEL_FILE, MODEL_FOR_FILE] {
+            let next = owner.join(format!("{file}.next"));
+            let _ = std::fs::remove_file(&next);
+            std::os::unix::fs::symlink("/dev/null", &next).unwrap();
+            assert!(
+                matches!(set(&config, Some("small"), None), Err(NotSet::Io(_))),
+                "{file} was put in its place, on the disk or not"
+            );
+            assert_eq!(told(&config).as_deref(), Some("big"), "{file}");
+            std::fs::remove_file(&next).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

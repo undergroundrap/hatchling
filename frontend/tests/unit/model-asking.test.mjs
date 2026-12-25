@@ -255,7 +255,7 @@ test('refused after its time was over: the model is read again, so the page show
     }
     const switched = await lateSwitch();
     await switched.next(answer({ ...ROUTER, chosen: 'third' }));
-    assert.deepEqual(switched.toasts, [[`${TOOK}, but another model answers now. It’s third, hosted at openrouter.ai.`, true]]);
+    assert.deepEqual(switched.toasts, [['About your earlier choice. Hatchling uses that server, but not the model it’s set up with: another one is chosen there. It’s third, hosted at openrouter.ai.', true]]);
     // Taken, or its answer lost, nothing more is said: the page shows a model that was chosen by itself.
     for (const how of [answer({ ...LOCAL, chosen: 'qwen3.5:9b' }), { kind: 'failed', detail: 'The connection was lost before Hatchling answered.' }]) {
         const one = await lateOne(...CHOICES[0].slice(1));
