@@ -1666,6 +1666,31 @@ test('a connection that ends before the welcome says how to get back in', async 
     transport.drop('Wi-Fi dropped.');
     assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'offline', detail: 'Wi-Fi dropped.' }, 'after the welcome: the transport says why');
 });
+test('the file with what the owner has said names the side chat each message was said in (WO-081)', async (context) => {
+    const { transport, adapter } = connected();
+    const last = action => transport.sent.findLast(frame => frame.action?.action === action);
+    await flush();
+    answer(transport, last('manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000 }] } });
+    await flush();
+    const real = { document: globalThis.document, create: URL.createObjectURL }, link = { setAttribute() { }, click() { }, remove() { } };
+    let blob = null;
+    globalThis.document = { createElement: () => link, body: { append() { } } };
+    URL.createObjectURL = made => { blob = made; return 'blob:test-1'; };
+    // The file's address is let go a minute later: nothing waits for that here.
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        const given = adapter.whatYouSaid.download();
+        await flush();
+        const said = (id, chat) => ({ id: `said/${id}`, at: 1793707200, chat_id: chat, text: `m${id}` });
+        answer(transport, last('manage_said').request_id, { result: 'said', outcome: { result: 'listed', on: true, count: 2, messages: [said(2, 'side-1'), said(1, 'local')] } });
+        assert.equal((await given).ok, true);
+        assert.match(await blob.text(), /in “Taxes”\n\nm2\n\n---- [^\n]+in the main chat\n\nm1\n$/u);
+    }
+    finally {
+        URL.createObjectURL = real.create;
+        globalThis.document = real.document;
+    }
+});
 test('chat: typed events become messages; replays replace, never duplicate; a side chat is there once it\'s listed', async () => {
     const { transport, adapter } = connected();
     replay(transport);
@@ -2025,6 +2050,22 @@ test('an answer from a run is followed by what the run used, opening its record;
         transport.deliver(did(12 + at, counts));
         assert.equal(adapter.getSnapshot().messages[2].text, line);
     });
+    // WO-081: how many of the owner's earlier messages it was given goes with the look in memory that found them, and with nothing else.
+    const looked = (done, failed = 0) => ({ tool: 'memory_recall', done, asked: 0, refused: 0, failed });
+    const given = (seq, tools, said) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `s-${seq}:summary`, run_id: `s-${seq}`, ts: sampleTime(seq), cell_id: 'run-a', chat: true, tools, model_calls: 3, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, context_window: 16384, ...(said === undefined ? {} : { said }) } });
+    for (const [at, [tools, said, line, row]] of [
+        [[goals, looked(2)], 3, 'Used: Read your goals · Looked in your memory, given 3 earlier messages of yours', '2 done · given 3 earlier messages of yours'],
+        [[looked(1)], 1, 'Used: Looked in your memory, given 1 earlier message of yours', '1 done · given 1 earlier message of yours'],
+        [[looked(1, 1)], 2, 'Used: Looked in your memory, given 2 earlier messages of yours (1 done · 1 failed)', '1 done · 1 failed · given 2 earlier messages of yours'],
+        [[looked(1)], undefined, 'Used: Looked in your memory', '1 done'],
+        [[looked(1)], 0, 'Used: Looked in your memory', '1 done'],
+    ].entries()) {
+        transport.deliver(given(30 + at, tools, said));
+        assert.equal(adapter.getSnapshot().messages[2].text, line);
+        const rows = adapter.getSnapshot().threads.find(({ id }) => id === `s-${30 + at}:summary`).lanes[0].rows;
+        assert.equal(rows.find(({ title }) => title === 'Looked in your memory').subtitle, row);
+        assert.ok(rows.every(({ title, subtitle }) => title === 'Looked in your memory' || !subtitle.includes('earlier')));
+    }
     // How full the context got on the main chat's last answer, against the declared window.
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });
@@ -2761,6 +2802,17 @@ test('a new conversation: the typed new_conversation action on the local chat, n
         assert.equal(settled.ok, false);
         assert.match(settled.message, words);
     }
+    // The second way to start one has what the owner wrote in it deleted too (WO-081): asked for in the same action, and not said to be done when it wasn't.
+    const forgets = () => adapter.conversations.start('main', undefined, true);
+    const gone = forgets();
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'new_conversation', chat_id: 'local', forget: true });
+    answer(transport, transport.last().request_id, { result: 'conversation_started', chat_id: 'local' });
+    assert.equal((await gone).ok, true);
+    const stays = forgets();
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.deepEqual(await stays, { ok: false, message: 'Hatchling cannot start a new conversation right now, so the agent still has the last one. What you wrote in it may still be kept: look under What you’ve said, on your Memory page.' });
     // The broker's notice shows where it starts, as Hatchling's words.
     transport.deliver(sampleEvent(40, 40, { kind: 'chat_message', chat_id: 'local', message_id: 'notice-1', author: 'system', text: 'New conversation. The agent is given nothing said before this.' }));
     assert.deepEqual(adapter.getSnapshot().messages.filter(message => message.id === 'notice-1').map(message => [message.kind, message.chatId]), [['notice', 'main']]);
@@ -2768,6 +2820,39 @@ test('a new conversation: the typed new_conversation action on the local chat, n
     const offline = await start();
     assert.equal(offline.ok, false);
     assert.match(offline.message, /not connected to Hatchling/);
+});
+test('what the owner has said is read as its page opens and at Hatchling’s word, and what stayed as a memory was forgotten is there (WO-081)', async () => {
+    const { transport, adapter } = connected();
+    const listing = async (messages) => {
+        await flush();
+        assert.deepEqual(transport.last().action, { action: 'manage_said', op: { op: 'list' } });
+        answer(transport, transport.last().request_id, { result: 'said', outcome: { result: 'listed', on: true, count: messages.length, messages } });
+        await flush();
+    };
+    const message = id => ({ id: `said/${id}`, at: 1793707200, chat_id: 'local', text: `m${id}` });
+    let changes = 0;
+    adapter.subscribe(() => { changes++; });
+    void adapter.whatYouSaid.opened();
+    await listing([message(2), message(1)]);
+    assert.ok(changes > 0, 'the page is drawn with it');
+    assert.equal(adapter.whatYouSaid.keeping().count, 2);
+    transport.deliver(sampleEvent(41, 41, { kind: 'chat_message', chat_id: 'local', message_id: 'notice-2', author: 'system', text: 'Deleted the message you wrote on Nov 3, for good.' }));
+    await flush();
+    const list = transport.sent.findLast(frame => frame.action?.action === 'manage_said');
+    answer(transport, list.request_id, { result: 'said', outcome: { result: 'listed', on: true, count: 1, messages: [message(1)] } });
+    await flush();
+    assert.equal(adapter.whatYouSaid.keeping().count, 1);
+    const forgot = adapter.execute({ type: 'memory.delete', id: 'user/a' });
+    await flush();
+    answer(transport, transport.sent.findLast(frame => frame.action?.op?.op === 'forget').request_id, { result: 'memory', outcome: { result: 'forgotten', alike: 1, stayed: [message(1)] } });
+    for (let tries = 0; tries < 6; tries++) {
+        await flush();
+        const asked = transport.last();
+        if (asked.action?.action === 'manage_memory' && asked.action.op.op === 'list')
+            answer(transport, asked.request_id, { result: 'memory', outcome: { result: 'listed', kept: [] } });
+    }
+    assert.match((await forgot).message, /One other mentions it or a part of it and is still kept/u);
+    assert.deepEqual(adapter.whatYouSaid.alike().messages.map(({ words }) => words), ['m1']);
 });
 test('history retry asks for what came after the last event', async () => {
     const { transport, adapter } = connected();

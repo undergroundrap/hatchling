@@ -512,7 +512,7 @@ fn approved_once_the_memory_is_gone_nothing_is_forgotten() {
                 id: format!("user/{parking}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     decide(&config, &key, &of(&parking), true);
     assert_eq!(
@@ -1031,7 +1031,7 @@ fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
                 id: format!("user/{parking}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(words(&config), [CAT]);
     let left: Vec<String> = forgotten_listed(&config)
@@ -1060,7 +1060,7 @@ fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
                 id: format!("user/{cat}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(words(&config), [PARKING]);
     assert!(matches!(
@@ -1564,7 +1564,7 @@ fn a_forget_that_waited_on_a_memory_forgotten_since_is_stale() {
                 id: format!("user/{cat}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(ask(&bike), MemoryResult::Proposed);
     let items = review(&config, &key);
@@ -1883,7 +1883,19 @@ fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
         crate::memory_keep::wait_for_review(&config, &key, &proposal, &from, heard, true).unwrap();
     nothing_came_of_it(&asked);
     let item = kept(&config).remove(0);
-    let asked = wait(&config, Some(&key), &item, &from, Waits::Outside);
+    let id = item.id.to_string();
+    let what = Waiting {
+        asking: &[],
+        log: "a memory",
+        target: &id,
+        change: &item.content,
+        asks: "forget it",
+    };
+    let of = Asked {
+        id: id.clone(),
+        content: item.content.clone(),
+    };
+    let asked = wait(&config, Some(&key), &what, &of, &from, Waits::Outside);
     nothing_came_of_it(&asked);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -8,6 +8,9 @@
 //! store on its thread fails ([`fail_next`]), or a later one does
 //! ([`fail_nth`]). Without it, every step goes ahead, and no build that
 //! ships carries the switch.
+//!
+//! Reading an entry and removing one can fail too, and a disk that fails for a
+//! moment fails several times in a row ([`fail_from`]).
 
 /// A step of the vault's atomic write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,12 +24,19 @@ pub enum Step {
     /// Syncing the directory, after the rename: the new state is visible,
     /// but may not be durable.
     DirSync,
+    /// Opening an entry to read it.
+    Read,
+    /// Removing an entry.
+    Remove,
 }
 
 #[cfg(feature = "fault-injection")]
 std::thread_local! {
-    /// The step to fail at, and how many times it goes ahead first.
-    static NEXT: std::cell::Cell<Option<(Step, usize)>> = const { std::cell::Cell::new(None) };
+    /// The step to fail at, how many times it goes ahead first, and how many
+    /// times it fails then.
+    static NEXT: std::cell::Cell<Option<(Step, usize, usize)>> = const { std::cell::Cell::new(None) };
+    /// Whether it failed since it was chosen.
+    static FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Makes the next store on this thread fail at `step`, once.
@@ -40,7 +50,23 @@ pub fn fail_next(step: Step) {
 /// ahead.
 #[cfg(feature = "fault-injection")]
 pub fn fail_nth(step: Step, skipped: usize) {
-    NEXT.with(|next| next.set(Some((step, skipped))));
+    fail_from(step, skipped, 1);
+}
+
+/// [`fail_nth`], failing `times` times in a row from there on.
+#[cfg(feature = "fault-injection")]
+pub fn fail_from(step: Step, skipped: usize, times: usize) {
+    FAILED.with(|failed| failed.set(false));
+    NEXT.with(|next| next.set(Some((step, skipped, times))));
+}
+
+/// Fails no more on this thread. Whether the failure last chosen came: when
+/// it didn't, what ran had fewer such steps.
+#[cfg(feature = "fault-injection")]
+#[must_use]
+pub fn fail_no_more() -> bool {
+    NEXT.with(|next| next.set(None));
+    FAILED.with(|failed| failed.replace(false))
 }
 
 /// Fails here when a test asked for a failure at `step`; goes ahead
@@ -52,14 +78,15 @@ pub fn fail_nth(step: Step, skipped: usize) {
 #[cfg(feature = "fault-injection")]
 pub(crate) fn at(step: Step) -> Result<(), crate::Error> {
     match NEXT.with(std::cell::Cell::get) {
-        Some((at, 0)) if at == step => {
-            NEXT.with(|next| next.set(None));
+        Some((at, 0, times)) if at == step => {
+            FAILED.with(|failed| failed.set(true));
+            NEXT.with(|next| next.set((times > 1).then(|| (at, 0, times - 1))));
             Err(crate::Error::Io {
                 source: std::io::Error::other(format!("a failure injected at {step:?}")),
             })
         }
-        Some((at, left)) if at == step => {
-            NEXT.with(|next| next.set(Some((at, left - 1))));
+        Some((at, left, times)) if at == step => {
+            NEXT.with(|next| next.set(Some((at, left - 1, times))));
             Ok(())
         }
         _ => Ok(()),
@@ -100,5 +127,22 @@ mod tests {
         assert!(at(Step::DirSync).is_ok());
         assert!(at(Step::DirSync).is_err());
         assert!(at(Step::DirSync).is_ok(), "once");
+    }
+
+    /// One that lasts fails as many times in a row as it was told, and what
+    /// was chosen can be taken back; either way it's told whether it came.
+    #[test]
+    fn a_failure_that_lasts_fires_as_often_as_it_was_told() {
+        fail_from(Step::Read, 1, 2);
+        assert!(at(Step::Read).is_ok());
+        assert!(at(Step::Remove).is_ok());
+        assert!(at(Step::Read).is_err());
+        assert!(at(Step::Read).is_err());
+        assert!(at(Step::Read).is_ok(), "twice");
+        assert!(fail_no_more());
+        fail_from(Step::Read, 1, 1);
+        assert!(at(Step::Read).is_ok());
+        assert!(!fail_no_more(), "it hadn't come");
+        assert!(at(Step::Read).is_ok(), "nor does it now");
     }
 }

@@ -597,6 +597,11 @@ fn retired(config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// No message goes with what was taken out.
+fn none(_: &[String]) -> crate::said::Went {
+    crate::said::Went::default()
+}
+
 /// End to end: the preview changes nothing; confirmed, an edit is the
 /// owner's correction and the old memory retired, a new bullet is kept as
 /// theirs from their file, a removed one is forgotten and its words
@@ -643,7 +648,7 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         });
     let never = |_: &str| false;
     assert_eq!(
-        save_checked(&config, &edit, &version, false, &never),
+        save_checked(&config, &edit, &version, false, &never, &none),
         KeptResult::WouldSave {
             kept: 1,
             changed: 2,
@@ -651,13 +656,14 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         }
     );
     assert_eq!(now_reads(&config).1, version, "a preview changes nothing");
-    let saved = save_checked(&config, &edit, &version, true, &never);
+    let saved = save_checked(&config, &edit, &version, true, &never, &none);
     let (after, now) = if let KeptResult::Saved {
         kept,
         changed,
         forgotten,
         text,
         version,
+        ..
     } = saved
     {
         assert_eq!((kept, changed, forgotten), (1, 2, 1));
@@ -734,7 +740,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let never = |_: &str| false;
     // Made from an older version: the document as it is now.
     assert_eq!(
-        save_checked(&config, &edit, "an-older-version", true, &never),
+        save_checked(&config, &edit, "an-older-version", true, &never, &none),
         KeptResult::ChangedSince {
             text,
             version: version.clone()
@@ -742,7 +748,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     );
     // A preview from an older version is told so too.
     assert!(matches!(
-        save_checked(&config, &edit, "an-older-version", false, &never),
+        save_checked(&config, &edit, "an-older-version", false, &never, &none),
         KeptResult::ChangedSince { .. }
     ));
     // Changed after the plan, before the writes (the vault's check runs
@@ -757,7 +763,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
         );
         false
     };
-    let raced = save_checked(&config, &edit, &version, true, &racing);
+    let raced = save_checked(&config, &edit, &version, true, &racing, &none);
     let (now_text, now_version) = now_reads(&config);
     assert_eq!(
         raced,
@@ -774,7 +780,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let edit = text.replace("York", "Leeds");
     // Holding a secret: refused, naming the bullet, never the secret.
     let holds = |words: &str| words.contains("Leeds");
-    let (bullet, reason) = refusal(save_checked(&config, &edit, &version, false, &holds));
+    let (bullet, reason) = refusal(save_checked(&config, &edit, &version, false, &holds, &none));
     assert_eq!(bullet, 1);
     assert!(
         reason.starts_with("it holds something Hatchling keeps as a secret"),
@@ -783,7 +789,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     assert!(!reason.contains("Leeds"));
     // Unchanged words aren't checked again.
     assert_eq!(
-        save_checked(&config, &text, &version, false, &|_: &str| true),
+        save_checked(&config, &text, &version, false, &|_: &str| true, &none),
         KeptResult::WouldSave {
             kept: 0,
             changed: 0,
@@ -796,6 +802,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
         &version,
         true,
         &never,
+        &none,
     ));
     assert_eq!(bullet, 0);
     assert!(reason.starts_with("it's over 48 KiB"), "{reason}");
@@ -806,10 +813,11 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
         &version,
         true,
         &never,
+        &none,
     ));
     assert!(!at_bound.starts_with("it's over"), "{at_bound}");
     assert!(matches!(
-        save_checked(&config, "Stray words.\n", &version, true, &never),
+        save_checked(&config, "Stray words.\n", &version, true, &never, &none),
         KeptResult::NotSaved { bullet: 0, .. }
     ));
     assert_eq!(
@@ -820,7 +828,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let mut off = config;
     off.memory.root = std::path::PathBuf::new();
     assert_eq!(
-        save_checked(&off, &edit, &version, true, &never),
+        save_checked(&off, &edit, &version, true, &never, &none),
         KeptResult::Off
     );
     let _ = std::fs::remove_dir_all(&dir);

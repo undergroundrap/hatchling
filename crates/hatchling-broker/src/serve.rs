@@ -1234,7 +1234,7 @@ fn serve_session(
                 // received it (WO-048), and says which memories have a
                 // correction waiting for the owner (WO-068).
                 SessionRequest::Memory(op @ MemoryOp::RecallBudgeted { .. }) => {
-                    SessionResponse::Memory(crate::memory_ops::recall_budgeted_noting(
+                    let recalled = crate::memory_ops::recall_budgeted_noting(
                         &config.memory,
                         &principal,
                         &op,
@@ -1245,7 +1245,16 @@ fn serve_session(
                             .map(|scope| scope.ask.as_str()),
                         &crate::memory_keep::waiting_corrections(config, key),
                         &mut memories_given,
-                    )?)
+                    )?;
+                    // A search finds the owner's earlier messages too
+                    // (WO-081), for the chat's own run alone.
+                    let asks = crate::said_search::Asks {
+                        cell: cell_id.as_str(),
+                        own: chat_run && run_cell.is_some(),
+                    };
+                    SessionResponse::Memory(crate::said_search::with_said(
+                        config, key, asks, &op, recalled,
+                    ))
                 }
                 // A forget, of a memory this session was given: at the
                 // owner's word, or waiting for their approval (WO-068).
@@ -1350,6 +1359,7 @@ fn serve_session(
                     let (messages, waited_in) = crate::follow_ups::more_held(cell_id.as_str());
                     for message in &messages {
                         crate::conversation_taint::given(cell_id.as_str(), message);
+                        crate::said::keep_more(config, key, cell_id.as_str(), message);
                     }
                     let noted = noting.as_mut().is_none_or(|noting| noting.given(&messages));
                     // Noted, they no longer wait (#1193); not noted, a stop
@@ -3768,7 +3778,7 @@ mod gate_scope_tests {
                     .unwrap();
             assert!(
                 matches!(answered, EgressResult::Ok { status: 200, .. }),
-                "{answered:?}"
+                "the call wasn't answered"
             );
         }
         server.join().unwrap();
@@ -3798,6 +3808,7 @@ mod gate_scope_tests {
                     peak_input_tokens: 11,
                     output_tokens: 3,
                     thinking_off: 0,
+                    said: 0,
                     did: hatchling_core::run_record::Did::default(),
                     context_window: None,
                     model_on_cpu: None,
@@ -5706,7 +5717,7 @@ mod run_record_tests {
                 .map(|answer| serde_json::from_slice(answer).unwrap())
                 .collect();
             // There's no spawner here, so the chat hears that of each.
-            let (unasked, unrun) = if kind == "a chat" {
+            let (unasked, unrun) = if matches!(kind, "a chat" | "a side chat") {
                 chats += 1;
                 (
                     "there's no computer here to run a script in",
@@ -6995,6 +7006,120 @@ mod recall_ask_tests {
             ),
             "{answers:?}"
         );
+    }
+
+    /// WO-081: a search in the chat's own run gives the owner's earlier
+    /// messages, by the broker's record of the run; one in the background,
+    /// or whose message isn't known, is told they weren't searched, whatever
+    /// its cell asks. A recall at a run's start gives none.
+    #[test]
+    fn a_search_gives_the_owners_messages_to_the_chats_run_alone() {
+        use hatchling_core::{SaidFound, SaidState};
+        let dir = crate::api_auth::tests::scratch("serve-said");
+        let prepare = |config: &mut Config, key: &MasterKey| {
+            config.memory.grants.push(MemoryGrant {
+                scope: String::from("user"),
+                action: MemoryAction::Recall,
+            });
+            config.scheduler.conversation = config.scheduler.root.with_file_name("conversation");
+            config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
+            let new = crate::conversation_store::said::New {
+                chat: "",
+                at: 1_798_000_000,
+                to: Some("api.example:443"),
+                marked: false,
+                cut: None,
+                text: "Ines has gymnastics on Mondays.",
+            };
+            crate::conversation_store::said::Said::of(config, key)
+                .unwrap()
+                .keep(&new, || true, || 0)
+                .unwrap();
+        };
+        let recall = |query: Option<&str>| {
+            SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                tag: String::from(crate::memory_keep::RECALL_TAG),
+                index_bytes: 4096,
+                full_bytes: 0,
+                query: query.map(str::to_owned),
+                id: None,
+            })
+        };
+        let given = |run: &str, kind| -> Vec<Option<SaidFound>> {
+            crate::conversation_taint::began(run, false, false);
+            let (answers, _) = served_prepared(
+                &dir.0,
+                run,
+                "When does Ines train?",
+                &[recall(None), recall(Some("Ines gymnastics"))],
+                kind,
+                &prepare,
+            );
+            let _ = crate::conversation_taint::ended(run);
+            answers
+                .into_iter()
+                .map(|answer| {
+                    if let SessionResponse::Memory(MemoryResult::Recalled { said, .. }) = answer {
+                        said
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let chat = given("run-00000000000000000000000000008101", (true, true));
+        assert!(matches!(
+            chat.as_slice(),
+            [None, Some(SaidFound { state: SaidState::Searched, own, .. })]
+                if own.len() == 1
+        ));
+        for (run, kind) in [
+            ("run-00000000000000000000000000008102", (false, true)),
+            ("run-00000000000000000000000000008103", (true, false)),
+        ] {
+            let other = given(run, kind);
+            assert!(
+                matches!(
+                    other.as_slice(),
+                    [None, Some(SaidFound { state: SaidState::NotThisRun, own, .. })]
+                        if own.is_empty()
+                ),
+                "{run}"
+            );
+        }
+    }
+
+    /// WO-081: what the owner sends while a run works is kept as the run
+    /// takes it, once.
+    #[test]
+    fn a_message_a_run_takes_is_kept() {
+        let dir = crate::api_auth::tests::scratch("serve-said-more");
+        let run = "run-00000000000000000000000000008104";
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let prepare = |config: &mut Config, _: &MasterKey| {
+            config.scheduler.conversation = config.scheduler.root.with_file_name("conversation");
+        };
+        crate::conversation_taint::began(run, false, false);
+        crate::follow_ups::began(run, &hub, hub.conversation());
+        let _ = hub.inject(hatchling_channel::Message {
+            sender: hatchling_channel::SenderId(String::from("api")),
+            channel: hatchling_channel::ChannelId::local(),
+            text: String::from("And Ines comes too."),
+        });
+        let more = || SessionRequest::Chat(hatchling_core::ChatOp::More {});
+        let (answers, _) = served_prepared(
+            &dir.0,
+            run,
+            "Plan the trip.",
+            &[more(), more()],
+            (true, true),
+            &prepare,
+        );
+        let kept = crate::conversation_taint::said(run, |run| run.sent.len());
+        let _ = crate::follow_ups::ended(run);
+        let _ = crate::conversation_taint::ended(run);
+        assert_eq!(answers.len(), 2);
+        assert_eq!(kept, Some(1));
     }
 
     /// A run forgets, at the owner's word, only a memory its session was

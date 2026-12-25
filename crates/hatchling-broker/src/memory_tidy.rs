@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::ui::{
-    KeptOp, KeptResult, ReviewKind, ReviewResult, ReviewState, TidyCandidate, TidyChoice, TidyWhy,
+    KeptResult, ReviewKind, ReviewResult, ReviewState, TidyCandidate, TidyChoice, TidyWhy,
 };
 use hatchling_memory::MemoryItem;
 use hatchling_scheduler::Timestamp;
@@ -387,13 +387,8 @@ fn decided(
         let as_shown = detail.fingerprints.get(at);
         let unchanged = as_shown.is_some() && current.get(&candidate.memory) == as_shown;
         let forgotten = unchanged
-            && crate::memory_loop_report::handle(
-                config,
-                key,
-                &KeptOp::Forget {
-                    id: candidate.memory.clone(),
-                },
-            ) == KeptResult::Forgotten;
+            && crate::memory_loop_report::tidied(config, key, &candidate.memory)
+                == KeptResult::FORGOTTEN;
         choices.push(if forgotten {
             TidyChoice::Forgotten
         } else {

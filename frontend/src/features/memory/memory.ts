@@ -10,6 +10,7 @@ import { waitingIn } from '../../session/review.js';
 import { connectionNote, listStanding } from '../connection/standing.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
+import { appendSaid, saidLink } from './said.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 import { withCommands } from '../../components/commands.js';
 const filters: readonly {
@@ -86,6 +87,9 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const lost = connectionNote(ctx, kept || listed === 'read');
     if (lost)
         page.append(lost);
+    const toSaid = saidLink(ctx);
+    if (toSaid)
+        page.append(toSaid);
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
@@ -112,6 +116,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
     for (const [at, entry] of shown.entries())
         page.append(h('article', { class: 'memory-entry', id: entryId(entry.id), 'data-motion': `memory-${entry.id}`, tabindex: -1 }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), h('div', { class: 'memory-entry-actions' }, port ? editButton(ctx, port, entry) : null, forgetButton(ctx, entry, shown[at + 1] ?? shown[at - 1]))), ...memoryDetails(ctx, entry.id)));
     appendForgotten(ctx, page);
+    appendSaid(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
 }
@@ -120,7 +125,7 @@ const TITLE_ID = 'memory-title';
 const forgetId = (id: string): string => `memory-forget-${id}`;
 /** Forgets one memory, once the owner confirms. The keyboard goes on to `next`'s button, or the heading when there's none. */
 function forgetButton(ctx: AppContext, entry: DeepReadonly<MemoryEntry>, next: DeepReadonly<MemoryEntry> | undefined): HTMLElement {
-    const forget = button('Forget', () => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void forgetting(ctx, ctx.memoryDetails, [entry.id], () => ctx.run({ type: 'memory.delete', id: entry.id })); }, { label: 'Forget', danger: true }), { variant: 'ghost', id: forgetId(entry.id) });
+    const forget = button('Forget', () => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it from the next chat on, and your messages that say all of it are deleted for good. This can’t be undone.', () => { void forgetting(ctx, ctx.memoryDetails, [entry.id], () => ctx.run({ type: 'memory.delete', id: entry.id })); }, { label: 'Forget', danger: true }), { variant: 'ghost', id: forgetId(entry.id) });
     forget.setAttribute('data-focus-next', next ? `${forgetId(next.id)} ${TITLE_ID}` : TITLE_ID);
     forget.setAttribute('aria-label', `Forget: ${revealedText(entry.title)}`);
     return forget;
@@ -152,7 +157,7 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
     if (!forgotten.entries.length)
         return;
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-forgotten', id: FORGOTTEN_ID, tabindex: -1 }, 'Forgotten by the agent'), h('p', { class: 'muted', 'data-motion': 'head-forgotten-about' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
+    page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-forgotten', id: FORGOTTEN_ID, tabindex: -1 }, 'Forgotten by the agent'), h('p', { class: 'muted', 'data-motion': 'head-forgotten-about' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was. Your messages that said it stay deleted.'));
     for (const entry of forgotten.entries) {
         const restore = (): void => {
             if (restoring.has(entry.id))
@@ -190,7 +195,7 @@ function appendLoop(ctx: AppContext, page: HTMLElement): void {
     const { reads } = loop;
     const all = reads === null ? null : toggle(`Read all my messages with ${reads.name}`, reads.on, (on) => {
         void port.setLoopReads(reads.server, on).then(said);
-    }, `On, the memory loop may send ${reads.name} messages you sent to another model, one on this computer included. Off, it sends only those you sent there.`);
+    }, `On, ${reads.name} may be given messages you sent to another model, one on this computer included: by the memory loop, and when the agent searches what you’ve said. Off, it’s given only those you sent there.`);
     page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), waits, now, all, toggle('Tidy memory in the background', loop.on, (on) => {
         void port.setLoop(on).then(said);
     }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
@@ -243,13 +248,26 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     for (const entry of waiting.filter(entry => entry.candidates.length > 0))
         page.append(tidyEntry(ctx, port, entry, said));
     for (const entry of waiting.filter(entry => entry.candidates.length === 0))
-        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve', isAnswer: true }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
+        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(...approving(entry), () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve', isAnswer: true }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-decided' }, 'Decided'));
     for (const entry of decided)
         page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
     if (list.entries.length)
         page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-kept' }, 'Kept'));
+}
+/** What's asked before a proposal is approved, and what approving it does. */
+function approving(entry: ReviewEntry): [
+    title: string,
+    description: string
+] {
+    if (entry.forgets === 'message')
+        return ['Delete this message of yours?', 'It’s deleted at once, for good, and can’t be restored. What the model already read in the conversation that’s open, and an older backup, still have it.'];
+    if (entry.forgets === 'memory')
+        return ['Forget this?', 'It’s forgotten at once, and the agent isn’t given it from the next chat on. You can restore it here for 30 days. Your messages that say all of it are deleted for good.'];
+    return entry.atOnce
+        ? ['Remember this?', 'It’s kept at once, and the agent is given it from your next message on.']
+        : ['Approve this change?', 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.'];
 }
 /** The places on each waiting tidy the owner ticked to forget, kept across redraws. */
 const ticked = new Map<string, Set<number>>();

@@ -292,6 +292,10 @@ test('stopping, going on and a new conversation are for the chat they were press
     live.said('local', 'm3', { author: 'system', text: 'New conversation. The agent is given nothing said before.' });
     live.said('chat-taxes', 'm4', { run: 'run-c', out_of_steps: true });
     assert.ok(offers().includes('m4:going'));
+    // So does deleting what they wrote in it (WO-081).
+    void live.adapter.conversations.start('chat-taxes', undefined, true);
+    await flush();
+    assert.deepEqual(live.last('new_conversation').action, { action: 'new_conversation', chat_id: 'chat-taxes', forget: true });
 });
 test('something new said in a chat the owner isn’t looking at is unread until they are', async () => {
     const live = await stand(TAXES);

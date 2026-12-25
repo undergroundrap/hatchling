@@ -480,6 +480,12 @@
               },
               "type": "array"
             },
+            "said": {
+              "description": "How many of the owner's earlier messages its searches were given\n(v50, WO-081), as the broker counted them: never what they say.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "skills": {
               "description": "The skills it was told of as the owner enabled them, by name\n(v44, WO-069), in the order told, at most 64: never what their\ndescriptions say. Empty when it was told of none.",
               "items": {
@@ -1106,6 +1112,11 @@
         {
           "const": "list_folder",
           "description": "[`UiAction::ListFolder`] (v8).",
+          "type": "string"
+        },
+        {
+          "const": "manage_said",
+          "description": "[`UiAction::ManageSaid`] (v50).",
           "type": "string"
         }
       ]
@@ -6778,11 +6789,34 @@
           "type": "object"
         },
         {
-          "description": "It was forgotten.",
+          "description": "It was forgotten, and with it, for good, what the owner had written\nin their chats that says it (v50, WO-081).",
           "properties": {
+            "alike": {
+              "description": "How many others name the same things, and stay.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "messages": {
+              "description": "How many of the owner's messages went.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "result": {
               "const": "forgotten",
               "type": "string"
+            },
+            "stayed": {
+              "description": "The newest of those that stay, for the owner to look at: at most\n[`MOST_STAYED`], and as many as fit the answer.",
+              "items": {
+                "$ref": "#/$defs/SaidKept"
+              },
+              "type": "array"
+            },
+            "unread": {
+              "description": "Whether some couldn't be read, so one that says it may stay.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -6897,8 +6931,14 @@
           "type": "object"
         },
         {
-          "description": "The save is applied (v25).",
+          "description": "The save is applied (v25), and what the owner had written in their\nchats that says a memory it forgot went, as with\n[`KeptResult::Forgotten`] (v50, WO-081).",
           "properties": {
+            "alike": {
+              "description": "How many others name the same things, and stay.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "changed": {
               "description": "The memories whose words or kind changed.",
               "format": "uint32",
@@ -6917,13 +6957,30 @@
               "minimum": 0,
               "type": "integer"
             },
+            "messages": {
+              "description": "How many of the owner's messages went with what it forgot.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "result": {
               "const": "saved",
               "type": "string"
             },
+            "stayed": {
+              "description": "The newest of those that stay, within the same bounds.",
+              "items": {
+                "$ref": "#/$defs/SaidKept"
+              },
+              "type": "array"
+            },
             "text": {
               "description": "The document now.",
               "type": "string"
+            },
+            "unread": {
+              "description": "Whether some couldn't be read, so one that says it may stay.",
+              "type": "boolean"
             },
             "version": {
               "description": "Its version now.",
@@ -7660,6 +7717,17 @@
             "result": {
               "const": "recalled",
               "type": "string"
+            },
+            "said": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SaidFound"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a search found of what the owner sent in earlier\nconversations (v46, WO-081): none when it was no search, or they\naren't kept."
             },
             "subjects_json": {
               "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room.",
@@ -10226,6 +10294,356 @@
             "result"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "SaidFound": {
+      "additionalProperties": false,
+      "description": "What a search found of the owner's own earlier messages (WO-081): a\nrecord of what they sent, never a request, and never their word now.",
+      "properties": {
+        "held_back": {
+          "description": "How many are kept that weren't searched: they went to another model\nserver than the run's, and the owner hasn't allowed it them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "more": {
+          "description": "Whether more was found than one search gives.",
+          "type": "boolean"
+        },
+        "own": {
+          "description": "Those in the owner's own words, the newest first.",
+          "items": {
+            "$ref": "#/$defs/SaidHit"
+          },
+          "type": "array"
+        },
+        "pasted": {
+          "description": "Those whose words may be somebody else's, the newest first: what\nthey pasted or quoted.",
+          "items": {
+            "$ref": "#/$defs/SaidHit"
+          },
+          "type": "array"
+        },
+        "spent": {
+          "description": "Whether the run has been given as much as one is in all, or has\nsearched as often as one may: then nothing was looked at, and more\nmay match.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/SaidState",
+          "description": "Whether they were searched."
+        },
+        "unread": {
+          "description": "Whether some couldn't be read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "SaidHit": {
+      "additionalProperties": false,
+      "description": "One of the owner's earlier messages, as a search gives it (WO-081).",
+      "properties": {
+        "day": {
+          "description": "The day they sent it, and how long ago that is, as they'd say it.",
+          "type": "string"
+        },
+        "elsewhere": {
+          "description": "Whether it was in another chat than the run's.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "What forgets it: `said/` and its number.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The passage found and what's around it: data.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "day",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SaidKept": {
+      "description": "One of the owner's own earlier messages, as their app lists it (v50,\nWO-081).",
+      "properties": {
+        "at": {
+          "description": "When they sent it, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "chat_id": {
+          "description": "The chat it was sent in.",
+          "type": "string"
+        },
+        "cut": {
+          "description": "Whether only its start and its end are kept.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "What deletes it.",
+          "type": "string"
+        },
+        "pasted": {
+          "description": "Whether it's kept as words that may be somebody else's.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "What's kept of it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "chat_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SaidOp": {
+      "description": "An operation on the owner's own earlier messages (v50, WO-081), from\ntheir app.",
+      "oneOf": [
+        {
+          "description": "List them, the newest first, by the page: the whole list, one page\nafter the other, is what a download of them is.",
+          "properties": {
+            "after": {
+              "description": "The page after the one whose answer said this as its `next`;\nnone for the first.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "find": {
+              "description": "Only those that have each of these words in them, capitals or\nnot.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Delete one, whole and for good.",
+          "properties": {
+            "id": {
+              "description": "It, as listed.",
+              "type": "string"
+            },
+            "op": {
+              "const": "forget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Delete them all, for good.",
+          "properties": {
+            "op": {
+              "const": "forget_all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Keep them from now on, or don't: turned off, those there are go too.",
+          "properties": {
+            "on": {
+              "description": "Whether to.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "keep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "on"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SaidResult": {
+      "description": "The result of a [`SaidOp`].",
+      "oneOf": [
+        {
+          "description": "A page of them.",
+          "properties": {
+            "count": {
+              "description": "How many there are, or how many have the words looked for: said\non the first page.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "full": {
+              "description": "Whether older ones went, to make room: said on the first page.",
+              "type": "boolean"
+            },
+            "messages": {
+              "description": "The page.",
+              "items": {
+                "$ref": "#/$defs/SaidKept"
+              },
+              "type": "array"
+            },
+            "next": {
+              "description": "What to ask for as `after` for the next page; none on the last.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "Whether they're kept.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "listed",
+              "type": "string"
+            },
+            "since": {
+              "description": "When the oldest there is was sent, in Unix seconds: said on the\nfirst page.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "unread": {
+              "description": "Whether some may be there that aren't listed: they can't be read,\nor a deletion of all couldn't take them. `forget_all` deletes those too.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "result",
+            "on",
+            "messages"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was asked to go is gone.",
+          "properties": {
+            "result": {
+              "const": "forgotten",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether they're kept, now.",
+          "properties": {
+            "on": {
+              "description": "Whether they are.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "kept",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There's no such message.",
+          "properties": {
+            "result": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This install has no place to keep them.",
+          "properties": {
+            "result": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The broker couldn't read or change them; its log says why.",
+          "properties": {
+            "result": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SaidState": {
+      "description": "Whether the owner's earlier messages were searched (WO-081).",
+      "oneOf": [
+        {
+          "const": "searched",
+          "description": "They were.",
+          "type": "string"
+        },
+        {
+          "const": "not_this_run",
+          "description": "They weren't: only a run answering the owner in their chat is given\nany.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "They couldn't be read.",
+          "type": "string"
+        },
+        {
+          "const": "no_words",
+          "description": "They weren't: the search has no word to look for.",
+          "type": "string"
         }
       ]
     },
@@ -17284,6 +17702,10 @@
               "description": "The chat.",
               "type": "string"
             },
+            "forget": {
+              "description": "Delete what the owner wrote in the conversation that ends too\n(v50, WO-081). Left out, it's kept, for the agent to find.",
+              "type": "boolean"
+            },
             "idea": {
               "description": "The idea on the owner's Ideas page the new conversation is\nfor, when they started one: the broker then knows which\nconversation its answer comes in.",
               "type": [
@@ -17779,6 +18201,24 @@
             },
             "op": {
               "$ref": "#/$defs/KeptOp",
+              "description": "The operation."
+            }
+          },
+          "required": [
+            "action",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List, find or delete the owner's own earlier messages, or turn\nkeeping them off (v50, WO-081): the owner's alone.",
+          "properties": {
+            "action": {
+              "const": "manage_said",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/SaidOp",
               "description": "The operation."
             }
           },
@@ -18953,6 +19393,24 @@
             },
             "result": {
               "const": "memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An operation on the owner's own earlier messages' result (v50,\nWO-081).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/SaidResult",
+              "description": "The result."
+            },
+            "result": {
+              "const": "said",
               "type": "string"
             }
           },

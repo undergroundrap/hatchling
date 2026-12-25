@@ -36,6 +36,7 @@ export const STARTS: Readonly<Record<UiAction['action'], 'starts' | 'sound' | 'n
     manage_sign_ins: 'no',
     manage_goals: 'no',
     manage_memory: 'no',
+    manage_said: 'no',
     manage_skills: 'no',
     list_decisions: 'no',
     list_covered: 'no',

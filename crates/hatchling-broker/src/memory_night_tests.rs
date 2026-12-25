@@ -103,6 +103,13 @@ impl Owner {
         crate::memory_apply::state(&self.config.scheduler, &self.key).unwrap()
     }
 
+    /// The owner deletes what they said that has `word` in it.
+    fn forgets(&self, word: &str) {
+        let said = crate::conversation_store::said::Said::of(&self.config, &self.key).unwrap();
+        said.forget_what_says(|_| false, &|said| said.contains(word))
+            .unwrap();
+    }
+
     /// The exchanges still set aside, or in the conversation open now.
     fn held(&self) -> Vec<u64> {
         let held = self.store().for_loop().unwrap();
@@ -301,9 +308,114 @@ fn only_what_a_run_read_makes_its_finds_wait() {
         hatchling_vault::Store::CONVERSATION,
     )
     .unwrap();
+    vault.remove(&"user-0".parse().unwrap()).unwrap();
+    assert!(spoiled.store().for_loop().is_err());
+    assert_eq!(verdicts(&run, &rook(0)), [WAITS], "its mark can't be read");
+    // What they deleted can't be told either: nothing comes of it.
     let secret = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
     vault.store(&"index".parse().unwrap(), &secret).unwrap();
-    assert_eq!(verdicts(&run, &rook(0)), [WAITS], "its mark can't be read");
+    let came = run.judge_said(&line(&rook(0)), NOW);
+    assert_eq!(came.map(drop), Err(NothingCame::Untold));
+}
+
+/// WO-081: the owner deletes a message in the night. A run that was given it
+/// stops, as if it hadn't started, whatever it found, and the next is given
+/// the rest. One left for the other part stops nothing: that part is given
+/// the rest of it.
+#[test]
+fn a_message_deleted_in_the_night_stops_only_the_run_given_it() {
+    let mut owner = Owner::new("deleted");
+    for user in ["My cat is called Pepper.", "My tent is green."] {
+        owner.says(user);
+    }
+    owner.reads_outside();
+    owner.new_conversation();
+    for user in ["My dog is called Rook.", "The hall is free."] {
+        owner.says(user);
+    }
+    let mut given_it = owner.run();
+    assert_eq!(given_it.reads.next, [0, 1]);
+    let before = owner.state();
+    owner.forgets("Pepper");
+    assert_eq!(verdicts(&given_it, &rook(2)), [APPLY], "not its own");
+    owner.forgets("Rook");
+    let ended = ends(&mut given_it, "night-deleted", &line(&rook(2)));
+    assert_eq!(ended, Outcome::Stopped);
+    assert!(!given_it.more() && given_it.applied().is_none());
+    drop(given_it);
+    assert_eq!(owner.state(), before, "nothing's read");
+    let mut first = owner.run();
+    assert_eq!(handles(&first), both_sides(3));
+    assert_eq!(first.reads.next, [1]);
+    first.done(&[], false, "run-1");
+    assert!(first.more());
+    drop(first);
+    let marked = owner.run();
+    assert_eq!(handles(&marked), ["message:chat/1-owner"]);
+}
+
+/// WO-081: the owner deletes all they wrote, and a step of it fails: a run
+/// already reading it comes to nothing, and no later one, of either part, is
+/// given any of it, whatever they were told.
+#[test]
+fn deleting_all_that_fails_half_way_teaches_the_night_nothing() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let mut under_way = false;
+    for (step, times) in [(Step::Read, 3), (Step::Remove, 1), (Step::TempWrite, 1)] {
+        for nth in 0.. {
+            let mut owner = Owner::new(&format!("deleted-all-{step:?}-{nth}"));
+            owner.says("My cat is called Pepper.");
+            owner.reads_outside();
+            owner.new_conversation();
+            owner.says("My dog is called Rook.");
+            let mut reading = owner.run();
+            assert_eq!(handles(&reading), both_sides(1));
+            fail_from(step, nth, times);
+            let said =
+                crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+            let is_done = said.clear().is_ok();
+            if !fail_no_more() {
+                assert!(is_done);
+                break;
+            }
+            if !is_done && !under_way {
+                under_way = true;
+                let ended = ends(&mut reading, "night-deleted-all", &line(&rook(1)));
+                assert_eq!(ended, Outcome::Stopped);
+            }
+            drop(reading);
+            let next = owner.run();
+            assert!(next.reads.nothing() && !next.more(), "{step:?} {nth}");
+            assert!(nth < 400);
+        }
+    }
+    assert!(under_way);
+}
+
+/// WO-081: the newest the first part read is deleted before the second: the
+/// second is given the marked ones alone, and nothing's read twice.
+#[test]
+fn deleting_the_newest_between_the_parts_has_nothing_read_again() {
+    let mut owner = Owner::new("deleted-between");
+    owner.says("My cat is called Pepper.");
+    owner.reads_outside();
+    owner.new_conversation();
+    for user in ["My dog is called Rook.", "The hall is free."] {
+        owner.says(user);
+    }
+    let mut first = owner.run();
+    assert_eq!(handles(&first), [both_sides(1), both_sides(2)].concat());
+    first.done(&[], false, "run-1");
+    drop(first);
+    owner.forgets("hall");
+    assert_eq!(owner.held(), [0, 1], "the newest is one it read");
+    let mut second = owner.run();
+    assert_eq!(handles(&second), ["message:chat/0-owner"]);
+    second.done(&[], false, "run-2");
+    drop(second);
+    let state = owner.state();
+    assert_eq!((state.read_to, state.waiting), (Some(2), Vec::new()));
+    assert!(owner.run().reads.nothing());
 }
 
 /// In a conversation that read from outside, a message shaped like a paste is
@@ -368,6 +480,21 @@ fn a_night_of_pastes_alone_starts_no_cell() {
     owner.reads_outside();
     assert!(launch(&owner).is_err());
     assert_eq!(owner.state().read_to, Some(0), "still to read");
+}
+
+/// How `run` ends once its cell has handed back `said`, looked at as the
+/// clock does.
+fn ends(run: &mut MemoryRun<'_, '_>, tag: &str, said: &str) -> Outcome {
+    let cell = crate::run_launcher::tests::run_that_says(tag, said);
+    run.cell = Some((cell, HeldHit::default()));
+    let since = std::time::Instant::now();
+    loop {
+        if let Some(outcome) = run.poll() {
+            return outcome;
+        }
+        assert!(since.elapsed().as_secs() < 20, "never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Runs the loop until nothing's left, on `window`, ending each run with
@@ -570,16 +697,7 @@ fn a_refused_output_is_counted_as_the_clock_looks_at_the_run() {
     owner.reads_outside();
     let ends = |said: &str| {
         let mut run = owner.run();
-        let cell = crate::run_launcher::tests::run_that_says("night-refused", said);
-        run.cell = Some((cell, HeldHit::default()));
-        let since = std::time::Instant::now();
-        let outcome = loop {
-            if let Some(outcome) = run.poll() {
-                break outcome;
-            }
-            assert!(since.elapsed().as_secs() < 20, "never ended");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
+        let outcome = ends(&mut run, "night-refused", said);
         let runs = owner.state().failing.map(|failing| failing.runs);
         (outcome, run.more(), runs)
     };
@@ -1434,6 +1552,6 @@ fn a_cleared_store_forgets_the_window_that_was_refused() {
         NOW,
     );
     assert_eq!(refused.failing.map(|failing| failing.runs), Some(1));
-    assert_eq!(refused.clone().of(&[(1, ())]), refused, "it waits still");
-    assert_eq!(refused.of(&[(0, ()), (2, ())]).failing, None);
+    assert_eq!(refused.clone().of(Some(9)), refused, "it waits still");
+    assert_eq!(refused.of(Some(2)).failing, None);
 }

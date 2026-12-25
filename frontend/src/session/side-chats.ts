@@ -21,6 +21,16 @@ export interface GoneChat {
     /** The owner asked for it here, and the answer was lost with the connection. Any other was deleted on another device. */
     readonly isOwn: boolean;
 }
+/** What the chat `chatId` is called in a sentence: `chats` are those known, by their titles. */
+export function calledChat(chats: readonly {
+    readonly id: string;
+    readonly title: string;
+}[], chatId: string): string {
+    if (chatId === 'main')
+        return 'the main chat';
+    const title = chats.find(chat => chat.id === chatId)?.title;
+    return title === undefined ? 'a side chat' : `“${title}”`;
+}
 export interface SideChatsPort {
     list(): SideChatList;
     /** Reads the list again. */

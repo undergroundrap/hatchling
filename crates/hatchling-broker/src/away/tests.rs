@@ -1,4 +1,4 @@
-use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SchedulePlan};
+use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SaidOp, SchedulePlan};
 use hatchling_core::{ScheduleOp, ScheduleSpec};
 use hatchling_vault::MasterKey;
 
@@ -176,6 +176,24 @@ fn only_what_the_owner_does_counts_as_being_there() {
         ),
         (UiAction::ManageRuns { op: RunsOp::List }, false),
     ] {
+        assert_eq!(counts(&action), there, "{action:?}");
+    }
+}
+
+/// So does what they do with what they've written; reading the list of it
+/// doesn't (WO-081).
+#[test]
+fn deleting_what_was_written_counts_as_being_there_and_the_list_does_not() {
+    let list = SaidOp::List {
+        find: Some(String::from("w")),
+        after: None,
+    };
+    for (op, there) in [
+        (list, false),
+        (SaidOp::ForgetAll, true),
+        (SaidOp::Keep { on: false }, true),
+    ] {
+        let action = UiAction::ManageSaid { op };
         assert_eq!(counts(&action), there, "{action:?}");
     }
 }

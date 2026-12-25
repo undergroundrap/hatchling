@@ -619,7 +619,11 @@ pub fn let_go_of_chat(
             others.retain(|from| from.chat.as_deref() != Some(chat));
             goes = asked && others.is_empty();
             if asked && !goes {
-                item.evidence = asked_by(&others);
+                // What else it cites stays, as the messages that asked do.
+                let is_asker =
+                    |cites: &str| cites.starts_with("run:") || cites.starts_with("chat:");
+                item.evidence.retain(|cites| !is_asker(cites));
+                item.evidence.splice(..0, asked_by(&others));
                 write_json(&vault, &entry(id), &item)?;
             }
         }
@@ -725,7 +729,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
     let done = match op {
         ReviewOp::List => list(&config.scheduler, key).map(|items| ReviewResult::Listed {
             items: page(
-                items
+                crate::memory_forget::with_messages(config, key, items)
                     .into_iter()
                     .map(|item| shown(&config.scheduler, key, item))
                     .collect(),

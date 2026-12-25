@@ -235,6 +235,24 @@ fn a_side_past_the_newest_is_never_set_aside() {
     assert_eq!(read(&store), numbers(0, 2, false));
 }
 
+/// WO-081: while the list of what's set aside doesn't decode, a reading of
+/// what the conversation holds counts all the same, and one of what was set
+/// aside doesn't: it isn't given again and again.
+#[test]
+fn a_reading_counts_while_the_list_doesnt_decode() {
+    let (config, _scratch, key) = kept("reading-corrupt");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let _ = keep(&store, Conversation::default(), 0..1);
+    store.start_new(|| {}).unwrap();
+    let _ = keep(&store, Conversation::default(), 1..2);
+    assert_eq!(store.loop_still_has(&[0, 1]), Ok(true));
+    plant(&vault(&config, &key), ASIDE, b"{");
+    assert_eq!(store.loop_still_has(&[0]), Ok(false));
+    let given: Vec<u64> = read(&store).into_iter().map(|(number, _)| number).collect();
+    assert_eq!(given, [1]);
+    assert_eq!(store.loop_still_has(&given), Ok(true));
+}
+
 /// #797: one both set aside and still kept, as a keep stopped between the
 /// two leaves it, is read once, as kept.
 #[test]
@@ -248,7 +266,7 @@ fn one_set_aside_and_still_kept_is_read_as_kept() {
         tainted: true,
         ..index
     };
-    ConversationStore::set_aside(&vault, &marked, 0..2).unwrap();
+    store.set_aside(&vault, &marked, 0..2).unwrap();
     assert_eq!(read(&store), numbers(0, 2, false));
     store.start_new(|| {}).unwrap();
     // Set aside again, now with the conversation's own taint.

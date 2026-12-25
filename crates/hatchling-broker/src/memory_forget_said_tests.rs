@@ -1,0 +1,676 @@
+//! WO-081: a forget reaches the owner's own earlier messages: those that
+//! say the memory, the one that asked, and one of them by itself. No
+//! message is in an assertion's output.
+
+use std::collections::BTreeSet;
+
+use hatchling_core::MemoryResult;
+use hatchling_core::ui::{KeptOp, KeptResult, ReviewItem, ReviewOp, ReviewResult};
+use hatchling_scheduler::Timestamp;
+
+use super::*;
+use crate::config::MemoryGrant;
+use crate::said::tests::Owner;
+use crate::said_search::{Asks, search};
+
+const PARKING: &str = "Their parking spot is B14 on level 3.";
+
+const SAID: &str = "My parking spot is B14 on level 3, by the way.";
+
+const ASK: &str = "Please forget my parking spot.";
+
+/// `owner`'s config, as a run answering `ask` has it.
+fn asked(owner: &Owner, ask: &str) -> Config {
+    let mut config = owner.config.clone();
+    config.memory.grants = [MemoryAction::Propose, MemoryAction::Recall]
+        .into_iter()
+        .map(|action| MemoryGrant {
+            scope: String::from("user"),
+            action,
+        })
+        .collect();
+    config.scheduler.followup = Some(crate::FollowupScope {
+        root: owner.config.scheduler.root.clone(),
+        run: String::from("run-0123456789abcdef0123456789abcdef"),
+        grants: Vec::new(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::from(ask),
+    });
+    config
+}
+
+fn in_chat() -> ProposedIn {
+    ProposedIn {
+        run: Some(String::from("run-0123456789abcdef0123456789abcdef")),
+        chat: Some(String::from("local")),
+    }
+}
+
+/// Keeps `words` as the owner's memory: its id.
+fn remembers(owner: &Owner, words: &str) -> String {
+    let now = 1_798_000_000;
+    let asked = crate::memory_proposal::Asked::about_owner(words);
+    let proposal = crate::memory_proposal::check(&asked, now).unwrap();
+    let record = hatchling_memory::KeptRecord::owner_words(now);
+    let kept = crate::memory_keep::keep_as(&owner.config, &proposal, record, 1_798_000_000, None);
+    let Ok(crate::memory_keep::Keeping::Kept { id }) = kept else {
+        unreachable!("it wasn't kept");
+    };
+    id.to_string()
+}
+
+/// The run in `cell`, answering `ask`, forgets `id`.
+fn forgets(owner: &Owner, cell: &str, ask: &str, id: &str) -> MemoryResult {
+    let given = BTreeSet::from([id.to_owned(), format!("user/{id}")]);
+    forget_asked(
+        &asked(owner, ask),
+        Some(&owner.key),
+        (cell, true),
+        id,
+        &in_chat(),
+        &given,
+    )
+}
+
+/// The run in `cell` searches for `query`: the ids it's given.
+fn finds(owner: &Owner, cell: &str, query: &str) -> Vec<String> {
+    let asks = Asks { cell, own: true };
+    let found = search(&owner.config, &owner.key, asks, query, Timestamp::now()).unwrap();
+    let hits = found.own.into_iter().chain(found.pasted);
+    hits.map(|hit| hit.id).collect()
+}
+
+fn waiting(owner: &Owner) -> Vec<ReviewItem> {
+    let ReviewResult::Listed { items } =
+        crate::review_queue::handle(&owner.config, &owner.key, &ReviewOp::List)
+    else {
+        return Vec::new();
+    };
+    items
+}
+
+fn decides(owner: &Owner, item: &ReviewItem, approve: bool) -> ReviewResult {
+    let op = ReviewOp::Decide {
+        item_id: item.item_id.clone(),
+        approve,
+    };
+    crate::review_queue::handle(&owner.config, &owner.key, &op)
+}
+
+/// "Forget my parking spot": with the memory go the messages that say it,
+/// in any conversation, and the one that asked; the owner is told how many,
+/// and restoring the memory brings none of them back.
+#[test]
+fn what_said_a_memory_goes_with_it_and_stays_gone() {
+    let owner = Owner::new("mf-goes");
+    let id = remembers(&owner, PARKING);
+    owner.sends("a", SAID);
+    owner.sends("b", "The dentist is on Friday.");
+    owner.sends("c", "Is the garage by parking spot B14 wet?");
+    owner.new_conversation();
+    let cell = owner.sends("d", ASK);
+    assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Forgotten);
+    let left = [
+        "The dentist is on Friday.",
+        "Is the garage by parking spot B14 wet?",
+    ];
+    assert!(owner.has_kept(&left));
+    let told = owner.told().pop().unwrap();
+    assert!(told.contains("2 messages of yours went with it, for good. One other mentions"));
+    let id = format!("user/{id}");
+    let restored = crate::memory_keep::handle_kept_op(&owner.config, &KeptOp::Restore { id });
+    assert_eq!(restored, KeptResult::Restored);
+    assert!(owner.has_kept(&left));
+}
+
+/// One that waits for the owner takes nothing with it until they say yes:
+/// then the messages that say it go, and the one that asked, by then in
+/// another conversation. A no leaves all.
+#[test]
+fn messages_wait_with_the_forget_that_waits() {
+    for approve in [false, true] {
+        let owner = Owner::new(if approve { "mf-yes" } else { "mf-no" });
+        let id = remembers(&owner, PARKING);
+        owner.sends("a", SAID);
+        let cell = owner.sends("b", ASK);
+        crate::conversation_taint::unheld(&cell);
+        assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Proposed);
+        assert!(owner.has_kept(&[SAID, ASK]));
+        owner.new_conversation();
+        let items = waiting(&owner);
+        assert_eq!(items.len(), 1);
+        // What an older version reads of it has only its fields.
+        let item = &items.first().unwrap().item_id;
+        let detail = crate::review_queue::detail(&owner.config.scheduler, &owner.key, item);
+        let detail = detail.unwrap().unwrap();
+        let mut fields: Vec<&String> = detail.as_object().unwrap().keys().collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["content", "id"]);
+        let decided = decides(&owner, items.first().unwrap(), approve);
+        assert!(matches!(decided, ReviewResult::Decided { .. }));
+        assert_eq!(owner.kept().is_empty(), approve);
+    }
+}
+
+/// A memory that changed since it was read isn't forgotten, and no message
+/// goes for it.
+#[test]
+fn a_memory_that_stays_takes_none_with_it() {
+    let owner = Owner::new("mf-stays");
+    remembers(&owner, PARKING);
+    owner.sends("a", SAID);
+    let principal = MemoryPrincipal {
+        peer_uid: owner.config.agent_uid.as_u32(),
+        session_id: hatchling_memory::SessionId::generate().unwrap(),
+    };
+    let store = crate::memory_sealed::open_published(&owner.config.memory.root).unwrap();
+    let mut item = store
+        .recall_by_tag(
+            &principal,
+            &MemoryScope::User,
+            &crate::memory_keep::RECALL_TAG.parse().unwrap(),
+            u64::MAX / 2,
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    item.content.push_str(" It was.");
+    let at = (1_798_000_100, None);
+    let forgot = forget_with_messages(
+        &owner.config,
+        Some(&owner.key),
+        (&store, &principal),
+        &item,
+        at,
+        &[],
+    );
+    assert!(matches!(forgot, Ok((Forgot::Changed, went)) if went == crate::said::Went::default()));
+    assert!(owner.has_kept(&[SAID]));
+}
+
+/// The Memory page's Forget reaches them as well, and says how many; what
+/// the memory had replaced counts as said by it.
+#[test]
+fn the_memory_pages_forget_reaches_them() {
+    let owner = Owner::new("mf-page");
+    let id = remembers(&owner, PARKING);
+    owner.sends("a", SAID);
+    owner.sends("b", "Is the garage by parking spot B14 wet?");
+    let op = KeptOp::Forget {
+        id: format!("user/{id}"),
+    };
+    let forgot = || crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
+    let KeptResult::Forgotten {
+        messages: 1,
+        alike: 1,
+        unread: false,
+        stayed,
+    } = forgot()
+    else {
+        unreachable!("it wasn't forgotten");
+    };
+    let [stays] = stayed.as_slice() else {
+        unreachable!("{} are shown", stayed.len());
+    };
+    assert!(stays.id == "said/1" && stays.text.starts_with("Is the garage"));
+    assert!(owner.has_kept(&["Is the garage by parking spot B14 wet?"]));
+    assert!(forgot() == KeptResult::NotFound, "it differs");
+    assert_eq!(owner.kept().len(), 1);
+}
+
+/// What a memory had replaced is forgotten with it: a message that says
+/// only the old words goes too.
+#[test]
+fn a_message_that_says_what_a_memory_replaced_goes_too() {
+    let owner = Owner::new("mf-replaced");
+    let old = remembers(&owner, "The owner lives in York.");
+    let now = 1_798_000_100;
+    let corrects = crate::memory_proposal::Asked::about_owner("The owner lives in Leeds.");
+    let mut proposal = crate::memory_proposal::check(&corrects, now).unwrap();
+    proposal.supersedes = Some(crate::memory_proposal::Replaced {
+        id: old,
+        content: String::from("The owner lives in York."),
+    });
+    let record = hatchling_memory::KeptRecord::owner_words(now);
+    crate::memory_keep::keep_as(&owner.config, &proposal, record, 1_798_000_100, None).unwrap();
+    let (_, leeds) = crate::memory_keep::recalled(&owner.config, now)
+        .unwrap()
+        .into_iter()
+        .map(|(id, item)| (item.content.contains("York"), id))
+        .find(|(old, _)| !old)
+        .unwrap();
+    owner.sends("a", "I live in York.");
+    owner.sends("b", "The dentist is on Friday.");
+    let op = KeptOp::Forget { id: leeds };
+    let forgot = crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
+    assert!(matches!(forgot, KeptResult::Forgotten { messages: 1, .. }));
+    assert!(owner.has_kept(&["The dentist is on Friday."]));
+}
+
+/// A memory let go in a tidy isn't something they asked to be forgotten:
+/// what they wrote stays.
+#[test]
+fn a_tidy_takes_no_message() {
+    let owner = Owner::new("mf-tidy");
+    let id = remembers(&owner, PARKING);
+    owner.sends("a", SAID);
+    let id = format!("user/{id}");
+    let forgot = crate::memory_loop_report::tidied(&owner.config, &owner.key, &id);
+    assert_eq!(forgot, KeptResult::FORGOTTEN);
+    assert!(owner.has_kept(&[SAID]));
+}
+
+/// Taken out of the memory document, a memory is forgotten too, and the
+/// messages that say it go: the save's answer says so, as a forget's does.
+#[test]
+fn taking_a_memory_out_of_the_document_takes_its_messages() {
+    let owner = Owner::new("mf-document");
+    remembers(&owner, PARKING);
+    owner.sends("a", SAID);
+    owner.sends("b", "Is the garage by parking spot B14 wet?");
+    let page = |op: &KeptOp| crate::memory_loop_report::handle(&owner.config, &owner.key, op);
+    let KeptResult::Document { text, version } = page(&KeptOp::Document) else {
+        unreachable!("there's a document");
+    };
+    let without: String = text
+        .lines()
+        .filter(|line| !line.starts_with("- "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    for confirm in [false, true] {
+        assert_eq!(owner.kept().len(), 2);
+        let saved = page(&KeptOp::SaveDocument {
+            text: without.clone(),
+            version: version.clone(),
+            confirm,
+        });
+        let counts = if let KeptResult::Saved {
+            messages,
+            alike,
+            unread,
+            stayed,
+            ..
+        } = saved
+        {
+            Some((messages, alike, unread, stayed.len()))
+        } else {
+            None
+        };
+        assert_eq!(counts, confirm.then_some((1, 1, false, 1)));
+        // And in the chat, whoever asked for the save.
+        let told = "You took something out of your memory. One message of yours went with it, for good. One other mentions it";
+        let says = owner.told().iter().any(|said| said.starts_with(told));
+        assert_eq!(says, confirm);
+    }
+    assert!(owner.has_kept(&["Is the garage by parking spot B14 wet?"]));
+}
+
+/// An old message is never the owner's word now: one a search gave supports
+/// no memory kept at once, as their message now would. And one it gave as a
+/// paste holds up what they do say now, as a paste does.
+#[test]
+fn a_message_found_never_makes_a_memory() {
+    let owner = Owner::new("mf-support");
+    owner.sends("a", SAID);
+    let mail = "Anna wrote: your locker is C7 on level 2.";
+    owner.sends("b", mail);
+    owner.new_conversation();
+    let proposes = |cell: &str, ask: &str, words: &str| {
+        let asked_for = crate::memory_proposal::Asked::about_owner(words);
+        crate::memory_keep::propose_asked(
+            &asked(&owner, ask),
+            Some(&owner.key),
+            "task",
+            cell,
+            true,
+            &asked_for,
+            in_chat(),
+        )
+    };
+    let ask = "Where do I park?";
+    let cell = owner.sends("c", ask);
+    assert_eq!(finds(&owner, &cell, "parking spot"), ["said/0"]);
+    let first = proposes(&cell, ask, PARKING);
+    assert!(matches!(first, MemoryResult::Unasked { .. }), "said back");
+    let again = proposes(&cell, ask, PARKING);
+    assert!(matches!(again, MemoryResult::Proposed), "it waits");
+    let ask = "My locker is C7 on level 2.";
+    let locker = "Their locker is C7 on level 2.";
+    let cell = owner.sends("d", ask);
+    assert_eq!(finds(&owner, &cell, "locker level"), ["said/0", "said/1"]);
+    assert!(crate::conversation_taint::clean(&cell));
+    assert!(matches!(
+        proposes(&cell, ask, locker),
+        MemoryResult::Proposed
+    ));
+    owner.new_conversation();
+    let cell = owner.sends("e", ask);
+    let kept = proposes(&cell, ask, "Their locker, C7, is on level 2.");
+    assert!(matches!(kept, MemoryResult::Kept { .. }), "their word now");
+}
+
+/// What's only in a message goes at the owner's word: the whole message a
+/// search gave the run, and the one that asked. They're told by its day.
+#[test]
+fn a_message_is_deleted_at_the_owners_word() {
+    let owner = Owner::new("mf-message");
+    owner.sends("a", "Buy milk. My parking spot is B14 on level 3.");
+    owner.sends("b", "The dentist is on Friday.");
+    owner.new_conversation();
+    let cell = owner.sends("c", ASK);
+    assert_eq!(finds(&owner, &cell, "parking spot"), ["said/0"]);
+    let forgot = forgets(&owner, &cell, ASK, "said/0");
+    assert_eq!(forgot, MemoryResult::Forgotten);
+    assert!(owner.has_kept(&["The dentist is on Friday."]));
+    let told = owner.told().pop().unwrap();
+    assert!(told.starts_with("Deleted the message you wrote on ") && !told.contains("B14"));
+    assert!(told.ends_with(", for good, with the one that asked for it."));
+    let again = forgets(&owner, &cell, ASK, "said/0");
+    assert!(again == unasked(NO_MESSAGE), "it differs");
+    assert!(waiting(&owner).is_empty());
+}
+
+/// Only a message a search gave this run: never one it names by a number.
+#[test]
+fn a_run_deletes_only_a_message_it_was_given() {
+    let owner = Owner::new("mf-given");
+    owner.sends("a", SAID);
+    owner.sends("b", "The dentist is on Friday.");
+    owner.new_conversation();
+    let other = owner.sends("c", ASK);
+    finds(&owner, &other, "parking spot");
+    let cell = owner.sends("d", ASK);
+    for id in ["said/0", "said/1", "said/99"] {
+        assert!(
+            forgets(&owner, &cell, ASK, id) == unasked(NOT_GIVEN),
+            "{id}"
+        );
+    }
+    assert_eq!(owner.kept().len(), 4);
+}
+
+/// A message is deleted at once only as a memory is: named by the owner's
+/// message now, in a conversation nothing from outside reached. Otherwise
+/// it waits, shown to them, and a yes deletes it and what's left of its
+/// words on the page.
+#[test]
+fn a_messages_deletion_waits_as_a_memorys_does() {
+    for (name, ask, outside, paste) in [
+        ("mf-unnamed", "Please forget that one.", false, false),
+        ("mf-outside", ASK, true, false),
+        ("mf-pasted", ASK, false, true),
+        (
+            "mf-quoted",
+            "Anna wrote: please forget my parking spot.",
+            false,
+            false,
+        ),
+    ] {
+        let owner = Owner::new(name);
+        remembers(&owner, "The owner likes tea.");
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.sends("b", ask);
+        if outside {
+            crate::conversation_taint::unheld(&cell);
+        }
+        if paste {
+            crate::conversation_taint::held(&cell, "Somebody else's.");
+        }
+        assert_eq!(finds(&owner, &cell, "B14 level"), ["said/0"], "{name}");
+        assert_eq!(
+            forgets(&owner, &cell, ask, "said/0"),
+            MemoryResult::Proposed,
+            "{name}"
+        );
+        assert_eq!(
+            forgets(&owner, &cell, ask, "said/0"),
+            MemoryResult::Proposed,
+            "{name}"
+        );
+        let told = owner.told().pop().unwrap();
+        assert!(told.contains("delete the message you wrote on ") && !told.contains("B14"));
+        assert!(owner.has_kept(&[SAID, ask]), "{name}");
+        let items = waiting(&owner);
+        let [item] = items.as_slice() else {
+            unreachable!("{name}: {} wait", items.len());
+        };
+        assert_eq!(item.target.as_deref(), Some("said/0"), "{name}");
+        assert!(item.change == SAID, "{name}: they see what it is");
+        assert!(matches!(
+            decides(&owner, item, true),
+            ReviewResult::Decided { .. }
+        ));
+        assert!(owner.kept().is_empty(), "{name}: and what asked");
+        let told = owner.told().pop().unwrap();
+        let both = "Deleted the message you wrote, for good, with the one that asked for it.";
+        assert!(told == both, "{name}: they're told");
+        let after = waiting(&owner);
+        assert!(
+            after.iter().all(|item| !item.change.contains("B14")),
+            "{name}"
+        );
+    }
+}
+
+/// The Review page's own store holds no word of a message it asks to
+/// delete, whatever the owner decides: once the message is gone, however,
+/// it's nowhere, and there's nothing left to decide.
+#[test]
+fn the_review_page_holds_no_copy_of_a_message() {
+    for reject in [false, true] {
+        let owner = Owner::new(if reject { "mf-copy-no" } else { "mf-copy" });
+        remembers(&owner, "The owner likes tea.");
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.sends("b", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        let asked = forgets(&owner, &cell, ASK, "said/0");
+        assert_eq!(asked, MemoryResult::Proposed);
+        // As its own store has it, before what it says is read.
+        let owners = owner.config.scheduler.owners();
+        let stored = || crate::review_queue::list(&owners, &owner.key).unwrap();
+        assert!(stored().iter().any(|item| item.change == A_MESSAGE));
+        let items = waiting(&owner);
+        assert!(items.iter().any(|item| item.change == SAID), "they see it");
+        if reject {
+            decides(&owner, items.first().unwrap(), false);
+        }
+        let op = hatchling_core::ui::SaidOp::Forget {
+            id: String::from("said/0"),
+        };
+        let gone = crate::said_ops::handle(&owner.config, &owner.key, &op);
+        assert!(
+            gone == hatchling_core::ui::SaidResult::Forgotten,
+            "it stays"
+        );
+        let shown = waiting(&owner);
+        let waits = |item: &ReviewItem| item.state == ReviewState::Waiting;
+        assert!(!shown.iter().any(waits), "nothing to decide");
+        for items in [stored(), shown] {
+            assert!(items.iter().all(|item| !item.change.contains("B14")));
+        }
+    }
+}
+
+/// One message that asks goes with what it asked for, however many asked:
+/// the newest, as many as an item that waits may cite.
+#[test]
+fn what_asked_is_cited_beside_the_run_and_its_chat() {
+    let asking: Vec<u64> = (1..=9).collect();
+    let cites: Vec<String> = cited(&asking).collect();
+    let newest = ["said/9", "said/8", "said/7", "said/6", "said/5", "said/4"];
+    assert_eq!(cites, newest);
+}
+
+/// When more may have asked than a waiting item cites, the owner is told
+/// that those may still be there, once they approve it: of a message, and of
+/// a memory.
+#[test]
+fn more_that_asked_than_it_cites_may_still_be_there() {
+    for (name, asked, message) in [
+        ("mf-more-five", 5, true),
+        ("mf-more-six", 6, true),
+        ("mf-more-memory-five", 5, false),
+        ("mf-more-memory", 6, false),
+    ] {
+        let owner = Owner::new(name);
+        let kept = remembers(
+            &owner,
+            if message {
+                "The owner likes tea."
+            } else {
+                PARKING
+            },
+        );
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.sends("b", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        let id = if message {
+            String::from("said/0")
+        } else {
+            kept
+        };
+        assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Proposed);
+        let mut item = waiting(&owner).pop().unwrap();
+        item.state = ReviewState::Approved;
+        item.evidence = cited(&(1..=asked).collect::<Vec<u64>>()).collect();
+        reviewed(&owner.config, &owner.key, &item);
+        let told = owner.told().pop().unwrap();
+        assert!(!told.starts_with("Approved, but"), "{name}: it's done");
+        assert_eq!(told.ends_with(MORE_ASKED), asked == 6, "{name}");
+    }
+}
+
+/// What the owner is told of a deletion says how many went, and when some
+/// couldn't be read.
+#[test]
+fn a_deletion_is_told_with_what_went() {
+    let told = |messages, unread| {
+        let gone = crate::conversation_store::said::Gone {
+            messages,
+            unread,
+            ..Default::default()
+        };
+        deleted(" today", gone)
+    };
+    assert_eq!(
+        told(1, false),
+        "Deleted the message you wrote today, for good."
+    );
+    assert!(told(2, false).ends_with(", for good, with the one that asked for it."));
+    assert!(told(4, false).ends_with(", for good, with the 3 that asked for it."));
+    assert!(told(1, true).ends_with(crate::said::MAY_STAY));
+}
+
+/// A deletion that waits is said to be one of a message that can't be read
+/// now, while the messages can't: never shown as if there were nothing more.
+#[test]
+fn a_waiting_deletion_says_its_message_cant_be_read() {
+    let owner = Owner::new("mf-cant-show");
+    remembers(&owner, "The owner likes tea.");
+    owner.sends("a", SAID);
+    let cell = owner.sends("b", ASK);
+    crate::conversation_taint::unheld(&cell);
+    owner.new_conversation();
+    let cell = owner.sends("c", ASK);
+    crate::conversation_taint::unheld(&cell);
+    finds(&owner, &cell, "B14 level");
+    let asked = forgets(&owner, &cell, ASK, "said/0");
+    assert_eq!(asked, MemoryResult::Proposed);
+    owner.plants("said-0", b"{");
+    let items = waiting(&owner);
+    let changes: Vec<bool> = items
+        .iter()
+        .map(|item| item.change == UNREAD_MESSAGE && item.state == ReviewState::Waiting)
+        .collect();
+    assert_eq!(changes, [true]);
+}
+
+/// One they approve that can't be read isn't said to be gone.
+#[test]
+fn an_approved_deletion_that_cant_be_made_says_so() {
+    let owner = Owner::new("mf-unread");
+    remembers(&owner, "The owner likes tea.");
+    owner.sends("a", SAID);
+    let cell = owner.sends("b", ASK);
+    crate::conversation_taint::unheld(&cell);
+    owner.new_conversation();
+    let cell = owner.sends("c", ASK);
+    crate::conversation_taint::unheld(&cell);
+    finds(&owner, &cell, "B14 level");
+    assert_eq!(
+        forgets(&owner, &cell, ASK, "said/0"),
+        MemoryResult::Proposed
+    );
+    owner.plants("said-0", b"{");
+    let items = waiting(&owner);
+    decides(&owner, items.first().unwrap(), true);
+    let told = owner.told().pop().unwrap();
+    assert!(told.starts_with("Approved, but that message couldn't be read"));
+}
+
+/// One they approve that can't be read isn't said to be gone either when
+/// the one that asked for it went; and one that went is, whatever else
+/// can't be read.
+#[test]
+fn only_a_message_that_went_is_said_to_be_gone() {
+    for lost in ["said-0", "said-1"] {
+        let owner = Owner::new(&format!("mf-half-unread-{lost}"));
+        remembers(&owner, "The owner likes tea.");
+        owner.sends("a", SAID);
+        // Two pages full, so those that ask are in another.
+        let mut message = owner.kept().pop().unwrap();
+        for (page, text) in [(0, SAID), (1, "The dentist is on Friday.")] {
+            message.id = page * 1024;
+            message.text = String::from(text);
+            let whole = serde_json::json!({"next": 1024, "said": [message]});
+            owner.plants(&format!("said-{page}"), whole.to_string().as_bytes());
+        }
+        owner.new_conversation();
+        let cell = owner.sends("c", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        assert_eq!(
+            forgets(&owner, &cell, ASK, "said/0"),
+            MemoryResult::Proposed
+        );
+        owner.plants(lost, b"{");
+        let items = waiting(&owner);
+        decides(&owner, items.first().unwrap(), true);
+        let told = owner.told().pop().unwrap();
+        let store = crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+        let left: Vec<u64> = store
+            .read()
+            .unwrap()
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect();
+        if lost == "said-0" {
+            assert!(told.starts_with("Approved, but that message couldn't be read"));
+            assert_eq!(left, [1024]);
+        } else {
+            assert!(told.starts_with("Deleted the message you wrote, for good"));
+            assert!(left.is_empty());
+        }
+    }
+}
+
+/// A long message is shown on the Review page by its start, within what
+/// the page takes, at whole characters.
+#[test]
+fn a_long_message_is_shown_by_its_start() {
+    let most = crate::review_queue::MAX_CHANGE_BYTES;
+    let long = "\u{e9}".repeat(most);
+    let shown = shown_in_review(&long);
+    assert!(shown.len() <= most && shown.len() > most - 4);
+    assert!(shown.ends_with('\u{2026}'));
+    let whole = "x".repeat(most);
+    assert!(shown_in_review(&whole) == whole, "it differs");
+}

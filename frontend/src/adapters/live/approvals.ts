@@ -351,6 +351,7 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'runs':
             case 'goals':
             case 'memory':
+            case 'said':
             case 'skills':
             case 'decisions':
             case 'covered':

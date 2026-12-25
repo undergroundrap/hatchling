@@ -515,6 +515,86 @@ pub(crate) fn supports(quoted: &str, words: &str) -> bool {
     unsaid(quoted, words).is_none()
 }
 
+/// Whether the owner's message `said` says some of `words`, a memory
+/// (WO-081), but maybe not all: [`supports`], of words that have a term at
+/// all. Words with none would be said by every message.
+pub(crate) fn says_some(said: &str, words: &str) -> bool {
+    !terms(words).is_empty() && supports(said, words)
+}
+
+/// Whether the owner's message `said` says `words`, a memory (WO-081), so
+/// that it's deleted with it when they forget that.
+///
+/// Every term of the memory stands in one passage of it, two neighbouring
+/// sentences, numbers by value and words by their stem: "I like tea" says
+/// "The owner likes tea". Half of them, enough to keep a memory the owner
+/// was asked about, isn't enough to delete what they wrote: "My sister likes
+/// gymnastics" would go with the tea. Terms all over a long message say
+/// nothing together either.
+///
+/// One or two terms are in much that isn't it, so then the passage has to
+/// say nothing else ([`FEW_TERMS`]): "I'm vegetarian" says "The user is
+/// vegetarian", and "Book a vegetarian place for Ana" doesn't.
+pub(crate) fn says_all(said: &str, words: &str) -> bool {
+    has_all(said, words, |few, terms, said| {
+        !few || said.iter().all(|word| terms.contains(word))
+    })
+}
+
+/// Whether a passage of `said` has every term of `words` in it, whatever
+/// else it says: less than [`says_all`] of a memory of few terms.
+pub(crate) fn mentions_all(said: &str, words: &str) -> bool {
+    has_all(said, words, |_, _, _| true)
+}
+
+/// What each term of `words` begins with, however it ends: a text without
+/// it says that term nowhere. Empty, as in every text, for a number, which
+/// a word may say as well. None for what an apostrophe leaves, which
+/// [`has_all`] doesn't look for either: "I got a cat" says "I've got a cat".
+pub(crate) fn begins_of(words: &str) -> Vec<String> {
+    let begins = |term: &String| {
+        if number(term).is_some() {
+            return String::new();
+        }
+        crate::said_rank::without_ending(term).to_owned()
+    };
+    terms(words)
+        .iter()
+        .filter(|term| !LEFT_BY_APOSTROPHES.contains(&term.as_str()))
+        .map(begins)
+        .collect()
+}
+
+/// A memory of fewer terms than this is said only by a passage that says
+/// nothing else.
+const FEW_TERMS: usize = 3;
+
+/// What an apostrophe leaves of "I'm", "I've", "I'll", "you're" and "I'd":
+/// it says nothing. Of "don't" it leaves what says something.
+const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
+
+/// The terms of a text, each by its stem and a number by its value.
+type Stems = std::collections::BTreeSet<String>;
+
+/// Whether a passage of `said` has every term of `words` in it, and `alone`
+/// says so, given whether those are few, them, and the passage's own.
+fn has_all(said: &str, words: &str, alone: impl Fn(bool, &Stems, &Stems) -> bool) -> bool {
+    let stems = |text: &str| -> Stems {
+        let of = |term: &String| {
+            let term = compared(term);
+            crate::said_rank::without_ending(&term).to_owned()
+        };
+        let says = |term: &&String| !LEFT_BY_APOSTROPHES.contains(&term.as_str());
+        terms(text).iter().filter(says).map(of).collect()
+    };
+    let terms = stems(words);
+    !terms.is_empty()
+        && crate::said_rank::passages(said).iter().any(|passage| {
+            let said = stems(passage);
+            terms.is_subset(&said) && alone(terms.len() < FEW_TERMS, &terms, &said)
+        })
+}
+
 /// What of `words` the owner's `quoted` words don't say, by
 /// [`supports`]' rules (#1110).
 #[derive(Debug, Clone, PartialEq, Eq)]

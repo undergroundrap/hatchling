@@ -1559,6 +1559,50 @@ pub(crate) mod tests {
         assert_eq!(scratch.read("memory/newer"), None);
     }
 
+    /// WO-081: a backup brings what the owner said back to a new install,
+    /// readable with the key it brings; and each level of reset leaves none
+    /// of it.
+    #[test]
+    fn what_the_owner_said_is_backed_up_and_reset() {
+        let owner = crate::said::tests::Owner::new("backup");
+        let text = "The car is a Fiat.";
+        owner.sends("a", text);
+        let place = |path: &Path| Place {
+            name: String::from("conversation"),
+            path: path.to_owned(),
+            part: Part::Conversation,
+        };
+        let from = [place(&owner.config.scheduler.conversation)];
+        let scratch = Scratch::new("said");
+        let file = scratch.0.join("hatchling.backup");
+        write_backup(&from, &owner.key, b"ring", &file).unwrap();
+        let mut opened = fs::File::open(&file).unwrap();
+        archive_keyring(&mut opened).unwrap();
+        let mut reader = ArchiveReader::new(opened, &owner.key, b"ring").unwrap();
+        let anew = crate::said::tests::Owner::new("restored");
+        let to = [place(&anew.config.scheduler.conversation)];
+        let by_name: BTreeMap<&str, &Place> = to
+            .iter()
+            .map(|place| (place.name.as_str(), place))
+            .collect();
+        let staging = scratch.0.join("staging");
+        fresh_staging(&staging).unwrap();
+        stage(&mut reader, &by_name, &staging).unwrap();
+        swap_in(&to, &staging, &[hatchling_sys::euid()]).unwrap();
+        let kept = |config: &Config| {
+            let said = crate::conversation_store::said::Said::of(config, &owner.key).unwrap();
+            said.read().unwrap().messages
+        };
+        let back = kept(&anew.config);
+        assert!(matches!(back.as_slice(), [one] if one.text == text));
+        for level in [Level::Conversation, Level::Agent, Level::Everything] {
+            owner.sends("b", text);
+            assert!(!kept(&owner.config).is_empty());
+            clear_level(&from, level, &[hatchling_sys::euid()]).unwrap();
+            assert!(kept(&owner.config).is_empty());
+        }
+    }
+
     /// The mode of the directory at `relative` in `scratch`.
     fn dir_mode(scratch: &Scratch, relative: &str) -> u32 {
         fs::metadata(scratch.0.join(relative))
@@ -1831,10 +1875,9 @@ pub(crate) mod tests {
             b"print(1)\n".to_vec(),
         );
         let made = crate::schedule_ops::script::create(
-            &config,
-            &key,
+            (&config, &key),
             &when,
-            "Rain",
+            ("Rain", None),
             &script.unwrap(),
             hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap(),
         );

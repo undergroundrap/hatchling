@@ -55,6 +55,9 @@ pub const MAX_OFFERS: usize = 8;
 /// something that is there to see, never the only word of it.
 pub const MAX_NOTES: usize = 64;
 
+/// The most words held as not the owner's own at once.
+const MAX_HELD_WORDS: usize = 256;
+
 /// What the owner asked in a chat run whose answer ran out of steps,
 /// offered for them to keep for later.
 struct Offer {
@@ -156,6 +159,13 @@ struct HubState {
     conversation: u64,
     /// What the owner started the conversation for, when they said.
     started_for: Option<String>,
+    /// Words in a conversation that aren't its owner's own, whatever they
+    /// look like, each with the conversation: the newest [`MAX_HELD_WORDS`].
+    held_words: VecDeque<(u64, String)>,
+    /// The conversation whose chat box the app put words in that aren't
+    /// the owner's own, and how many messages sent in it may yet be those:
+    /// what waited then, and the next.
+    put: Option<(u64, usize)>,
     /// What the owner may keep for later from the conversation open now,
     /// the oldest first.
     offers: VecDeque<Offer>,
@@ -622,6 +632,73 @@ impl LocalHub {
         state.continuing = None;
     }
 
+    /// Holds `words` as not the owner's own in the conversation numbered
+    /// `conversation`: whoever reads what's said in it may ask
+    /// ([`held_words`](Self::held_words)). In memory alone; past
+    /// [`MAX_HELD_WORDS`] another conversation's oldest go. Whether they're
+    /// held: not where this one has as many, and none of its own is let go.
+    #[must_use]
+    pub fn hold_words(&self, conversation: u64, words: &str) -> bool {
+        let mut state = self.state();
+        if state
+            .held_words
+            .iter()
+            .any(|(of, held)| *of == conversation && held == words)
+        {
+            return true;
+        }
+        if state.held_words.len() >= MAX_HELD_WORDS {
+            let other = state
+                .held_words
+                .iter()
+                .position(|(of, _)| *of != conversation);
+            let Some(other) = other else {
+                return false;
+            };
+            state.held_words.remove(other);
+        }
+        state.held_words.push_back((conversation, words.to_owned()));
+        true
+    }
+
+    /// The app put words that aren't the owner's own in the chat box of the
+    /// conversation open now: the next message sent may be them, whatever
+    /// the owner made of them.
+    pub fn put_in_box(&self) {
+        let mut state = self.state();
+        let now = state.conversation;
+        let waiting = state.inbound.iter().filter(|(_, of)| *of == now).count();
+        state.put = Some((now, waiting.saturating_add(1)));
+    }
+
+    /// Whether the message now taken, sent in the conversation numbered
+    /// `conversation`, may be what the app put in its chat box
+    /// ([`put_in_box`](Self::put_in_box)).
+    #[must_use]
+    pub fn takes_put(&self, conversation: u64) -> bool {
+        let mut state = self.state();
+        let Some((_, left)) = state.put.filter(|(of, _)| *of == conversation) else {
+            return false;
+        };
+        state.put = left
+            .checked_sub(1)
+            .filter(|left| *left > 0)
+            .map(|left| (conversation, left));
+        true
+    }
+
+    /// The words held in the conversation numbered `conversation`, the
+    /// oldest first.
+    #[must_use]
+    pub fn held_words(&self, conversation: u64) -> Vec<String> {
+        self.state()
+            .held_words
+            .iter()
+            .filter(|(of, _)| *of == conversation)
+            .map(|(_, words)| words.clone())
+            .collect()
+    }
+
     /// Keeps `line`, a note of the broker's own, for the next run that
     /// answers the owner, by `key`: a note by the same key is replaced.
     /// Held in memory alone; past [`MAX_NOTES`] the oldest goes.
@@ -941,6 +1018,56 @@ impl LocalHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words held as not the owner's own are held for their conversation
+    /// alone, each once. Past the most, another's go, and none of its own:
+    /// it's said that they aren't held (WO-081).
+    #[test]
+    fn words_are_held_for_their_conversation() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        assert!(hub.hold_words(0, "a"));
+        assert!(hub.hold_words(0, "a"));
+        assert!(hub.hold_words(1, "a"));
+        assert!(hub.hold_words(0, "b"));
+        assert_eq!(hub.held_words(0), ["a", "b"]);
+        assert_eq!(hub.held_words(1), ["a"]);
+        assert!(hub.held_words(2).is_empty());
+        for each in 3..MAX_HELD_WORDS {
+            assert!(hub.hold_words(1, &each.to_string()));
+        }
+        assert_eq!(hub.held_words(0), ["a", "b"]);
+        assert!(hub.hold_words(1, "one more"));
+        assert_eq!(hub.held_words(0), ["b"]);
+        assert!(hub.hold_words(1, "the last"));
+        assert!(hub.held_words(0).is_empty());
+        assert!(!hub.hold_words(1, "too many"));
+        assert!(hub.hold_words(1, "a"), "held already");
+        assert_eq!(hub.held_words(1).len(), MAX_HELD_WORDS);
+        assert!(!hub.held_words(1).contains(&String::from("too many")));
+    }
+
+    /// What the app put in the chat box may be any message that waited, or
+    /// the next: each is said to be, once, and none of another conversation
+    /// (WO-081).
+    #[test]
+    fn what_was_put_in_the_box_is_the_next_sent() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let sends = || {
+            let _ = hub.inject(Message {
+                sender: SenderId(String::from("api")),
+                channel: ChannelId::local(),
+                text: String::from("hello"),
+            });
+        };
+        assert!(!hub.takes_put(0));
+        sends();
+        hub.new_conversation();
+        sends();
+        hub.put_in_box();
+        assert!(!hub.takes_put(0), "sent in the one before");
+        assert!(hub.takes_put(1) && hub.takes_put(1), "what waited, then it");
+        assert!(!hub.takes_put(1));
+    }
 
     /// The conversation may keep going once the chat says so, until it
     /// says it may not or a new conversation starts; one said of a

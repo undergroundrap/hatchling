@@ -35,6 +35,7 @@ import type { GoalsPort } from '../../session/goals.js';
 import type { FeedPort } from '../../session/feed.js';
 import type { IdeasPort } from '../../session/ideas.js';
 import type { ReviewPort } from '../../session/review.js';
+import type { SaidPort } from '../../session/said.js';
 import type { BlockedSitesPort } from '../../session/blocked-sites.js';
 import type { RunsPort } from '../../session/runs.js';
 import type { HappeningsPort } from '../../session/happenings.js';
@@ -54,6 +55,7 @@ import { LiveHappenings } from './happenings.js';
 import { LiveIdeas } from './ideas.js';
 import { LiveMemory } from './memory.js';
 import { LiveReview } from './review.js';
+import { LiveSaid } from './said.js';
 import { LiveRuns } from './runs.js';
 import { LiveCovered } from './covered.js';
 import { LiveSideChats } from './side-chats.js';
@@ -71,6 +73,8 @@ const NOT_STARTED: Readonly<Record<Refusal, string>> = {
     unavailable: 'Hatchling cannot start a new conversation right now, so the agent still has the last one.',
     not_granted: 'This connection may not start a new conversation, so the agent still has the last one.',
 };
+/** What's added when what the owner wrote was to go with it. */
+const NOT_FORGOTTEN = 'What you wrote in it may still be kept: look under What you’ve said, on your Memory page.';
 const NOT_STOPPED: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so the agent is still working.',
     bad_request: 'Hatchling has no such conversation, so nothing was stopped.',
@@ -131,6 +135,9 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly #memory: LiveMemory;
     /** Each kept memory's details, and confirming one: straight to the broker, never as a Command. */
     readonly memoryDetails: MemoryDetailsPort;
+    readonly #said: LiveSaid;
+    /** What the owner wrote in earlier conversations (WO-081): straight to the broker, never as a Command. */
+    readonly whatYouSaid: SaidPort;
     /** What background work may not apply on its own, waiting on the Memory page: straight to the broker, never as a Command. */
     readonly review: ReviewPort;
     readonly #review: LiveReview;
@@ -189,7 +196,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.scheduleEdits = new ScheduleEdits(this.#client, this.#schedules, () => `live-command-${++this.#serial}`);
         this.signIns = new LiveSignIns(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.codes = { give: (sessionId, code) => this.#surfaces.giveCode(sessionId, code) };
-        this.conversations = { start: (chatId, idea) => this.#newConversation(chatId, idea) };
+        this.conversations = { start: (chatId, idea, forget) => this.#newConversation(chatId, idea, forget) };
         this.#usage = new LiveUsage(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.usage = this.#usage;
         this.model = new LiveModel(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
@@ -200,7 +207,9 @@ export class LiveAdapter implements ProtocolAdapter {
         this.feed = this.#feed;
         this.#ideas = new LiveIdeas(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`, this.#chats);
         this.ideas = this.#ideas;
-        this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#said = new LiveSaid(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, undefined, () => sides.chats().map(({ chat_id: id, title }) => ({ id, title })));
+        this.whatYouSaid = this.#said;
+        this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, this.#said);
         this.memoryDetails = this.#memory;
         this.#review = new LiveReview(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.review = this.#review;
@@ -423,9 +432,9 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: false, message: NOT_GOING[reply.result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so it is not confirmed that the agent will keep going.' };
     }
-    /** Start a new conversation: the agent is given nothing said before it. The broker's notice shows where. With `idea`, the broker knows which idea the conversation is for. */
-    async #newConversation(chatId: string, idea?: string): Promise<CommandResult> {
-        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'new_conversation', chat_id: wireChat(chatId), ...(idea === undefined ? {} : { idea }) });
+    /** Start a new conversation: the agent is given nothing said before it. The broker's notice shows where. With `idea`, the broker knows which idea the conversation is for; with `forget`, it deletes what the owner wrote in the last one first (WO-081). */
+    async #newConversation(chatId: string, idea?: string, forget = false): Promise<CommandResult> {
+        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'new_conversation', chat_id: wireChat(chatId), ...(idea === undefined ? {} : { idea }), ...(forget ? { forget } : {}) });
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
         const result = reply.result;
@@ -438,7 +447,7 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: true, message: 'New conversation started.' };
         }
         if (result.result === 'refused')
-            return { ok: false, message: NOT_STARTED[result.reason] };
+            return { ok: false, message: forget ? `${NOT_STARTED[result.reason]} ${NOT_FORGOTTEN}` : NOT_STARTED[result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so the new conversation is not confirmed.' };
     }
     /** Stop the run of the chat `chatId` (WO-051): its whole tree ends at once, nothing it says after is shown, and the broker's notice in the chat says so. */
@@ -502,6 +511,7 @@ export class LiveAdapter implements ProtocolAdapter {
                     this.#inbox.told(body.chat_id, this.#surfaces.work.mayWork(appChat(body.chat_id)));
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
+                this.#said.observe(event);
                 this.#usage.observe(body);
                 this.#happenings.chat(body, event.ts);
                 // Hatchling's own word follows what it did for the owner, a

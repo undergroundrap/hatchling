@@ -303,6 +303,11 @@ export type ActivityEvent = {
      */
     readonly refusals?: readonly (ToolRefusal)[];
     /**
+     * How many of the owner's earlier messages its searches were given
+     * (v50, WO-081), as the broker counted them: never what they say.
+     */
+    readonly said?: number;
+    /**
      * The skills it was told of as the owner enabled them, by name
      * (v44, WO-069), in the order told, at most 64: never what their
      * descriptions say. Empty when it was told of none.
@@ -439,7 +444,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'tell_of_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'tell_of_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -2705,7 +2710,24 @@ export type KeptResult = {
     readonly next?: string | null;
     readonly result: 'listed';
 } | {
+    /**
+     * How many others name the same things, and stay.
+     */
+    readonly alike?: number;
+    /**
+     * How many of the owner's messages went.
+     */
+    readonly messages?: number;
     readonly result: 'forgotten';
+    /**
+     * The newest of those that stay, for the owner to look at: at most
+     * [`MOST_STAYED`], and as many as fit the answer.
+     */
+    readonly stayed?: readonly (SaidKept)[];
+    /**
+     * Whether some couldn't be read, so one that says it may stay.
+     */
+    readonly unread?: boolean;
 } | {
     readonly result: 'confirmed';
 } | {
@@ -2749,6 +2771,10 @@ export type KeptResult = {
     readonly result: 'would_save';
 } | {
     /**
+     * How many others name the same things, and stay.
+     */
+    readonly alike?: number;
+    /**
      * The memories whose words or kind changed.
      */
     readonly changed: number;
@@ -2760,11 +2786,23 @@ export type KeptResult = {
      * The new memories kept.
      */
     readonly kept: number;
+    /**
+     * How many of the owner's messages went with what it forgot.
+     */
+    readonly messages?: number;
     readonly result: 'saved';
+    /**
+     * The newest of those that stay, within the same bounds.
+     */
+    readonly stayed?: readonly (SaidKept)[];
     /**
      * The document now.
      */
     readonly text: string;
+    /**
+     * Whether some couldn't be read, so one that says it may stay.
+     */
+    readonly unread?: boolean;
     /**
      * Its version now.
      */
@@ -3149,6 +3187,12 @@ export type MemoryResult = {
      */
     readonly left_out: number;
     readonly result: 'recalled';
+    /**
+     * What a search found of what the owner sent in earlier
+     * conversations (v46, WO-081): none when it was no search, or they
+     * aren't kept.
+     */
+    readonly said?: SaidFound | null;
     /**
      * What the memories the index had no room for are about (v44,
      * #1108), each JSON-encoded `{"words", "count"}`: the words their
@@ -4238,6 +4282,181 @@ export type RunsResult = {
 } | {
     readonly result: 'failed';
 };
+/**
+ * What a search found of the owner's own earlier messages (WO-081): a
+ * record of what they sent, never a request, and never their word now.
+ */
+export type SaidFound = {
+    /**
+     * How many are kept that weren't searched: they went to another model
+     * server than the run's, and the owner hasn't allowed it them.
+     */
+    readonly held_back?: number;
+    /**
+     * Whether more was found than one search gives.
+     */
+    readonly more?: boolean;
+    /**
+     * Those in the owner's own words, the newest first.
+     */
+    readonly own?: readonly (SaidHit)[];
+    /**
+     * Those whose words may be somebody else's, the newest first: what
+     * they pasted or quoted.
+     */
+    readonly pasted?: readonly (SaidHit)[];
+    /**
+     * Whether the run has been given as much as one is in all, or has
+     * searched as often as one may: then nothing was looked at, and more
+     * may match.
+     */
+    readonly spent?: boolean;
+    /**
+     * Whether they were searched.
+     */
+    readonly state: SaidState;
+    /**
+     * Whether some couldn't be read.
+     */
+    readonly unread?: boolean;
+};
+/**
+ * One of the owner's earlier messages, as a search gives it (WO-081).
+ */
+export type SaidHit = {
+    /**
+     * The day they sent it, and how long ago that is, as they'd say it.
+     */
+    readonly day: string;
+    /**
+     * Whether it was in another chat than the run's.
+     */
+    readonly elsewhere?: boolean;
+    /**
+     * What forgets it: `said/` and its number.
+     */
+    readonly id: string;
+    /**
+     * The passage found and what's around it: data.
+     */
+    readonly text: string;
+};
+/**
+ * One of the owner's own earlier messages, as their app lists it (v50,
+ * WO-081).
+ */
+export type SaidKept = {
+    /**
+     * When they sent it, in Unix seconds.
+     */
+    readonly at: number;
+    /**
+     * The chat it was sent in.
+     */
+    readonly chat_id: string;
+    /**
+     * Whether only its start and its end are kept.
+     */
+    readonly cut?: boolean;
+    /**
+     * What deletes it.
+     */
+    readonly id: string;
+    /**
+     * Whether it's kept as words that may be somebody else's.
+     */
+    readonly pasted?: boolean;
+    /**
+     * What's kept of it.
+     */
+    readonly text: string;
+};
+/**
+ * An operation on the owner's own earlier messages (v50, WO-081), from
+ * their app.
+ */
+export type SaidOp = {
+    /**
+     * The page after the one whose answer said this as its `next`;
+     * none for the first.
+     */
+    readonly after?: string | null;
+    /**
+     * Only those that have each of these words in them, capitals or
+     * not.
+     */
+    readonly find?: string | null;
+    readonly op: 'list';
+} | {
+    /**
+     * It, as listed.
+     */
+    readonly id: string;
+    readonly op: 'forget';
+} | {
+    readonly op: 'forget_all';
+} | {
+    /**
+     * Whether to.
+     */
+    readonly on: boolean;
+    readonly op: 'keep';
+};
+/**
+ * The result of a [`SaidOp`].
+ */
+export type SaidResult = {
+    /**
+     * How many there are, or how many have the words looked for: said
+     * on the first page.
+     */
+    readonly count?: number | null;
+    /**
+     * Whether older ones went, to make room: said on the first page.
+     */
+    readonly full?: boolean;
+    /**
+     * The page.
+     */
+    readonly messages: readonly (SaidKept)[];
+    /**
+     * What to ask for as `after` for the next page; none on the last.
+     */
+    readonly next?: string | null;
+    /**
+     * Whether they're kept.
+     */
+    readonly on: boolean;
+    readonly result: 'listed';
+    /**
+     * When the oldest there is was sent, in Unix seconds: said on the
+     * first page.
+     */
+    readonly since?: number | null;
+    /**
+     * Whether some may be there that aren't listed: they can't be read,
+     * or a deletion of all couldn't take them. `forget_all` deletes those too.
+     */
+    readonly unread?: boolean;
+} | {
+    readonly result: 'forgotten';
+} | {
+    /**
+     * Whether they are.
+     */
+    readonly on: boolean;
+    readonly result: 'kept';
+} | {
+    readonly result: 'not_found';
+} | {
+    readonly result: 'off';
+} | {
+    readonly result: 'failed';
+};
+/**
+ * Whether the owner's earlier messages were searched (WO-081).
+ */
+export type SaidState = 'searched' | 'not_this_run' | 'unreadable' | 'no_words';
 /**
  * What became of a change to a schedule (v50, WO-076). Whatever isn't
  * `changed` changed nothing, but for `failed`. The same change is safe to
@@ -7057,6 +7276,11 @@ export type UiAction = {
      */
     readonly chat_id: string;
     /**
+     * Delete what the owner wrote in the conversation that ends too
+     * (v50, WO-081). Left out, it's kept, for the agent to find.
+     */
+    readonly forget?: boolean;
+    /**
      * The idea on the owner's Ideas page the new conversation is
      * for, when they started one: the broker then knows which
      * conversation its answer comes in.
@@ -7257,6 +7481,12 @@ export type UiAction = {
      * The operation.
      */
     readonly op: KeptOp;
+} | {
+    readonly action: 'manage_said';
+    /**
+     * The operation.
+     */
+    readonly op: SaidOp;
 } | {
     readonly action: 'manage_skills';
     /**
@@ -7693,6 +7923,12 @@ export type UiActionResult = {
      */
     readonly outcome: KeptResult;
     readonly result: 'memory';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: SaidResult;
+    readonly result: 'said';
 } | {
     /**
      * The result.

@@ -47,7 +47,7 @@ const NOT_SUBJECTS: [&str; 10] = [
 ];
 
 /// Words too common to tell items apart.
-const STOP_WORDS: [&str; 30] = [
+pub const STOP_WORDS: [&str; 30] = [
     "the", "and", "for", "are", "with", "that", "this", "they", "their", "them", "was", "were",
     "has", "have", "had", "not", "but", "you", "your", "its", "from", "our", "all", "any", "can",
     "will", "just", "into", "than", "then",

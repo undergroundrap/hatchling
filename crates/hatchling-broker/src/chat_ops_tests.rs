@@ -18,6 +18,7 @@ use crate::api_ops::{Ops, Replies, keep_for_the_app};
 use crate::approval_board::board;
 use crate::approvals::State;
 use crate::conversation_store::ConversationStore;
+use crate::conversation_store::said::Before;
 use crate::conversation_store::tests::{kept, running};
 use crate::held_check::HeldHit;
 use crate::run_launcher::Stoppable;
@@ -323,6 +324,7 @@ fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
                 UiAction::NewConversation {
                     chat_id: chat_id(),
                     idea: None,
+                    forget: false,
                 },
             ] {
                 assert_eq!(
@@ -472,6 +474,7 @@ fn without_a_list_to_read_the_main_chat_still_works() {
             UiAction::NewConversation {
                 chat_id: chat_id(),
                 idea: None,
+                forget: false,
             },
         ] {
             assert_eq!(after.does(&asked), refused(ActionRefusal::Unavailable));
@@ -572,6 +575,7 @@ fn a_deleted_chat_takes_nothing_more() {
                 UiAction::NewConversation {
                     chat_id: chat_id(),
                     idea: None,
+                    forget: false,
                 },
                 UiAction::BeginFileIn {
                     chat_id: chat_id(),
@@ -613,6 +617,7 @@ fn what_only_the_main_chat_has_is_refused_in_another() {
             UiAction::NewConversation {
                 chat_id: chat_id(),
                 idea: Some(String::from("sg-1")),
+                forget: false,
             },
         ] {
             assert_eq!(world.does(&asked), refused(ActionRefusal::MainChatOnly));
@@ -632,13 +637,14 @@ fn a_new_conversation_starts_in_the_chat_it_names() {
         let new = UiAction::NewConversation {
             chat_id: id.clone(),
             idea: None,
+            forget: false,
         };
         let started = UiActionResult::ConversationStarted {
             chat_id: id.clone(),
         };
         assert_eq!(world.does(&new), started);
         assert_eq!((side.hub.conversation(), world.hub.conversation()), (1, 0));
-        let said = String::from(crate::api_ops::NEW_CONVERSATION);
+        let said = String::from(crate::api_ops::NEW_CONVERSATION_KEPT);
         assert_eq!(world.said(), [(id.clone(), ChatAuthor::System, said)]);
         assert_ne!(world.left_of(&id), [""; 0]);
         world.delete(&id);
@@ -647,7 +653,7 @@ fn a_new_conversation_starts_in_the_chat_it_names() {
         let store = store.in_chat(Some(id.clone()));
         assert!(
             store
-                .start_new_in(&side.hub, || unreachable!("it's gone"))
+                .start_new_in(&side.hub, || unreachable!("it's gone"), Before::Goes)
                 .is_err()
         );
         assert_eq!(world.left_of(&id), [""; 0]);
@@ -1185,6 +1191,7 @@ fn what_tracing_left_and_cant_go_is_said_and_holds_up_no_chat() {
             let begin = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
                 idea: None,
+                forget: false,
             };
             let done = ops.handle(&owner, &begin, &mut Replies::default());
             assert_eq!(done.1, ApiOutcome::Served);
@@ -1201,7 +1208,7 @@ fn what_tracing_left_and_cant_go_is_said_and_holds_up_no_chat() {
         }
         new(&held);
         assert!(within.is_dir());
-        let begun = crate::api_ops::NEW_CONVERSATION;
+        let begun = crate::api_ops::NEW_CONVERSATION_KEPT;
         let main = |text: String| (String::from(LOCAL_CHAT), ChatAuthor::System, text);
         let left = "Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer. Hatchling tries again when it next starts, and its log says why.";
         let said = [
@@ -1493,7 +1500,11 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         let new = |chat_id: &str| {
             let chat_id = chat_id.to_owned();
             let idea = None;
-            let begun = world.does(&UiAction::NewConversation { chat_id, idea });
+            let begun = world.does(&UiAction::NewConversation {
+                chat_id,
+                idea,
+                forget: false,
+            });
             assert!(matches!(begun, UiActionResult::ConversationStarted { .. }));
         };
         new(LOCAL_CHAT);
@@ -1512,6 +1523,7 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         let begin = UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),
             idea: None,
+            forget: false,
         };
         let done = ops.handle(&owner, &begin, &mut Replies::default());
         assert_eq!(done.1, ApiOutcome::Served);
@@ -1526,6 +1538,7 @@ fn begins_anew(world: &World<'_>, id: &str) {
     let begun = world.does(&UiAction::NewConversation {
         chat_id: id.to_owned(),
         idea: None,
+        forget: false,
     });
     assert!(matches!(begun, UiActionResult::ConversationStarted { .. }));
     assert_ne!(hub.conversation(), before);
@@ -1807,3 +1820,6 @@ fn a_schedule_of_a_deleted_chat_says_which_it_was() {
         assert_eq!(after, before);
     });
 }
+
+#[path = "said_sides_tests.rs"]
+mod said_sides;

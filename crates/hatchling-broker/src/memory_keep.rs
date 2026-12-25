@@ -1258,6 +1258,31 @@ fn history_of(
     Ok((named, retired))
 }
 
+/// What the owner's memory `listed`, by its id as their page lists it, says,
+/// and what each it had replaced said, back to the first: what a message of
+/// theirs is held to when they forget it (WO-081). Nothing when it's gone or
+/// doesn't read: then nothing goes with it.
+pub(crate) fn words_of(config: &Config, listed: &str) -> Vec<String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let Ok((principal, store)) = open(config) else {
+        return Vec::new();
+    };
+    let Some((scope, id)) = parse_kept_id(listed, &principal) else {
+        return Vec::new();
+    };
+    let Ok(Some(item)) = store.recall(&principal, &scope, &id, now) else {
+        return Vec::new();
+    };
+    let replaced = history_of(&store, &principal, &item, now)
+        .map(|(_, retired)| retired)
+        .unwrap_or_default();
+    std::iter::once(item.content)
+        .chain(replaced.into_iter().map(|old| old.content))
+        .collect()
+}
+
 /// Adds what `item`'s record names as replaced or merged to `named`, by
 /// id, and those not named before to `next`.
 fn name_onward(
@@ -1607,7 +1632,7 @@ fn forget_for_good(
                 crate::memory_refused::refuse_logged(&owners, &old.content);
             }
             let_go_of_retired_logged(&config.memory.root, store, principal, now);
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         }
         Ok(false) => KeptResult::NotFound,
         Err(error) => {
@@ -2568,7 +2593,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let read = || match handle_kept_op(&config, &KeptOp::Document) {
             KeptResult::Document { text, version } => Some((text, version)),
             KeptResult::Listed { .. }
-            | KeptResult::Forgotten
+            | KeptResult::Forgotten { .. }
             | KeptResult::RecentlyForgotten { .. }
             | KeptResult::Restored
             | KeptResult::Confirmed
@@ -2634,7 +2659,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: id_of("Keep answers short.")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         let (after, after_version) = read().unwrap();
         assert!(!after.contains("Keep answers short."), "{after}");
@@ -3069,7 +3094,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: format!("user/{york}")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert_eq!(
             approve(&config, "task-f", 40),
@@ -3168,7 +3193,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: format!("user/{bath}")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert!(!stored(&config, &bath));
         assert!(!stored(&config, &york), "what it replaced went with it");
@@ -4010,7 +4035,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert!(first.starts_with("user/kept-"), "{first}");
         assert_eq!(
             handle_kept_op(&config, &forget(&first)),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert_eq!(
             handle_kept_op(&config, &forget(&first)),
@@ -4018,7 +4043,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         );
         assert_eq!(
             handle_kept_op(&config, &forget("project/note")),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         for bad in ["note", "session/note", "user/bad id", "user/"] {
             assert_eq!(

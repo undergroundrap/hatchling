@@ -258,6 +258,11 @@ pub enum MemoryResult {
         /// lines begin with, and how many begin with them, the most first,
         /// as many as fit the index's room.
         subjects_json: Vec<String>,
+        /// What a search found of what the owner sent in earlier
+        /// conversations (v46, WO-081): none when it was no search, or they
+        /// aren't kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<SaidFound>,
     },
     /// No item is stored under the id.
     #[serde(rename = "not-found")]
@@ -314,6 +319,81 @@ pub enum MemoryResult {
         /// Why.
         reason: String,
     },
+}
+
+/// What a search found of the owner's own earlier messages (WO-081): a
+/// record of what they sent, never a request, and never their word now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SaidFound {
+    /// Whether they were searched.
+    pub state: SaidState,
+    /// Those in the owner's own words, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<SaidHit>,
+    /// Those whose words may be somebody else's, the newest first: what
+    /// they pasted or quoted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pasted: Vec<SaidHit>,
+    /// How many are kept that weren't searched: they went to another model
+    /// server than the run's, and the owner hasn't allowed it them.
+    #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+    pub held_back: u32,
+    /// Whether some couldn't be read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// Whether the run has been given as much as one is in all, or has
+    /// searched as often as one may: then nothing was looked at, and more
+    /// may match.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spent: bool,
+    /// Whether more was found than one search gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
+/// Whether the owner's earlier messages were searched (WO-081).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SaidState {
+    /// They were.
+    #[default]
+    Searched,
+    /// They weren't: only a run answering the owner in their chat is given
+    /// any.
+    NotThisRun,
+    /// They couldn't be read.
+    Unreadable,
+    /// They weren't: the search has no word to look for.
+    NoWords,
+}
+
+/// One of the owner's earlier messages, as a search gives it (WO-081).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SaidHit {
+    /// What forgets it: `said/` and its number.
+    pub id: String,
+    /// The day they sent it, and how long ago that is, as they'd say it.
+    pub day: String,
+    /// Whether it was in another chat than the run's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+    /// The passage found and what's around it: data.
+    pub text: String,
+}
+
+impl fmt::Debug for SaidHit {
+    /// Which it is, never what it says.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaidHit")
+            .field("id", &self.id)
+            .field("bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A goals operation: the agent's post-handshake write vocabulary for
@@ -6066,6 +6146,7 @@ mod room_tests {
             left_out: 0,
             waiting_json: vec![String::from(r#"{"id":"kept-0a1b"}"#)],
             subjects_json: Vec::new(),
+            said: None,
         };
         let json = serde_json::to_string(&recalled).unwrap();
         assert_eq!(

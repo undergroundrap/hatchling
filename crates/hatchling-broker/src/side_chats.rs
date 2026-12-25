@@ -22,9 +22,12 @@ use hatchling_scheduler::Timestamp;
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
+use super::going::GOING;
+use super::open::{NOTED, OPEN};
+use super::said::Said;
 use super::{
-    AtStart, CARRIED, ConversationStore, Entries, IN_FLIGHT, INDEX, INTERRUPTED, SLOTS, STORE,
-    UNANSWERED, WAITED, WAITING,
+    AtStart, CARRIED, ConversationStore, Entries, HELD_WORDS, IN_FLIGHT, INDEX, INTERRUPTED, SLOTS,
+    STORE, UNANSWERED, WAITED, WAITING,
 };
 use crate::Config;
 use crate::schedule_ops::SealedScheduleStore;
@@ -170,6 +173,14 @@ pub(crate) fn is_id(id: &str) -> bool {
     })
 }
 
+/// The side chat whose the entry `name` is: none for the main chat's, and for
+/// the install's own.
+pub(super) fn id_in(name: &str) -> Option<&str> {
+    let id = name.get(..PREFIX.len() + crate::approval::TOKEN_BYTES * 2)?;
+    let rest = name.get(id.len()..)?;
+    (is_id(id) && rest.starts_with('-')).then_some(id)
+}
+
 /// `said` as a title, without the space around it: none when it isn't one.
 fn title_of(said: &str) -> Option<String> {
     let title = said.trim();
@@ -273,6 +284,10 @@ impl ConversationStore<'_> {
             WAITING,
             WAITED,
             CARRIED,
+            HELD_WORDS,
+            GOING,
+            OPEN,
+            NOTED,
             INDEX,
         ] {
             Self::remove_side(&vault, side)?;
@@ -592,8 +607,9 @@ impl<'k> SideChats<'k> {
         }
     }
 
-    /// Removes what there is of the side chat `id`: its entries, the memories
-    /// it asked to keep or forget that still wait for the owner, its runs'
+    /// Removes what there is of the side chat `id`: what the owner wrote in it
+    /// (WO-081) and nothing they wrote in another, its entries, the memories it
+    /// asked to keep or forget that still wait for the owner, its runs'
     /// traces, and its line in the list last. What was scheduled in it goes
     /// on, and names it as it answers in the main chat. One that can't all go
     /// keeps its line, and is served no more: the next start does the rest.
@@ -605,7 +621,9 @@ impl<'k> SideChats<'k> {
             if let Some(chat) = listed.iter().find(|chat| chat.id == id) {
                 self.name_in_schedules(chat);
             }
-            // Each is tried, whatever became of the others.
+            // Each is tried, whatever became of the others: what the owner
+            // wrote first, which may note something in the chat's entries.
+            let said = self.forget_said(id);
             let entries = self
                 .store_of(id)
                 .and_then(|store| Ok(store.remove_side_chat()?));
@@ -614,11 +632,12 @@ impl<'k> SideChats<'k> {
             let traces = forget_deleted_chat(self.config, self.keys, id);
             stayed = Stayed {
                 name: true,
-                messages: entries.is_err(),
+                messages: said.is_err() || entries.is_err(),
                 asked: waiting.is_err(),
                 traces: traces.is_err(),
                 left: traces == Ok(Forgotten::TracingLeft),
             };
+            said?;
             entries?;
             waiting.map_err(|error| error.to_string())?;
             traces?;
@@ -651,6 +670,25 @@ impl<'k> SideChats<'k> {
         if let Err(error) = store.chat_deleted(&chat.id, &chat.title) {
             tracing::warn!(%error, "a schedule asked for in a deleted chat won't say so");
         }
+    }
+
+    /// Deletes what the owner wrote in the side chat `id`, from the one list of
+    /// every chat's (WO-081).
+    ///
+    /// # Errors
+    ///
+    /// Why some of it may still be there: what can't be read now is tried
+    /// again.
+    fn forget_said(&self, id: &str) -> Result<(), String> {
+        let Some(said) = Said::of(self.config, self.keys) else {
+            return Ok(());
+        };
+        if said.forget_chat(id)?.waits {
+            return Err(String::from(
+                "some of the owner's messages can't be read, and may be of the chat",
+            ));
+        }
+        Ok(())
     }
 
     /// The store of the side chat `id`.

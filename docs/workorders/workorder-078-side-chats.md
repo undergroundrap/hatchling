@@ -93,6 +93,7 @@ All must pass before the WO closes:
 ## Known limits
 
 - **A message that waits for another chat's run is answered by the model in use when its turn comes,** not the one in use when it was sent. If the owner changes the model meanwhile, to a hosted one too, that one is given the message and what was said in that chat, and what it costs is paid. Settings says so while such a message waits: "What you sent in “Taxes” waits its turn. The model in use then answers it." The chat itself doesn't.
+- **What you wrote in one chat can be found from another.** Your own messages are kept in one list ([WO-081](workorder-081-what-you-said.md)), and a run in any chat is given those its memory search finds, never an answer of the agent's. It's told which were in another chat, not which chat. Deleting a chat deletes those you wrote in it.
 - **A long run in one chat holds up all the others,** for 30 minutes at the most, or until the owner stops it.
 - **What's unread, and what's written and not sent, is kept by the open page alone.** When it's loaded again, the app no longer knows which side chats had something new, and drafts and messages not sent yet are gone. It asks before it's closed with any of the latter.
 - **An app that doesn't know side chats** shows a message in the main chat as working while it waits for another chat's run, and not why. What a side chat's run asks for isn't shown there.

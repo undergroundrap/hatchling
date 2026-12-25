@@ -648,6 +648,19 @@ pub(crate) fn is_started(config: &Config, id: &str) -> bool {
     })
 }
 
+/// What the app puts in the owner's chat box for the suggestion `id`: its
+/// title and what it would do, as `ideaText` writes them. Empty when it
+/// isn't on the page.
+#[must_use]
+pub(crate) fn words_of(config: &Config, id: &str) -> String {
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    read(&config.scheduler.ideas_log())
+        .ok()
+        .and_then(|page| page.into_iter().find(|kept| kept.suggestion_id == id))
+        .map(|kept| format!("{}: {}", kept.title, kept.summary))
+        .unwrap_or_default()
+}
+
 /// Whether `answered` names a run, and the one chat there is: what the
 /// broker writes, and all that's read back.
 fn names_an_answer(answered: &AnsweredIn) -> bool {

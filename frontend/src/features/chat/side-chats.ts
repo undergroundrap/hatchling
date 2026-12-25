@@ -5,6 +5,7 @@
 // only ever that.
 import type { AppContext } from '../../app/context.js';
 import type { TurnState } from '../../protocol/models.js';
+import { calledChat } from '../../session/side-chats.js';
 import type { TaskApproval } from '../../session/task-approvals.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
@@ -36,10 +37,7 @@ export function homeChat(ctx: Chats): string {
 }
 /** What a chat is called in a sentence. */
 export function chatName(ctx: Chats, chatId: string): string {
-    if (chatId === MAIN)
-        return 'the main chat';
-    const title = ctx.state.chats.find(chat => chat.id === chatId)?.title;
-    return title === undefined ? 'a side chat' : `“${title}”`;
+    return calledChat(ctx.state.chats, chatId);
 }
 /** The way to another chat, from a line that came while the owner did something else: `what` it leads to, so that no press is taken for another. */
 function wayTo(label: string, id: string, what: string, go: () => void): HTMLElement {
@@ -95,7 +93,7 @@ export function onlyInMain(ctx: AppContext, what: 'files' | 'call'): void {
 export const SIDE_CHAT_START: readonly [
     title: string,
     said: string
-] = ['A conversation of its own', 'Hatchling isn’t given what’s said in your other chats, only what it remembers. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
+] = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
 /** The list's own place in the panel, connected to Hatchling: what it says when it has no chat to show, or couldn't be read. */
 export function sideChatsNote(ctx: AppContext, hasChats: boolean): HTMLElement | null {
     const list = ctx.sideChats?.list();
@@ -128,7 +126,7 @@ export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, h
     const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
     const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
     const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
-    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
 export function unknownChat(ctx: AppContext): HTMLElement {

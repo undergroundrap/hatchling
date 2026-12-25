@@ -174,15 +174,13 @@ pub struct Lost {
 pub type Unread = (u64, bool);
 
 impl LoopState {
-    /// As it is for `exchanges`, all there are: from the start when their
-    /// numbers start again below the last it read, as a store that was
-    /// cleared does, and the newest isn't one it passed over.
+    /// As it is for a store that gave `last` as its last number: from the
+    /// start when that's below the last it read, as in a store that was
+    /// cleared. Not the newest there is: one the owner deleted, or that was
+    /// let go, isn't there any more (WO-081).
     #[must_use]
-    pub fn of<T>(self, exchanges: &[(u64, T)]) -> Self {
-        let again = exchanges.last().is_some_and(|(newest, _)| {
-            Some(*newest) < self.read_to && !self.waiting.contains(newest)
-        });
-        if again {
+    pub fn of(self, last: Option<u64>) -> Self {
+        if last.is_some_and(|last| Some(last) < self.read_to) {
             Self {
                 read_to: None,
                 waiting: Vec::new(),
@@ -196,8 +194,9 @@ impl LoopState {
     }
 
     /// As it is with a damaged record of ideas set aside at `lost`, none when
-    /// there's none, and `newest` the last exchange there is. One it hasn't
-    /// seen before may be from after any of those.
+    /// there's none, and `newest` the last number the store gave: no exchange
+    /// there is has a higher one. One it hasn't seen before may be from after
+    /// any of those.
     #[must_use]
     pub fn beside(self, lost: Option<(i64, i64)>, newest: Option<u64>) -> Self {
         let lost = lost.map(|when| match self.lost {

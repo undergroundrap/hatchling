@@ -43,9 +43,9 @@ use hatchling_core::ui::{
     ActionRefusal, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMessage, ControlRefusal,
     Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal, FileOutRefusal, FolderEntry,
     GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile, LibraryFolder, LibraryStanding,
-    PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SchedulePlan,
-    SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction, UiActionResult, UiEvent,
-    UiEventBody, VaultProtection,
+    PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SaidOp,
+    SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction,
+    UiActionResult, UiEvent, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -56,6 +56,7 @@ use crate::browser_board::{InputRefusal, OwnerAct};
 use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
+use crate::conversation_store::said::{Before, Gone};
 use crate::conversation_store::side::{self, Side, SideChats};
 use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
@@ -94,6 +95,8 @@ enum Owned<'a> {
     Review(&'a ReviewOp),
     /// The skills they enable (WO-046).
     Skills(&'a SkillsOp),
+    /// Their own earlier messages (WO-081).
+    Said(&'a SaidOp),
     /// What each of their runs' model was sent and answered (WO-060).
     Runs(&'a RunsOp),
 }
@@ -435,9 +438,7 @@ impl<'a> Ops<'a> {
                 self.send(chat_id, text, replies)
             }
             UiAction::KeepGoing { chat_id } => self.keep_going(owns, chat_id, replies),
-            UiAction::NewConversation { chat_id, idea } => {
-                self.new_conversation(owns, chat_id, idea.as_deref())
-            }
+            UiAction::NewConversation { .. } => self.new_conversation(owns, action),
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
             UiAction::ManageChats { op } => self.chats(owns, op),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
@@ -464,6 +465,7 @@ impl<'a> Ops<'a> {
             }
             UiAction::ManageGoals { op } => self.owned(owns, Owned::Goals(op)),
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
+            UiAction::ManageSaid { op } => self.owned(owns, Owned::Said(op)),
             UiAction::ManageSkills { op } => self.owned(owns, Owned::Skills(op)),
             UiAction::ListDecisions { side_chats: it } => self.owned(owns, Owned::Decisions(*it)),
             UiAction::ListCovered {} => self.owned(owns, Owned::Covered),
@@ -591,6 +593,9 @@ impl<'a> Ops<'a> {
                     Timestamp::now().as_second(),
                 ),
             },
+            Owned::Said(op) => UiActionResult::Said {
+                outcome: crate::said_ops::handle(self.config, self.key, op),
+            },
             Owned::Covered => UiActionResult::Covered {
                 covered: crate::covered::list(self.config),
             },
@@ -609,7 +614,11 @@ impl<'a> Ops<'a> {
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
                     | SuggestionOp::Restore { .. }) => {
-                        crate::suggestions::handle(self.config, self.hub, op)
+                        let done = crate::suggestions::handle(self.config, self.hub, op);
+                        if let SuggestionOp::Start { id } = op {
+                            self.hold_words_of(id);
+                        }
+                        done
                     }
                 },
             },
@@ -1358,25 +1367,48 @@ impl Ops<'_> {
         (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
     }
 
+    /// Holds what the app puts in the chat box for the suggestion `id` in the
+    /// conversation open now ([`crate::said::hold_in`]): should no new one
+    /// start for it, that's the one it's sent in.
+    fn hold_words_of(&self, id: &str) {
+        let Some(hub) = self.hub else {
+            return;
+        };
+        let words = crate::suggestions::words_of(self.config, id);
+        if words.is_empty() {
+            return;
+        }
+        let conversation = hub.conversation();
+        if let Err(error) = crate::said::hold_in(self.config, self.key, hub, conversation, &words) {
+            tracing::warn!(%error, "words in the owner's chat box aren't held past a restart");
+        }
+        hub.put_in_box();
+    }
+
     /// Starts a new conversation on the local channel (WO-026): the next
     /// run is given nothing said before it. Every app of the owner's is
     /// told, in Hatchling's words, where the new one starts. When the owner
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
-    /// new conversation like any. A side chat starts its own (WO-078).
-    fn new_conversation(
-        &self,
-        owns: bool,
-        chat_id: &str,
-        idea: Option<&str>,
-    ) -> (UiActionResult, ApiOutcome) {
+    /// new conversation like any. With `forget`, what the owner wrote in the
+    /// last one is deleted (WO-081). A side chat starts its own (WO-078).
+    fn new_conversation(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
+        let UiAction::NewConversation {
+            chat_id,
+            idea,
+            forget,
+        } = action
+        else {
+            return refused(ActionRefusal::BadRequest);
+        };
+        let (idea, forget) = (idea.as_deref(), *forget);
         match self.side(chat_id) {
             Ok(None) => {}
-            Ok(Some(side)) => return self.new_side_conversation(&side, idea),
+            Ok(Some(side)) => return self.new_side_conversation(&side, idea, forget),
             Err(reason) => return refused(reason),
         }
         let Some(hub) = self.hub else {
@@ -1385,14 +1417,27 @@ impl Ops<'_> {
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             return refused(ActionRefusal::Unavailable);
         };
+        // What the app puts in the chat box for it isn't the owner's own
+        // words, though they send it: held from the start.
+        let held: Vec<String> = idea
+            .map(|idea| crate::suggestions::words_of(self.config, idea))
+            .into_iter()
+            .collect();
         // Only an idea the owner started has a conversation of its own.
         let idea = idea
             .filter(|idea| crate::suggestions::is_started(self.config, idea))
             .map(str::to_owned);
-        let start = || match idea {
-            Some(idea) => hub.new_conversation_for(idea),
-            None => hub.new_conversation(),
+        let start = || {
+            match idea {
+                Some(idea) => hub.new_conversation_for(idea),
+                None => hub.new_conversation(),
+            }
+            for words in &held {
+                // It has none yet, so they're held.
+                let _ = hub.hold_words(hub.conversation(), words);
+            }
         };
+        let before = if forget { Before::Goes } else { Before::Stays };
         // The Library is told first, in two steps (WO-041, WO-043): its
         // next conversation with handing over off, then, once the chat has
         // moved on, on. A new conversation it can't be told of doesn't
@@ -1413,30 +1458,39 @@ impl Ops<'_> {
         // What was kept is removed before the hub moves on, so a new
         // conversation the owner is told started outlives a restart. What
         // the memory loop hasn't read is set aside for it alone (#797).
-        match ConversationStore::of(self.config, self.key) {
-            Some(store) => {
-                if let Err(error) = store.start_new(start) {
+        let gone = if let Some(store) = ConversationStore::of(self.config, self.key) {
+            match store.start_new_with(start, before, &held) {
+                Ok(gone) => gone,
+                Err(error) => {
                     tracing::error!(%error, "a new conversation couldn't start");
                     return refused(ActionRefusal::Unavailable);
                 }
             }
-            None => start(),
-        }
+        } else {
+            start();
+            Gone::default()
+        };
         if let (Some(library), Some(number)) = (&library, begun) {
             if let Err(error) = library.finish_new_conversation(number) {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
-        self.conversation_started(LOCAL_CHAT, message_id)
+        self.conversation_started(
+            LOCAL_CHAT,
+            message_id,
+            self.new_conversation_says(forget, gone),
+        )
     }
 
     /// Starts a new conversation in the side chat `side` (WO-078). Nothing of
     /// it is in the Library, which is the main chat's, and no idea is worked
-    /// on there.
+    /// on there. With `forget`, what the owner wrote in this chat's last one
+    /// is deleted, and nothing they wrote in another chat (WO-081).
     fn new_side_conversation(
         &self,
         side: &Side,
         idea: Option<&str>,
+        forget: bool,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if idea.is_some() {
@@ -1449,26 +1503,32 @@ impl Ops<'_> {
             return refused(ActionRefusal::Unavailable);
         };
         let store = store.in_chat(Some(side.id.clone()));
-        if let Err(error) = store.start_new_in(&side.hub, || side.hub.new_conversation()) {
-            if side.is_going() {
-                return refused(ActionRefusal::NoSuchChat);
+        let before = if forget { Before::Goes } else { Before::Stays };
+        let gone = match store.start_new_in(&side.hub, || side.hub.new_conversation(), before) {
+            Ok(gone) => gone,
+            Err(_) if side.is_going() => return refused(ActionRefusal::NoSuchChat),
+            Err(error) => {
+                tracing::error!(%error, "a new conversation couldn't start in a side chat");
+                return refused(ActionRefusal::Unavailable);
             }
-            tracing::error!(%error, "a new conversation couldn't start in a side chat");
-            return refused(ActionRefusal::Unavailable);
-        }
-        self.conversation_started(&side.id, message_id)
+        };
+        self.conversation_started(
+            &side.id,
+            message_id,
+            self.new_conversation_says(forget, gone),
+        )
     }
 
     /// A new conversation started in the chat `chat_id`: the traces of the
-    /// one left behind go with it (WO-060), and the app is told, as
+    /// one left behind go with it (WO-060), and the app is told `text`, as
     /// `message_id`.
     fn conversation_started(
         &self,
         chat_id: &str,
         message_id: String,
+        mut text: String,
     ) -> (UiActionResult, ApiOutcome) {
         // The owner is told when they didn't all go (#1427).
-        let mut text = String::from(NEW_CONVERSATION);
         let now = Timestamp::now().as_second();
         let forgotten = crate::trace_store::forget_chat(self.config, self.key, chat_id, now);
         if let Err(error) = forgotten {
@@ -1496,11 +1556,48 @@ impl Ops<'_> {
             ApiOutcome::Served,
         )
     }
+
+    /// What the owner is told where a new conversation starts: what becomes
+    /// of what they wrote in the last (WO-081), as it is, with what isn't sure
+    /// of it when that was to go, as `gone` says.
+    fn new_conversation_says(&self, forget: bool, gone: Gone) -> String {
+        if forget {
+            let unsure = [(gone.unread, MESSAGES_UNREAD), (gone.maybe, MESSAGES_MAYBE)];
+            let unsure = unsure.iter().filter(|(so, _)| *so).map(|(_, more)| *more);
+            let all: Vec<&str> = std::iter::once(NEW_CONVERSATION_FORGOTTEN)
+                .chain(unsure)
+                .collect();
+            return all.join(" ");
+        }
+        let kept = ConversationStore::of(self.config, self.key).is_some()
+            && crate::said::keeps(&self.config.scheduler);
+        String::from(if kept {
+            NEW_CONVERSATION_KEPT
+        } else {
+            NEW_CONVERSATION
+        })
+    }
 }
 
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// [`NEW_CONVERSATION`], where the owner's messages are kept (WO-081).
+pub const NEW_CONVERSATION_KEPT: &str = "New conversation. The agent isn't given anything said before this, but it can search what you wrote.";
+
+/// [`NEW_CONVERSATION`], when the owner chose to delete what they wrote in
+/// the last one too (WO-081).
+pub const NEW_CONVERSATION_FORGOTTEN: &str =
+    "New conversation. What you wrote in the last one is deleted for good.";
+
+/// What comes after [`NEW_CONVERSATION_FORGOTTEN`] when that isn't sure of
+/// all of it.
+pub const MESSAGES_UNREAD: &str = "Some of your earlier messages couldn't be read or deleted, so one of it may still be there: delete them all on your Memory page to be sure.";
+
+/// What comes after it when where the last conversation began isn't known,
+/// and what's kept of an earlier one may be of it.
+pub const MESSAGES_MAYBE: &str = "Hatchling can't tell where it began, so some of what you wrote in it may still be here, or wait to be read for your memory tonight: delete them all on your Memory page to be sure.";
 
 /// What the app shows with it when what earlier runs' models were sent
 /// couldn't all be removed (#1427).
@@ -5212,6 +5309,22 @@ mod tests {
                 ApiOutcome::Served
             )
         );
+        let said = UiAction::ManageSaid {
+            op: SaidOp::ForgetAll,
+        };
+        assert_eq!(
+            ops.handle(&partial, &said, &mut replies).1,
+            ApiOutcome::Refused
+        );
+        assert_eq!(
+            ops.handle(&owner, &said, &mut replies),
+            (
+                UiActionResult::Said {
+                    outcome: hatchling_core::ui::SaidResult::Off
+                },
+                ApiOutcome::Served
+            )
+        );
         let skills = UiAction::ManageSkills { op: SkillsOp::List };
         assert_eq!(
             ops.handle(&partial, &skills, &mut replies),
@@ -5897,6 +6010,7 @@ mod tests {
         let new = |chat: &str| UiAction::NewConversation {
             chat_id: chat.to_owned(),
             idea: None,
+            forget: false,
         };
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         // A caller holding less than the owner's grants can't.
@@ -5958,6 +6072,7 @@ mod tests {
             let new = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
                 idea: idea.map(str::to_owned),
+                forget: false,
             };
             let mut replies = Replies::default();
             assert_eq!(
@@ -5980,6 +6095,130 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// WO-081: "New conversation" says what becomes of what the owner wrote:
+    /// it can be found still, or, as they chose beside it, it's deleted.
+    /// When some couldn't be read, it says that too.
+    #[test]
+    fn a_new_conversation_keeps_what_the_owner_wrote_or_deletes_it() {
+        let owner = crate::said::tests::Owner::new("api-new");
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(
+            &owner.config,
+            &owner.key,
+            &skills,
+            Some(&owner.hub),
+            Arc::clone(&bus),
+        );
+        let new = |forget| {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+                forget,
+            };
+            let caller = Caller::new(String::from("uid 1000"), held_grants(&owner.config));
+            let done = ops.handle(&caller, &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text).unwrap_or_default()
+        };
+        owner.sends("a", "The car is a Fiat.");
+        assert_eq!(new(false), NEW_CONVERSATION_KEPT);
+        owner.sends("b", "The dentist is on Friday.");
+        assert_eq!(new(true), NEW_CONVERSATION_FORGOTTEN);
+        assert!(owner.has_kept(&["The car is a Fiat."]));
+        owner.plants("said-0", b"{");
+        let told = format!("{NEW_CONVERSATION_FORGOTTEN} {MESSAGES_UNREAD}");
+        assert_eq!(new(true), told);
+        assert_eq!(new(false), NEW_CONVERSATION_KEPT);
+        // One from before messages were kept, an earlier one's words still
+        // waiting for the night.
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        let exchange = hatchling_core::conversation::ChatExchange {
+            user: String::from("Before."),
+            assistant: String::from("Yes."),
+        };
+        talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+        owner.new_conversation();
+        owner.plants("index", br#"{"next":9,"kept":0,"slots":25}"#);
+        let told = new(true);
+        assert!(told.ends_with(MESSAGES_MAYBE) && told.starts_with(NEW_CONVERSATION_FORGOTTEN));
+        crate::said::choose(&owner.config.scheduler, false).unwrap();
+        assert_eq!(new(false), NEW_CONVERSATION);
+    }
+
+    /// WO-081: what the app puts in the owner's chat box for a suggestion
+    /// is held where it may be sent: in the new conversation started for
+    /// it, and in the one open as it's started. For one that isn't on the
+    /// page it's held that there were some.
+    #[test]
+    fn what_the_app_put_in_the_chat_box_is_held_where_its_sent() {
+        let owner = crate::said::tests::Owner::new("api-held");
+        let dir = owner.config.scheduler.root.parent().unwrap();
+        let waiting = crate::suggestions::tests::waiting(dir, "A run plan");
+        let words = crate::suggestions::words_of(&owner.config, &waiting);
+        assert!(words.starts_with("A run plan: "));
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(
+            &owner.config,
+            &owner.key,
+            &skills,
+            Some(&owner.hub),
+            Arc::clone(&bus),
+        );
+        let ask = |action: &UiAction| {
+            let caller = Caller::new(String::from("uid 1000"), held_grants(&owner.config));
+            let done = ops.handle(&caller, action, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+        };
+        let start = |id: &str| UiAction::ManageSuggestions {
+            op: SuggestionOp::Start { id: id.to_owned() },
+        };
+        let new = |idea: Option<&str>| UiAction::NewConversation {
+            chat_id: String::from(LOCAL_CHAT),
+            idea: idea.map(str::to_owned),
+            forget: false,
+        };
+        let held = || {
+            let here = owner.hub.held_words(owner.hub.conversation());
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            assert_eq!(store.held_words(), Ok(here.clone()), "past a restart too");
+            here
+        };
+        ask(&start("idea-none"));
+        assert!(held().is_empty());
+        ask(&start(&waiting));
+        assert_eq!(held(), [words.as_str()]);
+        ask(&new(None));
+        assert!(held().is_empty());
+        ask(&new(Some(&waiting)));
+        assert_eq!(held(), [words.as_str()]);
+        ask(&new(Some("idea-none")));
+        assert_eq!(held(), [""]);
+        // One the owner kept from a chat, and in the conversation open.
+        let quote = "> Pay the deposit today";
+        let here = owner.hub.conversation();
+        let run = String::from("run-1");
+        owner
+            .hub
+            .offer(run.clone(), quote.to_owned(), String::new(), here);
+        ask(&UiAction::ManageSuggestions {
+            op: SuggestionOp::Keep { run },
+        });
+        let words = format!("{}: {quote}", crate::suggestions::KEPT_TITLE);
+        assert!(!crate::said::others_words(&words));
+        let page = crate::suggestions::handle(&owner.config, Some(&owner.hub), &SuggestionOp::List);
+        let hatchling_core::ui::SuggestionResult::Listed { suggestions, .. } = page else {
+            unreachable!("no page");
+        };
+        let card = suggestions.iter().find(|card| card.summary == quote);
+        ask(&start(&card.unwrap().suggestion_id));
+        assert!(held().contains(&words));
+        assert!(owner.hub.takes_put(here), "the next one sent is held whole");
     }
 
     /// An idea started again isn't answered by the run it was started for
@@ -6007,6 +6246,7 @@ mod tests {
         let new = |idea: &str| UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),
             idea: Some(idea.to_owned()),
+            forget: false,
         };
         let states = || {
             let UiActionResult::Suggestions {
@@ -6277,6 +6517,7 @@ mod tests {
             let new = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
                 idea: None,
+                forget: false,
             };
             let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
             assert_eq!(done.1, ApiOutcome::Served);
@@ -6343,6 +6584,7 @@ mod tests {
         let new = UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),
             idea: None,
+            forget: false,
         };
         let owner = caller(&[local_send()]);
         let store = ConversationStore::of(&config, &key).unwrap();
@@ -6391,7 +6633,7 @@ mod tests {
         assert_eq!(library.standing().unwrap(), (0, true));
         assert_eq!(
             chats(&bus),
-            [(ChatAuthor::System, String::from(NEW_CONVERSATION))]
+            [(ChatAuthor::System, String::from(NEW_CONVERSATION_KEPT))]
         );
         // A Library that can't be told refuses the new conversation: the
         // chat stays where it was, so nothing given after is grouped with

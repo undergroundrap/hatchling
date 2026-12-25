@@ -28,6 +28,8 @@ use crate::Error;
 /// `ScheduleResult::HeldHooks`), refused to a cell's session, and a schedule
 /// on hold with grants it lacks (`ScheduleSummary`'s `grants_not_shown`,
 /// #1293).
+/// It gives a run's memory search the owner's own earlier messages
+/// (`MemoryResult::Recalled`'s `said`, WO-081).
 /// v45 lets the owner mark a schedule they created to keep running while
 /// Hatchling is paused for their being away (`ScheduleOp::KeepRunning`,
 /// answered `ScheduleResult::KeepsRunning`, WO-070), and a listing says
