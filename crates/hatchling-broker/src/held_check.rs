@@ -806,10 +806,10 @@ mod tests {
     fn a_pause_leaves_a_run_that_was_done() {
         let ended = || {
             let cell = helper("exit 0");
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             while !cell.has_ended().unwrap() {
-                assert!(started.elapsed() < std::time::Duration::from_secs(5));
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
             cell
         };
@@ -867,12 +867,12 @@ mod tests {
     /// Dead within five seconds, and reaped here. It can only die of a
     /// kill: nothing else ends it for a minute.
     fn dies(cell: &Process) -> bool {
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(5) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
             if cell.try_wait().unwrap().is_some() {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         false
     }
@@ -915,9 +915,7 @@ mod tests {
         hit.hold(&gone);
         drop(gone);
         let reaped = helper("exit 0");
-        reaped
-            .wait_deadline(std::time::Duration::from_secs(5))
-            .unwrap();
+        reaped.wait_deadline(Duration::from_secs(5)).unwrap();
         hit.hold(&reaped);
         let last = lingering();
         hit.hold(&last);
