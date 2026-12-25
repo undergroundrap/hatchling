@@ -285,6 +285,22 @@ fn goes_on_from(config: &Config, key: &MasterKey, store: &ConversationStore<'_>)
     assert_eq!(read_by_the_loop(store), [first, first + 1]);
 }
 
+/// One that holds nothing goes on past them too, and nothing is noted of what
+/// it holds.
+#[test]
+fn an_empty_conversation_that_went_back_notes_nothing_open() {
+    let (config, _scratch, key) = kept("numbers-back-empty");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    keep(&store, "It rains.");
+    store.start_new(|| {}).unwrap();
+    loses(&config, &[OPEN]);
+    plants(&config, &key, br#"{"below":128}"#);
+    assert!(store.resume().unwrap() == Conversation::default());
+    assert!(store.next_number().unwrap() >= 128);
+    assert!(!config.scheduler.conversation.join(OPEN).exists());
+    assert!(keep(&store, "It snows.") >= 128);
+}
+
 /// It's as far ahead as it ever is after a write, and one further after a stop
 /// between the entry and the index: both are believed, and the exchanges are
 /// read as ever. One further than that says that the index went back.
