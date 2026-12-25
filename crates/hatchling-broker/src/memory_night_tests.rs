@@ -198,7 +198,7 @@ fn keep(words: &str, number: u64, quote: &str) -> serde_json::Value {
 
 /// What the broker makes of `claims` in `run`.
 fn verdicts(run: &MemoryRun<'_, '_>, claims: &serde_json::Value) -> Vec<Verdict> {
-    let (judged, _) = run.judge_said(&line(claims), NOW).unwrap();
+    let judged = run.judge_said(&line(claims), NOW).unwrap().judged;
     judged.into_iter().map(|each| each.verdict).collect()
 }
 
@@ -226,6 +226,14 @@ fn rook(number: u64) -> serde_json::Value {
 /// judged by its own mark, though the conversation open now is the other. The
 /// second reads the other, the owner's words of it alone, and its finds wait.
 /// Whichever came first, and whichever is open.
+/// A run whose claims came to `judged`.
+fn came(judged: &[Judged]) -> Came {
+    Came {
+        judged: judged.to_vec(),
+        ..Came::default()
+    }
+}
+
 #[test]
 fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
     for clean_first in [true, false] {
@@ -252,7 +260,7 @@ fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
             ]
         );
         assert_eq!(verdicts(&first, &rook(clean)), [APPLY]);
-        first.done(&[], false, "run-1");
+        first.done(&Came::default(), "run-1");
         assert!(first.more(), "the marked one is left");
         assert!(owner.held().contains(&marked));
         assert!(owner.state().hasnt_read(marked));
@@ -266,7 +274,7 @@ fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
             "never the agent's answer"
         );
         assert_eq!(verdicts(&second, &rook(marked)), [WAITS]);
-        second.done(&[], false, "run-2");
+        second.done(&Came::default(), "run-2");
         assert!(!second.more());
         let state = owner.state();
         assert_eq!((state.read_to, state.waiting), (Some(1), Vec::new()));
@@ -318,7 +326,7 @@ fn nothing_a_marked_run_finds_is_done_without_the_owner() {
             {"claim": "check", "memory": garage, "why": "It's a while ago.",
              "cites": [{"handle": garage}]},
         ]);
-        let (judged, _) = run.judge_said(&line(&claims), unix_now()).unwrap();
+        let judged = run.judge_said(&line(&claims), unix_now()).unwrap().judged;
         let made: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
         let left = Verdict::Drop(Dropped::LeftForClean);
         let expected = if marked {
@@ -334,7 +342,7 @@ fn nothing_a_marked_run_finds_is_done_without_the_owner() {
             items
         };
         let before = recalled();
-        run.done(&judged, false, "run-1");
+        run.done(&came(&judged), "run-1");
         let applied = run.applied().unwrap();
         let did = (
             applied.merged,
@@ -429,7 +437,7 @@ fn a_message_deleted_in_the_night_stops_only_the_run_given_it() {
     let mut first = owner.run();
     assert_eq!(handles(&first), both_sides(3));
     assert_eq!(first.reads.next, [1]);
-    first.done(&[], false, "run-1");
+    first.done(&Came::default(), "run-1");
     assert!(first.more());
     drop(first);
     let marked = owner.run();
@@ -487,13 +495,13 @@ fn deleting_the_newest_between_the_parts_has_nothing_read_again() {
     }
     let mut first = owner.run();
     assert_eq!(handles(&first), [both_sides(1), both_sides(2)].concat());
-    first.done(&[], false, "run-1");
+    first.done(&Came::default(), "run-1");
     drop(first);
     owner.forgets("hall");
     assert_eq!(owner.held(), [0, 1], "the newest is one it read");
     let mut second = owner.run();
     assert_eq!(handles(&second), ["message:chat/0-owner"]);
-    second.done(&[], false, "run-2");
+    second.done(&Came::default(), "run-2");
     drop(second);
     let state = owner.state();
     assert_eq!((state.read_to, state.waiting), (Some(2), Vec::new()));
@@ -559,10 +567,10 @@ fn the_second_run_is_given_no_paste() {
         .get(&"message:chat/0-owner".parse().unwrap())
         .unwrap();
     assert_eq!(paste.origin, hatchling_core::seat::Origin::Outside);
-    first.done(&[], false, "run-1");
+    first.done(&Came::default(), "run-1");
     let mut second = owner.run();
     assert_eq!(handles(&second), ["message:chat/1-owner"]);
-    second.done(&[], false, "run-2");
+    second.done(&Came::default(), "run-2");
     assert_eq!(owner.state().read_to, Some(2));
     assert!(owner.state().waiting.is_empty());
 }
@@ -687,7 +695,7 @@ fn night(
 
 /// Ends a run well, with nothing found.
 fn well(run: &mut MemoryRun<'_, '_>) -> bool {
-    run.done(&[], false, "run-1");
+    run.done(&Came::default(), "run-1");
     true
 }
 
@@ -759,7 +767,7 @@ fn each_exchange_is_read_once_whatever_happens_to_the_runs() {
                 tally: None,
                 applied: None,
             };
-            without.done(&[], false, "run-1");
+            without.done(&Came::default(), "run-1");
             assert!(!without.more(), "no run follows one that wasn't kept");
             false
         }
@@ -785,7 +793,7 @@ fn a_new_conversation_between_the_runs_loses_nothing() {
         if during {
             owner.store().start_new(|| {}).unwrap();
         }
-        first.done(&[], false, "run-1");
+        first.done(&Came::default(), "run-1");
         assert!(first.more());
         drop(first);
         if !during {
@@ -794,7 +802,7 @@ fn a_new_conversation_between_the_runs_loses_nothing() {
         let mut second = owner.run();
         assert_eq!(handles(&second), ["message:chat/1-owner"]);
         assert_eq!(verdicts(&second, &rook(1)), [WAITS]);
-        second.done(&[], false, "run-2");
+        second.done(&Came::default(), "run-2");
         let state = owner.state();
         assert_eq!((state.read_to, state.waiting), (Some(1), Vec::new()));
         assert_eq!(owner.held(), Vec::<u64>::new(), "let go once read");
@@ -813,7 +821,7 @@ fn a_crash_after_what_was_found_is_written_writes_nothing_twice() {
             owner.reads_outside();
         }
         let written = |run: &MemoryRun<'_, '_>| {
-            let judged = run.judge_said(&line(&rook(0)), NOW).unwrap().0;
+            let judged = run.judge_said(&line(&rook(0)), NOW).unwrap().judged;
             let (snapshot, given) = (&run.reads.snapshot, &run.reads.given);
             let applied = crate::memory_apply::apply(
                 &owner.config,
@@ -842,7 +850,7 @@ fn a_crash_after_what_was_found_is_written_writes_nothing_twice() {
         assert!(handles(&next).contains(&String::from("message:chat/0-owner")));
         let (judged, _) = written(&next);
         assert_eq!(has(), want, "{name}: once");
-        next.done(&judged, false, "run-2");
+        next.done(&came(&judged), "run-2");
         assert_eq!(has(), want, "{name}: once");
         assert_eq!(owner.state().read_to, Some(0));
     }
@@ -925,7 +933,7 @@ fn a_refused_window_of_the_marked_is_skipped_across_nights() {
         owner.says(&format!("Said {night}."));
         let mut clean = owner.run();
         assert!(!clean.reads.tainted);
-        clean.done(&[], false, "run-1");
+        clean.done(&Came::default(), "run-1");
         assert!(clean.more());
         let mut marked = owner.run();
         assert_eq!(handles(&marked), ["message:chat/0-owner"]);
@@ -943,7 +951,7 @@ fn a_refused_window_of_the_marked_is_skipped_across_nights() {
     once.says("Said 0.");
     once.run().refused_for_window();
     assert!(once.state().failing.is_some());
-    once.run().done(&[], false, "run-1");
+    once.run().done(&Came::default(), "run-1");
     assert_eq!(once.state().failing, None);
 
     // Skipped with something still to read, it's followed.
@@ -979,9 +987,21 @@ fn the_runs_of_a_night_count_together() {
         },
         ..Applied::default()
     };
-    let first = LoopState::default().after(Some(0), &[(0, true), (1, false)], &[1], did(2, 1), now);
+    let first = LoopState::default().after(
+        Some(0),
+        &[(0, true), (1, false)],
+        &[1],
+        (did(2, 1), &Made::default()),
+        now,
+    );
     assert!(first.more && first.goes_on(now + 60));
-    let second = first.after(Some(1), &[(1, true)], &[], did(0, 2), now + 60);
+    let second = first.after(
+        Some(1),
+        &[(1, true)],
+        &[],
+        (did(0, 2), &Made::default()),
+        now + 60,
+    );
     assert_eq!(
         (
             second.applied.kept,
@@ -992,10 +1012,22 @@ fn the_runs_of_a_night_count_together() {
     );
     assert_eq!(second.applied.reasons.known, 2);
     assert!(!second.more && !second.goes_on(now + 120));
-    let next = second.after(Some(2), &[(2, true)], &[], did(1, 0), now + 90_000);
+    let next = second.after(
+        Some(2),
+        &[(2, true)],
+        &[],
+        (did(1, 0), &Made::default()),
+        now + 90_000,
+    );
     assert_eq!(next.applied, did(1, 0));
     // One that couldn't write is read again another night, not at once.
-    let again = first.after(None, &[(1, true)], &[], did(0, 0), now + 60);
+    let again = first.after(
+        None,
+        &[(1, true)],
+        &[],
+        (did(0, 0), &Made::default()),
+        now + 60,
+    );
     assert_eq!((again.read_to, again.more), (Some(0), false));
     // Left for the next night, it isn't that night's.
     let hour = u64::try_from(QUIET_SECS).unwrap();
@@ -1019,7 +1051,7 @@ fn the_runs_of_a_night_count_together() {
             .to_string();
         let ask = json!([{"claim": "check", "memory": handle, "why": "It's a while ago.",
                           "cites": [{"handle": handle}]}]);
-        let judged = run.judge_said(&line(&ask), now + 60).unwrap().0;
+        let judged = run.judge_said(&line(&ask), now + 60).unwrap().judged;
         judged.first().unwrap().verdict
     };
     let spent = LoopState {
@@ -1350,8 +1382,8 @@ fn ideas_that_cannot_be_read_are_said_and_hold_what_is_found() {
         std::fs::write(&page, &kept).unwrap();
     }
     let mut run = owner.run();
-    let (judged, _) = run.judge_said(&line(&rook(0)), NOW).unwrap();
-    run.done(&judged, false, "run-1");
+    let judged = run.judge_said(&line(&rook(0)), NOW).unwrap().judged;
+    run.done(&came(&judged), "run-1");
     let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key);
     let whys: Vec<String> = waiting.unwrap().into_iter().map(|item| item.why).collect();
     assert_eq!(whys.len(), 1);
@@ -1400,7 +1432,7 @@ fn what_was_said_before_ideas_were_lost_waits_until_it_is_read() {
     let log = crate::test_log::captured(|| made = verdicts(&first, &rook(0)));
     assert_eq!(made, [UNREAD]);
     assert!(log.contains("lost with a damaged record"), "{log}");
-    first.done(&[], false, "run-1");
+    first.done(&Came::default(), "run-1");
     drop(first);
     assert!(aside.exists(), "the marked one is still to read");
 
@@ -1409,11 +1441,11 @@ fn what_was_said_before_ideas_were_lost_waits_until_it_is_read() {
     let mut since = owner.run();
     assert_eq!(handles(&since), both_sides(2));
     assert_eq!(verdicts(&since, &rook(2)), [UNREAD]);
-    since.done(&[], false, "run-2");
+    since.done(&Came::default(), "run-2");
     drop(since);
     let mut marked = owner.run();
     assert_eq!(verdicts(&marked, &rook(1)), [WAITS]);
-    marked.done(&[], false, "run-3");
+    marked.done(&Came::default(), "run-3");
     drop(marked);
     assert!(!aside.exists(), "read past");
     owner.says("My dog is called Rook.");
@@ -1431,7 +1463,7 @@ fn ideas_lost_again_or_meanwhile_hold_what_was_said_before() {
     assert_eq!(verdicts(&run, &rook(0)), [APPLY]);
     let aside = damages(&owner);
     assert_eq!(verdicts(&run, &rook(0)), [UNREAD], "meanwhile");
-    run.done(&[], false, "run-1");
+    run.done(&Came::default(), "run-1");
     drop(run);
     assert!(aside.exists(), "not seen as it began");
     owner.says("My dog is called Rook.");
@@ -1440,14 +1472,14 @@ fn ideas_lost_again_or_meanwhile_hold_what_was_said_before() {
     // Another in its place isn't the one this run began with.
     damages(&owner);
     assert_eq!(verdicts(&next, &rook(1)), [UNREAD]);
-    next.done(&[], false, "run-2");
+    next.done(&Came::default(), "run-2");
     drop(next);
     assert!(aside.exists(), "not the one it read past");
     let seen = |owner: &Owner| owner.run().state.lost.map(|lost| lost.to);
     owner.says("My dog is called Rook.");
     assert_eq!(seen(&owner), Some(2));
     assert_eq!(verdicts(&owner.run(), &rook(2)), [UNREAD]);
-    owner.run().done(&[], false, "run-3");
+    owner.run().done(&Came::default(), "run-3");
     assert!(!aside.exists());
 
     // Nothing's left to read, in a conversation kept or none.
@@ -1475,7 +1507,7 @@ fn ideas_lost_hold_only_what_may_be_read_now() {
     let aside = damages(&owner);
     let mut run = owner.run();
     assert_eq!(verdicts(&run, &rook(1)), [UNREAD]);
-    run.done(&[], false, "run-1");
+    run.done(&Came::default(), "run-1");
     drop(run);
     assert!(aside.exists(), "one is unread");
     owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
@@ -1483,7 +1515,7 @@ fn ideas_lost_hold_only_what_may_be_read_now() {
     owner.config.scheduler.model_endpoint = Some(format!("http://{LOCAL}/v1"));
     let mut other = owner.run();
     assert_eq!(verdicts(&other, &rook(0)), [UNREAD]);
-    other.done(&[], false, "run-2");
+    other.done(&Came::default(), "run-2");
     drop(other);
     assert!(!aside.exists());
 
@@ -1497,7 +1529,7 @@ fn ideas_lost_hold_only_what_may_be_read_now() {
         .join("ideas-let-go.damaged");
     std::fs::create_dir_all(&aside).unwrap();
     assert_eq!(verdicts(&stuck.run(), &rook(0)), [UNREAD]);
-    let log = crate::test_log::captured(|| stuck.run().done(&[], false, "run-1"));
+    let log = crate::test_log::captured(|| stuck.run().done(&Came::default(), "run-1"));
     assert!(log.contains("wasn't removed"), "{log}");
     assert!(aside.exists());
     stuck.says("My dog is called Rook.");
@@ -1520,13 +1552,13 @@ fn what_is_said_since_ideas_were_lost_does_not_keep_them_lost() {
     owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
     owner.reads_outside();
     let aside = damages(&owner);
-    owner.run().done(&[], false, "run-1");
+    owner.run().done(&Came::default(), "run-1");
     assert!(aside.exists(), "one is unread");
     owner.new_conversation();
     owner.says("For another server.");
     let mut marked = owner.run();
     assert_eq!(handles(&marked), ["message:chat/1-owner"]);
-    marked.done(&[], false, "run-2");
+    marked.done(&Came::default(), "run-2");
     drop(marked);
     assert!(owner.state().hasnt_read(2));
     assert!(!aside.exists());
@@ -1638,6 +1670,8 @@ fn what_is_left_out_is_counted_by_why() {
             claim,
             verdict: Verdict::Drop(reason),
             proposal: None,
+            said_at: None,
+            stead: None,
         };
         std::iter::repeat_n(judged, times)
     })
@@ -1684,6 +1718,8 @@ fn what_is_left_out_is_counted_by_why() {
                 },
                 verdict: Verdict::Drop(reason),
                 proposal: None,
+                said_at: None,
+                stead: None,
             };
             let applied = crate::memory_apply::apply(
                 config,
@@ -1719,3 +1755,6 @@ fn a_cleared_store_forgets_the_window_that_was_refused() {
     assert_eq!(refused.clone().of(Some(9)), refused, "it waits still");
     assert_eq!(refused.of(Some(2)).failing, None);
 }
+
+#[path = "memory_night_wishes_tests.rs"]
+mod wishes;

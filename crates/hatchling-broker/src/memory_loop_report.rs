@@ -107,7 +107,7 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
             return KeptResult::Failed;
         }
         return KeptResult::Loop {
-            report: LoopReport::default(),
+            report: Box::default(),
         };
     }
     let store = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key);
@@ -150,7 +150,7 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
     let elsewhere = elsewhere(config, key, &ran, &reader);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     KeptResult::Loop {
-        report: LoopReport {
+        report: Box::new(LoopReport {
             on: clock.on(LOOP),
             last_run: ran.last_run,
             merged: count(ran.applied.merged),
@@ -163,7 +163,9 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
             reads_all: reader.allowed(),
             dropped: ran.applied.reasons,
             more: ran.more,
-        },
+            answers: ran.applied.answers,
+            left: ran.left,
+        }),
     }
 }
 

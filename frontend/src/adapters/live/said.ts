@@ -61,6 +61,8 @@ export class LiveSaid implements SaidPort {
     #alike: SaidAlike | null = null;
     /** Reads begun: the last one says what's so, and one it overtook nothing. */
     #reads = 0;
+    /** What each message says that the memory page asked for by itself, by its id: gone with the message. */
+    readonly #shown = new Map<string, string>();
     #isReadingMore = false;
     #isDownloading = false;
     /** Whether the page that lists them is open. */
@@ -259,9 +261,30 @@ export class LiveSaid implements SaidPort {
     isAny(): boolean {
         return (this.#keeping?.count ?? 0) > 0;
     }
+    /** What the message `id` says, once it was asked for and as long as it's there; null before. */
+    shown(id: string): string | null {
+        return this.#shown.get(id) ?? null;
+    }
+    /** Reads the message `id` alone: the first of the page after the one that would come before it. */
+    async show(id: string): Promise<CommandResult> {
+        const number = /^said\/(\d{1,19})$/u.exec(id)?.[1];
+        if (number === undefined)
+            return { ok: false, message: NOT_THERE };
+        const page = await this.#page('', `said/${BigInt(number) + 1n}`);
+        if (typeof page === 'string')
+            return { ok: false, message: page };
+        const message = page.messages.find(each => each.id === id);
+        if (message === undefined)
+            return { ok: false, message: NOT_THERE };
+        this.#shown.set(id, message.text);
+        this.#changed();
+        return { ok: true, message: '' };
+    }
     /** The owner forgot a memory: `count` messages that mention it or a part of it stayed, `messages` the newest of them. */
     stayed(count: number, messages: readonly SaidKept[]): void {
         this.#alike = count === 0 ? null : { count, messages: messages.map(messageOf) };
+        // Which went isn't said.
+        this.#shown.clear();
         void this.#again();
     }
     /**
@@ -270,8 +293,10 @@ export class LiveSaid implements SaidPort {
      */
     observe(event: UiEvent): void {
         const body = event.body;
-        if (body.kind === 'chat_message' && body.author === 'system')
+        if (body.kind === 'chat_message' && body.author === 'system') {
+            this.#shown.clear();
             void this.#again();
+        }
     }
     async #again(): Promise<void> {
         if (this.#isOpen)
@@ -285,6 +310,7 @@ export class LiveSaid implements SaidPort {
     /** `id` is no longer kept. */
     #gone(id: string): void {
         const found = this.#found, keeping = this.#keeping, alike = this.#alike;
+        this.#shown.delete(id);
         if (alike?.messages.some(message => message.id === id) === true)
             this.#alike = alike.count === 1 ? null : { count: alike.count - 1, messages: alike.messages.filter(message => message.id !== id) };
         // One of those that stayed may be further down than was read.
@@ -299,6 +325,7 @@ export class LiveSaid implements SaidPort {
     /** There are none now. A read begun before says nothing. */
     #emptied(isOn: boolean): void {
         this.#reads++;
+        this.#shown.clear();
         this.#listed = 'read';
         this.#wanted = '';
         this.#next = null;

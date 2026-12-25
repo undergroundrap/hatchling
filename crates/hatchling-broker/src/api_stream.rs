@@ -52,9 +52,9 @@ struct Retained {
     next: u64,
     /// Each event, and what it's worth to an app that opens later.
     events: VecDeque<(Kind, UiEvent)>,
-    /// The events that stand for a message held until a client was sent it
-    /// (#1354): each one's number here, and what it's held under.
-    held: BTreeMap<u64, u64>,
+    /// The events that stand for something until a client was sent them: each
+    /// one's number here, and for what.
+    held: BTreeMap<u64, For>,
     /// How many of the events are activity.
     activity: usize,
     /// How many of the events have passed.
@@ -62,6 +62,26 @@ struct Retained {
     /// The events that say how something is now, by their numbers: the next
     /// one that says so takes the place, and this one has passed.
     now: BTreeMap<Now, u64>,
+}
+
+/// What an event stands for until a client was sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum For {
+    /// A message held under this number (#1354).
+    Message(u64),
+    /// That the owner has yet to be told of the memory listed as this
+    /// (WO-081).
+    Memory(String),
+}
+
+/// What's told the id of a memory, once a client was sent the event that says
+/// it was kept.
+struct Told(Box<dyn Fn(&str) + Send + Sync>);
+
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Told")
+    }
 }
 
 /// What an event is to an app that opens later.
@@ -179,6 +199,8 @@ pub struct Bus {
     arrived: Condvar,
     /// What's told that a held message was sent to a client.
     hub: OnceLock<LocalHub>,
+    /// What's told that the owner was told of a memory.
+    told: OnceLock<Told>,
 }
 
 impl Bus {
@@ -196,6 +218,7 @@ impl Bus {
             }),
             arrived: Condvar::new(),
             hub: OnceLock::new(),
+            told: OnceLock::new(),
         }
     }
 
@@ -227,12 +250,29 @@ impl Bus {
         let _ = self.hub.set(hub.clone());
     }
 
+    /// Has `told` be given the id of each memory a client is told of from now
+    /// on, of those put here by [`Self::push_untold`].
+    pub fn tells_of_memories(&self, told: Box<dyn Fn(&str) + Send + Sync>) {
+        let _ = self.told.set(Told(told));
+    }
+
     /// The event numbered `seq` was sent to a client: if it stands for a
-    /// held message, that has reached one.
+    /// held message, or a memory the owner has yet to be told of, that has
+    /// reached one.
     pub fn sent(&self, seq: u64) {
         let held = self.state().held.remove(&seq);
-        if let (Some(number), Some(hub)) = (held, self.hub.get()) {
-            hub.reached(number);
+        match held {
+            Some(For::Message(number)) => {
+                if let Some(hub) = self.hub.get() {
+                    hub.reached(number);
+                }
+            }
+            Some(For::Memory(id)) => {
+                if let Some(Told(told)) = self.told.get() {
+                    told(&id);
+                }
+            }
+            None => {}
         }
     }
 
@@ -240,13 +280,29 @@ impl Bus {
     /// client was sent it yet.
     #[must_use]
     pub fn holds(&self, number: u64) -> bool {
-        self.state().held.values().any(|held| *held == number)
+        self.state()
+            .held
+            .values()
+            .any(|held| *held == For::Message(number))
     }
 
     /// [`Self::push`], the event standing for the message held as `held`, if
     /// it does. One no client was sent yet isn't pushed out by newer events:
     /// one that stands for none goes instead.
     pub fn push_kept(&self, ts: String, body: UiEventBody, held: Option<u64>) -> u64 {
+        self.push_for(ts, body, held.map(For::Message))
+    }
+
+    /// [`Self::push`], the event telling the owner of the memory listed as
+    /// `id`, of which they've yet to be told: held as a message is, and once a
+    /// client was sent it, [`Self::tells_of_memories`]'s is given `id`.
+    pub fn push_untold(&self, ts: String, body: UiEventBody, id: String) -> u64 {
+        self.push_for(ts, body, Some(For::Memory(id)))
+    }
+
+    /// [`Self::push`], the event standing for `held` until a client was sent
+    /// it.
+    fn push_for(&self, ts: String, body: UiEventBody, held: Option<For>) -> u64 {
         let mut state = self.state();
         if is_estimate(&body)
             && state
@@ -524,6 +580,7 @@ mod tests {
             run: None,
             out_of_steps: false,
             remembered: None,
+            brings_back: None,
             spoken: false,
             text: text.to_owned(),
         })

@@ -362,3 +362,35 @@ test('only Hatchling’s own word in the chat has the open page read again', asy
     assert.deepEqual(asked(), [{ op: 'list' }]);
     assert.deepEqual(words(live), ['a']);
 });
+test('one message is read by itself when asked for, and gone from the page with it', async () => {
+    const { live, client, asked, changes } = await open(first([]));
+    const shows = async (id, ...answers) => { client.answers.push(...answers); return await live.show(id); };
+    assert.equal(live.shown('said/7'), null);
+    const before = changes();
+    assert.deepEqual(await shows('said/7', listed([kept(7, 'The hall is free.'), kept(6, 'x')])), { ok: true, message: '' });
+    assert.deepEqual(asked(), [{ op: 'list', after: 'said/8' }]);
+    assert.equal(live.shown('said/7'), 'The hall is free.');
+    assert.equal(live.shown('said/6'), null, 'only what was asked for');
+    assert.ok(changes() > before);
+    // One that's gone, one that was never one, and no answer.
+    assert.equal((await shows('said/5', listed([kept(4, 'x')]))).ok, false);
+    asked();
+    for (const id of ['7', 'said/', 'said/7x', 'user/a', `said/${'9'.repeat(20)}`])
+        assert.equal((await live.show(id)).ok, false);
+    assert.deepEqual(asked(), [], 'nothing is asked for those');
+    assert.deepEqual(await shows('said/7', LOST), { ok: false, message: LOST.detail });
+    // However it's deleted, its words go from the page.
+    const again = async () => { await shows('said/7', listed([kept(7, 'The hall is free.')])); assert.notEqual(live.shown('said/7'), null); };
+    for (const deletes of [
+        async () => { client.answers.push(said({ result: 'forgotten' }), first([])); await live.forget('said/7'); },
+        async () => { client.answers.push(said({ result: 'forgotten' })); await live.forgetAll(); },
+        async () => { client.answers.push(said({ result: 'kept', on: false })); await live.keep(false); },
+        async () => { client.answers.push(first([])); live.stayed(0, []); },
+        async () => { client.answers.push(first([])); live.observe(system); },
+    ]) {
+        await again();
+        await deletes();
+        await flush();
+        assert.equal(live.shown('said/7'), null);
+    }
+});

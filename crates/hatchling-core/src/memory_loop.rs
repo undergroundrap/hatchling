@@ -12,16 +12,22 @@
 //! - **check:** a memory that may no longer be so, put to the owner.
 //! - **keep:** something durable the owner said that no memory holds.
 //!
+//! Beside them, an answer for each of the owner's messages
+//! ([`crate::memory_answers`], WO-081).
+//!
 //! [`check`] holds an output to [`seat::check`] and then to the claims'
 //! own shape: every memory a claim targets must be one the seat was
 //! given, and a merge must name at least two, the one kept among them.
-//! A claim's words are bounded and never empty.
+//! A claim's words are bounded and never empty. [`check_first`] holds a
+//! first output to its answers too: a fault there alone is sent back once,
+//! and costs no claim after.
 //!
 //! What applies is the broker's rule, not this module's: this only says
 //! an output is well formed and grounded in the snapshot.
 
 use serde::Deserialize;
 
+use crate::memory_answers::{MAX_WISHES, account};
 use crate::seat::{self, Checked, Cited, Claim, Finish, Handle, Origin, Refused, Snapshot};
 
 /// The longest a claim's words, or a check's reason, is.
@@ -63,6 +69,12 @@ pub enum Rule {
     TargetsMemories,
     /// Words and reasons are not empty, and at most [`MAX_WORDS_BYTES`].
     WordsFit,
+    /// Each of the owner's messages is answered for, once (WO-081).
+    AnswersEach,
+    /// What's kept already names the memory that says it.
+    KnownExists,
+    /// A lasting wish is whole sentences of its message, exactly.
+    WishVerbatim,
 }
 
 impl Rule {
@@ -81,11 +93,14 @@ impl Rule {
             Self::MergeShape => "merge_shape",
             Self::TargetsMemories => "targets_memories",
             Self::WordsFit => "words_fit",
+            Self::AnswersEach => "answers_each",
+            Self::KnownExists => "known_exists",
+            Self::WishVerbatim => "wish_verbatim",
         }
     }
 
     /// Every rule, in the order the assignment says them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Shape,
         Self::ClaimsOrNoChange,
         Self::MostClaims,
@@ -96,6 +111,9 @@ impl Rule {
         Self::MergeShape,
         Self::TargetsMemories,
         Self::WordsFit,
+        Self::AnswersEach,
+        Self::KnownExists,
+        Self::WishVerbatim,
     ];
 
     /// The rule as the seat is told it.
@@ -133,6 +151,15 @@ impl Rule {
             Self::WordsFit => {
                 format!("Words and reasons are not empty, and at most {MAX_WORDS_BYTES} bytes.")
             }
+            Self::AnswersEach => String::from(
+                "messages has one entry for each message of the owner's you were given (origin owner), also when a claim cites it. It says why, unless a claim cites the message or from_now_on holds a wish.",
+            ),
+            Self::KnownExists => String::from(
+                "already_kept comes with memory, the handle of a memory you were given that says it.",
+            ),
+            Self::WishVerbatim => format!(
+                "What's in from_now_on is one or more whole sentences of that message, copied exactly, with nothing left out or added: at most {MAX_WISHES} for each message.",
+            ),
         }
     }
 }
@@ -226,6 +253,18 @@ pub fn finish_schema() -> serde_json::Value {
         "properties": {
             "claims": {"type": "array", "maxItems": seat::MAX_CLAIMS, "items": {"anyOf": claims}},
             "no_change": {"type": "boolean"},
+            "messages": {"type": "array", "maxItems": seat::MAX_RECORDS, "items": {
+                "type": "object",
+                "properties": {
+                    "message": handle,
+                    "from_now_on": {"type": "array", "maxItems": MAX_WISHES, "items": words},
+                    "why": {"enum": ["already_kept", "only_that_day", "guess", "not_theirs", "nothing"]},
+                    "memory": handle,
+                    "replaces": handle,
+                },
+                "required": ["message", "from_now_on"],
+                "additionalProperties": false,
+            }},
         },
         "additionalProperties": false,
     })
@@ -296,6 +335,8 @@ pub enum LoopClaim {
 }
 
 impl Claim for LoopClaim {
+    const ANSWERS: bool = true;
+
     fn cites(&self) -> &[Cited] {
         match self {
             Self::Merge { cites, .. }
@@ -401,8 +442,10 @@ pub fn quotes_the_owner(cites: &[Cited], snapshot: &Snapshot) -> bool {
     })
 }
 
-/// Checks `output`, the memory seat's `finish` JSON, against `snapshot`:
-/// [`seat::check`], then each claim's own shape.
+/// Checks `output`, the memory seat's `finish` JSON, against `snapshot`.
+///
+/// It's [`seat::check`], then each claim's own shape. What it says of the
+/// messages isn't held against it: [`account`] says what of that holds.
 ///
 /// # Errors
 ///
@@ -425,6 +468,25 @@ pub fn check(output: &str, snapshot: &Snapshot) -> Result<Checked<LoopClaim>, Re
     } else {
         reasons.truncate(seat::MAX_REASONS);
         Err(Refused(reasons))
+    }
+}
+
+/// [`check`] of a first output, which has to answer for every message too: one
+/// that doesn't is sent back once.
+///
+/// # Errors
+///
+/// [`Refused`], with every reason of both.
+pub fn check_first(output: &str, snapshot: &Snapshot) -> Result<Checked<LoopClaim>, Refused> {
+    let faults = account(output, snapshot).faults;
+    match check(output, snapshot) {
+        checked if faults.is_empty() => checked,
+        Ok(_) => Err(Refused(faults)),
+        Err(Refused(mut reasons)) => {
+            reasons.extend(faults);
+            reasons.truncate(seat::MAX_REASONS);
+            Err(Refused(reasons))
+        }
     }
 }
 

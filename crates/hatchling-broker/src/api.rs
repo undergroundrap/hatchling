@@ -254,6 +254,12 @@ impl Api {
         if config.scheduler.enabled() {
             crate::approval_board::board(config).keep_decisions(config.scheduler.decisions_log());
         }
+        // A lasting wish kept at night that no app was sent before the broker
+        // stopped is told now (WO-081).
+        let memories = config.clone();
+        self.bus
+            .tells_of_memories(Box::new(move |id| crate::memory_told::told(&memories, id)));
+        crate::memory_told::tell(config);
         // So do the agent's browsers, for the owner to watch and stop
         // (WO-029).
         crate::browser_board::board(config).attach(Arc::clone(&self.bus));
@@ -1242,6 +1248,7 @@ mod tests {
             run: None,
             out_of_steps: false,
             remembered: None,
+            brings_back: None,
             spoken: false,
             text: text.to_owned(),
         })
@@ -2436,6 +2443,7 @@ mod tests {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                brings_back: None,
                 spoken: false,
                 text: text.to_owned(),
             })

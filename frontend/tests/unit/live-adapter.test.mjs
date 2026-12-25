@@ -1970,6 +1970,39 @@ test('Hatchling\'s notice of a memory it kept automatically offers to forget it,
     assert.equal(forgets().length, 2);
     assert.equal(messages()[1].selected, 'Forget it');
 });
+test('the notice of a wish that took an older one’s place offers to bring that one back, while it can be (WO-081)', async () => {
+    const { transport, adapter } = connected();
+    const ops = op => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_memory' && frame.action.op.op === op);
+    const lists = kept => answer(transport, ops('list').at(-1).request_id, { result: 'memory', outcome: { result: 'listed', kept } });
+    const newer = { id: 'user/kept-1', content: 'Answer in English.', kept_at: 1797595200, approved: true, from: { from: 'loop' }, replaces: 'Answer in German.' };
+    replay(transport, [
+        sampleEvent(1, 1, { kind: 'chat_message', chat_id: 'local', message_id: 'n-1', author: 'system', text: 'Remembered: “Answer in English.”', remembered: 'user/kept-1', brings_back: 'user/kept-0' }),
+        sampleEvent(2, 2, { kind: 'chat_message', chat_id: 'local', message_id: 'n-2', author: 'agent', text: 'Noted.', brings_back: 'user/kept-0' }),
+    ]);
+    const offer = () => adapter.getSnapshot().messages.find(item => item.id === 'n-1:back');
+    // Not before the list says that it can be brought back.
+    assert.equal(offer(), undefined);
+    const reading = adapter.memoryDetails.retry();
+    await flush();
+    lists([{ ...newer, brings_back: 'user/kept-0' }]);
+    await flush();
+    assert.deepEqual([offer().options, offer().selected], [['Bring the older one back'], null]);
+    assert.ok(adapter.getSnapshot().messages.every(item => item.id !== 'n-2:back'), 'only the broker’s notice');
+    for (const [id, option] of [['n-1:back', 'Something else'], ['n-2:back', 'Bring the older one back']])
+        assert.equal((await adapter.execute({ type: 'message.choose', id, option })).ok, false, id);
+    assert.equal(ops('restore').length, 0);
+    const choosing = adapter.execute({ type: 'message.choose', id: 'n-1:back', option: 'Bring the older one back' });
+    await flush();
+    assert.deepEqual(ops('restore').at(-1).action.op, { op: 'restore', id: 'user/kept-0' });
+    answer(transport, ops('restore').at(-1).request_id, { result: 'memory', outcome: { result: 'restored' } });
+    await flush();
+    lists([newer, { ...newer, id: 'user/kept-0', content: 'Answer in German.' }]);
+    await flush();
+    answer(transport, ops('recently_forgotten').at(-1).request_id, { result: 'memory', outcome: { result: 'recently_forgotten', forgotten: [] } });
+    assert.equal((await choosing).ok, true);
+    assert.equal(offer().selected, 'Bring the older one back');
+    void reading;
+});
 test('an answer from a run is followed by what the run used, opening its record; until the record comes, the answer stands alone', () => {
     const { transport, adapter } = connected();
     const summary = (seq, cell, chat, tools) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `s-${seq}:summary`, run_id: `s-${seq}`, ts: sampleTime(seq), cell_id: cell, chat, tools, model_calls: 2, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, context_window: 16384 } });

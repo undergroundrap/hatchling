@@ -634,6 +634,11 @@ pub struct ChatMessage {
     /// read from the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remembered: Option<String>,
+    /// The lasting wish that one took the place of, by its id as
+    /// [`KeptOp::Restore`] takes it (v50, WO-081): for the app's button to
+    /// bring it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brings_back: Option<String>,
     /// Whether the owner said it in a call, and these are the words their
     /// voice was turned into (v50). The broker's own word: no message an
     /// app or a channel sends carries it.
@@ -2373,6 +2378,15 @@ pub struct Kept {
     /// the owner agreed the day, or once they've answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_asked: Option<String>,
+    /// When the owner said it, Unix seconds, of a lasting wish the memory loop
+    /// kept in their own words (v50, WO-081): of nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<u64>,
+    /// The lasting wish it took the place of, by its id as
+    /// [`KeptOp::Restore`] takes it, as long as that can be brought back (v50,
+    /// WO-081): its words are in `replaces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brings_back: Option<String>,
 }
 
 /// What the memory loop found and didn't keep, by why (v50, #1458): counts,
@@ -2405,6 +2419,78 @@ impl LoopDropped {
     pub fn is_none(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// What the memory loop made of the owner's messages it last read (v50,
+/// WO-081): how many of each, never what they say.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct LoopAnswers {
+    /// It found something in it: kept, waiting, or not kept for a reason
+    /// [`LoopReport::dropped`] counts.
+    pub found: u32,
+    /// A memory says it already.
+    pub already_kept: u32,
+    /// It mattered then, not later.
+    pub only_that_day: u32,
+    /// Keeping it would have been a guess.
+    pub guess: u32,
+    /// Its words weren't the owner's own.
+    pub not_theirs: u32,
+    /// There was nothing in it to keep.
+    pub nothing: u32,
+    /// It passed over it: it reads it once more, the next night.
+    pub again: u32,
+    /// It passed over it twice: not answered for.
+    pub unanswered: u32,
+}
+
+impl LoopAnswers {
+    /// Whether it read none.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Why the memory loop left something out (v50, WO-081).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LoopLeftWhy {
+    /// It mattered then, not later.
+    OnlyThatDay,
+    /// Keeping it would have been a guess.
+    Guess,
+    /// Its words weren't the owner's own.
+    NotTheirs,
+    /// What it would have kept isn't what the owner said there.
+    Unsaid,
+    /// The owner had said no to it.
+    Refused,
+    /// It held a secret kept in the vault.
+    Secret,
+    /// Its words aren't what a memory may be.
+    Unfit,
+    /// It passed over the message twice.
+    Unanswered,
+}
+
+/// Something the owner said that the memory loop left out (v50, WO-081): when
+/// and why, never what it says.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LoopLeft {
+    /// Why.
+    pub why: LoopLeftWhy,
+    /// When the owner said it, Unix seconds: none when that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Which of their messages it is ([`SaidKept::id`]): none when it isn't
+    /// kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
@@ -2447,6 +2533,12 @@ pub struct LoopReport {
     /// after it reads that, or the one after the next chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// What it made of each of the owner's messages (v50, WO-081).
+    #[serde(default, skip_serializing_if = "LoopAnswers::is_none")]
+    pub answers: LoopAnswers,
+    /// What it left out, the oldest first: the newest 40 (v50, WO-081).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LoopLeft>,
 }
 
 /// Where a memory listed without it came from.
@@ -2500,7 +2592,7 @@ pub enum KeptResult {
     /// What the memory loop last did, and whether it runs, now (v21).
     Loop {
         /// It.
-        report: LoopReport,
+        report: Box<LoopReport>,
     },
     /// The owner's memory as one Markdown document (v24, WO-059).
     Document {
@@ -4929,6 +5021,7 @@ mod tests {
                     run: None,
                     out_of_steps: false,
                     remembered: None,
+                    brings_back: None,
                     spoken: false,
                     text: String::from("<b>hi</b>"),
                 }),
@@ -7010,6 +7103,8 @@ mod tests {
             merged: Vec::new(),
             earlier: Vec::new(),
             loop_asked: None,
+            said_at: None,
+            brings_back: None,
         };
         let recorded = Kept {
             id: s("kept-2"),
@@ -7158,10 +7253,15 @@ mod tests {
             },
             &json!({"result": "memory", "outcome": {"result": "document", "text": "# Memory\n", "version": "ab12"}}),
         );
+    }
+
+    /// What its last run did (v21), and what it didn't keep (v50).
+    #[test]
+    fn what_the_memory_loop_did_is_on_the_wire() {
         pinned(
             &UiActionResult::Memory {
                 outcome: KeptResult::Loop {
-                    report: LoopReport {
+                    report: Box::new(LoopReport {
                         on: true,
                         last_run: Some(1_795_000_000),
                         merged: 2,
@@ -7182,7 +7282,29 @@ mod tests {
                             tidying: 7,
                         },
                         more: true,
-                    },
+                        answers: LoopAnswers {
+                            found: 1,
+                            already_kept: 2,
+                            only_that_day: 3,
+                            guess: 4,
+                            not_theirs: 5,
+                            nothing: 6,
+                            again: 7,
+                            unanswered: 8,
+                        },
+                        left: vec![
+                            LoopLeft {
+                                why: LoopLeftWhy::OnlyThatDay,
+                                at: Some(1_797_595_200),
+                                message: Some(s("said/1025")),
+                            },
+                            LoopLeft {
+                                why: LoopLeftWhy::NotTheirs,
+                                at: None,
+                                message: None,
+                            },
+                        ],
+                    }),
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
@@ -7191,7 +7313,11 @@ mod tests {
                 "server": "openrouter.ai:443", "reads_all": true,
                 "dropped": {"not_theirs": 1, "unsaid": 2, "known": 3, "refused": 4,
                             "secret": 5, "unfit": 6, "tidying": 7},
-                "more": true
+                "more": true,
+                "answers": {"found": 1, "already_kept": 2, "only_that_day": 3, "guess": 4,
+                            "not_theirs": 5, "nothing": 6, "again": 7, "unanswered": 8},
+                "left": [{"why": "only_that_day", "at": 1_797_595_200_u64, "message": "said/1025"},
+                         {"why": "not_theirs"}]
             }}}),
         );
     }
@@ -7203,7 +7329,7 @@ mod tests {
         pinned(
             &UiActionResult::Memory {
                 outcome: KeptResult::Loop {
-                    report: LoopReport::default(),
+                    report: Box::default(),
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
@@ -7543,6 +7669,7 @@ mod tests {
             run: Some(String::from("run-1")),
             out_of_steps,
             remembered: None,
+            brings_back: None,
             spoken: false,
         };
         pinned(
@@ -7567,10 +7694,11 @@ mod tests {
                 author: ChatAuthor::System,
                 run: None,
                 remembered: Some(String::from("user/mem-1")),
+                brings_back: Some(String::from("user/mem-0")),
                 spoken: false,
                 ..answer(false)
             },
-            &json!({"chat_id": "local", "message_id": "m1", "author": "system", "text": "this far", "remembered": "user/mem-1"}),
+            &json!({"chat_id": "local", "message_id": "m1", "author": "system", "text": "this far", "remembered": "user/mem-1", "brings_back": "user/mem-0"}),
         );
     }
 

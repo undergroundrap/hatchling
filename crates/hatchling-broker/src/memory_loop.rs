@@ -25,6 +25,9 @@
 //!     all it finds waits or isn't done (WO-081): a correct and a keep wait,
 //!     and a merge and a check are dropped, for the next clean run to do;
 //!   - a keep past the day's automatic keeps waits;
+//!   - a lasting wish in the owner's exact words is judged by a rule of its
+//!     own ([`crate::memory_wish`], WO-081), before the keeps: it's the one
+//!     thing such a run may keep without asking;
 //!   - a check applies otherwise: it only sets the day to ask, and its
 //!     reason holds no secret the vault holds.
 //!
@@ -52,6 +55,11 @@ pub const QUIET_SECS: i64 = 3600;
 /// The most memories a snapshot holds: the rest of its records are the
 /// conversation's.
 pub const MAX_MEMORIES: usize = 192;
+
+/// The most exchanges a snapshot holds (WO-081): the seat answers for each of
+/// the owner's messages, and its answers have to fit its output beside its
+/// claims. The rest are read by the run right after.
+pub const MAX_EXCHANGES: usize = 40;
 
 /// The most a snapshot's records come to, as the seat's cell is handed them.
 ///
@@ -278,7 +286,7 @@ pub fn snapshot_within(
         records.push(record);
         given.memories.insert(handle, (id.clone(), item.clone()));
     }
-    for (slot, exchange) in exchanges {
+    for (slot, exchange) in exchanges.iter().take(MAX_EXCHANGES) {
         if records.len() + 2 > MAX_RECORDS {
             break;
         }
@@ -343,6 +351,8 @@ pub struct Facts<'a> {
     /// How many merges, and how many memories put to the owner, the runs
     /// this one follows came to (#1458): one night's are bounded together.
     pub before: Before,
+    /// What a lasting wish is held to beside all this (WO-081).
+    pub wishes: &'a crate::memory_wish::Wishes,
 }
 
 /// What the runs that one follows came to, of what a night's are bounded
@@ -372,7 +382,7 @@ pub(crate) fn quotes(line: &str) -> bool {
 
 /// Whether `text`, a message of the owner's, holds words that may not be
 /// theirs: an idea of the agent's, or a line that quotes someone.
-fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
+pub(crate) fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
     holds_idea(text, facts) || text.lines().any(quotes)
 }
 
@@ -380,7 +390,7 @@ fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
 /// message that holds an idea of the agent's, touching what the message shares
 /// with one, however the owner changed it before they sent it, or out of a
 /// line quoting someone.
-fn cites_anothers(
+pub(crate) fn cites_anothers(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
@@ -418,7 +428,7 @@ fn owners_message(record: &Record) -> bool {
 
 /// Whether any of `words` is what a skill's description the broker holds
 /// says (WO-069): outside content, as a paste's words are.
-fn described<'w>(facts: &Facts<'_>, words: impl IntoIterator<Item = &'w str>) -> bool {
+pub(crate) fn described<'w>(facts: &Facts<'_>, words: impl IntoIterator<Item = &'w str>) -> bool {
     words
         .into_iter()
         .any(|words| facts.described.iter().any(|text| supports(text, words)))
@@ -447,6 +457,12 @@ pub enum Waits {
     /// their memory (#866), or only on what they said before what the loop
     /// has read (#806): it may be what they forgot or changed since.
     BeforeCuration,
+    /// It's a lasting wish that names a day, relative to when it was said
+    /// (WO-081): kept in the owner's words, it would mean another day later.
+    Dated,
+    /// It's a lasting wish that may go against guidance the owner approved
+    /// (WO-081), or that guidance can't be read.
+    AgainstGuidance,
 }
 
 /// Why a claim is dropped.
@@ -583,17 +599,19 @@ const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
 /// The terms of a text, each by its stem and a number by its value.
 type Stems = std::collections::BTreeSet<String>;
 
+/// The terms of `text` but those that are in `but`, as they're written.
+pub(crate) fn stems(text: &str, but: &[&str]) -> Stems {
+    terms(text)
+        .iter()
+        .filter(|term| !but.contains(&term.as_str()))
+        .map(|term| crate::said_rank::without_ending(&compared(term)).to_owned())
+        .collect()
+}
+
 /// Whether a passage of `said` has every term of `words` in it, and `alone`
 /// says so, given whether those are few, them, and the passage's own.
 fn has_all(said: &str, words: &str, alone: impl Fn(bool, &Stems, &Stems) -> bool) -> bool {
-    let stems = |text: &str| -> Stems {
-        let of = |term: &String| {
-            let term = compared(term);
-            crate::said_rank::without_ending(&term).to_owned()
-        };
-        let says = |term: &&String| !LEFT_BY_APOSTROPHES.contains(&term.as_str());
-        terms(text).iter().filter(says).map(of).collect()
-    };
+    let stems = |text: &str| stems(text, &LEFT_BY_APOSTROPHES);
     let terms = stems(words);
     !terms.is_empty()
         && crate::said_rank::passages(said).iter().any(|passage| {
@@ -878,7 +896,7 @@ pub const MAX_CHECKS_PER_RUN: usize = 3;
 
 /// The words that say what a memory is about: lowercase, letters and digits,
 /// without the words every memory shares ("the", "owner", ...).
-fn terms(words: &str) -> std::collections::BTreeSet<String> {
+pub(crate) fn terms(words: &str) -> std::collections::BTreeSet<String> {
     const SHARED: [&str; 40] = [
         "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "he", "her",
         "his", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "owner", "owners", "s",
@@ -913,6 +931,13 @@ pub struct Judged {
     pub verdict: Verdict,
     /// What a correct or a keep would keep.
     pub proposal: Option<crate::memory_proposal::Checked>,
+    /// When the owner said it, in Unix seconds, of a lasting wish kept in
+    /// their own words ([`crate::memory_wish`]), and of nothing else: 0 when
+    /// that isn't known.
+    pub said_at: Option<u64>,
+    /// The memory the run said such a wish takes the place of
+    /// ([`crate::memory_stead`]).
+    pub stead: Option<Handle>,
 }
 
 /// What `kind` is called where the proposal check reads it.
@@ -1204,10 +1229,128 @@ fn judge_one(
     }
 }
 
-/// The rule for each claim in `checked`, in the order apply takes them:
-/// merges, corrections, keeps, then checks; those outside only last.
+/// A run's claims being judged: what those before one of them came to.
+struct Judging<'a> {
+    snapshot: &'a Snapshot,
+    facts: &'a Facts<'a>,
+    /// How many more may be kept automatically today.
+    keeps_left: usize,
+    merges: usize,
+    checks: usize,
+    /// The owner's messages a dropped correction cited (#852). Corrections
+    /// are judged before keeps, so a keep of the same words is known.
+    contested: std::collections::BTreeSet<String>,
+    /// The lasting wishes that aren't dropped (WO-081).
+    wished: Vec<String>,
+    /// Whether the run was given nothing that may hold words from outside.
+    unswayed: bool,
+    /// Whether another's words were read beside the owner's. The same for
+    /// every claim, and every message is looked through for it: once, if any
+    /// claim needs it.
+    beside: std::cell::OnceCell<bool>,
+}
+
+impl Judging<'_> {
+    /// The rule for `claim`.
+    fn claim(&mut self, claim: LoopClaim) -> Judged {
+        let facts = self.facts;
+        let beside = || {
+            *self
+                .beside
+                .get_or_init(|| read_beside(self.snapshot, facts))
+        };
+        let (mut verdict, proposal) =
+            judge_one(&claim, self.snapshot, facts, &beside, &mut self.keeps_left);
+        match (&claim, verdict) {
+            (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
+                self.contested.extend(messages(cites));
+            }
+            // Its own words say it, and stand already.
+            (LoopClaim::Keep { words, .. }, Verdict::Apply | Verdict::Wait(_))
+                if self.wished.iter().any(|wish| says_already(wish, words)) =>
+            {
+                if verdict == Verdict::Apply {
+                    self.keeps_left = self.keeps_left.saturating_add(1);
+                }
+                verdict = Verdict::Drop(Dropped::AlreadyKept);
+            }
+            (LoopClaim::Keep { cites, .. }, Verdict::Apply)
+                if messages(cites).any(|handle| self.contested.contains(&handle)) =>
+            {
+                verdict = Verdict::Wait(Waits::Contested);
+                // It isn't kept today: its place in the day's keeps is
+                // given back.
+                self.keeps_left = self.keeps_left.saturating_add(1);
+            }
+            (LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. }, Verdict::Apply)
+                if facts
+                    .curated_before
+                    .is_some_and(|before| cites_before(cites, before))
+                    || facts
+                        .read_before
+                        .is_some_and(|before| rests_before(cites, before)) =>
+            {
+                verdict = Verdict::Wait(Waits::BeforeCuration);
+                self.keeps_left = self.keeps_left.saturating_add(1);
+            }
+            _ => {}
+        }
+        if verdict == Verdict::Apply {
+            let spent = match claim {
+                LoopClaim::Merge { .. } => Some((&mut self.merges, MAX_MERGES_PER_RUN)),
+                LoopClaim::Check { .. } => Some((&mut self.checks, MAX_CHECKS_PER_RUN)),
+                LoopClaim::Correct { .. } | LoopClaim::Keep { .. } => None,
+            };
+            if let Some((spent, most)) = spent {
+                if *spent < most {
+                    *spent += 1;
+                } else {
+                    verdict = Verdict::Drop(Dropped::TooMany);
+                }
+            }
+        }
+        let proposal = proposal.filter(|_| !matches!(verdict, Verdict::Drop(_)));
+        Judged {
+            claim,
+            verdict,
+            proposal,
+            said_at: None,
+            stead: None,
+        }
+    }
+
+    /// The rule for the lasting wish `found`.
+    fn wish(&mut self, found: &crate::memory_wish::Found) -> Judged {
+        let beside = crate::memory_wish::Beside {
+            unswayed: self.unswayed,
+            contested: self.contested.contains(&found.message.to_string()),
+        };
+        let judged = crate::memory_wish::judge(
+            found,
+            self.snapshot,
+            self.facts,
+            beside,
+            &mut self.keeps_left,
+        );
+        if !matches!(judged.verdict, Verdict::Drop(_)) {
+            self.wished.push(found.words.clone());
+        }
+        judged
+    }
+}
+
+/// The rule for each claim in `checked` and each lasting wish of `wishes`.
+///
+/// They're in the order apply takes them: merges, corrections, wishes, keeps,
+/// then checks; those outside only last. So no keep takes a wish's place in the
+/// day's.
 #[must_use]
-pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>) -> Vec<Judged> {
+pub fn judge(
+    checked: Checked<LoopClaim>,
+    wishes: &[crate::memory_wish::Found],
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> Vec<Judged> {
     let order = |claim: &LoopClaim| match claim {
         LoopClaim::Merge { .. } => 0,
         LoopClaim::Correct { .. } => 1,
@@ -1216,72 +1359,28 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     };
     let mut grounded = checked.grounded;
     grounded.sort_by_key(order);
-    let mut keeps_left = facts.keeps_left;
-    // The same for every claim, and every message is looked through for it:
-    // once, if any claim needs it.
-    let once = std::cell::OnceCell::new();
-    let beside = || *once.get_or_init(|| read_beside(snapshot, facts));
-    let (mut merges, mut checks) = (facts.before.merged, facts.before.asked);
-    // The owner's messages a dropped correction cited (#852). Corrections
-    // are judged before keeps, so a keep of the same words is known.
-    let mut contested: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut judged: Vec<Judged> = grounded
-        .into_iter()
-        .map(|claim| {
-            let (mut verdict, proposal) =
-                judge_one(&claim, snapshot, facts, &beside, &mut keeps_left);
-            match (&claim, verdict) {
-                (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
-                    contested.extend(messages(cites));
-                }
-                (LoopClaim::Keep { cites, .. }, Verdict::Apply)
-                    if messages(cites).any(|handle| contested.contains(&handle)) =>
-                {
-                    verdict = Verdict::Wait(Waits::Contested);
-                    // It isn't kept today: its place in the day's keeps is
-                    // given back.
-                    keeps_left = keeps_left.saturating_add(1);
-                }
-                (
-                    LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. },
-                    Verdict::Apply,
-                ) if facts
-                    .curated_before
-                    .is_some_and(|before| cites_before(cites, before))
-                    || facts
-                        .read_before
-                        .is_some_and(|before| rests_before(cites, before)) =>
-                {
-                    verdict = Verdict::Wait(Waits::BeforeCuration);
-                    keeps_left = keeps_left.saturating_add(1);
-                }
-                _ => {}
-            }
-            if verdict == Verdict::Apply {
-                let spent = match claim {
-                    LoopClaim::Merge { .. } => Some((&mut merges, MAX_MERGES_PER_RUN)),
-                    LoopClaim::Check { .. } => Some((&mut checks, MAX_CHECKS_PER_RUN)),
-                    LoopClaim::Correct { .. } | LoopClaim::Keep { .. } => None,
-                };
-                if let Some((spent, most)) = spent {
-                    if *spent < most {
-                        *spent += 1;
-                    } else {
-                        verdict = Verdict::Drop(Dropped::TooMany);
-                    }
-                }
-            }
-            Judged {
-                claim,
-                verdict,
-                proposal,
-            }
-        })
-        .collect();
+    let after = grounded.split_off(grounded.partition_point(|claim| order(claim) < 2));
+    let mut judging = Judging {
+        snapshot,
+        facts,
+        keeps_left: facts.keeps_left,
+        merges: facts.before.merged,
+        checks: facts.before.asked,
+        contested: std::collections::BTreeSet::new(),
+        wished: Vec::new(),
+        unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),
+        beside: std::cell::OnceCell::new(),
+    };
+    let mut judged = Vec::new();
+    judged.extend(grounded.into_iter().map(|claim| judging.claim(claim)));
+    judged.extend(wishes.iter().map(|wish| judging.wish(wish)));
+    judged.extend(after.into_iter().map(|claim| judging.claim(claim)));
     judged.extend(checked.outside_only.into_iter().map(|claim| Judged {
         claim,
         verdict: Verdict::Drop(Dropped::OutsideOnly),
         proposal: None,
+        said_at: None,
+        stead: None,
     }));
     judged
 }

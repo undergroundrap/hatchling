@@ -262,6 +262,14 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
     }
     Ok(Checked {
         content: content.to_owned(),
+        ..checked_as(kind)
+    })
+}
+
+/// A proposal of `kind`, with nothing said yet.
+const fn checked_as(kind: MemoryKind) -> Checked {
+    Checked {
+        content: String::new(),
         kind,
         why: None,
         how_to_apply: None,
@@ -269,7 +277,59 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
         check_by: None,
         absence: false,
         supersedes: None,
-    })
+    }
+}
+
+/// A lasting wish the memory loop found, in the owner's own words (WO-081):
+/// guidance, held to what [`check_owners`] holds theirs to.
+///
+/// "From today on" says when a wish starts, as "from now on" does, and names
+/// no day: a wish may say it, but no other.
+///
+/// It comes with whether it names a day relative to today: then it's for the
+/// owner to decide.
+///
+/// # Errors
+///
+/// Why it can't be kept.
+pub(crate) fn check_wish(words: &str) -> Result<(Checked, bool), Unfit> {
+    let wish = |words: &str| check_owners(words, MemoryKind::Guidance);
+    let words = words.trim();
+    // Checked with that phrase as it's meant, and kept as it was said.
+    let (checked, dated) = match wish(&with_no_start(words)) {
+        Ok(checked) => (checked, false),
+        Err(Unfit::Dated(_)) => (checked_as(MemoryKind::Guidance), true),
+        Err(unfit) => return Err(unfit),
+    };
+    let checked = Checked {
+        content: words.to_owned(),
+        ..checked
+    };
+    Ok((checked, dated))
+}
+
+/// `words` with each "from today on", in one piece and whole words, said as
+/// "from now on".
+fn with_no_start(words: &str) -> String {
+    const STARTS: &str = "from today on";
+    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    let mut said = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(c) = rest.chars().next() {
+        let head = rest.get(..STARTS.len());
+        let after = rest.get(STARTS.len()..).unwrap_or_default();
+        if head.is_some_and(|head| head.eq_ignore_ascii_case(STARTS))
+            && edge(said.chars().next_back())
+            && edge(after.chars().next())
+        {
+            said.push_str("from now on");
+            rest = after;
+        } else {
+            said.push(c);
+            rest = rest.strip_prefix(c).unwrap_or_default();
+        }
+    }
+    said
 }
 
 /// What the agent is told.

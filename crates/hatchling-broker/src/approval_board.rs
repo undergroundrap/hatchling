@@ -993,35 +993,63 @@ impl Board {
     /// local channel, whose replies the app shows as the agent's, and which
     /// has no one to deliver to until the owner sends a message.
     pub fn tell_owner(&self, text: &str) {
-        self.tell(text, None);
+        let _ = self.tell(text, (None, None), false);
     }
 
     /// [`Self::tell_owner`], of a memory the broker kept automatically
     /// (WO-057): `remembered`, its id as the owner's list names it, is the
     /// app's link to forget it.
     pub fn tell_owner_kept(&self, text: &str, remembered: String) {
-        self.tell(text, Some(remembered));
+        let _ = self.tell(text, (Some(remembered), None), false);
     }
 
-    /// Tells the owner `text`, naming the memory it says was kept.
-    fn tell(&self, text: &str, remembered: Option<String>) {
+    /// [`Self::tell_owner_kept`], of a memory the owner has yet to be told of
+    /// (WO-081): the stream holds it until an app was sent it
+    /// ([`Bus::push_untold`]). Whether it's on the stream.
+    #[must_use]
+    pub fn tell_owner_until_sent(
+        &self,
+        text: &str,
+        remembered: &str,
+        brings_back: Option<String>,
+    ) -> bool {
+        self.tell(text, (Some(remembered.to_owned()), brings_back), true)
+    }
+
+    /// Tells the owner `text`, naming the memory it says was kept, and whether
+    /// it's `untold` until an app was sent it: whether it's on the stream.
+    fn tell(
+        &self,
+        text: &str,
+        (remembered, brings_back): (Option<String>, Option<String>),
+        untold: bool,
+    ) -> bool {
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             tracing::warn!("an approval's outcome was not told: no entropy for its id");
-            return;
+            return false;
         };
-        let told = self.publish(UiEventBody::ChatMessage(ChatMessage {
+        let untold = remembered.clone().filter(|_| untold);
+        let body = UiEventBody::ChatMessage(ChatMessage {
             chat_id: String::from(crate::api_ops::LOCAL_CHAT),
             message_id,
             author: ChatAuthor::System,
             run: None,
             out_of_steps: false,
             remembered,
+            brings_back,
             spoken: false,
             text: text.to_owned(),
-        }));
+        });
+        let told = match untold {
+            Some(id) => self.on_stream(|bus| {
+                bus.push_untold(Timestamp::now().to_string(), body, id);
+            }),
+            None => self.publish(body),
+        };
         if !told {
             tracing::warn!("an approval's outcome was not told: no app is attached");
         }
+        told
     }
 
     /// Keeps the owner's `decision` on the card `id`, made at `now`, where
@@ -1088,13 +1116,20 @@ impl Board {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(card.confirmation_id.clone(), card.clone());
         }
+        self.on_stream(|bus| {
+            bus.push(Timestamp::now().to_string(), body);
+        })
+    }
+
+    /// Has `push` put something on the app's stream: whether there's one.
+    fn on_stream(&self, push: impl FnOnce(&Bus)) -> bool {
         let bus = self
             .bus
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         bus.is_some_and(|bus| {
-            bus.push(Timestamp::now().to_string(), body);
+            push(&bus);
             true
         })
     }

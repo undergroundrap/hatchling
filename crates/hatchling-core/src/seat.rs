@@ -481,6 +481,10 @@ pub struct Cited {
 
 /// A step's own kind of claim: what it proposes, and where it came from.
 pub trait Claim: DeserializeOwned {
+    /// Whether this step also answers for each message it was given
+    /// ([`Finish::messages`]).
+    const ANSWERS: bool = false;
+
     /// What it cites.
     fn cites(&self) -> &[Cited];
 }
@@ -496,6 +500,11 @@ pub struct Finish<C> {
     /// Nothing to change: said, not left as an empty list.
     #[serde(default)]
     pub no_change: bool,
+    /// What it says of each message it was given (WO-081), for a step that
+    /// answers for them. As it wrote it: the step's own check reads it, and
+    /// what's wrong with it costs no claim.
+    #[serde(default)]
+    pub messages: Option<serde_json::Value>,
 }
 
 /// An output as checked: its claims by how they're sourced.
@@ -535,7 +544,7 @@ pub const QUOTE_VERBATIM: &str = "quote_verbatim";
 /// These, and the step's own claims' ([`crate::memory_loop::Rule::name`]).
 /// A refusal says which it broke by these alone, never its reasons' text,
 /// which can quote what the model wrote.
-pub const RULES: [&str; 10] = [
+pub const RULES: [&str; 13] = [
     OUTPUT_FITS,
     SCHEMA,
     CLAIMS_OR_NO_CHANGE,
@@ -546,6 +555,9 @@ pub const RULES: [&str; 10] = [
     "merge_shape",
     "targets_memories",
     "words_fit",
+    "answers_each",
+    "known_exists",
+    "wish_verbatim",
 ];
 
 /// `reason`, as breaking the rule named `rule`: what the repair turn is
@@ -632,7 +644,14 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
             "no_change says there's nothing, yet there are claims",
         ));
     }
-    if !finish.no_change && finish.claims.is_empty() {
+    if finish.messages.is_some() && !C::ANSWERS {
+        reasons.push(named(
+            SCHEMA,
+            "the output isn't the step's schema: it has no messages",
+        ));
+    }
+    // One that answers for its messages says there what it made of them.
+    if !finish.no_change && finish.claims.is_empty() && finish.messages.is_none() {
         reasons.push(named(
             CLAIMS_OR_NO_CHANGE,
             "no claims: say no_change when there's nothing to change",

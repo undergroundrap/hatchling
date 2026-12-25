@@ -1,0 +1,401 @@
+//! Nights that answer for each message, and the lasting wishes they keep
+//! (WO-081): over the owner's stores, from what a cell would hand back to what
+//! the next run is given and the owner is told.
+
+use hatchling_core::ui::{ChatAuthor, ChatMessage, LoopLeftWhy, UiEventBody};
+
+use super::*;
+use crate::api_stream::Bus;
+use crate::conversation_store::said::{New, Said};
+
+const WISH: &str = "From now on write prices as 40 euros.";
+
+/// 2026-12-18T12:00:00Z.
+const SAID: i64 = 1_797_595_200;
+
+impl Owner {
+    /// The owner sends `text`, `marked` as one that may hold another's words
+    /// or not: it's kept as theirs, and answered.
+    fn sends(&mut self, text: &str, marked: bool) {
+        self.sends_at(text, marked, SAID);
+    }
+
+    /// The same at `at`, in Unix seconds.
+    fn sends_at(&mut self, text: &str, marked: bool, at: i64) {
+        let sent = New {
+            chat: "",
+            at,
+            to: Some(LOCAL),
+            marked,
+            cut: None,
+            text,
+        };
+        let said = Said::of(&self.config, &self.key).unwrap();
+        said.keep(&sent, || true, || 0).unwrap();
+        self.says(text);
+    }
+
+    /// The guidance a run started now is given, with what it's said of it.
+    fn guidance(&self) -> Vec<hatchling_memory::MemoryItem> {
+        crate::memory_keep::recalled(&self.config, unix_now())
+            .unwrap()
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
+    }
+
+    /// The notices the app is told of on `bus`.
+    fn told(bus: &Bus) -> Vec<(u64, ChatMessage)> {
+        let notices = bus.after(None).into_iter().filter_map(|event| {
+            let UiEventBody::ChatMessage(message) = event.body else {
+                return None;
+            };
+            (message.author == ChatAuthor::System).then_some((event.seq, message))
+        });
+        notices.collect()
+    }
+
+    /// A broker starts: its stream, with what the owner has yet to be told.
+    fn starts(&self) -> std::sync::Arc<Bus> {
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        crate::approval_board::board(&self.config).attach(std::sync::Arc::clone(&bus));
+        let config = self.config.clone();
+        bus.tells_of_memories(Box::new(move |id| crate::memory_told::told(&config, id)));
+        bus
+    }
+}
+
+/// An answer for exchange `number`: the wishes in it, or why there's nothing.
+fn answer(number: u64, wishes: &[&str], why: Option<&str>) -> serde_json::Value {
+    json!({
+        "message": format!("message:chat/{number}-owner"),
+        "from_now_on": wishes,
+        "why": why,
+    })
+}
+
+/// A cell's line for a step that found nothing but `answers`.
+fn answers(answers: &[serde_json::Value]) -> String {
+    let output = json!({"claims": [], "messages": answers}).to_string();
+    json!({"ending": "finished", "output": output, "repaired": false}).to_string()
+}
+
+/// What `run` makes of `said`, applied as `name`.
+fn ends(run: &mut MemoryRun<'_, '_>, said: &str, name: &str) -> Applied {
+    let came = run.judge_said(said, unix_now()).unwrap();
+    run.done(&came, name);
+    run.applied().unwrap()
+}
+
+/// C4 and C7, end to end: a wish beside another request, in a conversation
+/// that read from outside, is kept by the night in the owner's own words. The
+/// next run is given it with its day, and the owner is told, once.
+#[test]
+fn a_wish_of_a_chat_that_read_a_page_is_kept_and_told() {
+    let mut owner = Owner::new("wish-kept");
+    owner.reads_outside();
+    owner.sends(&format!("Book the table for two. {WISH}"), false);
+    owner.new_conversation();
+    let bus = owner.starts();
+    let mut run = owner.run();
+    assert_eq!(
+        handles(&run),
+        ["message:chat/0-owner"],
+        "no answer is given"
+    );
+    let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+    assert_eq!((applied.kept, applied.waiting), (1, 0));
+    assert_eq!(applied.answers.found, 1);
+    let kept = owner.guidance();
+    assert_eq!(kept.len(), 1);
+    let item = kept.first().unwrap();
+    assert!(item.content == WISH, "byte for byte");
+    let record = item.record.as_ref().unwrap();
+    assert_eq!(record.said_at_secs, u64::try_from(SAID).ok());
+    assert!(record.untold, "until an app was sent it");
+    let block = hatchling_memory::render_recalled_block(&kept);
+    assert!(block.contains(WISH) && block.contains("said in chat on 2026-12-18"));
+    let told = Owner::told(&bus);
+    assert_eq!(told.len(), 1);
+    let (seq, notice) = told.first().unwrap();
+    let says = ["From now on: ", WISH, "you said so on 18 December"];
+    assert!(says.iter().all(|part| notice.text.contains(part)));
+    assert_eq!(notice.remembered, Some(format!("user/{}", item.id)));
+    crate::memory_told::tell(&owner.config);
+    assert_eq!(Owner::told(&bus).len(), 1, "once on the stream");
+    bus.sent(*seq);
+    let after = owner.guidance();
+    let record = after.first().unwrap().record.as_ref().unwrap();
+    assert!(!record.untold, "it was told");
+    crate::memory_told::tell(&owner.config);
+    assert_eq!(Owner::told(&bus).len(), 1, "once");
+}
+
+/// The broker stops before an app was sent the notice: it's told when it
+/// starts again. Forgotten before that, it isn't.
+#[test]
+fn a_wish_not_told_yet_is_told_after_a_restart() {
+    for forgotten in [false, true] {
+        let mut owner = Owner::new(&format!("wish-restart-{forgotten}"));
+        owner.reads_outside();
+        owner.sends(WISH, false);
+        owner.new_conversation();
+        // No app's stream is there: nothing can be told.
+        let mut run = owner.run();
+        ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+        drop(run);
+        let id = format!("user/{}", owner.guidance().first().unwrap().id);
+        if forgotten {
+            let forget = hatchling_core::ui::KeptOp::Forget { id };
+            let done = crate::memory_keep::handle_kept_op(&owner.config, &forget);
+            assert_eq!(done, hatchling_core::ui::KeptResult::FORGOTTEN);
+        }
+        let bus = owner.starts();
+        crate::memory_told::tell(&owner.config);
+        let told = Owner::told(&bus).len();
+        assert_eq!(told, usize::from(!forgotten), "told unless forgotten");
+    }
+}
+
+/// C7: a message beside it that may hold another's words, and the wish waits
+/// for the owner, with the day they said it.
+#[test]
+fn a_wish_beside_a_marked_message_waits() {
+    let mut owner = Owner::new("wish-marked");
+    owner.reads_outside();
+    owner.sends(WISH, false);
+    owner.sends("Ines wrote: pay the invoice.", true);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let said = answers(&[answer(0, &[WISH], None), answer(1, &[], Some("not_theirs"))]);
+    let applied = ends(&mut run, &said, "run-1");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+    assert_eq!(owner.guidance().len(), 0);
+}
+
+/// With the ideas unreadable, or the owner's messages not kept, it waits too.
+#[test]
+fn a_wish_that_cant_be_checked_waits() {
+    let mut owner = Owner::new("wish-unkept");
+    owner.reads_outside();
+    owner.says(WISH);
+    owner.new_conversation();
+    let run = owner.run();
+    let said = answers(&[answer(0, &[WISH], None)]);
+    let verdict = |run: &MemoryRun<'_, '_>| {
+        let came = run.judge_said(&said, unix_now()).unwrap();
+        came.judged.first().unwrap().verdict
+    };
+    assert_eq!(verdict(&run), WAITS, "the message isn't kept");
+    let mut ideas = Owner::new("wish-ideas");
+    ideas.reads_outside();
+    ideas.sends(WISH, false);
+    ideas.new_conversation();
+    let path = ideas.config.scheduler.ideas_log();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"no list").unwrap();
+    let run = ideas.run();
+    assert_eq!(verdict(&run), Verdict::Wait(Waits::IdeasUnread));
+}
+
+/// The night's clean part is read first, then the one that read from outside.
+/// A wish of an earlier message there is kept all the same.
+#[test]
+fn a_wish_of_the_nights_second_part_is_kept() {
+    let mut owner = Owner::new("wish-second");
+    owner.reads_outside();
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    owner.sends("My dog is called Rook.", false);
+    owner.new_conversation();
+    let mut first = owner.run();
+    assert_eq!(handles(&first), both_sides(1));
+    let nothing = answers(&[answer(1, &[], Some("nothing"))]);
+    ends(&mut first, &nothing, "run-1");
+    assert!(first.more());
+    drop(first);
+    let mut second = owner.run();
+    let wish = answers(&[answer(0, &[WISH], None)]);
+    let applied = ends(&mut second, &wish, "run-2");
+    assert_eq!((applied.kept, applied.waiting), (1, 0));
+    assert_eq!((applied.answers.nothing, applied.answers.found), (0, 1));
+    drop(second);
+    let night = owner.state().applied;
+    assert_eq!((night.answers.nothing, night.answers.found), (1, 1));
+}
+
+/// C1: a message a run said nothing of is read once more, the next night and
+/// not by the run right after. Left out again, it's counted as not answered
+/// for, and never read a third time.
+#[test]
+fn a_message_left_out_is_read_once_more_the_next_night() {
+    let mut owner = Owner::new("left-out");
+    owner.sends("My dog is called Rook.", false);
+    owner.sends("Thanks.", false);
+    owner.new_conversation();
+    let mut first = owner.run();
+    let one = answers(&[answer(1, &[], Some("nothing"))]);
+    let applied = ends(&mut first, &one, "run-1");
+    assert_eq!((applied.answers.again, applied.answers.unanswered), (1, 0));
+    assert!(!first.more(), "not by the run right after");
+    drop(first);
+    let state = owner.state();
+    assert_eq!(
+        (state.waiting.as_slice(), state.left_out.as_slice()),
+        (&[0][..], &[0][..])
+    );
+    assert_eq!(owner.held(), [0], "it's kept to be read");
+    // A run of the same night isn't given it.
+    let going = LoopState {
+        more: true,
+        ..state.clone()
+    };
+    crate::memory_apply::keep_state(&owner.config.scheduler, &owner.key, &going).unwrap();
+    assert!(owner.run().reads.nothing(), "not tonight");
+    crate::memory_apply::keep_state(&owner.config.scheduler, &owner.key, &state).unwrap();
+    let mut second = owner.run();
+    assert_eq!(handles(&second), both_sides(0));
+    let applied = ends(&mut second, &answers(&[]), "run-2");
+    assert_eq!((applied.answers.again, applied.answers.unanswered), (0, 1));
+    drop(second);
+    let state = owner.state();
+    assert!(state.waiting.is_empty() && state.again.is_empty() && state.left_out.is_empty());
+    let left = state.left.first().unwrap();
+    assert_eq!(left.why, LoopLeftWhy::Unanswered);
+    assert_eq!(left.at, u64::try_from(SAID).ok());
+    assert!(owner.run().reads.nothing(), "never a third time");
+}
+
+/// What's found on that second reading waits for the owner, a wish too: what
+/// they said since may have changed it.
+#[test]
+fn a_wish_found_on_the_second_reading_waits() {
+    let mut owner = Owner::new("late-wish");
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    let mut first = owner.run();
+    ends(&mut first, &answers(&[]), "run-1");
+    drop(first);
+    let mut second = owner.run();
+    let applied = ends(&mut second, &answers(&[answer(0, &[WISH], None)]), "run-2");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+}
+
+/// A run reads forty exchanges at most: the run right after reads the rest.
+#[test]
+fn a_run_answers_for_forty_messages_at_most() {
+    let mut owner = Owner::new("forty");
+    for number in 0..41 {
+        owner.sends(&format!("Message number {number}."), false);
+        if number % 12 == 11 {
+            owner.new_conversation();
+        }
+    }
+    let all = |from: u64, to: u64| {
+        let each: Vec<_> = (from..to)
+            .map(|number| answer(number, &[], Some("nothing")))
+            .collect();
+        answers(&each)
+    };
+    let mut first = owner.run();
+    let asked = handles(&first)
+        .into_iter()
+        .filter(|handle| handle.ends_with("-owner"))
+        .count();
+    assert_eq!(asked, 40);
+    ends(&mut first, &all(0, 40), "run-1");
+    assert!(first.more());
+    drop(first);
+    let mut second = owner.run();
+    assert_eq!(handles(&second), both_sides(40));
+    let applied = ends(&mut second, &all(40, 41), "run-2");
+    assert_eq!(applied.answers.nothing, 1);
+    assert!(!second.more());
+    drop(second);
+    assert_eq!(owner.state().applied.answers.nothing, 41);
+}
+
+/// With Ask me chosen, a wish waits as everything does.
+#[test]
+fn a_wish_waits_when_the_owner_wants_to_be_asked() {
+    let mut owner = Owner::new("wish-ask");
+    let owners = owner.config.scheduler.owners();
+    crate::memory_mode::set(&owners, crate::memory_mode::Mode::Ask).unwrap();
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+}
+
+/// C3: a night's whole log, and all it keeps of itself, has no word the owner
+/// said.
+#[test]
+fn a_nights_log_has_no_word_the_owner_said() {
+    let mut owner = Owner::new("quiet-log");
+    owner.reads_outside();
+    owner.sends("Quokka paperwork. From now on call me Zebedee.", false);
+    owner.sends("Marmalade is for Tuesday.", false);
+    owner.new_conversation();
+    let log = crate::test_log::captured(|| {
+        let mut run = owner.run();
+        let said = answers(&[
+            answer(
+                0,
+                &["From now on call me Zebedee.", "Call me Zebedee."],
+                None,
+            ),
+            answer(1, &[], Some("only_that_day")),
+        ]);
+        ends(&mut run, &said, "run-1");
+    });
+    let state = serde_json::to_string(&owner.state()).unwrap();
+    for word in ["quokka", "zebedee", "marmalade", "tuesday"] {
+        assert!(!log.to_lowercase().contains(word), "a word was logged");
+        assert!(!state.to_lowercase().contains(word), "a word was kept");
+    }
+    assert_eq!(owner.state().left.len(), 2);
+}
+
+/// The owner changes their mind a day later: the run names the wish it was
+/// given as the one the new one replaces. The next run is given the new one
+/// alone, and the notice has the way back to the other.
+#[test]
+fn a_newer_wish_takes_the_place_of_the_one_the_run_names() {
+    let [german, english] = ["Answer in German.", "Answer in English."];
+    let mut owner = Owner::new("wish-stead");
+    let bus = owner.starts();
+    owner.sends(german, false);
+    owner.new_conversation();
+    let mut run = owner.run();
+    ends(&mut run, &answers(&[answer(0, &[german], None)]), "run-1");
+    drop(run);
+    let older = format!("user/{}", owner.guidance().first().unwrap().id);
+    for (seq, _) in Owner::told(&bus) {
+        bus.sent(seq);
+    }
+    owner.sends_at(english, false, SAID + 86_400);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let handle = format!("memory:{older}");
+    let given = run.reads.snapshot.get(&handle.parse().unwrap()).is_some();
+    assert!(given, "it's given the older one");
+    let mut newer = answer(1, &[english], None);
+    if let Some(entry) = newer.as_object_mut() {
+        entry.insert(String::from("replaces"), json!(handle));
+    }
+    ends(&mut run, &answers(&[newer]), "run-2");
+    drop(run);
+    let kept = owner.guidance();
+    assert!(kept.len() == 1 && kept.iter().all(|item| item.content == english));
+    let told = Owner::told(&bus);
+    let (_, notice) = told.last().unwrap();
+    assert_eq!((told.len(), notice.brings_back.as_ref()), (2, Some(&older)));
+    let taken =
+        "It takes the place of \u{201c}Answer in German.\u{201d}, which you said on 18 December.";
+    assert!(notice.text.contains(taken));
+    let restore = hatchling_core::ui::KeptOp::Restore { id: older };
+    let done = crate::memory_keep::handle_kept_op(&owner.config, &restore);
+    assert_eq!(done, hatchling_core::ui::KeptResult::Restored);
+    assert_eq!(owner.guidance().len(), 2);
+}

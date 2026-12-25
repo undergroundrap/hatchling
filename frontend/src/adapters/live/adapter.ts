@@ -12,7 +12,7 @@ import type { AppState, Command, CommandResult, DeepReadonly, ProtocolAdapter, S
 import { keepPreferences, rememberedPreferences } from './preferences.js';
 import { ActivityBook } from './activity.js';
 import { LiveApprovals } from './approvals.js';
-import { ChatBook, FORGET, GOING, KEEP, MAIN_CHAT, wireChat } from './chat.js';
+import { BACK, ChatBook, FORGET, GOING, KEEP, MAIN_CHAT, wireChat } from './chat.js';
 import { LiveClient, askTheHost } from './client.js';
 import type { Refusal, UiTransport } from './client.js';
 import type { UiEvent } from './protocol/generated.js';
@@ -359,8 +359,9 @@ export class LiveAdapter implements ProtocolAdapter {
      * The owner chose what the chat offered: to have the agent carry on from
      * an answer that ran out of steps (#531); to keep what they asked in a run
      * that ran out of steps, as a card in their own words, which the broker
-     * keeps only if it still offers it; or to forget a memory Hatchling kept
-     * automatically, by the id its notice gave (WO-057).
+     * keeps only if it still offers it; to forget a memory Hatchling kept
+     * automatically, by the id its notice gave (WO-057); or to bring back the
+     * wish a newer one took the place of (WO-081).
      */
     async #choose(id: string, option: string): Promise<CommandResult> {
         const memory = this.#chats.forgettable(id);
@@ -371,6 +372,15 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#publish();
             }
             return forgot;
+        }
+        const older = this.#chats.bringable(id);
+        if (older !== undefined && option === BACK) {
+            const brought = await this.#memory.restore(older);
+            if (brought.ok) {
+                this.#chats.broughtBack(older);
+                this.#publish();
+            }
+            return brought;
         }
         const answer = this.#chats.continuable(id);
         if (answer !== undefined && option === GOING)
@@ -572,7 +582,7 @@ export class LiveAdapter implements ProtocolAdapter {
             turn: this.#surfaces.turn(),
             clock: this.#clock,
             chats: this.#chats.chats(),
-            messages: [...this.#chats.messages(), ...this.#surfaces.messages()],
+            messages: [...this.#chats.messages(id => this.#memory.isBehind(id)), ...this.#surfaces.messages()],
             threads,
             artifacts: this.#surfaces.artifacts(),
             publications: [],

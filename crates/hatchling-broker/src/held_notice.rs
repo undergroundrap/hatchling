@@ -291,6 +291,7 @@ pub(crate) fn tell(config: &Config, text: &str) -> bool {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                brings_back: None,
                 spoken: false,
                 text: text.to_owned(),
             }))

@@ -4,12 +4,16 @@ use hatchling_vault::MasterKey;
 use serde_json::json;
 
 use super::*;
+use crate::memory_answered::Made;
 use crate::memory_keep::RECALL_TAG;
 use crate::memory_loop::{Facts, judge};
 use crate::memory_proposal::Asked;
 
 /// A run where the agent has no ideas.
 static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
+
+/// A run of which nothing is known that a lasting wish is held to.
+static NO_WISHES: crate::memory_wish::Wishes = crate::memory_wish::Wishes::none();
 
 /// The loop's run, as apply records it.
 const RUN: &str = "run-loop";
@@ -150,8 +154,9 @@ fn judging_curated(
             described: &[],
             ideas: Some(&NO_IDEAS),
             before: crate::memory_loop::Before::default(),
+            wishes: &NO_WISHES,
         };
-        judge(checked, &snapshot, &facts)
+        judge(checked, &[], &snapshot, &facts)
     };
     Judging {
         snapshot,
@@ -707,11 +712,143 @@ fn what_two_runs_did_is_added_up() {
                 unfit: 6 * why,
                 tidying: 7 * why,
             },
+            answers: LoopAnswers {
+                found: why,
+                already_kept: 2 * why,
+                only_that_day: 3 * why,
+                guess: 4 * why,
+                not_theirs: 5 * why,
+                nothing: 6 * why,
+                again: 7 * why,
+                unanswered: 8 * why,
+            },
             stale: 8 * by,
             failed: 9 * by,
         }
     };
     assert_eq!(did(3).and(did(4)), did(7));
+}
+
+/// WO-081: what a run said nothing of waits as left out, until the night is
+/// over. Then it's read once more, and after that it's read, whatever came of
+/// it.
+#[test]
+fn what_was_left_out_is_read_again_once() {
+    let missed = |numbers: &[u64]| Made {
+        missed: numbers.to_vec(),
+        ..Made::default()
+    };
+    let at = 1_000_000;
+    let start = LoopState::default().tonight(at);
+    assert_eq!(start.night_from, Some(0));
+    let unread = [(3, true), (4, true), (5, false)];
+    let nothing = Applied::default();
+    let first = start.after(Some(4), &unread, &[5], (nothing, &missed(&[3])), at);
+    assert_eq!(first.waiting, [3], "it hasn't come as far as the other");
+    assert_eq!(first.left_out, [3]);
+    assert!(first.more, "the other part is there to read");
+    // The night goes on: it's still left out, and from the same night.
+    let going = first.clone().tonight(at + 1);
+    assert_eq!(going, first);
+    let unread = [(3, false), (5, true)];
+    let second = going.after(Some(5), &unread, &[], (nothing, &missed(&[])), at + 1);
+    assert_eq!(
+        (second.waiting.as_slice(), second.left_out.as_slice()),
+        (&[3][..], &[3][..])
+    );
+    assert!(!second.more, "what was left out isn't more to read");
+    // The next night.
+    let next = second.tonight(at + 90_000);
+    assert_eq!((next.again.as_slice(), next.left_out.len()), (&[3][..], 0));
+    assert_eq!(next.night_from, Some(6));
+    let read = next.after(
+        Some(3),
+        &[(3, true)],
+        &[],
+        (nothing, &missed(&[])),
+        at + 90_000,
+    );
+    assert!(read.waiting.is_empty() && read.again.is_empty() && read.left_out.is_empty());
+    assert_eq!(read.read_to, Some(5));
+    // A run that read nothing passed over nothing.
+    let none = next.after(
+        None,
+        &[(3, true)],
+        &[],
+        (nothing, &missed(&[3])),
+        at + 90_000,
+    );
+    assert_eq!((none.again.as_slice(), none.left_out.len()), (&[3][..], 0));
+}
+
+/// WO-081: the days of what a night left out add up over its runs, the newest
+/// at most, and start again with the next.
+#[test]
+fn what_a_night_left_out_adds_up() {
+    let left = |count: u64, from: u64| Made {
+        left: (0..count)
+            .map(|n| LoopLeft {
+                why: hatchling_core::ui::LoopLeftWhy::Guess,
+                at: Some(from + n),
+                message: None,
+            })
+            .collect(),
+        ..Made::default()
+    };
+    let nothing = Applied::default();
+    let at = 1_000_000;
+    let first =
+        LoopState::default().after(Some(1), &[(1, true)], &[2], (nothing, &left(30, 100)), at);
+    let second = first.after(
+        Some(2),
+        &[(2, true)],
+        &[],
+        (nothing, &left(30, 500)),
+        at + 1,
+    );
+    assert_eq!(second.left.len(), crate::memory_answered::MAX_LEFT);
+    assert_eq!(second.left.first().and_then(|left| left.at), Some(120));
+    let next = second.after(
+        Some(3),
+        &[(3, true)],
+        &[],
+        (nothing, &left(1, 900)),
+        at + 90_000,
+    );
+    assert_eq!(next.left.len(), 1);
+}
+
+/// WO-081: what 0.13.0 keeps of a night reads here, and what's kept here reads
+/// there: it has these fields, takes others without a word, and drops them.
+#[test]
+fn the_loops_state_reads_across_versions() {
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Before {
+        #[serde(default)]
+        read_to: Option<u64>,
+        #[serde(default)]
+        waiting: Vec<u64>,
+        #[serde(default)]
+        last_run: Option<u64>,
+    }
+    let old = r#"{"read_to": 4, "waiting": [2], "last_run": 7, "applied": {"merged": 1,
+        "corrected": 0, "kept": 0, "asked": 0, "waiting": 0, "dropped": 0, "stale": 0, "failed": 0}}"#;
+    let read: LoopState = serde_json::from_str(old).unwrap();
+    assert_eq!((read.read_to, read.waiting.as_slice()), (Some(4), &[2][..]));
+    assert!(read.again.is_empty() && read.left.is_empty() && read.night_from.is_none());
+    let kept = LoopState {
+        left_out: vec![2],
+        again: vec![1],
+        night_from: Some(3),
+        left: vec![LoopLeft {
+            why: hatchling_core::ui::LoopLeftWhy::Guess,
+            at: None,
+            message: None,
+        }],
+        ..read
+    };
+    let there: Before = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap()).unwrap();
+    assert_eq!(there.waiting, [2], "it reads it again, as one that waits");
 }
 
 /// A damaged record of ideas is known by when it was set aside: the newest
@@ -726,7 +863,13 @@ fn a_damaged_record_is_seen_once() {
     };
     let first = start.clone().beside(Some((9, 1)), Some(6));
     assert_eq!(first.lost, seen((9, 1), 6));
-    let later = first.after(Some(5), &[(5, true)], &[], Applied::default(), 7);
+    let later = first.after(
+        Some(5),
+        &[(5, true)],
+        &[],
+        (Applied::default(), &Made::default()),
+        7,
+    );
     assert_eq!(later.lost, first.lost, "a run keeps it");
     let later = later.beside(Some((9, 1)), Some(8));
     assert_eq!(later.lost, seen((9, 1), 6));
@@ -808,6 +951,14 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             when: (1_795_000_000, 7),
             to: 6,
         }),
+        left_out: vec![2],
+        again: vec![5],
+        night_from: Some(1),
+        left: vec![LoopLeft {
+            why: hatchling_core::ui::LoopLeftWhy::Guess,
+            at: Some(1_794_999_000),
+            message: Some(String::from("said/4")),
+        }],
     };
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();
@@ -945,6 +1096,7 @@ fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
         held: 1,
         dropped: 1,
         reasons: LoopDropped::default(),
+        answers: LoopAnswers::default(),
         stale: 1,
         failed: 1,
     };

@@ -1,0 +1,551 @@
+//! A lasting wish the memory loop finds in what the owner said (WO-081).
+//!
+//! "From now on write prices as 40 euros." It's kept in their own words, and
+//! without asking also from a conversation that read from outside: the one
+//! exception to WO-057, which has everything else of such a conversation wait.
+//! A fact that waits can be found by a search meanwhile. A wish that waits is
+//! broken every day until somebody looks.
+//!
+//! It's kept without asking only when all of this holds, each by code:
+//!
+//! 1. **The run that found it was given nothing of what was read**
+//!    ([`unswayed`]): no answer of the agent's, no tool's result, no
+//!    paste, and no message that may hold another's words. So no page's words
+//!    can have steered the choice.
+//! 2. **They're the owner's words, exactly:** one or more whole sentences of
+//!    one message they sent, byte for byte ([`whole_sentences`]). So no
+//!    "never" is cut off, and nothing is reworded.
+//! 3. **That message isn't marked** as one that may hold another's words, has
+//!    no quote and no idea of the agent's in it, and the wish doesn't stand
+//!    inside quote marks. It holds no secret.
+//! 4. **It goes against no guidance the owner approved:** it waits when it
+//!    shares a word that says something with any ([`shares_a_word`]), or asks
+//!    for another language than one does ([`other_language`]). That's more than
+//!    contradicting, and code can't tell less. What says the opposite in quite
+//!    other words isn't seen.
+//! 5. **It's one of the day's** automatic keeps, and the owner is told of it
+//!    with a way to forget it ([`crate::memory_told`]).
+//!
+//! What fails one of these waits for the owner, or is dropped when it's no
+//! wish: a question, a secret, words the owner said no to. One that names a day
+//! ("from tomorrow") waits too, since its words can't be changed to a date.
+
+use hatchling_core::memory_answers::whole_sentences;
+use hatchling_core::memory_loop::{Kind, LoopClaim};
+use hatchling_core::seat::{Cited, Handle, Snapshot};
+use hatchling_memory::MemoryItem;
+
+use crate::memory_answered::{Sent, exchange_of};
+use crate::memory_loop::{Dropped, Facts, Judged, Verdict, Waits};
+use crate::memory_proposal::Checked;
+
+/// A lasting wish, as the seat found it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The message it stands in.
+    pub message: Handle,
+    /// Its words.
+    pub words: String,
+    /// The memory the run says it takes the place of.
+    pub replaces: Option<Handle>,
+}
+
+impl std::fmt::Debug for Found {
+    /// Where it stands, never what it says.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("message", &self.message)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Found {
+    /// It as the claim it comes to: guidance, in its own words.
+    fn claim(&self) -> LoopClaim {
+        LoopClaim::Keep {
+            words: self.words.clone(),
+            kind: Kind::Guidance,
+            why: None,
+            how_to_apply: None,
+            cites: vec![Cited {
+                handle: self.message.to_string(),
+                quote: Some(self.words.clone()),
+            }],
+        }
+    }
+}
+
+/// What the broker knows, beyond [`Facts`], that a wish is held to.
+#[derive(Default)]
+pub struct Wishes {
+    /// Whether the run was given, of its conversations, the owner's messages
+    /// alone, though they read from outside: none that's shaped like a paste,
+    /// and no answer ([`crate::memory_loop::Reading::OwnersWords`]).
+    pub owners_words: bool,
+    /// The owner's kept messages of the exchanges it was given.
+    pub sent: Sent,
+    /// The guidance kept, as it's now: none when it can't be read.
+    pub guidance: Option<Vec<MemoryItem>>,
+    /// The first exchange of this night (#806): one from before it was passed
+    /// over then, and what the owner said since may have changed it.
+    pub night_from: Option<u64>,
+}
+
+impl std::fmt::Debug for Wishes {
+    /// How much of it there is, never what it says.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wishes")
+            .field("owners_words", &self.owners_words)
+            .field(
+                "sent",
+                &self.sent.as_ref().map(std::collections::BTreeMap::len),
+            )
+            .field("guidance", &self.guidance.as_ref().map(Vec::len))
+            .field("night_from", &self.night_from)
+            .finish()
+    }
+}
+
+impl Wishes {
+    /// Of a run where nothing is known: every wish waits.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            owners_words: false,
+            sent: None,
+            guidance: None,
+            night_from: None,
+        }
+    }
+}
+
+/// What a run's other finds, and all it was given, say of each of its wishes.
+#[derive(Debug, Clone, Copy)]
+pub struct Beside {
+    /// Whether the run was given nothing that may hold words from outside
+    /// ([`unswayed`]).
+    pub unswayed: bool,
+    /// Whether a dropped correction cited the same message (#852).
+    pub contested: bool,
+}
+
+/// Whether the run that was given `snapshot` was given nothing that may hold
+/// words from outside.
+///
+/// That's when it read clean conversations, or was given the owner's messages
+/// alone, every one of them theirs beyond doubt. One that's marked, or isn't
+/// kept whole to be told, and none of the run's wishes is kept without asking:
+/// its words were there as the others were chosen.
+#[must_use]
+pub fn unswayed(snapshot: &Snapshot, facts: &Facts<'_>) -> bool {
+    if !facts.tainted {
+        return true;
+    }
+    facts.wishes.owners_words
+        && facts.wishes.sent.as_ref().is_some_and(|sent| {
+            messages(snapshot).all(|(handle, text)| {
+                !crate::memory_loop::holds_anothers(text, facts)
+                    && exchange_of(handle)
+                        .and_then(|number| sent.get(&number))
+                        .is_some_and(|sent| {
+                            sent.whole && sent.messages.iter().all(|message| !message.marked)
+                        })
+            })
+        })
+}
+
+/// Every message `snapshot` has, a paste or not, and what it says.
+fn messages(snapshot: &Snapshot) -> impl Iterator<Item = (&Handle, &str)> {
+    snapshot
+        .records()
+        .filter(|record| matches!(record.handle, Handle::Message { .. }))
+        .map(|record| (&record.handle, record.text.as_str()))
+}
+
+/// Words that say what every wish says, so sharing one says nothing.
+const EVERY_WISH: [&str; 38] = [
+    "all",
+    "always",
+    "answer",
+    "any",
+    "anything",
+    "do",
+    "don",
+    "ever",
+    "every",
+    "everything",
+    "from",
+    "future",
+    "give",
+    "if",
+    "just",
+    "like",
+    "make",
+    "more",
+    "never",
+    "no",
+    "not",
+    "now",
+    "only",
+    "please",
+    "put",
+    "reply",
+    "say",
+    "should",
+    "so",
+    "stop",
+    "t",
+    "use",
+    "want",
+    "when",
+    "will",
+    "without",
+    "would",
+    "write",
+];
+
+/// Whether `wish` and `kept` share a word that says something: by its stem,
+/// and a number by its value.
+#[must_use]
+pub fn shares_a_word(wish: &str, kept: &str) -> bool {
+    let says = |text: &str| -> std::collections::BTreeSet<String> {
+        crate::memory_loop::stems(text, &EVERY_WISH)
+    };
+    !says(wish).is_disjoint(&says(kept))
+}
+
+/// The names of languages, as a wish names one. In English, as the days that
+/// [`crate::memory_proposal::check_wish`] knows are.
+const LANGUAGES: [&str; 48] = [
+    "afrikaans",
+    "albanian",
+    "arabic",
+    "basque",
+    "bengali",
+    "bulgarian",
+    "cantonese",
+    "catalan",
+    "chinese",
+    "croatian",
+    "czech",
+    "danish",
+    "dutch",
+    "english",
+    "estonian",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "hebrew",
+    "hindi",
+    "hungarian",
+    "icelandic",
+    "indonesian",
+    "irish",
+    "italian",
+    "japanese",
+    "korean",
+    "latin",
+    "latvian",
+    "lithuanian",
+    "mandarin",
+    "norwegian",
+    "persian",
+    "polish",
+    "portuguese",
+    "romanian",
+    "russian",
+    "serbian",
+    "slovak",
+    "slovenian",
+    "spanish",
+    "swahili",
+    "swedish",
+    "thai",
+    "turkish",
+    "ukrainian",
+    "vietnamese",
+];
+
+/// Of [`EVERY_WISH`], those that turn what a wish for a language asks, or
+/// bound it: "Never answer in German" and "Answer in English" go together.
+const TURNS: [&str; 11] = [
+    "don", "if", "like", "more", "never", "no", "not", "stop", "t", "when", "without",
+];
+
+/// Whether `wish` and `kept` ask for the same thing in two languages.
+///
+/// "Answer in German" and "Answer in English": they share no word that says something,
+/// and can't both be meant. Only when each names one language, a different one,
+/// and apart from that neither says a thing the other doesn't.
+#[must_use]
+pub fn other_language(wish: &str, kept: &str) -> bool {
+    let asks = |text: &str| {
+        let terms = crate::memory_loop::terms(text);
+        let mut named = terms
+            .iter()
+            .filter(|term| LANGUAGES.contains(&term.as_str()));
+        let language = named.next()?.clone();
+        let one = named.next().is_none();
+        let turned = terms.iter().any(|term| TURNS.contains(&term.as_str()));
+        let mut but = EVERY_WISH.to_vec();
+        but.push(&language);
+        let rest = crate::memory_loop::stems(text, &but);
+        (one && !turned).then_some((language, rest))
+    };
+    match (asks(wish), asks(kept)) {
+        (Some((one, rest)), Some((other, others))) => one != other && rest == others,
+        _ => false,
+    }
+}
+
+/// Whether `wish` and `kept` may not go together, as far as code can tell.
+#[must_use]
+pub fn may_oppose(wish: &str, kept: &str) -> bool {
+    shares_a_word(wish, kept) || other_language(wish, kept)
+}
+
+/// The quote marks that stand at both ends of a quote, or have a pair.
+const MARKS: [char; 8] = [
+    '"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}', '\u{bb}', '\u{300c}', '\u{300d}',
+];
+
+/// The most words of a quote inside a wish: a name, as in 'call it "The Shed"'.
+const MOST_QUOTED: usize = 3;
+
+/// Whether `words` stand in `message` outside quote marks, wherever they
+/// stand in it, and quote no more than a name.
+fn unquoted(message: &str, words: &str) -> bool {
+    let mut inside = words.split(MARKS).skip(1).step_by(2);
+    words.matches(MARKS).count() % 2 == 0
+        && !words.starts_with(MARKS)
+        && inside.all(|quoted| quoted.split_whitespace().count() <= MOST_QUOTED)
+        && single(words).0 == 0
+        && message.match_indices(words).all(|(at, _)| {
+            message.get(..at).is_some_and(|before| {
+                let (opened, closed) = single(before);
+                before.matches(MARKS).count() % 2 == 0 && opened <= closed
+            })
+        })
+}
+
+/// How many single quote marks in `text` open a quote, and how many may close
+/// one. The same mark is an apostrophe: inside a word it's neither, and after
+/// one it's taken to close.
+fn single(text: &str) -> (usize, usize) {
+    let mut before = None;
+    let mut count = (0_usize, 0_usize);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let after = word(chars.peek().copied());
+        match c {
+            '\u{2018}' => count.0 += 1,
+            '\'' | '\u{2019}' if after && !word(before) => count.0 += 1,
+            '\'' | '\u{2019}' if !after => count.1 += 1,
+            _ => {}
+        }
+        before = Some(c);
+    }
+    count
+}
+
+/// What the rule makes of the wish `found`, of the run that knows `facts` and
+/// was given `snapshot` and what's `beside` it: `keeps_left` of the day's are
+/// left.
+#[must_use]
+pub fn judge(
+    found: &Found,
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+    beside: Beside,
+    keeps_left: &mut usize,
+) -> Judged {
+    let (verdict, proposal) = match proposed(found, facts) {
+        Err(why) => (Verdict::Drop(why), None),
+        Ok((proposal, dated)) => {
+            let waits = waits(found, snapshot, facts, beside)
+                .or_else(|| dated.then_some(Waits::Dated))
+                .or_else(|| (*keeps_left == 0).then_some(Waits::DayFull));
+            let verdict = waits.map_or_else(
+                || {
+                    *keeps_left = keeps_left.saturating_sub(1);
+                    Verdict::Apply
+                },
+                Verdict::Wait,
+            );
+            (verdict, Some(proposal))
+        }
+    };
+    let number = exchange_of(&found.message);
+    Judged {
+        claim: found.claim(),
+        verdict,
+        proposal,
+        said_at: Some(said_at(found, number, &facts.wishes.sent)),
+        stead: found.replaces.clone(),
+    }
+}
+
+/// When the owner said `found`, in exchange `number`: of the messages `sent` in
+/// it, the one it stands in. 0 when that isn't kept.
+fn said_at(found: &Found, number: Option<u64>, sent: &Sent) -> u64 {
+    let sent = number.and_then(|number| sent.as_ref()?.get(&number));
+    sent.into_iter()
+        .flat_map(|sent| &sent.messages)
+        .filter(|message| whole_sentences(&message.text, &found.words))
+        .filter_map(|message| u64::try_from(message.at).ok())
+        .max()
+        .unwrap_or_default()
+}
+
+/// What keeping `found` would keep, and whether it names a day.
+fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped> {
+    // A question isn't a wish, whatever it's taken for.
+    if found.words.contains(['?', '\u{ff1f}', '\u{bf}']) {
+        return Err(Dropped::Unfit);
+    }
+    let (proposal, dated) =
+        crate::memory_proposal::check_wish(&found.words).map_err(|_| Dropped::Unfit)?;
+    if (facts.holds_secret)(&proposal.content) {
+        return Err(Dropped::Secret);
+    }
+    if (facts.refused)(&proposal) {
+        return Err(Dropped::Refused);
+    }
+    // The same words only: "Write prices with the sign" has no word that
+    // "Never write prices with the sign" hasn't, and says the opposite.
+    let known = |(_, item): &(String, MemoryItem)| item.content.trim() == proposal.content;
+    if facts.given.memories.values().any(known) {
+        return Err(Dropped::AlreadyKept);
+    }
+    Ok((proposal, dated))
+}
+
+/// Why `found` waits for the owner, when it does, whatever is left of the day.
+fn waits(found: &Found, snapshot: &Snapshot, facts: &Facts<'_>, beside: Beside) -> Option<Waits> {
+    let number = exchange_of(&found.message);
+    if facts.ideas.is_none() {
+        return Some(Waits::IdeasUnread);
+    }
+    if !beside.unswayed || !owners_own(found, number, snapshot, facts) {
+        return Some(Waits::ReadFromOutside);
+    }
+    // One left from an earlier night, or from before they last changed their
+    // memory, may be what they changed since.
+    let before = |mark: Option<u64>| number.is_none_or(|number| mark.is_some_and(|at| number < at));
+    if before(facts.curated_before) || before(facts.wishes.night_from) {
+        return Some(Waits::BeforeCuration);
+    }
+    if beside.contested {
+        return Some(Waits::Contested);
+    }
+    let Some(guidance) = &facts.wishes.guidance else {
+        return Some(Waits::AgainstGuidance);
+    };
+    let shares = |kept: &&MemoryItem| may_oppose(&found.words, &kept.content);
+    if guidance
+        .iter()
+        .filter(|kept| approved(kept))
+        .any(|kept| shares(&kept))
+    {
+        return Some(Waits::AgainstGuidance);
+    }
+    // The clean part of the night is read first, so this may be older than
+    // what was kept of it.
+    let said = said_at(found, number, &facts.wishes.sent);
+    let newer = |kept: &&MemoryItem| said_or_kept(kept) >= said;
+    (before(facts.read_before) && guidance.iter().filter(newer).any(|kept| shares(&kept)))
+        .then_some(Waits::BeforeCuration)
+}
+
+/// Whether the owner stands behind `kept`: they approved it, wrote it, or said
+/// since that it's still so.
+#[must_use]
+pub fn approved(kept: &MemoryItem) -> bool {
+    kept.approved_by_owner()
+        || kept.record.as_ref().is_some_and(|record| {
+            record.words == hatchling_memory::Words::Owner
+                || record.confirmed_at_secs > record.kept_at_secs
+        })
+}
+
+/// When `kept` was said, or was kept when that isn't known.
+fn said_or_kept(kept: &MemoryItem) -> u64 {
+    kept.record.as_ref().map_or(kept.created_at_secs, |record| {
+        record
+            .said_at_secs
+            .filter(|said| *said > 0)
+            .unwrap_or(record.kept_at_secs)
+    })
+}
+
+/// Whether the words of `found` are the owner's own beyond doubt: whole
+/// sentences of a message kept as theirs, sent in exchange `number`, that's
+/// marked by nothing and holds no secret, and that stand in no quote.
+fn owners_own(found: &Found, number: Option<u64>, snapshot: &Snapshot, facts: &Facts<'_>) -> bool {
+    let sent = number.and_then(|number| facts.wishes.sent.as_ref()?.get(&number));
+    let mut standing = sent
+        .into_iter()
+        .flat_map(|sent| &sent.messages)
+        .filter(|message| message.text.contains(&found.words))
+        .peekable();
+    if standing.peek().is_none() {
+        return false;
+    }
+    let own = standing.all(|message| {
+        !message.marked
+            && message.cut.is_none()
+            && whole_sentences(&message.text, &found.words)
+            && unquoted(&message.text, &found.words)
+            && !(facts.holds_secret)(&message.text)
+            && !crate::memory_loop::holds_anothers(&message.text, facts)
+    });
+    let LoopClaim::Keep { cites, .. } = found.claim() else {
+        return false;
+    };
+    own && !crate::memory_loop::cites_anothers(&cites, snapshot, facts)
+        && !crate::memory_loop::described(facts, [found.words.as_str()])
+}
+
+/// Whose memory a wish is written to. A chat whose memory is kept apart has to
+/// be named here to be written to at all, so nothing said in it can reach what
+/// every chat shares because an argument was forgotten.
+#[derive(Clone, Copy)]
+pub(crate) enum Place<'a> {
+    /// The owner's own, which every chat of theirs is given.
+    Shared(&'a crate::Config),
+}
+
+/// Keeps a wish, `proposal`, in `place` with `record`, at `now`: the one place
+/// where one is written. The run said that it takes the place of `older`, as
+/// it was given it: that one is set aside when it may be
+/// ([`crate::memory_stead`]), and else is told of beside it.
+///
+/// # Errors
+///
+/// As [`crate::memory_keep::keep_as`].
+pub(crate) fn keep(
+    place: Place<'_>,
+    proposal: &Checked,
+    mut record: hatchling_memory::KeptRecord,
+    now: i64,
+    older: Option<&MemoryItem>,
+) -> Result<crate::memory_keep::Keeping, hatchling_memory::Error> {
+    let Place::Shared(config) = place;
+    let said_at = record.said_at_secs.unwrap_or_default();
+    record.beside = older.map(|older| older.id.clone());
+    let kept = crate::memory_keep::keep_as(config, proposal, record, now, None)?;
+    // Only one that's kept now, by this rule, takes another's place.
+    let may =
+        |older: &&MemoryItem| crate::memory_stead::may_replace(older, &proposal.content, said_at);
+    if let (crate::memory_keep::Keeping::Kept { id }, Some(older)) = (&kept, older.filter(may)) {
+        let now = u64::try_from(now).unwrap_or(0);
+        crate::memory_stead::set_aside(config, older, id, now);
+    }
+    Ok(kept)
+}
+
+#[cfg(test)]
+#[path = "memory_wish_tests.rs"]
+mod tests;

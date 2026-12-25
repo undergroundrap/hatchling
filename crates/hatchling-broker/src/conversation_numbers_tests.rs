@@ -345,9 +345,19 @@ fn one_that_went_back_stops_no_exchange() {
 /// The store with an index begun again lower, and what a run that failed did
 /// kept for the next one. `ahead`, it's for the exchange about to be kept.
 fn carried_there(name: &str, ahead: bool) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
+    carried_beside(name, ahead, 2, 128)
+}
+
+/// The same with `exchanges` kept, and an entry that says `below`.
+fn carried_beside(
+    name: &str,
+    ahead: bool,
+    exchanges: u64,
+    below: u64,
+) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
     let (config, scratch, key) = kept(name);
     let store = ConversationStore::of(&config, &key).unwrap();
-    begun_again(&config, &key, 2, 128);
+    begun_again(&config, &key, exchanges, below);
     let done = store.carry_if(|| true, &did(), false, ahead);
     assert_eq!(done, Ok(true));
     (config, scratch, key)
@@ -427,4 +437,64 @@ fn what_an_exchange_answered_doesnt_go_on() {
     store.resume().unwrap();
     assert!(store.next_number().unwrap() >= 128);
     assert!(store.carried().unwrap().records.is_empty(), "it answered");
+}
+
+/// So where the numbers go on by fewer slots than they were about to as it was
+/// kept, and where they can't yet: it isn't given to a run in between. Whether
+/// the conversation carries none stays as it was.
+#[test]
+fn what_an_exchange_answered_is_over_however_far_the_numbers_go() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more, fail_nth};
+
+    // Past the first of the 24 held by one more than five times the slots.
+    let (config, _scratch, key) = carried_beside("numbers-on-fewer", false, 24, 126);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    fail_nth(Step::TempWrite, 1);
+    let first = store.resume().unwrap();
+    assert!(fail_no_more());
+    assert_eq!((store.next_number(), first.exchanges.len()), (Ok(24), 24));
+    let mut talk = first;
+    let exchange = ChatExchange {
+        user: String::from("It snows."),
+        assistant: String::from("Yes."),
+    };
+    talk.push(exchange, &Bounds::MOST);
+    // What carries on is written whole; what's open then can't be.
+    fail_from(Step::TempWrite, 1, 1);
+    assert_eq!(store.keep_if(|| true, &talk, None, None, None), Ok(true));
+    assert!(fail_no_more());
+    assert_eq!(store.next_number(), Ok(25));
+    // The next start: it can't go on yet, and then it can.
+    fail_nth(Step::TempWrite, 1);
+    store.resume().unwrap();
+    assert!(fail_no_more());
+    assert_eq!(store.next_number(), Ok(25));
+    assert!(store.carried().unwrap().records.is_empty(), "it answered");
+    store.resume().unwrap();
+    assert_eq!(store.next_number(), Ok(150));
+    assert!(store.carried().unwrap().records.is_empty(), "it answered");
+}
+
+/// Of one that's over, that a secret was held in the conversation still
+/// stands.
+#[test]
+fn that_the_conversation_carries_none_goes_on_past_an_answer() {
+    let (config, _scratch, key) = kept("numbers-on-withheld");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    begun_again(&config, &key, 2, 128);
+    assert_eq!(store.carry_if(|| true, &[], true, false), Ok(true));
+    let vault = vault(&config, &key);
+    let index = Index {
+        next: 1,
+        ..ConversationStore::index_or_new(&vault).unwrap()
+    };
+    // As far from it as one moved, then answered, is.
+    let moved = Carried {
+        next: 25,
+        ..ConversationStore::carried_in(&vault).unwrap()
+    };
+    ConversationStore::write_side(&vault, CARRIED, &moved.fitted().unwrap()).unwrap();
+    ConversationStore::carry_on(&vault, &index, 126).unwrap();
+    let after = ConversationStore::carried_in(&vault).unwrap();
+    assert!(after.withheld && after.next == 0, "none is carried on");
 }

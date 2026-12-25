@@ -2964,6 +2964,13 @@
           "$ref": "#/$defs/ChatAuthor",
           "description": "Who wrote it."
         },
+        "brings_back": {
+          "description": "The lasting wish that one took the place of, by its id as\n[`KeptOp::Restore`] takes it (v50, WO-081): for the app's button to\nbring it back.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "chat_id": {
           "description": "The chat it belongs to.",
           "type": "string"
@@ -6271,6 +6278,13 @@
           "description": "Whether the owner approved it: what the agent asked to keep, and\nthey approved, is; anything kept some other way isn't.",
           "type": "boolean"
         },
+        "brings_back": {
+          "description": "The lasting wish it took the place of, by its id as\n[`KeptOp::Restore`] takes it, as long as that can be brought back (v50,\nWO-081): its words are in `replaces`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "check_by": {
           "description": "The day after which the owner is asked whether it's still so.",
           "type": [
@@ -6369,6 +6383,15 @@
           "description": "The words of the memory it replaced, when it corrects one.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "said_at": {
+          "description": "When the owner said it, Unix seconds, of a lasting wish the memory loop\nkept in their own words (v50, WO-081): of nothing else.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -7433,6 +7456,68 @@
       ],
       "type": "object"
     },
+    "LoopAnswers": {
+      "description": "What the memory loop made of the owner's messages it last read (v50,\nWO-081): how many of each, never what they say.",
+      "properties": {
+        "again": {
+          "default": 0,
+          "description": "It passed over it: it reads it once more, the next night.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "already_kept": {
+          "default": 0,
+          "description": "A memory says it already.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "found": {
+          "default": 0,
+          "description": "It found something in it: kept, waiting, or not kept for a reason\n[`LoopReport::dropped`] counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "guess": {
+          "default": 0,
+          "description": "Keeping it would have been a guess.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_theirs": {
+          "default": 0,
+          "description": "Its words weren't the owner's own.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nothing": {
+          "default": 0,
+          "description": "There was nothing in it to keep.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "only_that_day": {
+          "default": 0,
+          "description": "It mattered then, not later.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unanswered": {
+          "default": 0,
+          "description": "It passed over it twice: not answered for.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LoopDropped": {
       "description": "What the memory loop found and didn't keep, by why (v50, #1458): counts,\nnever what it was.",
       "properties": {
@@ -7488,9 +7573,87 @@
       },
       "type": "object"
     },
+    "LoopLeft": {
+      "description": "Something the owner said that the memory loop left out (v50, WO-081): when\nand why, never what it says.",
+      "properties": {
+        "at": {
+          "description": "When the owner said it, Unix seconds: none when that isn't known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Which of their messages it is ([`SaidKept::id`]): none when it isn't\nkept.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/LoopLeftWhy",
+          "description": "Why."
+        }
+      },
+      "required": [
+        "why"
+      ],
+      "type": "object"
+    },
+    "LoopLeftWhy": {
+      "description": "Why the memory loop left something out (v50, WO-081).",
+      "oneOf": [
+        {
+          "const": "only_that_day",
+          "description": "It mattered then, not later.",
+          "type": "string"
+        },
+        {
+          "const": "guess",
+          "description": "Keeping it would have been a guess.",
+          "type": "string"
+        },
+        {
+          "const": "not_theirs",
+          "description": "Its words weren't the owner's own.",
+          "type": "string"
+        },
+        {
+          "const": "unsaid",
+          "description": "What it would have kept isn't what the owner said there.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "The owner had said no to it.",
+          "type": "string"
+        },
+        {
+          "const": "secret",
+          "description": "It held a secret kept in the vault.",
+          "type": "string"
+        },
+        {
+          "const": "unfit",
+          "description": "Its words aren't what a memory may be.",
+          "type": "string"
+        },
+        {
+          "const": "unanswered",
+          "description": "It passed over the message twice.",
+          "type": "string"
+        }
+      ]
+    },
     "LoopReport": {
       "description": "What the memory loop last did, and whether it runs (v21, WO-058): the\ncounts of its last run that applied, with those it followed, never what\nit read or wrote.",
       "properties": {
+        "answers": {
+          "$ref": "#/$defs/LoopAnswers",
+          "description": "What it made of each of the owner's messages (v50, WO-081)."
+        },
         "asked": {
           "description": "Memories it asked the owner to confirm.",
           "format": "uint32",
@@ -7530,6 +7693,13 @@
             "integer",
             "null"
           ]
+        },
+        "left": {
+          "description": "What it left out, the oldest first: the newest 40 (v50, WO-081).",
+          "items": {
+            "$ref": "#/$defs/LoopLeft"
+          },
+          "type": "array"
         },
         "merged": {
           "description": "Duplicates that run merged.",

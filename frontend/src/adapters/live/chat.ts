@@ -61,6 +61,12 @@ export const FORGET_ASK = 'Not right? Forget it, and the agent isn’t given it 
 export const FORGET = 'Forget it';
 /** How the offer to forget is named, after the notice it is under. */
 const FORGET_SUFFIX = ':forget';
+/** What the chat offers under the notice of a lasting wish that took an older one's place (WO-081). */
+export const BACK_ASK = 'Do you want the older one too? Bring it back, and both are kept.';
+/** The one choice it offers. */
+export const BACK = 'Bring the older one back';
+/** How the offer to bring one back is named, after the notice it is under. */
+const BACK_SUFFIX = ':back';
 /** What the owner is told of a file given that holds a secret Hatchling keeps. */
 /** Why a file the agent tried to give was withheld. */
 export const WITHHELD = 'it holds a secret Hatchling keeps. Giving files is off for this conversation; a new conversation turns it back on.';
@@ -90,6 +96,10 @@ export class ChatBook {
     readonly #remembered = new Map<string, string>();
     /** The memories the owner forgot from the chat. */
     readonly #forgotten = new Set<string>();
+    /** The older wish each of Hatchling's notices says a newer one took the place of, by the notice's id: the broker's word. */
+    readonly #older = new Map<string, string>();
+    /** The older wishes the owner brought back from the chat. */
+    readonly #broughtBack = new Set<string>();
     /** Apply one message, at its event's time. */
     apply(entry: ChatMessage, at: string): void {
         this.#updated.set(appChat(entry.chat_id), at);
@@ -100,6 +110,8 @@ export class ChatBook {
             this.settled();
         if (entry.author === 'system' && typeof entry.remembered === 'string')
             this.#remembered.set(entry.message_id, entry.remembered);
+        if (entry.author === 'system' && typeof entry.brings_back === 'string')
+            this.#older.set(entry.message_id, entry.brings_back);
         if (entry.author === 'agent' && typeof entry.run === 'string') {
             this.#runs.set(entry.message_id, entry.run);
             // The broker's word that its run stopped at a limit: the owner may keep what they asked.
@@ -147,6 +159,14 @@ export class ChatBook {
     /** The memory an offer to forget is for, by the offer's id; none for any other message. */
     forgettable(id: string): string | undefined {
         return id.endsWith(FORGET_SUFFIX) ? this.#remembered.get(id.slice(0, -FORGET_SUFFIX.length)) : undefined;
+    }
+    /** The older wish an offer to bring one back is for, by the offer's id; none for any other message. */
+    bringable(id: string): string | undefined {
+        return id.endsWith(BACK_SUFFIX) ? this.#older.get(id.slice(0, -BACK_SUFFIX.length)) : undefined;
+    }
+    /** The owner brought `memory` back from the chat: its offer shows the choice made. */
+    broughtBack(memory: string): void {
+        this.#broughtBack.add(memory);
     }
     /** The owner forgot `memory` from the chat: its offer shows the choice made. */
     forgotten(memory: string): void {
@@ -223,7 +243,7 @@ export class ChatBook {
      * and one whose run ran out of steps by the offer to carry on, while it's
      * the last, and the offer to keep what was asked.
      */
-    messages(): Message[] {
+    messages(isBehind: (memory: string) => boolean): Message[] {
         return [...this.#messages.values()].flatMap(entry => {
             const run = this.#runs.get(entry.id);
             const trail = run === undefined ? undefined : this.#trails.get(run);
@@ -240,6 +260,11 @@ export class ChatBook {
             const remembered = this.#remembered.get(entry.id);
             if (remembered !== undefined)
                 shown.push({ id: `${entry.id}${FORGET_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: FORGET_ASK, options: [FORGET], selected: this.#forgotten.has(remembered) ? FORGET : null });
+            // Offered only while it can be brought back, as the broker's list has it.
+            const older = this.#older.get(entry.id);
+            const back = older !== undefined && this.#broughtBack.has(older);
+            if (older !== undefined && (back || isBehind(older)))
+                shown.push({ id: `${entry.id}${BACK_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: BACK_ASK, options: [BACK], selected: back ? BACK : null });
             return shown;
         });
     }
