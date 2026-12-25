@@ -642,6 +642,22 @@ fn a_run_ends_as_its_models_calls_are_used_up() {
     }
 }
 
+/// #1444: the clock hears whether the run's model answered it, as the broker
+/// saw it, and none did for one with nothing to start.
+#[test]
+fn a_run_says_whether_its_model_answered() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let mut run = ending(&config, &key, LoopState::default());
+    assert!(!background::Run::answered(&run));
+    let hit = HeldHit::default();
+    let cell = crate::run_launcher::tests::exited_run("seat-answered", 1, "");
+    run.cell = Some((cell, hit.clone()));
+    assert!(!background::Run::answered(&run));
+    hit.model_answered();
+    assert!(background::Run::answered(&run));
+}
+
 /// #806: a run that ends keeps what it passed over waiting, whether it did
 /// its work or its window is skipped, and what's set aside of it stays.
 #[test]

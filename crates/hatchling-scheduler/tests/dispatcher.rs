@@ -263,6 +263,8 @@ impl Store for MemStore {
 struct FakeRun {
     outcome: Rc<RefCell<Option<Result<String, String>>>>,
     ending: Rc<RefCell<Option<Ending>>>,
+    /// Whether its model answered it, though it failed after.
+    answered: Rc<RefCell<bool>>,
 }
 
 impl FakeRun {
@@ -299,6 +301,10 @@ impl Run for FakeRun {
 
     fn ending(&self) -> Option<Ending> {
         *self.ending.borrow()
+    }
+
+    fn answered(&self) -> bool {
+        *self.answered.borrow()
     }
 }
 
@@ -636,7 +642,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, calls: false }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, too_large: 0, calls: false }"
     );
     schedule(
         &world.store,
@@ -647,7 +653,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, calls: false }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, too_large: 0, calls: false }"
     );
 }
 
@@ -2995,6 +3001,227 @@ fn a_last_try_that_fails_otherwise_says_what_it_did() {
     assert_eq!(world.last_tries(), [3]);
 }
 
+/// A schedule every three hours, whose fire at 09:00 is put back three times
+/// and turned away on its last try too, at 10:10 (#1444).
+fn turned_away_on_its_last_try(world: &mut World) {
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.used_up(3, 131).parked, ["s"]);
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+}
+
+/// Once a schedule's last try was turned away, each of its next fires is a
+/// last try as well, which holds nothing back: turned away it failed, and it's
+/// kept, though its owner heard of it already. A run that fails with no answer
+/// says nothing of that, and one that gets an answer ends it, whether it
+/// failed after or not (#1444).
+#[test]
+fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered() {
+    for failed in [false, true] {
+        let mut world = World::new();
+        turned_away_on_its_last_try(&mut world);
+        assert_eq!(world.ticks(240, 241).len(), 1, "noon");
+        assert_eq!(world.last_tries(), [3, 4]);
+        let report = world.used_up(4, 241);
+        assert_eq!(
+            (report.put_back.len(), report.parked),
+            (0, vec![String::from("s")])
+        );
+        assert_eq!(world.told_tries().len(), 1, "less than a day ago");
+        let kept = world.store.parked.borrow().last().unwrap().text.clone();
+        assert_eq!(
+            kept,
+            "It was tried again, and its calls were turned away again: a limit on them was used up."
+        );
+        assert_eq!(world.ticks(420, 421).len(), 1, "15:00");
+        world.launcher.run(5).finish(Err("no room"));
+        assert_eq!(world.tick(&minute(421)).parked, ["s"]);
+        assert_eq!(world.told_tries(), [(Some(4), false), (None, false)]);
+        assert_eq!(world.ticks(600, 601).len(), 1, "18:00");
+        assert_eq!(world.last_tries(), [3, 4, 5, 6]);
+        let run = world.launcher.run(6);
+        *run.answered.borrow_mut() = failed;
+        run.finish(if failed { Err("no room") } else { Ok("done") });
+        let _ = world.tick(&minute(601));
+        assert_eq!(world.ticks(780, 781).len(), 1, "21:00");
+        assert_eq!(world.last_tries(), [3, 4, 5, 6], "{failed}");
+        assert_eq!(world.used_up(7, 781).put_back, ["s"], "{failed}");
+    }
+}
+
+/// Its owner hears of it once a day at most: at the first, and at the first
+/// fire a day later. Any other failure is told of meanwhile (#1444).
+#[test]
+fn one_turned_away_at_each_fire_is_told_of_once_a_day() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    // 10:11 on the 5th; its fires are at each third hour from noon on.
+    let mut told = Vec::new();
+    for fire in 0..18_u32 {
+        let hour = 12 + 3 * fire;
+        let (day, hour) = (5 + hour / 24, hour % 24);
+        let time = |minute: u32| format!("2026-09-{day:02}T{hour:02}:{minute:02}:00Z");
+        let place = 4 + usize::try_from(fire).unwrap();
+        assert_eq!(world.tick(&time(0)).launched.len(), 1, "{day} {hour}");
+        let before = world.told_tries().len();
+        world.launcher.run(place).use_up(&time(2));
+        assert_eq!(world.tick(&time(1)).parked, ["s"]);
+        if world.told_tries().len() > before {
+            told.push((day, hour));
+        }
+    }
+    assert_eq!(told, [(6, 12), (7, 12)]);
+    assert_eq!(world.told_tries().last(), Some(&(Some(1), false)));
+    assert_eq!(world.store.parked.borrow().len(), 19, "each is kept");
+}
+
+/// A schedule its owner changed is another, and so is one that was removed: its
+/// fires are counted anew, and its owner is told. One nobody changed isn't
+/// another as its time moves on (#1444).
+#[test]
+fn a_schedule_changed_since_its_last_try_is_counted_anew() {
+    for change in ["time", "task", "grants", "channel", "removed", "none"] {
+        let mut world = World::new();
+        turned_away_on_its_last_try(&mut world);
+        {
+            let mut schedules = world.store.schedules.borrow_mut();
+            let kept = schedules.get_mut("s").unwrap();
+            match change {
+                "time" => kept.when = cron("0 */2 * * *", "UTC"),
+                "task" => kept.task = String::from("a smaller one"),
+                "grants" => kept.grants = vec![send("local")],
+                "channel" => kept.channel = String::from("other"),
+                _ => {}
+            }
+        }
+        if change == "removed" {
+            let removed = world.store.schedules.borrow_mut().remove("s").unwrap();
+            assert_eq!(world.ticks(200, 201), []);
+            let mut schedules = world.store.schedules.borrow_mut();
+            schedules.insert(String::from("s"), removed);
+        }
+        assert_eq!(world.ticks(240, 241).len(), 1, "{change}");
+        let last = if change == "none" { 2 } else { 1 };
+        assert_eq!(world.last_tries().len(), last, "{change}");
+    }
+}
+
+/// So is each once runs call another model, server or key, and after a
+/// restart: that's the count of one that was put back as well (#1444).
+#[test]
+fn another_model_or_a_restart_ends_the_last_tries() {
+    for change in ["model", "restart"] {
+        let mut world = World::new();
+        world.dispatcher.runs_call("one");
+        turned_away_on_its_last_try(&mut world);
+        world.dispatcher.runs_call("one");
+        assert_eq!(world.ticks(240, 241).len(), 1);
+        assert_eq!(world.last_tries(), [3, 4], "the same one");
+        assert_eq!(world.used_up(4, 241).parked, ["s"]);
+        if change == "model" {
+            world.dispatcher.runs_call("other");
+        } else {
+            world.dispatcher = Dispatcher::default();
+        }
+        for (time, at) in [(5, 420), (6, 430), (7, 440)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"], "{change}");
+        }
+        if change == "restart" {
+            // Three, and the first was over an hour ago.
+            world.dispatcher = Dispatcher::default();
+            assert_eq!(world.ticks(500, 501).len(), 1);
+            assert_eq!(world.last_tries(), [3, 4], "it begins anew");
+            assert_eq!(world.used_up(8, 501).put_back, ["s"]);
+        } else {
+            assert_eq!(world.ticks(500, 501).len(), 1);
+            assert_eq!(world.last_tries(), [3, 4, 8]);
+        }
+    }
+}
+
+/// A last try whose key is refused is put back as any, and nobody is told of a
+/// failure. That says nothing of its calls: the count of what was put back
+/// begins anew with it, and one whose last try was turned away before has no
+/// other kind still (#1444).
+#[test]
+fn a_last_try_whose_key_is_refused_is_put_back() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    let refused = |world: &mut World, place: usize, at: u32| {
+        world.launcher.run(place).refuse(false);
+        world.model = ModelHold::On;
+        let report = world.tick(&minute(at));
+        world.model = ModelHold::Off;
+        (report.put_back, report.parked.len())
+    };
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    let put_back = (vec![String::from("sch-once")], 0);
+    assert_eq!(refused(&mut world, 3, 131), put_back);
+    assert_eq!(world.ticks(132, 133).len(), 1);
+    assert_eq!(world.last_tries(), [3], "anew");
+    assert_eq!(world.told_tries(), []);
+
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    assert_eq!(world.ticks(240, 241).len(), 1);
+    assert_eq!(refused(&mut world, 4, 241), (vec![String::from("s")], 0));
+    assert_eq!(world.ticks(242, 243).len(), 1);
+    assert_eq!(world.last_tries(), [3, 4, 5], "as before");
+    assert_eq!(world.told_tries().len(), 1);
+}
+
+/// A hook's next event after a last try that was turned away is a last try as
+/// well, told of once a day, until one gets an answer or the hook is gone
+/// (#1444).
+#[test]
+fn the_events_after_a_hooks_last_try_turned_away_are_last_tries() {
+    for gone in [false, true] {
+        let mut world = World::new();
+        let local = || message("local");
+        world.hook("hook-1", local(), vec![send("local")]);
+        assert_eq!(world.tick_with(&minute(60), &[local()]).launched.len(), 1);
+        for (time, at) in [(0, 61), (1, 63), (2, 121)] {
+            assert_eq!(world.used_up(time, at).put_back, ["hook-1"]);
+            assert_eq!(world.ticks(at + 1, at + 2).len(), 1, "{time}");
+        }
+        assert_eq!(world.used_up(3, 123).parked, ["hook-1"]);
+        assert_eq!(world.told_tries(), [(Some(4), false)]);
+        if gone {
+            // Another of the same name, once an event found this one gone.
+            world.store.hooks.borrow_mut().clear();
+            assert_eq!(world.tick_with(&minute(125), &[local()]).launched, []);
+            world.hook("hook-1", local(), vec![send("local")]);
+        }
+        let next = world.tick_with(&minute(130), &[local()]);
+        assert_eq!(next.launched.len(), 1);
+        if gone {
+            assert_eq!(world.last_tries(), [3]);
+            continue;
+        }
+        assert_eq!(world.last_tries(), [3, 4]);
+        assert_eq!(world.used_up(4, 131).parked, ["hook-1"], "not put back");
+        assert_eq!(world.told_tries().len(), 1, "they know");
+        let _ = world.tick_with(&minute(140), &[local()]);
+        world.launcher.run(5).finish(Ok("done"));
+        assert_eq!(world.tick(&minute(141)).delivered, ["hook-1"]);
+        let _ = world.tick_with(&minute(150), &[local()]);
+        assert_eq!(world.last_tries(), [3, 4, 5]);
+        assert_eq!(world.used_up(6, 151).put_back, ["hook-1"]);
+    }
+}
+
 /// Put back again before the time its provider gave, as a chat message was
 /// answered meanwhile, a fire isn't counted once more: only what comes after
 /// that time is (#1444).
@@ -3120,11 +3347,13 @@ fn an_events_run_used_up_is_put_back_with_its_event() {
     );
     world.launcher.run(3).use_up(&minute(124));
     // The next message is another event, though it's come as that one ended,
-    // and both hooks are on it.
+    // and both hooks are on it. For the first it's a last try as well.
     let report = world.tick_with(&minute(124), &[local()]);
     assert_eq!((report.launched.len(), report.parked.len()), (2, 1));
     assert_eq!(world.told_tries(), [(Some(4), false)]);
-    assert_eq!(world.last_tries().len(), 1);
+    let place = |place: usize| world.requests().get(place).unwrap().schedule_id.clone();
+    let last: Vec<_> = world.last_tries().into_iter().map(place).collect();
+    assert_eq!(last, ["hook-1", "hook-1"]);
 }
 
 /// How often a hook's run was put back is of the event it was for: once that

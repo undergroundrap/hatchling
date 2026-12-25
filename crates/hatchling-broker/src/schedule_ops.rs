@@ -2028,8 +2028,14 @@ const STOPPED_HELD: &str =
 pub(crate) const RAN_ONCE: &str = "It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.";
 
 /// What's said of a run whose model's calls were used up each of the `tried`
-/// times it was tried, and that isn't put back again (#1444).
+/// times it was tried, and that isn't put back again (#1444). Once is a later
+/// fire of one that was told of before: that's told of once a day at most.
 fn turned_away_each_time(tried: u32) -> String {
+    if tried == 1 {
+        return String::from(
+            "The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most.",
+        );
+    }
     format!(
         "Hatchling tried it {tried} times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings."
     )
@@ -2609,18 +2615,23 @@ mod tests {
     #[test]
     fn a_run_turned_away_each_time_has_its_own_words() {
         use hatchling_core::run_failure::RunFailure;
-        let told = |last: bool| {
+        let told_of = |tries: u32, last: bool| {
             let failure = FailureNotice {
                 schedule_id: String::from("sch-1"),
                 task: Some(String::from("Rain check")),
                 started: true,
                 ending: Some(Ending::Exited(RunFailure::ModelBusy.code().into())),
                 lost_script: false,
-                tries: Some(4),
+                tries: Some(tries),
                 last,
             };
             failure_notice(&failure, Some("m"), None)
         };
+        let told = |last| told_of(4, last);
+        assert_eq!(
+            told_of(1, false),
+            "Your scheduled work “Rain check” didn't finish. The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most. It's kept for you to review."
+        );
         let why = "Your scheduled work “Rain check” didn't finish. Hatchling tried it 4 times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings.";
         assert_eq!(told(false), format!("{why} It's kept for you to review."));
         assert_eq!(

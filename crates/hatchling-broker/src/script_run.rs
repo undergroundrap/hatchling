@@ -299,6 +299,13 @@ impl<R: Run> Run for ScriptRun<R> {
             Self::Other(run) => run.server(),
         }
     }
+
+    fn answered(&self) -> bool {
+        match self {
+            Self::Script(_) => false,
+            Self::Other(run) => run.answered(),
+        }
+    }
 }
 
 /// One run of one script, from its claim to its text.

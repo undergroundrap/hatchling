@@ -29,8 +29,8 @@ pub(crate) struct PutBack {
     counted: u32,
     /// How many there were in all.
     all: u32,
-    /// Until when the calls were used up, the last time that counted, in
-    /// Unix seconds.
+    /// Until when the calls were used up, the last time that counted, or a
+    /// shorter time given since, in Unix seconds.
     until: i64,
     /// When the first was.
     first: i64,
@@ -49,15 +49,22 @@ impl PutBack {
     }
 
     /// Put back once more, at `now`. That counts once the time of the last
-    /// that did has passed. By a clock put back to before the first, this is
-    /// the first.
+    /// that did has passed, or a shorter one given since. By a clock put back
+    /// to before the first, this is the first.
     pub(crate) const fn again(self, until: i64, now: i64) -> Self {
         if now < self.first {
             return Self::first(until, now);
         }
         let all = self.all.saturating_add(1);
         if now < self.until {
-            return Self { all, ..self };
+            // The time given may be shorter now: a limit that was raised, or
+            // one by a clock that was ahead then and is right by now.
+            let until = if until < self.until {
+                until
+            } else {
+                self.until
+            };
+            return Self { all, until, ..self };
         }
         Self {
             counted: self.counted.saturating_add(1),
@@ -77,6 +84,32 @@ impl PutBack {
     /// How many times it was put back, counted or not.
     pub(crate) const fn times(self) -> u32 {
         self.all
+    }
+}
+
+/// How long after its owner was told that a run is turned away each time
+/// they're told again, in seconds: a day, but for ten minutes. A daily one is
+/// told of each day, though it took a little longer the day before.
+const TOLD_AGAIN_SECS: i64 = 86_400 - 600;
+
+/// When its owner was last told that a run is turned away each time it's
+/// tried, in Unix seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Heard(Option<i64>);
+
+impl Heard {
+    /// Whether they needn't be told again at `now`. Told by a clock that was
+    /// ahead then, they are.
+    pub(crate) const fn lately(self, now: i64) -> bool {
+        match self.0 {
+            Some(told) => now >= told && now.saturating_sub(told) < TOLD_AGAIN_SECS,
+            None => false,
+        }
+    }
+
+    /// They were told at `now`.
+    pub(crate) const fn told(&mut self, now: i64) {
+        self.0 = Some(now);
     }
 }
 
@@ -180,6 +213,53 @@ mod tests {
         assert!(!three.is_spent(9 * HOUR - 1));
         assert!(three.is_spent(9 * HOUR));
         assert_eq!(three.times(), 3);
+    }
+
+    /// A shorter time given at a start before the one of the last is the one
+    /// that counts from then on, as after a limit was raised; a longer one
+    /// isn't (#1444).
+    #[test]
+    fn a_shorter_time_given_before_the_time_takes_its_place() {
+        let raised = PutBack::first(24 * HOUR, 0).again(2 * HOUR, HOUR);
+        assert_eq!(
+            raised.again(4 * HOUR, 2 * HOUR),
+            PutBack {
+                counted: 2,
+                all: 3,
+                until: 4 * HOUR,
+                first: 0,
+            }
+        );
+        let longer = PutBack::first(2 * HOUR, 0).again(9 * HOUR, HOUR);
+        assert!(!longer.again(9 * HOUR, 2 * HOUR).is_spent(9 * HOUR - 1));
+        assert_eq!(longer.until, 2 * HOUR);
+    }
+
+    /// A clock that was far ahead as it was put back, and is set right after,
+    /// doesn't leave it waiting for that clock's time: it has its last try
+    /// (#1444).
+    #[test]
+    fn a_clock_that_was_far_ahead_does_not_keep_the_last_try_away() {
+        let year = 365 * 24 * HOUR;
+        let ahead = PutBack::first(HOUR, 0).again(year + HOUR, year);
+        let right = ahead.again(3 * HOUR, 2 * HOUR).again(4 * HOUR, 3 * HOUR);
+        assert!(!right.is_spent(4 * HOUR - 1));
+        assert!(right.is_spent(4 * HOUR));
+        assert_eq!(right.times(), 4);
+    }
+
+    /// Told once, they aren't told again for a day, but for the ten minutes
+    /// one run may take longer than another: nor for good by a clock that was
+    /// ahead (#1444).
+    #[test]
+    fn what_was_heard_is_told_again_a_day_later() {
+        let mut heard = Heard::default();
+        assert!(!heard.lately(0), "never told");
+        heard.told(HOUR);
+        assert!(heard.lately(HOUR));
+        assert!(heard.lately(25 * HOUR - 601));
+        assert!(!heard.lately(25 * HOUR - 600));
+        assert!(!heard.lately(HOUR - 1), "a clock set back");
     }
 
     /// The clock put back to before the first, it's counted anew by the

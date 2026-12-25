@@ -68,6 +68,11 @@
 //!      ([`Ending::KeyRefused`], [`Ending::CallsUsedUp`]): due again, and
 //!      not a fire that failed. One that had done something by then failed,
 //!      so that isn't done twice.
+//!    - **One that's turned away on its last try too** failed, and each
+//!      later fire of the same schedule or hook is a last try from the
+//!      start, until a run of it gets an answer from its model: its own
+//!      request may be too large, and the rest would wait for it at every
+//!      fire. Its owner is told of it once a day at most.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held
@@ -93,11 +98,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
+use hatchling_core::{FeedSpec, HookSource, ScheduleGrant, ScheduleSpec};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
-use crate::model_hold::{Attempt, ModelHold, PutBack};
+use crate::model_hold::{Attempt, Heard, ModelHold, PutBack};
 use crate::schedule::{
     Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
 };
@@ -346,6 +351,14 @@ pub trait Run {
     /// there (#806). `None` when it isn't known.
     fn server(&self) -> Option<String> {
         None
+    }
+
+    /// Whether its model answered one of its calls, whatever became of it
+    /// after: a run that gives an answer needn't say. Until one of its runs
+    /// got one, a schedule that was turned away on its last try has no other
+    /// kind (#1444).
+    fn answered(&self) -> bool {
+        false
     }
 }
 
@@ -654,6 +667,40 @@ struct Active<R> {
     retried: bool,
     /// What it is for it to be turned away as its model's calls are used up.
     attempt: Attempt,
+    /// The schedule as it was at this fire, when it's a last try: none for a
+    /// hook, which isn't changed in place.
+    plan: Option<Plan>,
+}
+
+/// What a schedule's owner may change of it, and what its runs may do: another
+/// one is another run (#1444).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Plan {
+    when: ScheduleSpec,
+    task: String,
+    grants: Vec<ScheduleGrant>,
+    channel: String,
+}
+
+impl Plan {
+    /// `schedule` as it is.
+    fn of(schedule: &Schedule) -> Self {
+        Self {
+            when: schedule.when.clone(),
+            task: schedule.task.clone(),
+            grants: schedule.grants.clone(),
+            channel: schedule.channel.clone(),
+        }
+    }
+}
+
+/// A schedule or a hook whose last try was turned away too (#1444).
+#[derive(Debug)]
+struct TooLarge {
+    /// The schedule as it was then: none for a hook.
+    plan: Option<Plan>,
+    /// When its owner last heard of it.
+    heard: Heard,
 }
 
 impl<R> Active<R> {
@@ -700,6 +747,8 @@ struct Start<'a> {
     keeps_running: bool,
     /// Whether the owner had retried this fire.
     retried: bool,
+    /// The schedule it's a fire of: none for a hook's event.
+    schedule: Option<&'a Schedule>,
 }
 
 /// The dispatcher's state: the runs in flight, one per schedule at most,
@@ -734,6 +783,11 @@ pub struct Dispatcher<R> {
     /// event, and how often in a row. Not stored: after a restart it's
     /// counted anew.
     used_up: BTreeMap<String, (Option<i64>, PutBack)>,
+    /// The schedules and hooks whose last try was turned away too, for as
+    /// long as they're as they were then: each of their fires is a last try
+    /// until one gets an answer (#1444). Not stored: after a restart it's
+    /// counted anew.
+    too_large: BTreeMap<String, TooLarge>,
     /// What a run started now would call, as last said
     /// ([`Self::runs_call`]).
     calls: Option<String>,
@@ -761,6 +815,7 @@ impl<R> Default for Dispatcher<R> {
             told: HashMap::new(),
             refused: BTreeMap::new(),
             used_up: BTreeMap::new(),
+            too_large: BTreeMap::new(),
             calls: None,
         }
     }
@@ -778,6 +833,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("told", &self.told.len())
             .field("refused", &self.refused.len())
             .field("used_up", &self.used_up.len())
+            .field("too_large", &self.too_large.len())
             .field("calls", &self.calls.is_some())
             .finish()
     }
@@ -865,14 +921,15 @@ impl<R: Run> Dispatcher<R> {
     ///
     /// To be said before each look. How often a run was put back
     /// ([`Ending::CallsUsedUp`]) says nothing of another, which never turned
-    /// it away: each count begins anew, and one that's still running counts
-    /// for none.
+    /// it away: each count begins anew, one that's still running counts for
+    /// none, and no fire is a last try from the start.
     pub fn runs_call(&mut self, what: &str) {
         if self.calls.as_deref() == Some(what) {
             return;
         }
         self.calls = Some(what.to_owned());
         self.used_up.clear();
+        self.too_large.clear();
         for active in self.active.values_mut() {
             active.attempt = Attempt::Superseded;
         }
@@ -900,14 +957,14 @@ impl<R: Run> Dispatcher<R> {
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.poll();
         self.put_back_refused(now, services, &mut report);
-        self.store_ended(services, &mut report);
+        self.store_ended(now, services, &mut report);
         self.forget_events(services.paused, services.pauses);
         // Taken before anything the store can fail: the caller has them no
         // more, and their hooks start on a later look (#1293).
         self.take_events(services, &mut report);
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
-        self.deliver_stored(services, &mut report)?;
+        self.deliver_stored(now, services, &mut report)?;
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
@@ -930,7 +987,7 @@ impl<R: Run> Dispatcher<R> {
         self.fire_due(&due, hold, now, services, &mut report);
         report.tried =
             turn.filter(|turn| !self.unsettled() && !report.waiting.iter().any(|id| id == turn));
-        self.deliver_stored(services, &mut report)?;
+        self.deliver_stored(now, services, &mut report)?;
         if away {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
@@ -976,11 +1033,23 @@ impl<R: Run> Dispatcher<R> {
     }
 
     /// Forgets how often each schedule's run was put back whose fire isn't
-    /// waited for any more: it was cancelled, or moved on by a pause.
+    /// waited for any more: it was cancelled, or moved on by a pause. And
+    /// forgets that the last try of one was turned away, once it's gone or
+    /// changed.
     fn forget_used_up(&mut self, schedules: &[Schedule]) {
         let Self {
-            active, used_up, ..
+            active,
+            used_up,
+            too_large,
+            ..
         } = self;
+        too_large.retain(|id, known| {
+            let Some(plan) = &known.plan else {
+                return true;
+            };
+            let mut same = schedules.iter().filter(|schedule| schedule.id == *id);
+            same.any(|schedule| Plan::of(schedule) == *plan)
+        });
         used_up.retain(|id, (fire, _)| {
             let due = schedules
                 .iter()
@@ -1009,10 +1078,12 @@ impl<R: Run> Dispatcher<R> {
     }
 
     /// Whether a run of `id` that starts at `now` has been put back as often
-    /// as it may be, its model's calls used up each time.
+    /// as it may be, its model's calls used up each time, or the last try
+    /// before it was turned away too.
     fn on_its_last_try(&self, id: &str, now: Timestamp) -> bool {
         let put_back = self.used_up.get(id).map(|(_, put_back)| *put_back);
-        put_back.is_some_and(|put_back| put_back.is_spent(now.as_second()))
+        self.too_large.contains_key(id)
+            || put_back.is_some_and(|put_back| put_back.is_spent(now.as_second()))
     }
 
     /// Whether `schedule`, its fire `retried` by the owner or not, waits
@@ -1249,6 +1320,8 @@ impl<R: Run> Dispatcher<R> {
             return Ok(());
         }
         let hooks = services.store.hooks()?;
+        self.too_large
+            .retain(|id, known| known.plan.is_some() || hooks.iter().any(|hook| hook.id == *id));
         let mut turn = true;
         for mut event in std::mem::take(&mut self.events) {
             let on: Vec<&Hook> = hooks
@@ -1299,6 +1372,7 @@ impl<R: Run> Dispatcher<R> {
                         kind: Kind::Hook,
                         keeps_running: false,
                         retried: false,
+                        schedule: None,
                     },
                     now,
                     services,
@@ -1372,9 +1446,9 @@ impl<R: Run> Dispatcher<R> {
         let mut report = TickReport::default();
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.put_back_refused(now, services, &mut report);
-        self.store_ended(services, &mut report);
+        self.store_ended(now, services, &mut report);
         self.forget_events(services.paused, services.pauses);
-        self.deliver_stored(services, &mut report)?;
+        self.deliver_stored(now, services, &mut report)?;
         // What was delivered is reported all the same. The one try is the
         // tick's, which sees the schedules that wait too (#1444).
         if let Err(error) = self.start_hooks(hold, now, None, services, &mut report) {
@@ -1396,7 +1470,10 @@ impl<R: Run> Dispatcher<R> {
     /// that finished.
     fn take_ended(&mut self) -> Vec<HookSource> {
         let mut events = Vec::new();
-        for (id, active) in &mut self.active {
+        let Self {
+            active, too_large, ..
+        } = self;
+        for (id, active) in active {
             if active.ended.is_some() {
                 continue;
             }
@@ -1406,6 +1483,9 @@ impl<R: Run> Dispatcher<R> {
             let Some(outcome) = run.poll() else {
                 continue;
             };
+            if outcome.is_ok() || run.answered() {
+                too_large.remove(id);
+            }
             active.ended = Some(match outcome {
                 Ok(text) => Outcome::Output {
                     text,
@@ -1433,19 +1513,28 @@ impl<R: Run> Dispatcher<R> {
     }
 
     /// Takes each run that was turned away on its last try as one that
-    /// failed, and finished. Not once runs call another model than it did: its
-    /// count is gone, and it's put back as any.
+    /// failed, and finished: its next fire is a last try as well. Not once runs
+    /// call another model than it did: its count is gone, and it's put back as
+    /// any.
     fn end_last_tries(&mut self) {
         let Self {
-            active, used_up, ..
+            active,
+            used_up,
+            too_large,
+            ..
         } = self;
         let mut finished = Vec::new();
         for (id, active) in active {
-            let over = active.attempt == Attempt::Last && active.used_up().is_some();
-            let Some((_, put_back)) = used_up.get(id).filter(|_| over) else {
+            if active.attempt != Attempt::Last || active.used_up().is_none() {
                 continue;
-            };
-            let tried = put_back.times().saturating_add(1);
+            }
+            // None were put back when the last try before it was turned away.
+            let before = used_up.get(id).map_or(0, |(_, put_back)| put_back.times());
+            let tried = before.saturating_add(1);
+            too_large.entry(id.clone()).or_insert_with(|| TooLarge {
+                plan: active.plan.take(),
+                heard: Heard::default(),
+            });
             tracing::warn!(%id, tried, "the model's provider turned this run away each time it was tried: it isn't put back again");
             active.ended = Some(turned_away_each_time(tried));
             if active.kind == Kind::Schedule {
@@ -1535,6 +1624,7 @@ impl<R: Run> Dispatcher<R> {
     /// once.
     fn store_ended<S: Store, L, D: Delivery>(
         &mut self,
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
@@ -1566,7 +1656,7 @@ impl<R: Run> Dispatcher<R> {
                     }
                     report.held.push(id.clone());
                 }
-                self.hand_over(&id, &outcome, services, report);
+                self.hand_over(&id, &outcome, now, services, report);
                 continue;
             }
             let stored = services.store.record(
@@ -1583,7 +1673,7 @@ impl<R: Run> Dispatcher<R> {
                 Ok(false) => {
                     // Cancelled while it ran: there is no record to keep
                     // the result in, so it is delivered or parked now.
-                    self.hand_over(&id, &outcome, services, report);
+                    self.hand_over(&id, &outcome, now, services, report);
                 }
                 Err(error) => {
                     tracing::error!(schedule = %id, %error, "a finished run's result not stored yet: kept, and tried again");
@@ -1607,10 +1697,16 @@ impl<R: Run> Dispatcher<R> {
     /// second time then (#1350).
     fn deliver_stored<S: Store, L, D: Delivery>(
         &mut self,
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) -> Result<(), S::Error> {
-        let Self { active, told, .. } = self;
+        let Self {
+            active,
+            told,
+            too_large,
+            ..
+        } = self;
         let schedules = services.store.load()?;
         // Only what still waits, as that same fire.
         told.retain(|id, due| {
@@ -1652,8 +1748,17 @@ impl<R: Run> Dispatcher<R> {
             let told_of = schedule.script.is_some() || tries(outcome).is_some();
             let last = told_of && schedule.ledger.exhausted;
             let channel = &schedule.channel;
-            if !told.contains_key(id) && tell_failed(id, outcome, channel, (task, last), services) {
-                told.insert(id.clone(), *due);
+            if !told.contains_key(id) {
+                let notice = Notice {
+                    id,
+                    outcome,
+                    channel,
+                    task,
+                    last,
+                };
+                if tell_failed_daily(&notice, too_large.get_mut(id), now, services) {
+                    told.insert(id.clone(), *due);
+                }
             }
             let undelivered = if nothing_said(outcome, schedule.script.is_some()) {
                 None
@@ -1704,6 +1809,7 @@ impl<R: Run> Dispatcher<R> {
         &mut self,
         id: &str,
         outcome: &Outcome,
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
@@ -1728,7 +1834,8 @@ impl<R: Run> Dispatcher<R> {
                 return;
             }
         }
-        deliver_now(id, active, outcome, services, report);
+        let known = self.too_large.get_mut(id);
+        deliver_now(id, active, outcome, (known, now), services, report);
         self.active.remove(id);
     }
 
@@ -1804,6 +1911,7 @@ impl<R: Run> Dispatcher<R> {
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
                     retried: schedule.ledger.retried,
+                    schedule: Some(schedule),
                 },
                 now,
                 services,
@@ -1889,6 +1997,7 @@ impl<R: Run> Dispatcher<R> {
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
                             retried,
+                            schedule: Some(schedule),
                         },
                         now,
                         services,
@@ -2032,11 +2141,12 @@ impl<R: Run> Dispatcher<R> {
                 event: start.event.clone(),
                 retried: start.retried,
                 attempt: Attempt::started(last_try),
+                plan: start.schedule.filter(|_| last_try).map(Plan::of),
             },
         );
         // A run that didn't start is stored, or for a hook parked, now.
         if self.active.values().any(|active| active.run.is_none()) {
-            self.store_ended(services, report);
+            self.store_ended(now, services, report);
         }
     }
 }
@@ -2128,6 +2238,11 @@ const TRIED: &str = "It was tried ";
 const TURNED_AWAY: &str =
     " times, and its calls were turned away each time: a limit on them was used up.";
 
+/// What's kept of one that was turned away on its last try as the one before
+/// it was, and wasn't put back in between.
+const TURNED_AWAY_AGAIN: &str =
+    "It was tried again, and its calls were turned away again: a limit on them was used up.";
+
 /// What a run comes to that was turned away on its last try, `tried` times in
 /// all (#1444). It's stored as its agent would say it: a server that's busy.
 /// How often is in what's kept for the owner, and read from there
@@ -2135,18 +2250,27 @@ const TURNED_AWAY: &str =
 /// knows.
 fn turned_away_each_time(tried: u32) -> Outcome {
     let busy = hatchling_core::run_failure::RunFailure::ModelBusy.code();
+    let reason = if tried == 1 {
+        String::from(TURNED_AWAY_AGAIN)
+    } else {
+        format!("{TRIED}{tried}{TURNED_AWAY}")
+    };
     Outcome::Failed {
-        reason: format!("{TRIED}{tried}{TURNED_AWAY}"),
+        reason,
         ending: Some(Ending::Exited(i32::from(busy))),
     }
 }
 
 /// How many times the run that came to `outcome` was tried, when it was
-/// turned away each time ([`turned_away_each_time`]).
+/// turned away each time ([`turned_away_each_time`]): once, when it wasn't put
+/// back since the last try before it was turned away.
 fn tries(outcome: &Outcome) -> Option<u32> {
     let Outcome::Failed { reason, .. } = outcome else {
         return None;
     };
+    if reason == TURNED_AWAY_AGAIN {
+        return Some(1);
+    }
     let tried = reason.strip_prefix(TRIED)?.strip_suffix(TURNED_AWAY)?;
     tried.parse().ok()
 }
@@ -2168,17 +2292,56 @@ fn hold_stopped<S: Store>(
     store.record(id, due, OccurrenceState::Stopped { started: true })
 }
 
-/// Tells the person on `channel` that the run of `id` failed, or didn't
-/// start, naming `task`, the owner's own text, when there is one: no
-/// scheduled run fails silently. `last` is [`FailureNotice::last`]. An output
-/// isn't told of: it's delivered. Returns whether the notice went out.
-fn tell_failed<S, L, D: Delivery>(
-    id: &str,
-    outcome: &Outcome,
-    channel: &str,
-    (task, last): (Option<&str>, bool),
+/// What [`tell_failed`] tells of.
+#[derive(Clone, Copy)]
+struct Notice<'a> {
+    /// What the run was started for.
+    id: &'a str,
+    /// What it came to.
+    outcome: &'a Outcome,
+    /// Where it's told.
+    channel: &'a str,
+    /// The owner's own words for it, when there are any.
+    task: Option<&'a str>,
+    /// [`FailureNotice::last`].
+    last: bool,
+}
+
+/// [`tell_failed`], but for a run turned away on its last try as the one
+/// before it was: its owner heard of that `known` one a day ago at the least,
+/// or isn't told at `now`. It's kept for them all the same.
+fn tell_failed_daily<S, L, D: Delivery>(
+    notice: &Notice<'_>,
+    known: Option<&mut TooLarge>,
+    now: Timestamp,
     services: &Services<'_, S, L, D>,
 ) -> bool {
+    let now = now.as_second();
+    let Some(known) = known.filter(|_| tries(notice.outcome).is_some()) else {
+        return tell_failed(notice, services);
+    };
+    if known.heard.lately(now) {
+        tracing::info!(id = %notice.id, "turned away again: its owner was told of it less than a day ago");
+        return false;
+    }
+    let told = tell_failed(notice, services);
+    if told {
+        known.heard.told(now);
+    }
+    told
+}
+
+/// Tells the person that a run failed, or didn't start, as `notice` says: no
+/// scheduled run fails silently. An output isn't told of: it's delivered.
+/// Returns whether the notice went out.
+fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S, L, D>) -> bool {
+    let Notice {
+        id,
+        outcome,
+        channel,
+        task,
+        last,
+    } = *notice;
     let (started, ending) = match outcome {
         // A claim the pause settled never started (WO-070).
         Outcome::Failed { reason, ending } => (reason != PAUSED_BEFORE_START, *ending),
@@ -2250,11 +2413,13 @@ fn undelivered<S, L, D: Delivery>(
 }
 
 /// Delivers, or parks, a result that has no record to wait in: a hook's,
-/// or a schedule's cancelled while its run ran.
+/// or a schedule's cancelled while its run ran, at `now`: `known` is what's
+/// known of it when its last try before was turned away.
 fn deliver_now<R, S: Store, L, D: Delivery>(
     id: &str,
     active: &Active<R>,
     outcome: &Outcome,
+    (known, now): (Option<&mut TooLarge>, Timestamp),
     services: &Services<'_, S, L, D>,
     report: &mut TickReport,
 ) {
@@ -2268,7 +2433,14 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
     if nothing_said(outcome, active.script) {
         return;
     }
-    let _ = tell_failed(id, outcome, &active.channel, (None, false), services);
+    let notice = Notice {
+        id,
+        outcome,
+        channel: &active.channel,
+        task: None,
+        last: false,
+    };
+    let _ = tell_failed_daily(&notice, known, now, services);
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
@@ -2545,6 +2717,7 @@ mod tests {
             kind: Kind::Schedule,
             keeps_running: true,
             retried: false,
+            schedule: None,
         };
         dispatcher.start(&start, due, &services, &mut report);
         let asked = launcher.0.borrow();
@@ -2753,7 +2926,7 @@ mod tests {
         };
         let mut schedule = crate::validate(
             String::from("sch-1"),
-            hatchling_core::ScheduleSpec::Cron {
+            ScheduleSpec::Cron {
                 expr: String::from("0 * * * *"),
                 tz: String::from("UTC"),
             },
@@ -2809,7 +2982,7 @@ mod tests {
         assert_eq!(report.launched.len(), 1);
         // take_ended and store_ended: the run's result goes into the record.
         let events = dispatcher.take_ended();
-        dispatcher.store_ended(&services, &mut report);
+        dispatcher.store_ended(Timestamp::UNIX_EPOCH, &services, &mut report);
         assert_eq!(events.len(), 1);
         assert_eq!(dispatcher.active(), 0);
         let stored = store.load().unwrap().into_iter().next().unwrap();
@@ -2821,7 +2994,9 @@ mod tests {
             })
         ));
         // deliver_stored: delivered, and resolved.
-        dispatcher.deliver_stored(&services, &mut report).unwrap();
+        dispatcher
+            .deliver_stored(Timestamp::UNIX_EPOCH, &services, &mut report)
+            .unwrap();
         assert_eq!(report.delivered, [String::from("sch-1")]);
         assert!(
             store
@@ -2868,17 +3043,23 @@ mod tests {
             reason: String::from("no cell"),
         };
         assert!(tell_failed(
-            "sch-1",
-            &failed,
-            "local",
-            (Some("Stretch"), false),
+            &Notice {
+                id: "sch-1",
+                outcome: &failed,
+                channel: "local",
+                task: Some("Stretch"),
+                last: false,
+            },
             &telling
         ));
         assert!(tell_failed(
-            "sch-1",
-            &unstarted,
-            "local",
-            (None, false),
+            &Notice {
+                id: "sch-1",
+                outcome: &unstarted,
+                channel: "local",
+                task: None,
+                last: false,
+            },
             &telling
         ));
         let first = FailureNotice {
@@ -2910,10 +3091,13 @@ mod tests {
         );
         // Not on a channel the schedule may no longer send on.
         assert!(!tell_failed(
-            "sch-1",
-            &failed,
-            "elsewhere",
-            (None, false),
+            &Notice {
+                id: "sch-1",
+                outcome: &failed,
+                channel: "elsewhere",
+                task: None,
+                last: false,
+            },
             &telling
         ));
         assert_eq!(told.0.borrow().len(), 2);
@@ -2953,10 +3137,13 @@ mod tests {
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
         assert!(tell_failed(
-            "sch-1",
-            &stopped,
-            "local",
-            (None, false),
+            &Notice {
+                id: "sch-1",
+                outcome: &stopped,
+                channel: "local",
+                task: None,
+                last: false,
+            },
             &telling
         ));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
@@ -2965,10 +3152,13 @@ mod tests {
             ending: Some(Ending::TimedOut),
         };
         assert!(!tell_failed(
-            "sch-1",
-            &failed,
-            "local",
-            (None, false),
+            &Notice {
+                id: "sch-1",
+                outcome: &failed,
+                channel: "local",
+                task: None,
+                last: false,
+            },
             &telling
         ));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
@@ -3036,11 +3226,13 @@ mod tests {
             event: None,
             retried: false,
             attempt: Attempt::Counted,
+            plan: None,
         };
         let mut now_report = TickReport::default();
-        deliver_now("hook-1", &active, &output, &services, &mut now_report);
+        let at = || (None, Timestamp::UNIX_EPOCH);
+        deliver_now("hook-1", &active, &output, at(), &services, &mut now_report);
         assert_eq!(now_report.delivered, [String::from("hook-1")]);
-        deliver_now("hook-1", &active, &failed, &services, &mut now_report);
+        deliver_now("hook-1", &active, &failed, at(), &services, &mut now_report);
         assert_eq!(now_report.parked, [String::from("hook-1")]);
         // store_ended: a result the store refuses stays in memory.
         let broken = One {
@@ -3064,9 +3256,10 @@ mod tests {
                 event: None,
                 retried: false,
                 attempt: Attempt::Counted,
+                plan: None,
             },
         );
-        dispatcher.store_ended(&services, &mut report);
+        dispatcher.store_ended(Timestamp::UNIX_EPOCH, &services, &mut report);
         assert_eq!(dispatcher.active(), 1, "kept, to try again");
     }
 
@@ -3114,7 +3307,7 @@ mod tests {
         let mut report = TickReport::default();
         dispatcher.fire(&hourly(), due_at(), due_at(), &services, &mut report);
         let events = dispatcher.take_ended();
-        dispatcher.store_ended(&services, &mut report);
+        dispatcher.store_ended(Timestamp::UNIX_EPOCH, &services, &mut report);
         assert!(events.is_empty(), "{events:?}");
         let stored = store.load().unwrap().into_iter().next().unwrap();
         assert!(matches!(
@@ -3236,6 +3429,7 @@ mod tests {
                     event: None,
                     retried: false,
                     attempt: Attempt::Counted,
+                    plan: None,
                 },
             );
             let services = Services {
@@ -3251,7 +3445,7 @@ mod tests {
                 model: ModelHold::Off,
             };
             let mut report = TickReport::default();
-            dispatcher.store_ended(&services, &mut report);
+            dispatcher.store_ended(Timestamp::UNIX_EPOCH, &services, &mut report);
             let kept = store
                 .parked
                 .borrow()

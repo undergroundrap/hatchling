@@ -1163,6 +1163,10 @@ impl Run for CellRun<'_> {
         let (endpoint, _) = self.model.as_ref()?;
         crate::model_choice::destination(endpoint)
     }
+
+    fn answered(&self) -> bool {
+        self.hit.had_answer()
+    }
 }
 
 /// How a run cell ended, as it ended: for callers that need more than
@@ -3462,6 +3466,24 @@ pub(crate) mod tests {
         );
         assert_eq!(paused("key-paused-acted", true, true), Some(Ending::Paused));
         assert_eq!(paused("paused-alone", false, false), Some(Ending::Paused));
+    }
+
+    /// A run says whether its model answered it as the broker saw that,
+    /// whatever its agent exited with (#1444).
+    #[test]
+    fn a_run_whose_model_answered_says_so() {
+        for (name, code, answered) in [
+            ("answer-none", 0, false),
+            ("answer-ok", 0, true),
+            ("answer-then-failed", 1, true),
+        ] {
+            let mut run = exited_run(name, code, "");
+            if answered {
+                run.hit.model_answered();
+            }
+            let _ = run.poll().unwrap();
+            assert_eq!(run.answered(), answered, "{name}");
+        }
     }
 
     /// A run nobody waits for whose model's calls were used up before one

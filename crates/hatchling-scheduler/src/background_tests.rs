@@ -37,6 +37,7 @@ struct Controls {
     outcome: Cell<Option<Outcome>>,
     stops: Cell<u32>,
     more: Cell<bool>,
+    answered: Cell<bool>,
 }
 
 struct Fake(Rc<Controls>);
@@ -52,6 +53,10 @@ impl Run for Fake {
 
     fn more(&self) -> bool {
         self.0.more.get()
+    }
+
+    fn answered(&self) -> bool {
+        self.0.answered.get()
     }
 }
 
@@ -913,8 +918,9 @@ impl Rig {
 
 /// A loop's run is put back three times in a row at most as its model's calls
 /// are used up, an hour on: the next is told that it's the last, and as it's
-/// turned away the loop moves on (#1444). One that did its work, or whose key
-/// was refused, begins the count anew, and one that was stopped doesn't.
+/// turned away the loop moves on, and its next is a last try too (#1444). One
+/// that did its work, or whose key was refused, begins the count anew, and one
+/// that was stopped doesn't.
 #[test]
 fn a_run_used_up_three_times_in_a_row_has_one_last_try() {
     let mut rig = Rig::new(vec![hourly("memory")]);
@@ -940,8 +946,65 @@ fn a_run_used_up_three_times_in_a_row_has_one_last_try() {
     assert_eq!(rig.last_tries(), [10], "the eleventh");
     let next = rig.tick(T0 + (minute + 2) * 60, open());
     assert_eq!(next.started, None, "a period later");
-    assert_eq!(rig.runs(minute + 62, USED_UP), Some(USED_UP), "anew");
-    assert_eq!(rig.last_tries(), [10]);
+    assert_eq!(rig.runs(minute + 62, USED_UP), Some(Outcome::Failed));
+    assert_eq!(rig.last_tries(), [10, 11]);
+}
+
+/// Each run of a loop whose last try was turned away is a last try, until one
+/// did its work or got an answer and came to nothing: not one that failed
+/// without, or whose key was refused (#1444). A restart begins anew, though
+/// it was put back often enough before.
+#[test]
+fn a_loop_turned_away_on_its_last_try_has_last_tries_until_an_answer() {
+    for (ends, answered) in [(Outcome::Done, false), (Outcome::Failed, true)] {
+        let mut rig = Rig::new(vec![hourly("memory")]);
+        rig.clock.runs_call("one");
+        let _ = rig.tick(T0, open());
+        for minute in [61, 63, 122] {
+            assert_eq!(rig.runs(minute, USED_UP), Some(USED_UP));
+        }
+        for (minute, ends) in [
+            (124, USED_UP),
+            (185, Outcome::Failed),
+            (246, Outcome::KeyRefused),
+            (248, Outcome::Stopped),
+            (310, USED_UP),
+        ] {
+            rig.clock.runs_call("one");
+            let ended = rig.runs(minute, ends);
+            let ended = ended.is_some_and(|ended| ended == Outcome::Failed || ended == ends);
+            assert!(ended, "{minute}");
+        }
+        assert_eq!(rig.last_tries(), [3, 4, 5, 6, 7]);
+        let begun = rig.tick(T0 + 371 * 60, open());
+        assert!(begun.started.is_some());
+        assert_eq!(rig.last_tries(), [3, 4, 5, 6, 7, 8]);
+        rig.starts.last().answered.set(answered);
+        rig.finish(ends);
+        let _ = rig.tick(T0 + 372 * 60, open());
+        for minute in [433, 435, 494] {
+            assert_eq!(rig.runs(minute, USED_UP), Some(USED_UP), "{ends:?}");
+        }
+        assert_eq!(rig.last_tries(), [3, 4, 5, 6, 7, 8]);
+        rig.clock = Clock::new(vec![hourly("memory")]);
+        assert_eq!(rig.runs(496, USED_UP), Some(USED_UP), "after a restart");
+        assert_eq!(rig.last_tries(), [3, 4, 5, 6, 7, 8]);
+    }
+}
+
+/// Nor once runs call another model, server or key (#1444).
+#[test]
+fn another_model_ends_a_loops_last_tries() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    rig.clock.runs_call("one");
+    let _ = rig.tick(T0, open());
+    for minute in [61, 63, 122, 124] {
+        let _ = rig.runs(minute, USED_UP);
+    }
+    assert_eq!(rig.last_tries(), [3]);
+    rig.clock.runs_call("other");
+    assert_eq!(rig.runs(186, USED_UP), Some(USED_UP));
+    assert_eq!(rig.last_tries(), [3]);
 }
 
 /// Put back again before the time its provider gave, as a chat message was

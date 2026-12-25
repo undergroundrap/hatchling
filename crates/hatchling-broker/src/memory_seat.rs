@@ -748,6 +748,11 @@ impl background::Run for MemoryRun<'_, '_> {
     fn more(&self) -> bool {
         self.more
     }
+
+    fn answered(&self) -> bool {
+        let hit = self.cell.as_ref().map(|(_, hit)| hit);
+        hit.is_some_and(HeldHit::had_answer)
+    }
 }
 
 #[cfg(test)]

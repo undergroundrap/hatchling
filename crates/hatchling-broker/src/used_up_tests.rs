@@ -426,7 +426,8 @@ fn a_time_much_later_than_the_owner_was_told_is_told_anew() {
 /// A limit that starts over every few minutes, and is met again each time,
 /// is told anew once its time is more than an hour later than the owner was
 /// told, not each time. Its end is told once nothing has been turned away for
-/// ten minutes, and met after that, it's another.
+/// ten minutes, and an hour after they were last told: met again before, it's
+/// the one they know, and after, it's another.
 #[test]
 fn a_limit_met_again_as_it_passes_is_not_told_each_time() {
     let (config, _dir) = config("passes", "passes.used.test");
@@ -448,16 +449,77 @@ fn a_limit_met_again_as_it_passes_is_not_told_each_time() {
         assert_eq!(look(met + 1), count, "{time}");
         before = count;
     }
-    let last = T0 + 8 * 1_000 + 480;
-    assert_eq!(look(last + 599), 3);
-    assert_eq!(look(last + 600), 4);
-    use_up(&server, last + 1_080, last + 600);
+    let (last, heard) = (T0 + 8 * 1_000 + 480, T0 + 8 * 1_000 + 1);
+    assert_eq!(look(last + 601), 3, "ten minutes, and not an hour");
+    use_up(&server, last + 1_180, last + 700);
     waits_on(&config.scheduler);
-    assert_eq!(look(last + 601), 5, "another");
+    assert_eq!(look(last + 701), 3, "the one they know");
+    assert_eq!(look(heard + HOUR - 1), 3);
+    assert_eq!(look(heard + HOUR), 4, "over");
+    use_up(&server, heard + HOUR + 480, heard + HOUR + 1);
+    waits_on(&config.scheduler);
+    assert_eq!(look(heard + HOUR + 2), 5, "another");
     // One met long after is another too, though its end couldn't be told.
     use_up(&server, last + 40_000, last + 30_000);
     waits_on(&config.scheduler);
     assert_eq!(look(last + 30_001), 6, "another");
+}
+
+/// Answered twice, it's over since the first answer: ten minutes after that
+/// one the owner hears of it.
+#[test]
+fn it_is_over_since_the_first_answer() {
+    let (config, _dir) = config("first", "first.used.test");
+    let server = of("first.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        notice.look(&config, at(second));
+        told(&bus).len()
+    };
+    use_up(&server, T0 + 9 * HOUR, T0);
+    waits_on(&config.scheduler);
+    assert_eq!(look(T0 + 1), 1);
+    let first = T0 + 2 * HOUR;
+    crate::model_hold::answered(&server, first, first);
+    crate::model_hold::answered(&server, first + 300, first + 300);
+    assert_eq!(look(first + 599), 1);
+    assert_eq!(look(first + 600), 2);
+}
+
+/// Told by a clock that was far ahead and is right by now, the owner is told
+/// anew of what's used up by the right one, and hears that it's over in its
+/// time. A clock set right by seconds changes nothing.
+#[test]
+fn what_was_told_by_a_clock_ahead_is_not_known() {
+    for waits in [true, false] {
+        let name = if waits { "ahead-1" } else { "ahead-2" };
+        let host = format!("{name}.used.test");
+        let (config, _dir) = config(name, &host);
+        let server = of(&host);
+        let bus = app(&config);
+        let mut notice = Notice::default();
+        let mut look = |second| {
+            notice.look(&config, at(second));
+            told(&bus).len()
+        };
+        let ahead = T0 + 1_000 * HOUR;
+        use_up(&server, ahead + HOUR, ahead);
+        waits_on(&config.scheduler);
+        assert_eq!(look(ahead + 1), 1);
+        assert_eq!(look(ahead - 100), 1, "by seconds");
+        use_up(&server, T0 + 300, T0);
+        if waits {
+            waits_on(&config.scheduler);
+            assert_eq!(look(T0 + 1), 2, "told anew");
+            assert_eq!(look(T0 + HOUR), 2);
+            assert_eq!(look(T0 + HOUR + 1), 3, "over");
+        } else {
+            assert_eq!(look(T0 + 1), 1, "nothing waits");
+            assert_eq!(look(T0 + 899), 1);
+            assert_eq!(look(T0 + 900), 2, "over");
+        }
+    }
 }
 
 /// A run turned away on its last try holds nothing, and what the owner knows

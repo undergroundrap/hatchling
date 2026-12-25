@@ -23,7 +23,9 @@
 //!   isn't counted, and the last try is an hour after the first at the
 //!   earliest. Turned away on that ([`crate::held_check::HeldHit::last_try`]),
 //!   it failed. It holds nothing then, unless a call of it was answered:
-//!   then it's the limit, and not that one call.
+//!   then it's the limit, and not that one call. The same goes for what the
+//!   same schedule, hook or loop starts next, until one of its runs had an
+//!   answer.
 //! - **No run is begun to find out,** as one is for a refused key.
 //! - **Let go** at that time, when a call sent since is answered, when the
 //!   clock is put back, and by whatever the owner changes, as a refused key
@@ -34,8 +36,9 @@
 //!   that's much later than the one the owner was told is told anew, whether
 //!   it was over in between or not, and once an hour at most ([`ANEW_SECS`]).
 //!   It's over for the owner once nothing has been turned away for a while
-//!   ([`OVER_SECS`]), or a limit that starts over every few minutes would be
-//!   told of twice each time.
+//!   ([`OVER_SECS`]), and an hour after they were last told at the earliest, or
+//!   a limit that starts over every few minutes would be told of twice each
+//!   time.
 //! - **In memory only,** as a refused key's note is. After a restart nothing
 //!   is held: what's due starts, and the first run that's turned away tells it
 //!   again. How often a run was put back is counted anew too.
@@ -57,8 +60,9 @@ const MOST_SECS: u64 = 86_400 + 600;
 
 /// How much later than the time the owner was told the one there is now has to
 /// be, in seconds, for them to be told anew; and how long after they were last
-/// told that is at the earliest. A provider may move its time on a little with
-/// each answer, and one message each time would fill the chat.
+/// told that is at the earliest, or that it's over. A provider may move its
+/// time on a little with each answer, and one message each time would fill the
+/// chat.
 const ANEW_SECS: i64 = 3_600;
 
 /// Until when `response`, come at `at`, says its server takes no more calls,
@@ -269,9 +273,21 @@ struct Known {
 impl Known {
     /// Whether the owner needn't be told at `now` that it's `until` then: that
     /// isn't much later than they were told, or they were told a short while
-    /// ago ([`ANEW_SECS`]).
+    /// ago. Told by a clock that was ahead then, they are: neither says
+    /// anything by the clock there is.
     const fn covers(&self, until: i64, now: i64) -> bool {
-        until.saturating_sub(self.until) <= ANEW_SECS || now < self.at.saturating_add(ANEW_SECS)
+        !self.is_ahead(now)
+            && (until.saturating_sub(self.until) <= ANEW_SECS || self.is_recent(now))
+    }
+
+    /// Whether, by the clock at `now`, they were told later than that.
+    const fn is_ahead(&self, now: i64) -> bool {
+        now < self.at.saturating_sub(PUT_BACK_SECS)
+    }
+
+    /// Whether they were told a short while before `now` ([`ANEW_SECS`]).
+    const fn is_recent(&self, now: i64) -> bool {
+        !self.is_ahead(now) && now < self.at.saturating_add(ANEW_SECS)
     }
 }
 
@@ -287,7 +303,8 @@ impl Told {
     ///
     /// They're told anew when it holds until much later than they were told,
     /// whether it was over in between or not ([`Known::covers`]). Over, by its
-    /// time or a call answered, it's told of a while later ([`OVER_SECS`]):
+    /// time or a call answered, it's told of a while later ([`OVER_SECS`]), and
+    /// an hour after they were last told at the earliest ([`ANEW_SECS`]):
     /// turned away again before that, it's what they were told of. What they
     /// changed is told at once.
     pub(crate) fn look(
@@ -312,11 +329,13 @@ impl Told {
             self.0 = None;
             return;
         }
-        let Some(Known { own: told, .. }) = &self.0 else {
+        let Some(known) = &self.0 else {
             return;
         };
+        let told = &known.own;
+        // Gone, it's what they changed that ended it.
         let over = day.filter(|_| own == Some(told)).map(Day::over);
-        if over.is_some_and(|over| now.abs_diff(over) < OVER_SECS) {
+        if over.is_some_and(|over| now.abs_diff(over) < OVER_SECS || known.is_recent(now)) {
             return;
         }
         if crate::held_notice::tell(config, &over_words(told.who(), told.name())) {

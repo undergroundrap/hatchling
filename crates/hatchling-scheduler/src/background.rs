@@ -261,6 +261,14 @@ pub trait Run {
     fn more(&self) -> bool {
         false
     }
+
+    /// Whether, now that it has ended, its model answered one of its calls,
+    /// whatever became of it after: one that did its work needn't say. Until
+    /// one of its runs got an answer, a loop that was turned away on its last
+    /// try has no other kind (#1444).
+    fn answered(&self) -> bool {
+        false
+    }
 }
 
 /// Starts background runs.
@@ -357,13 +365,31 @@ struct Flight<R> {
 }
 
 impl<R: Run> Flight<R> {
-    /// How it ended, once it has: turned away on its last try, it failed. Not
-    /// once runs call another model than it did.
-    fn poll(&mut self) -> Option<Outcome> {
+    /// How it ended, once it has, and what its loop's next try is by that:
+    /// turned away on its last try, it failed. Not once runs call another
+    /// model than it did.
+    fn poll(&mut self) -> Option<(Outcome, Next)> {
         let outcome = self.run.poll()?;
         let over = self.attempt == Attempt::Last && matches!(outcome, Outcome::CallsUsedUp { .. });
-        Some(if over { Outcome::Failed } else { outcome })
+        Some(if over {
+            (Outcome::Failed, Next::Last)
+        } else if outcome == Outcome::Done || self.run.answered() {
+            (outcome, Next::Any)
+        } else {
+            (outcome, Next::AsBefore)
+        })
     }
+}
+
+/// What a run that ended says of its loop's next one (#1444).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// It was turned away on its last try: the next is a last try too.
+    Last,
+    /// Its model answered it: the next is as any.
+    Any,
+    /// Nothing.
+    AsBefore,
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
@@ -375,6 +401,9 @@ pub struct Clock<R> {
     /// How often in a row each loop's run ended as its model's calls were
     /// used up. Not stored: a restart counts anew.
     used_up: BTreeMap<String, PutBack>,
+    /// The loops whose last try was turned away too: each run of theirs is a
+    /// last try until one gets an answer (#1444). Not stored either.
+    too_large: BTreeSet<String>,
     /// What a run started now would call, as last said
     /// ([`Self::runs_call`]).
     calls: Option<String>,
@@ -385,6 +414,7 @@ impl<R> std::fmt::Debug for Clock<R> {
         f.debug_struct("Clock")
             .field("loops", &self.loops)
             .field("used_up", &self.used_up)
+            .field("too_large", &self.too_large)
             .field("running", &self.flight.as_ref().map(|flight| &flight.name))
             .field("short", &self.short)
             .field("calls", &self.calls.is_some())
@@ -401,6 +431,7 @@ impl<R: Run> Clock<R> {
             flight: None,
             short: Short::new(),
             used_up: BTreeMap::new(),
+            too_large: BTreeSet::new(),
             calls: None,
         }
     }
@@ -418,6 +449,7 @@ impl<R: Run> Clock<R> {
         }
         self.calls = Some(what.to_owned());
         self.used_up.clear();
+        self.too_large.clear();
         if let Some(flight) = &mut self.flight {
             flight.attempt = Attempt::Superseded;
         }
@@ -505,7 +537,7 @@ impl<R: Run> Clock<R> {
             }
         })?;
         if let Some(flight) = &mut self.flight {
-            if let Some(outcome) = flight.poll() {
+            if let Some((outcome, next)) = flight.poll() {
                 // Stopped, it left what it was given: `more` stays as it was.
                 let left = matches!(
                     outcome,
@@ -514,6 +546,7 @@ impl<R: Run> Clock<R> {
                 .then(|| flight.run.more());
                 let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
                 self.count_used_up(&name, outcome, at);
+                self.next_is(&name, next);
                 self.flight = None;
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
@@ -566,6 +599,19 @@ impl<R: Run> Clock<R> {
             };
         }
         Ok(report)
+    }
+
+    /// Notes what kind of run `name`'s next one is.
+    fn next_is(&mut self, name: &str, next: Next) {
+        match next {
+            Next::Last => {
+                self.too_large.insert(name.to_owned());
+            }
+            Next::Any => {
+                self.too_large.remove(name);
+            }
+            Next::AsBefore => {}
+        }
     }
 
     /// Counts how often in a row the run of `name` was put back as its model's
@@ -687,7 +733,8 @@ impl<R: Run> Clock<R> {
             return Ok(());
         };
         let put_back = self.used_up.get(&name);
-        let last_try = put_back.is_some_and(|put_back| put_back.is_spent(at));
+        let last_try = self.too_large.contains(&name)
+            || put_back.is_some_and(|put_back| put_back.is_spent(at));
         let started = if last_try {
             launcher.start_last(&name, missed)
         } else {

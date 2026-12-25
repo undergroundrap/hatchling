@@ -87,6 +87,13 @@ impl<R: Run> Run for FeedRun<R> {
             Self::Other(run) => run.ending(),
         }
     }
+
+    fn answered(&self) -> bool {
+        match self {
+            Self::Ready(_) => false,
+            Self::Other(run) => run.answered(),
+        }
+    }
 }
 
 /// The real launcher, with feed runs answered by the broker.
@@ -137,6 +144,10 @@ mod tests {
         fn ending(&self) -> Option<hatchling_scheduler::Ending> {
             Some(self.0)
         }
+
+        fn answered(&self) -> bool {
+            self.0 == hatchling_scheduler::Ending::Exited(69)
+        }
     }
 
     /// Starts runs that end at once, with how it was asked to.
@@ -172,7 +183,11 @@ mod tests {
         let mut wrapped = FeedRun::Other(Ended(ending));
         assert!(matches!(wrapped.poll(), Some(Err(_))));
         assert_eq!(wrapped.ending(), Some(ending));
+        assert!(wrapped.answered(), "whether its model answered, too");
+        let other = FeedRun::Other(Ended(hatchling_scheduler::Ending::Exited(1)));
+        assert!(!other.answered());
         let feed = FeedRun::<Ended>::Ready(Some(Ok(String::from("digest"))));
         assert_eq!(feed.ending(), None, "a feed's digest has no run to end");
+        assert!(!feed.answered(), "and calls no model");
     }
 }
