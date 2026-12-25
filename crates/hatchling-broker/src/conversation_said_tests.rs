@@ -958,7 +958,7 @@ fn a_stop_between_two_writes_loses_nothing() {
 }
 
 /// Nothing a message says is on the disk in clear, nor in what's written
-/// when one is shown for debugging.
+/// when one is shown for debugging: which it is, and how long, are.
 #[test]
 fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     let (config, scratch, key) = kept("said-clear");
@@ -968,6 +968,12 @@ fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     let read = said.read().unwrap();
     let shown = format!("{sent:?}{read:?}");
     assert!(!shown.contains(WORDS));
+    assert!(
+        shown
+            == "New { marked: false, bytes: 13, .. }\
+                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false }",
+        "a debug form doesn't say which message it is"
+    );
     let mut folders = vec![scratch.0.clone()];
     let mut files = 0;
     while let Some(folder) = folders.pop() {

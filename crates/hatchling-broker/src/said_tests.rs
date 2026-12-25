@@ -646,6 +646,48 @@ fn the_owner_is_told_what_went() {
     assert!(told(0, 0, true).contains("couldn't be read"));
 }
 
+/// When what says a forgotten memory can't be deleted, it's still kept, and
+/// the owner is told that some may be: not that it all went.
+#[test]
+fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("forget-fails");
+    owner.sends("a", "My parking spot is B14.");
+    let words = [String::from("Their parking spot is B14.")];
+    fail_from(Step::TempWrite, 0, usize::MAX);
+    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    assert!(fail_no_more(), "nothing failed");
+    assert!(owner.has_kept(&["My parking spot is B14."]));
+    assert!(
+        went.told() == MAY_STAY,
+        "the owner isn't told what may stay"
+    );
+    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    assert_eq!(went.told(), " One message of yours went with it, for good.");
+}
+
+/// What a message says is in no debug form, so in no log: whose it is, how
+/// long and how many are.
+#[test]
+fn a_debug_form_says_which_and_never_the_words() {
+    let sent = Sent {
+        cell: "run-1",
+        text: WORDS,
+        to: None,
+        at: 0,
+        others: false,
+    };
+    let mut run = InRun::default();
+    run.given(WORDS);
+    assert!(run.give(&[(7, WORDS), (8, WORDS)]), "it fits");
+    let shown = format!("{sent:?}{run:?}");
+    assert!(!shown.contains(WORDS));
+    assert!(
+        shown == r#"Sent { cell: "run-1", bytes: 13, .. }InRun { had: 1, given: 2, .. }"#,
+        "a debug form doesn't say what it's of"
+    );
+}
+
 /// No word the owner wrote is in a log line, whatever becomes of it.
 #[test]
 fn no_word_of_a_message_is_logged() {

@@ -288,3 +288,15 @@ fn a_long_passage_is_cut_to_the_word_asked_for() {
     let shown = excerpt(&end, &(0..end.len()), "boiler", 60);
     assert!(shown.ends_with("boiler"));
 }
+
+/// What a message says is in no debug form, so in no log: how long it is,
+/// and whether it's the owner's own, are.
+#[test]
+fn a_debug_form_says_which_and_never_the_words() {
+    let shown = format!("{:?}{:?}", own("quillmere"), pasted("quill"));
+    assert!(!shown.contains("quill"));
+    assert!(
+        shown == "Said { bytes: 9, own: true }Said { bytes: 5, own: false }",
+        "a debug form doesn't say what it's of"
+    );
+}

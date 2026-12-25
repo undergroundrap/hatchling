@@ -259,6 +259,23 @@ mod tests {
         );
     }
 
+    /// What the owner wrote is in no debug form, so in no log: how many runs
+    /// are in flight is.
+    #[test]
+    fn a_debug_form_says_how_many_and_never_the_words() {
+        let hub = hub();
+        let mut flights = FollowUps::new();
+        flights.began("cell-a", &hub, hub.conversation());
+        send(&hub, "quillmere");
+        assert_eq!(flights.more("cell-a").len(), 1);
+        let shown = format!("{flights:?}");
+        assert!(!shown.contains("quillmere"));
+        assert!(
+            shown == "FollowUps { flights: 1, .. }",
+            "a debug form doesn't say how many there are"
+        );
+    }
+
     /// A run in flight is in the open conversation until the owner starts
     /// a new one; a run that isn't in flight, or ended, is no chat run.
     #[test]

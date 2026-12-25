@@ -167,7 +167,6 @@ pub fn search(
     let hits = said_rank::find(&said, query);
     let (hits, unchecked) = without_secrets(config, keys, &store, asks.cell, &messages, hits);
     let mut found = SaidFound {
-        state: SaidState::Searched,
         held_back,
         unread: read.unread || unchecked,
         ..SaidFound::default()

@@ -264,6 +264,34 @@ fn a_lost_entry_closes_what_there_was_and_nothing_after() {
     }
 }
 
+/// Nor does a deletion open anything while the conversation's index is lost
+/// too: what's set aside may be what the owner deleted before, and stays
+/// unread.
+#[test]
+fn a_deletion_beside_a_lost_entry_and_index_opens_nothing() {
+    for how in LOST {
+        let (config, _scratch, key) = kept(&format!("open-lost-both-{how}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = Conversation::default();
+        for text in [STAYS, GOES] {
+            said.keep(&new(text), || true, || 0).unwrap();
+            assert!(answered(&store, &mut talk, text, None));
+        }
+        store.start_new(|| {}).unwrap();
+        assert_eq!(reads(&store, STAYS), (vec![0], 1), "{how}: set aside");
+        loses(&config, &key, how);
+        std::fs::remove_file(config.scheduler.conversation.join(INDEX)).unwrap();
+        assert_eq!(reads(&store, STAYS), (vec![], 0), "{how}");
+        said.forget(|message| message.text == GOES).unwrap();
+        assert_eq!(reads(&store, STAYS), (vec![], 0), "{how}: deleted since");
+        let mut talk = Conversation::default();
+        assert!(answered(&store, &mut talk, LATER, None));
+        let (later, others) = reads(&store, LATER);
+        assert_eq!((later.len(), others), (1, 0), "{how}: after it");
+    }
+}
+
 /// The first run after the entry was lost was given what the owner said
 /// since: its exchange is read, whether the chat or its session is heard of
 /// first. One at work as it was lost stays closed, noted again or not.
