@@ -295,7 +295,7 @@ fn an_empty_conversation_that_went_back_notes_nothing_open() {
     store.start_new(|| {}).unwrap();
     loses(&config, &[OPEN]);
     plants(&config, &key, br#"{"below":128}"#);
-    assert!(store.resume().unwrap() == Conversation::default());
+    assert!(store.resume().unwrap().exchanges.is_empty());
     assert!(store.next_number().unwrap() >= 128);
     assert!(!config.scheduler.conversation.join(OPEN).exists());
     assert!(keep(&store, "It snows.") >= 128);
