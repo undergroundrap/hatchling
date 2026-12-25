@@ -324,15 +324,35 @@ fn answers_as(
 /// they say after is read, and kept.
 #[test]
 fn whichever_step_of_deleting_them_all_fails_nothing_is_learned_from_them() {
-    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
-    for (step, times, least) in [
+    use hatchling_vault::fault::Step;
+    nothing_is_learned_when(&[
         (Step::TempWrite, 1, 4),
         (Step::DirSync, 1, 4),
         (Step::Remove, 1, 8),
-        (Step::Read, 1, 2),
-        (Step::Read, 3, 4),
-        (Step::Read, usize::MAX, 8),
-    ] {
+    ]);
+}
+
+/// Nor when something can't be read.
+#[test]
+fn whichever_read_of_deleting_them_all_fails_nothing_is_learned_from_them() {
+    use hatchling_vault::fault::Step;
+    nothing_is_learned_when(&[(Step::Read, 1, 2), (Step::Read, 3, 4)]);
+}
+
+/// Nor when nothing can from then on.
+#[test]
+fn whichever_read_of_deleting_them_all_is_the_last_nothing_is_learned_from_them() {
+    use hatchling_vault::fault::Step;
+    nothing_is_learned_when(&[(Step::Read, usize::MAX, 8)]);
+}
+
+/// Holds deleting them all to what
+/// [`whichever_step_of_deleting_them_all_fails_nothing_is_learned_from_them`]
+/// says, each step of `cases` failing in turn, that many times: it isn't done
+/// at least so often.
+fn nothing_is_learned_when(cases: &[(hatchling_vault::fault::Step, usize, usize)]) {
+    use hatchling_vault::fault::{fail_from, fail_no_more};
+    for &(step, times, least) in cases {
         let (mut nth, mut failed) = (0, 0);
         loop {
             let at = format!("{step:?} {nth} {times}");
@@ -740,7 +760,7 @@ fn a_deletion_beside_one_set_aside_that_wont_go_notes_the_rest() {
         assert!(read().is_empty(), "{nth}: it's read");
         assert_eq!(owner.kept().len(), usize::from(!is_done), "{nth}");
         for number in 0..3 {
-            let counts = store.loop_still_has(&[number]).unwrap();
+            let counts = store.loop_still_has(&[number], |_, _| true).unwrap();
             assert!(!counts, "{nth}: a reading of {number} counts");
         }
         assert!(deletes(), "{nth}: asked again, it's done");
@@ -815,15 +835,27 @@ fn a_stop_at_each_step_of_deleting_them_all_teaches_nothing() {
 /// was to go, and the log says that it failed.
 #[test]
 fn no_word_is_logged_when_deleting_them_all_fails() {
-    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
-    let mut lines = 0;
-    for (step, times) in [
+    use hatchling_vault::fault::Step;
+    no_word_is_logged_when(&[
         (Step::TempWrite, 1),
         (Step::TempWrite, usize::MAX),
         (Step::Remove, 1),
-        (Step::Read, 3),
-        (Step::Read, usize::MAX),
-    ] {
+    ]);
+}
+
+/// Nor whichever read of it.
+#[test]
+fn no_word_is_logged_when_a_read_of_deleting_them_all_fails() {
+    use hatchling_vault::fault::Step;
+    no_word_is_logged_when(&[(Step::Read, 3), (Step::Read, usize::MAX)]);
+}
+
+/// Deletes them all, each step of `cases` failing in turn, that many times:
+/// no line of the log has a word of them.
+fn no_word_is_logged_when(cases: &[(hatchling_vault::fault::Step, usize)]) {
+    use hatchling_vault::fault::{fail_from, fail_no_more};
+    let mut lines = 0;
+    for &(step, times) in cases {
         for nth in 0.. {
             let owner = Owner::new(&format!("ops-logged-{step:?}-{nth}-{times}"));
             let (store, _open) = has_all(&owner);

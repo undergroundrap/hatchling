@@ -59,7 +59,7 @@ use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
 /// The loop's entry in the schedule store.
-const STATE: &str = "memory-loop-state";
+pub(crate) const STATE: &str = "memory-loop-state";
 
 /// How many times a merge reads its kept memory again to take out what
 /// it couldn't retire, while the owner changes it meanwhile.
