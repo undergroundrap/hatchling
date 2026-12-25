@@ -8,8 +8,9 @@
 //!
 //! **Reset** has three levels, each with a backup first:
 //!
-//! - `conversation`: the conversation, and when the owner last went through
-//!   their memory, which is told by its exchanges ([`crate::memory_curated`]).
+//! - `conversation`: the conversation, and what's told by its exchanges'
+//!   numbers: when the owner last went through their memory
+//!   ([`crate::memory_curated`]), and how far the memory loop read.
 //! - `agent`: its mind as well: memory, goals, schedules and what it made.
 //!   Your API keys, sign-ins, security keys and codes stay.
 //! - `everything`: the lot, your keys in the vault included. Security keys
@@ -390,25 +391,34 @@ fn clear_tree(path: &Path, owner: u32, owners: &[u32]) -> Result<(), Error> {
 /// Clears what `level` clears of `config`'s stores, for the users `config`
 /// clears for ([`owners`]).
 ///
-/// When the owner last went through their memory goes with the conversation,
-/// at every level: it's a number of an exchange, and a new conversation's
-/// begin at 0, so what they say would wait for them until that was passed. It
-/// goes last: it holds back the words that are still there.
+/// What's told by an exchange's number goes with the conversation, at every
+/// level, as a new conversation's begin at 0: when the owner last went through
+/// their memory, or what they say would wait for them until that was passed,
+/// and how far the memory loop read, or it would let go of exchanges it never
+/// did. They go last, as they hold for the words that are still there.
 fn clear_for(config: &Config, level: Level) -> Result<(), Error> {
     let owners = owners(config);
     clear_level(&places(config)?, level, &owners)?;
     if !config.scheduler.enabled() {
         return Ok(());
     }
-    let curated = Place {
-        name: String::from(crate::memory_curated::CURATED_FILE),
-        path: config
-            .scheduler
-            .owner_dir()
-            .join(crate::memory_curated::CURATED_FILE),
-        part: Part::Conversation,
-    };
-    clear_of(&curated, false, &owners)
+    let (curated, read) = (
+        crate::memory_curated::CURATED_FILE,
+        crate::memory_apply::STATE,
+    );
+    [
+        (config.scheduler.owner_dir(), curated),
+        (config.scheduler.root.clone(), read),
+    ]
+    .into_iter()
+    .try_for_each(|(dir, name)| {
+        let place = Place {
+            name: name.to_owned(),
+            path: dir.join(name),
+            part: Part::Conversation,
+        };
+        clear_of(&place, false, &owners)
+    })
 }
 
 /// Swaps what's staged at `staging` in for `places`, of `config`'s users
@@ -2260,11 +2270,15 @@ pub(crate) mod tests {
     }
 
     /// The conversation's reset takes when the owner last went through their
-    /// memory with it, as a number of the exchanges that went (WO-081), and
-    /// leaves the rest of what they chose. It stays when the conversation
-    /// can't all go: then it still holds its words back.
+    /// memory and how far the memory loop read with it, as numbers of the
+    /// exchanges that went (WO-081), and leaves the rest of what they chose and
+    /// their schedules. Both stay when the conversation can't all go: then they
+    /// still hold for its words.
     #[test]
     fn when_memory_was_gone_through_goes_with_the_conversation() {
+        use crate::memory_apply::{LoopState, keep_state, state};
+
+        let key = MasterKey::generate().unwrap();
         let scratch = Scratch::new("reset-curated");
         let mut config = crate::api_auth::tests::owner_config(None);
         config.scheduler.root = scratch.0.join("schedules");
@@ -2272,6 +2286,13 @@ pub(crate) mod tests {
         let before = || crate::memory_curated::before(&config.scheduler);
         clear_for(&config, Level::Conversation).unwrap();
         crate::memory_curated::mark(&config.scheduler, 130).unwrap();
+        let read = LoopState {
+            read_to: Some(129),
+            waiting: vec![7],
+            ..LoopState::default()
+        };
+        keep_state(&config.scheduler, &key, &read).unwrap();
+        scratch.write("schedules/another", b"sealed");
         scratch.write("schedules.owner/other", b"chosen");
         // More of a tree than a reset clears whole.
         let deep = (0..=hatchling_sys::MAX_DEPTH + 1)
@@ -2279,11 +2300,17 @@ pub(crate) mod tests {
         fs::create_dir_all(deep).unwrap();
         clear_for(&config, Level::Conversation).unwrap_err();
         assert_eq!(before(), Some(130));
+        assert_eq!(state(&config.scheduler, &key).unwrap(), read);
         // The rest of it is less deep now.
         fs::remove_dir_all(scratch.0.join("conversation")).unwrap();
         scratch.write("conversation/numbers", b"sealed");
         clear_for(&config, Level::Conversation).unwrap();
         assert_eq!(before(), None);
+        assert_eq!(
+            state(&config.scheduler, &key).unwrap(),
+            LoopState::default()
+        );
+        assert_eq!(scratch.read("schedules/another").unwrap(), b"sealed");
         assert_eq!(scratch.read("conversation/numbers"), None);
         assert_eq!(scratch.read("schedules.owner/other").unwrap(), b"chosen");
     }

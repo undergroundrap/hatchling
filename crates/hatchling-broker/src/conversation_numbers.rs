@@ -18,12 +18,11 @@
 //! - **It isn't the only hold.** With every one of these entries lost, numbers
 //!   do start again. So a reading under way is judged by the words it was
 //!   given too ([`ConversationStore::loop_still_has`]).
-//! - **A version from before it** never opens this entry. It may go past it:
-//!   the first index written after says so. Or it lost the index, and began
-//!   again at 0: then the index reads, and its number is one that was given.
-//!   This entry is never more than [`AHEAD`] past the index, but for the one
-//!   being written, so when it is, the numbers go on from here
-//!   ([`ConversationStore::gone_on`]).
+//! - **An index may be written without this entry.** One that goes past it says
+//!   so in the first one written with it. One that was begun again lower reads,
+//!   and its number is one that was given. This entry is never more than
+//!   [`AHEAD`] past the index, but for the one being written, so when it is,
+//!   the numbers go on from here ([`ConversationStore::gone_on`]).
 //!
 //! It holds one number: no words, and none of who said what when.
 
@@ -31,7 +30,7 @@ use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
-use super::{ConversationStore, Index};
+use super::{CARRIED, Carried, ConversationStore, Index};
 
 /// The entry.
 const NUMBERS: &str = "numbers";
@@ -113,9 +112,8 @@ impl ConversationStore<'_> {
     }
 
     /// `index`, as it goes on where its numbers went back: those it holds were
-    /// given before, by a version that didn't know. Called with the store
-    /// locked before a number is given. Logged when it can't be written: the
-    /// next one tries again.
+    /// given before. Called with the store locked before a number is given.
+    /// Logged when it can't be written: the next one tries again.
     pub(super) fn gone_on(&self, vault: &SealedVault<'_>, index: Index) -> Index {
         match self.renumbered(vault, &index) {
             Ok(None) => index,
@@ -130,7 +128,8 @@ impl ConversationStore<'_> {
     /// `index` numbered past every one given and written so, when its numbers
     /// went back: none when they didn't.
     ///
-    /// An exchange stays in its slot, as they move by all the slots at once.
+    /// An exchange stays in its slot, as they move by all the slots at once,
+    /// until the first one held is past every number given too.
     /// The memory loop passes over those the conversation holds: with a higher
     /// number they'd count as said after the owner last went through their
     /// memory, and they may not be ([`crate::memory_curated`]).
@@ -146,11 +145,14 @@ impl ConversationStore<'_> {
         if below <= furthest {
             return Ok(None);
         }
-        let rounds = below.saturating_sub(index.next).div_ceil(index.slots);
+        let first = index.next.saturating_sub(index.kept);
+        let rounds = below.saturating_sub(first).div_ceil(index.slots);
+        let went_back = index;
         let mut index = index.clone();
         index.next = index
             .next
             .saturating_add(rounds.saturating_mul(index.slots));
+        Self::carry_on(vault, went_back, index.next)?;
         if index.kept > 0 {
             let noted = self.noted_beside(vault, &index)?;
             let mut open = noted.unwrap_or_else(|| Open::of(&index));
@@ -161,9 +163,42 @@ impl ConversationStore<'_> {
         }
         Self::write_index(vault, &index)?;
         tracing::warn!(
-            "an older version began the exchanges' numbers again: they go on past every one given"
+            held = index.kept,
+            "the exchanges' numbers had begun again lower: they go on past every one given, and those the conversation holds aren't read for the owner's memory"
         );
         Ok(Some(index))
+    }
+
+    /// Has what the conversation's next run continues go on beside an index
+    /// whose next number is `next`, in place of `index`: it says what runs that
+    /// failed sent or began already. Where an exchange was kept since, it's
+    /// still from before that.
+    ///
+    /// The numbers move by whole rounds of slots, so what's past those says how
+    /// far ahead of the index it was written, also when a stop came after it
+    /// was moved and the index wasn't.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read now, or written.
+    fn carry_on(vault: &SealedVault<'_>, index: &Index, next: u64) -> Result<(), String> {
+        // One that never reads carries none, as the chat's start says.
+        let Some(Ok(carried)) = Self::read_json::<Carried>(vault, CARRIED)? else {
+            return Ok(());
+        };
+        let ahead = carried
+            .next
+            .checked_sub(index.next)
+            .map(|ahead| ahead % index.slots);
+        // Kept for the next exchange at the most.
+        let Some(ahead @ 0..=1) = ahead else {
+            return Ok(());
+        };
+        let carried = Carried {
+            next: next.saturating_add(ahead),
+            ..carried
+        };
+        Self::write_side(vault, CARRIED, &carried.fitted()?)
     }
 
     /// Notes that numbers below `next` are given, ahead of the index that says

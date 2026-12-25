@@ -3632,7 +3632,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn jobs_of(n: u64, jobs: &[(&str, JobState)]) -> RunRecord {
+    pub(in super::super) fn jobs_of(n: u64, jobs: &[(&str, JobState)]) -> RunRecord {
         let mut record = RunRecord::new(&run(n));
         for (job, state) in jobs {
             record.note(

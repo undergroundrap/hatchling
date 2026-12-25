@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
+use hatchling_core::run_record::{JobState, RunRecord};
 use hatchling_vault::{MasterKey, Secret, Store};
 
 use super::super::said::{Before, Said, tests::new};
@@ -225,8 +226,8 @@ fn the_owners_curation_is_past_what_a_lost_index_named() {
     assert!(before <= Some(keep(&store, "It snows.")));
 }
 
-/// The store as a version from before the entry leaves it: it lost the index,
-/// began again at 0 and kept `exchanges`. The entry says `below`.
+/// The store with an index begun again at 0 that kept `exchanges`. The entry
+/// says `below`.
 fn begun_again(config: &Config, key: &MasterKey, exchanges: u64, below: u64) {
     let store = ConversationStore::of(config, key).unwrap();
     let mut talk = Conversation::default();
@@ -248,22 +249,22 @@ fn read_by_the_loop(store: &ConversationStore<'_>) -> Vec<u64> {
     read.into_iter().map(|(number, _)| number).collect()
 }
 
-/// An older version that lost the index began again at 0: the next exchange
-/// goes on from what the entry says, whether it's kept in the same
-/// conversation, after a restart or in a new one. The conversation goes on as
-/// it was. What it holds isn't read by the memory loop: when the owner last
-/// went through their memory can't be told of it any more. What comes is.
+/// Where the index was begun again lower, the next exchange goes on from what
+/// the entry says, whether it's kept in the same conversation, after a restart or
+/// in a new one. The conversation goes on as it was. What it holds isn't read by
+/// the memory loop: when the owner last went through their memory can't be told
+/// of it any more. What comes is.
 #[test]
 fn an_index_that_went_back_goes_on_past_them() {
     for way in ["kept", "restarted", "new"] {
         let (config, _scratch, key) = kept(&format!("numbers-back-{way}"));
         let store = ConversationStore::of(&config, &key).unwrap();
-        begun_again(&config, &key, 5, 131);
+        begun_again(&config, &key, 5, 128);
         assert_eq!(store.next_number(), Ok(5));
         if way == "restarted" {
             let talk = store.resume().unwrap();
             assert_eq!(talk.exchanges.len(), 5);
-            assert!(store.next_number().unwrap() >= 131);
+            assert!(store.next_number().unwrap() >= 133);
             assert!(store.resume().unwrap() == talk, "it's the same talk");
             assert_eq!(read_by_the_loop(&store), [0_u64; 0]);
         }
@@ -274,11 +275,11 @@ fn an_index_that_went_back_goes_on_past_them() {
     }
 }
 
-/// The next exchanges are numbered from 131 on, one after the other, and are
-/// all the memory loop reads.
+/// The next exchanges are numbered from 133 on, past the five held, one after
+/// the other, and are all the memory loop reads.
 fn goes_on_from(config: &Config, key: &MasterKey, store: &ConversationStore<'_>) {
     let first = keep(store, "It snows.");
-    assert!(first >= 131, "{first}");
+    assert!(first >= 133, "{first}");
     assert!(noted(config, key) > first);
     assert_eq!(keep(store, "It's dry."), first + 1);
     assert_eq!(read_by_the_loop(store), [first, first + 1]);
@@ -331,7 +332,7 @@ fn one_that_says_too_much_is_written_anew() {
 fn one_that_went_back_stops_no_exchange() {
     let (config, _scratch, key) = kept("numbers-back-unwritten");
     let store = ConversationStore::of(&config, &key).unwrap();
-    begun_again(&config, &key, 5, 131);
+    begun_again(&config, &key, 5, 128);
     let open = config.scheduler.conversation.join(OPEN);
     let _ = std::fs::remove_file(&open);
     std::fs::create_dir(&open).unwrap();
@@ -339,4 +340,91 @@ fn one_that_went_back_stops_no_exchange() {
     assert_eq!(store.next_number(), Ok(5));
     std::fs::remove_dir(&open).unwrap();
     goes_on_from(&config, &key, &store);
+}
+
+/// The store with an index begun again lower, and what a run that failed did
+/// kept for the next one. `ahead`, it's for the exchange about to be kept.
+fn carried_there(name: &str, ahead: bool) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
+    let (config, scratch, key) = kept(name);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    begun_again(&config, &key, 2, 128);
+    let done = store.carry_if(|| true, &did(), false, ahead);
+    assert_eq!(done, Ok(true));
+    (config, scratch, key)
+}
+
+/// What a run that failed did: it began a command.
+fn did() -> Vec<RunRecord> {
+    vec![super::super::tests::jobs_of(
+        1,
+        &[("j1-1", JobState::Running)],
+    )]
+}
+
+/// The next run continues it, and what became of its command is known.
+fn goes_on_with_it(store: &ConversationStore<'_>, when: &str) {
+    assert!(store.next_number().unwrap() >= 130, "{when}");
+    assert!(store.carried().unwrap().records == did(), "{when}");
+    assert!(store.job_states().unwrap().contains_key("j1-1"), "{when}");
+}
+
+/// Stops the store at each step of `does`, one after the other: the next start
+/// goes on with it, once.
+fn goes_on_wherever_it_stops(ahead: bool, does: impl Fn(&ConversationStore<'_>)) {
+    for stop in 0.. {
+        let (config, _scratch, key) = carried_there(&format!("numbers-on-{ahead}-{stop}"), ahead);
+        let store = ConversationStore::of(&config, &key).unwrap();
+        hatchling_vault::fault::stop_at(stop);
+        does(&store);
+        let stopped = hatchling_vault::fault::fail_no_more();
+        store.resume().unwrap();
+        goes_on_with_it(&store, &format!("stopped at {stop}"));
+        // Moved once: asked again, it's as it is.
+        let next = store.next_number();
+        store.resume().unwrap();
+        assert_eq!(store.next_number(), next);
+        goes_on_with_it(&store, &format!("again after {stop}"));
+        if !stopped {
+            break;
+        }
+    }
+}
+
+/// What the next run continues goes on with them: what a run that failed sent
+/// already isn't sent again. So at a start, wherever a stop comes.
+#[test]
+fn what_the_next_run_continues_goes_on_at_a_start() {
+    goes_on_wherever_it_stops(false, |store| drop(store.resume()));
+}
+
+/// So with an exchange kept right after it was carried.
+#[test]
+fn what_the_next_run_continues_goes_on_with_an_exchange() {
+    goes_on_wherever_it_stops(true, |store| {
+        let mut talk = Conversation::default();
+        let exchange = ChatExchange {
+            user: String::from("It snows."),
+            assistant: String::from("Yes."),
+        };
+        talk.push(exchange, &Bounds::MOST);
+        drop(store.keep_if(|| true, &talk, None, None, None));
+    });
+}
+
+/// What's from before an exchange that's kept is over, as ever: also where the
+/// numbers couldn't go on yet as it was kept.
+#[test]
+fn what_an_exchange_answered_doesnt_go_on() {
+    let (config, _scratch, key) = carried_there("numbers-on-over", false);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    keep(&store, "It snows.");
+    assert!(store.carried().unwrap().records.is_empty(), "it answered");
+    let (config, _scratch, key) = carried_there("numbers-on-over-later", false);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    hatchling_vault::fault::fail_nth(hatchling_vault::fault::Step::TempWrite, 1);
+    assert_eq!(keep(&store, "It snows."), 2);
+    assert!(hatchling_vault::fault::fail_no_more());
+    store.resume().unwrap();
+    assert!(store.next_number().unwrap() >= 128);
+    assert!(store.carried().unwrap().records.is_empty(), "it answered");
 }
