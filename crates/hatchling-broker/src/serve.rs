@@ -209,6 +209,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // The sites the owner blocked, so a list that can't be read is in the log
     // and doctor before anything asks for a site (WO-077).
     crate::site_blocks::read_at_start(config, &key);
+    // A model chosen before choices said which server they're for is held to
+    // the one the settings name now, before anything asks for it (#1441).
+    crate::model_choice::hold_to_its_server(&config.scheduler);
     // Then it holds itself to what it keeps and reads, root's broker or
     // not (WO-017, slice 4): nothing else of its user's, nothing to run.
     // Still on one thread: the confinement holds the thread that asks
@@ -3205,20 +3208,69 @@ mod gate_scope_tests {
     /// held (#1444). The agent gets the reply as it came.
     #[test]
     fn a_refused_key_is_seen_by_the_proxy() {
+        let (status, hit, hold) = turned_away_by_its_server(
+            "serve-key-refused",
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(status, 401);
+        assert!(hit.key_refused());
+        assert_eq!(hold, hatchling_scheduler::ModelHold::On);
+    }
+
+    /// The same for a run whose model's calls are used up, by the headers its
+    /// server sent, as each provider names them (#1444).
+    #[test]
+    fn used_up_calls_are_seen_by_the_proxy() {
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let reset = (now + 7_200) * 1000;
+        let date = hatchling_scheduler::Timestamp::from_second(now + 7_200).unwrap();
+        for (name, headers) in [
+            ("serve-used-up", String::from("retry-after: 7200")),
+            (
+                "serve-used-up-or",
+                format!(
+                    "X-RateLimit-Limit: 50\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}"
+                ),
+            ),
+            (
+                "serve-used-up-an",
+                format!(
+                    "anthropic-ratelimit-requests-remaining: 0\r\nanthropic-ratelimit-requests-reset: {date}"
+                ),
+            ),
+        ] {
+            let (status, hit, hold) = turned_away_by_its_server(
+                name,
+                &format!(
+                    "HTTP/1.1 429 Too Many Requests\r\n{headers}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                ),
+            );
+            assert_eq!(status, 429);
+            assert!(hit.used_up().is_some() && !hit.key_refused(), "{name}");
+            assert_eq!(hold, hatchling_scheduler::ModelHold::On, "{name}");
+        }
+    }
+
+    /// A run's model call through the broker's own proxy to a server that
+    /// says `reply`: the status its agent got, what's known of the run, and
+    /// what holds after.
+    fn turned_away_by_its_server(
+        name: &str,
+        reply: &str,
+    ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
+        let reply = reply.to_owned();
         std::thread::spawn(move || {
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
                 let _ = connection.read(&mut [0; 4096]).unwrap();
-                let _ = connection.write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
-                );
+                let _ = connection.write_all(reply.as_bytes());
             }
         });
         let destination = format!("localhost:{port}");
-        let scratch = crate::api_auth::tests::scratch("serve-key-refused");
+        let scratch = crate::api_auth::tests::scratch(name);
         let mut config = chat_run_config(&scratch.0);
         config.egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(format!("local-keyless:{destination}")),
@@ -3233,15 +3285,17 @@ mod gate_scope_tests {
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let creds = peer_credentials(&broker).unwrap();
-        let cell_id: CellId = "cell-key-refused".parse().unwrap();
+        let cell_id: CellId = "cell-turned-away".parse().unwrap();
         let hit = HeldHit::default();
         let ask = |op: EgressOp| {
             let request = SessionRequest::Egress(op);
             write_frame(&agent, &serde_json::to_vec(&request).unwrap()).unwrap();
             serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
         };
+        let noted_here = crate::own_lists::mine();
         let status = std::thread::scope(|scope| {
             let served = scope.spawn(|| {
+                noted_here.use_here();
                 serve_session(
                     &broker,
                     &config,
@@ -3280,12 +3334,9 @@ mod gate_scope_tests {
             };
             status
         });
-        assert_eq!(status, 401);
-        assert!(hit.key_refused());
-        assert_eq!(
-            crate::model_hold::hold(&config.scheduler, hatchling_scheduler::Timestamp::now()),
-            hatchling_scheduler::ModelHold::On
-        );
+        let now = hatchling_scheduler::Timestamp::now();
+        let hold = crate::model_hold::hold(&config.scheduler, now);
+        (status, hit, hold)
     }
 
     /// What a run is given as it works is noted before it's kept: with one

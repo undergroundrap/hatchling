@@ -919,6 +919,26 @@ fn a_run_waits_for_a_busy_server_while_it_has_time() {
     assert_eq!(server.seen().len(), 1, "the probe alone");
 }
 
+/// A run whose model's calls are used up until tomorrow asks once, and
+/// says its server is busy: each more could count against the same limit
+/// (#1444).
+#[test]
+fn a_run_asks_once_when_its_calls_are_used_up() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let millis = (now + 9 * 3600) * 1000;
+    let used_up = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {millis}\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    let server = LocalServer::start(vec![used_up, probe_reply(), text_reply("asked again")]);
+    let (status, _, errors) = run_binary("local-used-up", server.port, &[]);
+    let too_many = i32::from(RunFailure::ModelBusy.code());
+    assert_eq!(status, Some(too_many), "{errors}");
+    assert_eq!(server.seen().len(), 1, "the probe alone");
+}
+
 /// A run whose next call would cross its token budget answers with no
 /// tools, and says so by its status (WO-051). Its first request, measured
 /// by its bytes before any count, is well inside a budget of 100,000. The

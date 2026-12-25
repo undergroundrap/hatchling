@@ -793,6 +793,8 @@ impl SealedScheduleStore<'_> {
     /// Keeps `parked` for the user, unless the store is full: nothing
     /// kept is dropped to make room. One that's kept already isn't kept
     /// again: the write after it failed, and it's being tried again (#1350).
+    /// What it takes the place of goes in the write that keeps it
+    /// ([`Parked::replaces`]).
     fn keep_parked(vault: &SealedVault<'_>, parked: &Parked) -> Result<(), Error> {
         let mut index: Vec<String> = read_json(vault, PARKED_INDEX)?.unwrap_or_default();
         let mut kept = parked.clone();
@@ -812,11 +814,20 @@ impl SealedScheduleStore<'_> {
             // again, so it's on the disk before its sender lets it go.
             return write_json(vault, PARKED_INDEX, &index);
         }
-        if index.len() >= MAX_PARKED {
+        let gone: Vec<String> = index
+            .iter()
+            .filter(|name| {
+                let earlier = read_json::<Parked>(vault, name);
+                earlier.is_ok_and(|old| old.is_some_and(|old| kept.replaces(&old)))
+            })
+            .cloned()
+            .collect();
+        if index.len().saturating_sub(gone.len()) >= MAX_PARKED {
             return Err(Error::ScheduleStore {
                 reason: format!("{MAX_PARKED} parked results are kept already: none is dropped"),
             });
         }
+        // Past those that go, too: the new one's name is none of theirs.
         let next = index
             .iter()
             .filter_map(|name| name.strip_prefix("parked-")?.parse::<u64>().ok())
@@ -824,8 +835,13 @@ impl SealedScheduleStore<'_> {
             .map_or(0, |last| last.saturating_add(1));
         let name = format!("parked-{next}");
         write_json(vault, &name, &kept)?;
+        index.retain(|name| !gone.contains(name));
         index.push(name);
-        write_json(vault, PARKED_INDEX, &index)
+        write_json(vault, PARKED_INDEX, &index)?;
+        for name in gone {
+            let _ = vault.remove(&secret_name(&name)?);
+        }
+        Ok(())
     }
 
     /// Removes `id` from the index, then its record.
@@ -2022,9 +2038,28 @@ const NOTICE_TASK_CHARS: usize = 80;
 const STOPPED_HELD: &str =
     "It won't run again until you look: it's held, and kept for you to review.";
 
-/// What's said of a script that was to run once, and failed or didn't start:
-/// its schedule goes with that run (WO-079).
+/// What's said of a script that was to run once, and failed or didn't start,
+/// and of any run that was and isn't tried again: its schedule goes with that
+/// run (WO-079).
 pub(crate) const RAN_ONCE: &str = "It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.";
+
+/// What's said of a run whose model's calls were used up each of the `tried`
+/// times it was tried, and that isn't put back again (#1444). Once is a later
+/// fire of one that was told of before: that's told of once a day at most.
+fn turned_away_each_time(tried: u32) -> String {
+    if tried == 1 {
+        return format!(
+            "The model's server turned its calls away again because a limit on them was used up. {WHAT_CAN_HELP} While this goes on, you're told of it once a day at most."
+        );
+    }
+    format!(
+        "Hatchling tried it {tried} times. Each time, the model's server turned its calls away because a limit on them was used up. {WHAT_CAN_HELP}"
+    )
+}
+
+/// What can help a run whose model's calls were used up each time: which of
+/// the two it is isn't known.
+const WHAT_CAN_HELP: &str = "The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings.";
 
 /// What a notice calls a scheduled run: by the start of `task`, the owner's
 /// own words for it, when there are any.
@@ -2073,21 +2108,20 @@ pub fn failure_notice(
     let stopped = matches!(failure.ending, Some(Ending::Stopped(_)));
     let named = !stopped && !failure.lost_script;
     let what = scheduled_work(failure.task.as_deref().filter(|_| named));
+    // Its own words: waiting a while is what it did already.
+    let failed = failure.tries.map_or_else(
+        || crate::chat_run::failed_with(failure.ending, model, reached, false),
+        turned_away_each_time,
+    );
     let kept = if failure.last {
         format!("{RAN_ONCE} It's kept for you to review.")
     } else {
         String::from("It's kept for you to review.")
     };
     if stopped {
-        format!(
-            "{what} didn't finish. {} {STOPPED_HELD}",
-            crate::chat_run::failed_with(failure.ending, model, reached, false)
-        )
+        format!("{what} didn't finish. {failed} {STOPPED_HELD}")
     } else if failure.started {
-        format!(
-            "{what} didn't finish. {} {kept}",
-            crate::chat_run::failed_with(failure.ending, model, reached, false)
-        )
+        format!("{what} didn't finish. {failed} {kept}")
     } else if failure.ending == Some(Ending::Paused) {
         format!("{what} didn't run: you paused Hatchling before it started. {kept}")
     } else if failure.lost_script {
@@ -2302,6 +2336,7 @@ pub fn dispatch_once<L: Launcher>(
     } else {
         Vec::new()
     };
+    dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
     with_services(config, key, hub, launcher, &events, now, |services| {
         dispatcher.tick(now, services)
     })
@@ -2309,11 +2344,14 @@ pub fn dispatch_once<L: Launcher>(
 }
 
 /// Notes the run that was begun to find out whether the model can be called
-/// (#1444), if one was.
+/// (#1444), if one was, and that something due waits for it, if it does.
 fn tried(config: &Config, report: &TickReport, now: Timestamp) {
     if report.tried.is_some() {
         let whose = crate::model_hold::Tries::Schedules;
         crate::model_hold::tried(&config.scheduler, now, whose);
+    }
+    if !report.model_waits.is_empty() || !report.put_back.is_empty() {
+        crate::model_hold::waits(&config.scheduler);
     }
 }
 
@@ -2336,6 +2374,7 @@ pub fn gather_once<L: Launcher>(
     if !config.scheduler.enabled() || !dispatcher.poll() {
         return Ok(TickReport::default());
     }
+    dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
     with_services(config, key, hub, launcher, &[], now, |services| {
         dispatcher.gather(now, services)
     })
@@ -2566,6 +2605,7 @@ mod tests {
                 started,
                 ending,
                 lost_script,
+                tries: None,
                 last,
             };
             failure_notice(&failure, None, None)
@@ -2589,6 +2629,39 @@ mod tests {
         );
     }
 
+    /// A run whose model's calls were used up each time it was tried says how
+    /// often, why, and what helps, whatever its ending says, and not to try
+    /// again in a while. One that was to run once says that it's over (#1444).
+    #[test]
+    fn a_run_turned_away_each_time_has_its_own_words() {
+        use hatchling_core::run_failure::RunFailure;
+        let told_of = |tries: u32, last: bool| {
+            let failure = FailureNotice {
+                schedule_id: String::from("sch-1"),
+                task: Some(String::from("Rain check")),
+                started: true,
+                ending: Some(Ending::Exited(RunFailure::ModelBusy.code().into())),
+                lost_script: false,
+                tries: Some(tries),
+                last,
+            };
+            failure_notice(&failure, Some("m"), None)
+        };
+        let told = |last| told_of(4, last);
+        assert_eq!(
+            told_of(1, false),
+            "Your scheduled work “Rain check” didn't finish. The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most. It's kept for you to review."
+        );
+        let why = "Your scheduled work “Rain check” didn't finish. Hatchling tried it 4 times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings.";
+        assert_eq!(told(false), format!("{why} It's kept for you to review."));
+        assert_eq!(
+            told(true),
+            format!(
+                "{why} It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again. It's kept for you to review."
+            )
+        );
+    }
+
     /// A failed delivery's reason is the owner's to read on a parked
     /// result: a fixed sentence, never the channel's error, which can carry
     /// an OS error's text.
@@ -2603,6 +2676,7 @@ mod tests {
             started,
             ending,
             lost_script: false,
+            tries: None,
             last: false,
         };
         let model = failure_notice(
@@ -2751,6 +2825,7 @@ mod tests {
             started: true,
             ending: Some(Ending::Exited(RunFailure::ModelUnavailable.code().into())),
             lost_script: false,
+            tries: None,
             last: false,
         };
         let told = |endpoint: &str| {
@@ -2824,6 +2899,7 @@ mod tests {
                 started: true,
                 ending: Some(Ending::TimedOut),
                 lost_script: false,
+                tries: None,
                 last: false,
             };
             let posts = crate::feed_page::list(&feed).len();
@@ -2862,6 +2938,7 @@ mod tests {
             started: true,
             ending: Some(Ending::Stopped(SentTo::Search)),
             lost_script: false,
+            tries: None,
             last: false,
         };
         // Another channel's other notices don't come here.
@@ -4125,6 +4202,452 @@ mod tests {
         crate::model_hold::answered(&server, due + 3670, due + 3671);
         let (started, _) = tick(due + 3720);
         assert_eq!((started.launched.len(), launcher.0.borrow().len()), (1, 2));
+    }
+
+    /// Starts runs that are turned away: the calls of the model at `server` are
+    /// used up for nine hours from when each starts, which is `now`.
+    struct TurnedAway {
+        server: &'static str,
+        started: std::cell::Cell<u32>,
+        now: std::cell::Cell<i64>,
+    }
+    impl Launcher for TurnedAway {
+        type Run = Refusable;
+        fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            use crate::model_hold::{Connection, Why, turned_away};
+            self.started.set(self.started.get() + 1);
+            let at = self.now.get();
+            let until = at + 9 * 3_600;
+            let server = Connection::of(self.server, "m").unwrap();
+            turned_away(&server, Why::UsedUp { until }, at, at);
+            Ok(Refusable {
+                ended: Some(Ending::CallsUsedUp { until }),
+            })
+        }
+    }
+
+    /// One broker, from its start: what it keeps, and its owner's open app.
+    struct Broker<'a> {
+        config: &'a Config,
+        key: &'a MasterKey,
+        hub: LocalHub,
+        launcher: &'a TurnedAway,
+        dispatcher: Dispatcher<Refusable>,
+        notice: crate::model_hold::Notice,
+        bus: std::sync::Arc<crate::api_stream::Bus>,
+    }
+    impl<'a> Broker<'a> {
+        fn starting(config: &'a Config, key: &'a MasterKey, launcher: &'a TurnedAway) -> Self {
+            let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+            crate::app_stream::stream(config).attach(std::sync::Arc::clone(&bus));
+            Self {
+                config,
+                key,
+                hub: LocalHub::new(hatchling_channel::OutputGate::disabled()),
+                launcher,
+                dispatcher: Dispatcher::default(),
+                notice: crate::model_hold::Notice::default(),
+                bus,
+            }
+        }
+
+        /// A tick at `second`, and what ended by it: what was put back, how
+        /// many runs have started, and how much the owner was told.
+        fn tick(&mut self, second: i64) -> (Vec<String>, u32, usize) {
+            let now = Timestamp::from_second(second).unwrap();
+            self.launcher.now.set(second);
+            let (config, hub, launcher) = (self.config, Some(&self.hub), self.launcher);
+            let dispatcher = &mut self.dispatcher;
+            let _ = dispatch_once(dispatcher, config, self.key, hub, launcher, now).unwrap();
+            let after = gather_once(dispatcher, config, self.key, hub, launcher, now).unwrap();
+            self.notice.look(config, now);
+            (
+                after.put_back,
+                launcher.started.get(),
+                self.bus.after(None).len(),
+            )
+        }
+    }
+
+    /// The settings of a broker whose runs call `server`.
+    fn calling(name: &str, server: &str) -> (Config, crate::api_auth::tests::Scratch) {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch(name);
+        config.vault.root = dir.0.join("vault");
+        config.channels = vec![String::from("local")];
+        // What vouches for a message on it; nothing listens there.
+        config.channel_ingress = Some("/nowhere/ingress.sock".parse().unwrap());
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            model_endpoint: Some(server.to_owned()),
+            model_name: Some(String::from("m")),
+            ..crate::SchedulerConfig::disabled()
+        };
+        (config, dir)
+    }
+
+    /// Stores `sch-once`, a one-off, in `store`: when it's due.
+    fn once(store: &SealedScheduleStore<'_>) -> i64 {
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let once = validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            Timestamp::from_second(1_790_000_000).unwrap(),
+        )
+        .unwrap();
+        assert!(store.insert(&once).unwrap());
+        once.next_due
+    }
+
+    /// A one-off whose model's calls are used up is put back, still due, and
+    /// waits until the time its provider gave: it isn't tried before that,
+    /// isn't a failure, and its owner hears of it as it waits. Turned away
+    /// again as that passes, it waits again, and they're told the time there
+    /// is now. After a restart nothing is known: it starts, and they're told
+    /// again (#1444).
+    #[test]
+    fn used_up_calls_hold_a_one_off_until_the_time_given() {
+        const SERVER: &str = "https://tick.used.test/v1";
+        let (config, _dir) = calling("used-up-tick", SERVER);
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = once(&store);
+        let launcher = TurnedAway {
+            server: SERVER,
+            started: std::cell::Cell::default(),
+            now: std::cell::Cell::default(),
+        };
+        let mut broker = Broker::starting(&config, &master, &launcher);
+        let put_back = vec![String::from("sch-once")];
+        assert_eq!(broker.tick(due), (put_back.clone(), 1, 1), "and told");
+        let stored = store.load().unwrap().into_iter().next().unwrap();
+        assert_eq!(
+            (stored.next_due, stored.ledger.exhausted),
+            (due, false),
+            "due as it was"
+        );
+        for hour in 1..9 {
+            let looked = broker.tick(due + hour * 3_600);
+            assert_eq!(looked, (Vec::new(), 1, 1), "{hour}: no try");
+        }
+        assert_eq!(store.parked().unwrap().len(), 0);
+        let passed = due + 9 * 3_600;
+        assert_eq!(broker.tick(passed), (put_back.clone(), 2, 2));
+        assert_eq!(broker.tick(passed + 60), (Vec::new(), 2, 2));
+        // A broker that starts has none of it.
+        crate::model_hold::let_go(&config.scheduler);
+        let mut next = Broker::starting(&config, &master, &launcher);
+        assert_eq!(next.tick(passed + 120), (put_back, 3, 1), "told by it");
+        assert_eq!(next.tick(passed + 180), (Vec::new(), 3, 1));
+    }
+
+    /// Starts runs that are turned away, and has the key changed as the first
+    /// of the last tries runs.
+    struct Rekeyed<'a> {
+        turned: TurnedAway,
+        config: &'a Config,
+        last_tries: std::cell::Cell<u32>,
+    }
+    impl Rekeyed<'_> {
+        fn change_key(&self, second: i64) {
+            let now = Timestamp::from_second(second).unwrap();
+            crate::model_hold::key_changed(&self.config.scheduler, None, now).unwrap();
+        }
+    }
+    impl Launcher for Rekeyed<'_> {
+        type Run = Refusable;
+        fn launch(&self, run: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            self.turned.launch(run)
+        }
+        fn launch_last(&self, run: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            self.last_tries.set(self.last_tries.get() + 1);
+            if self.last_tries.get() == 1 {
+                self.change_key(self.turned.now.get());
+            }
+            self.turned.launch(run)
+        }
+    }
+
+    /// A key changed, runs may call another account: how often a run was
+    /// turned away is counted anew, from the next tick on and from the next
+    /// look between two. So a last try the key was changed under is put back,
+    /// and the next that's turned away failed, and is kept with how often it
+    /// was tried (#1444).
+    #[test]
+    fn a_changed_key_begins_the_count_of_used_up_calls_anew() {
+        const SERVER: &str = "https://rekeyed.used.test/v1";
+        const NINE_HOURS: i64 = 9 * 3_600;
+        let (config, _dir) = calling("used-up-rekeyed", SERVER);
+        std::fs::create_dir_all(config.scheduler.owner_dir()).unwrap();
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = once(&store);
+        let launcher = Rekeyed {
+            turned: TurnedAway {
+                server: SERVER,
+                started: std::cell::Cell::default(),
+                now: std::cell::Cell::default(),
+            },
+            config: &config,
+            last_tries: std::cell::Cell::default(),
+        };
+        let mut dispatcher = Dispatcher::default();
+        // How many were put back at the `time`th nine hours, and how many
+        // last tries there have been.
+        let mut turned_away = |time: i64| {
+            let second = due + time * NINE_HOURS;
+            launcher.turned.now.set(second);
+            let now = Timestamp::from_second(second).unwrap();
+            let _ = dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            let after =
+                gather_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            (after.put_back.len(), launcher.last_tries.get())
+        };
+        for time in 0..3 {
+            assert_eq!(turned_away(time), (1, 0), "{time}");
+        }
+        assert_eq!(turned_away(3), (1, 1), "the key changed as it ran");
+        for time in 4..7 {
+            assert_eq!(turned_away(time), (1, 1), "{time}");
+        }
+        launcher.change_key(due + 6 * NINE_HOURS + 60);
+        for time in 7..10 {
+            assert_eq!(turned_away(time), (1, 1), "{time}");
+        }
+        assert_eq!(store.parked().unwrap().len(), 0);
+        assert_eq!(turned_away(10), (0, 2), "the same key");
+        assert_eq!(launcher.turned.started.get(), 11);
+        assert_eq!(store.load().unwrap().len(), 0, "a one-off is over");
+        let parked = store.parked().unwrap();
+        let kept: Vec<_> = parked.iter().map(|parked| parked.text.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "It was tried 4 times, and its calls were turned away each time: a limit on them was used up."
+            ]
+        );
+    }
+
+    /// Starts runs whose model's calls are used up each time, and one that
+    /// fails otherwise: `sch-once`'s.
+    struct OneTooLarge;
+    impl Launcher for OneTooLarge {
+        type Run = Refusable;
+        fn launch(&self, run: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            let until = run.due.as_second() + 60;
+            let is_large = run.schedule_id != "sch-once";
+            Ok(Refusable {
+                ended: is_large.then_some(Ending::CallsUsedUp { until }),
+            })
+        }
+    }
+
+    /// A schedule too large for the limit, whose every fire is turned away,
+    /// doesn't fill the place there is for what's kept: past as many fires as
+    /// that holds it still starts, and another that fails beside it is kept
+    /// and told of (#1444).
+    #[test]
+    fn a_schedule_turned_away_at_each_fire_leaves_room_for_what_is_kept() {
+        const TIMES: i64 = 80;
+        let (config, _dir) = calling("used-up-room", "https://room.used.test/v1");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = once(&store);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let large = validate(
+            String::from("sch-large"),
+            ScheduleSpec::Cron {
+                expr: String::from("*/10 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("read it all"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            Timestamp::from_second(due - TIMES * 600 - 60).unwrap(),
+        )
+        .unwrap();
+        assert!(store.insert(&large).unwrap());
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&told);
+        let _ = hub.attach(Box::new(move |said: &hatchling_channel::Cleared| {
+            sink.lock().unwrap().push(said.message().text.clone());
+            Ok(())
+        }));
+        let mut dispatcher = Dispatcher::default();
+        let mut failed_again = 0;
+        for time in 0..=TIMES {
+            let now = Timestamp::from_second(due - (TIMES - time) * 600).unwrap();
+            let (hub, launcher) = (Some(&hub), &OneTooLarge);
+            let started =
+                dispatch_once(&mut dispatcher, &config, &master, hub, launcher, now).unwrap();
+            let large = |(id, _): &(String, bool)| id == "sch-large";
+            assert!(started.launched.iter().any(large), "{time}: {started:?}");
+            let ended = gather_once(&mut dispatcher, &config, &master, hub, launcher, now).unwrap();
+            failed_again += ended.failed_again.len();
+        }
+        assert!(failed_again > MAX_PARKED, "{failed_again}");
+        let kept: Vec<_> = (store.parked().unwrap().into_iter())
+            .map(|parked| (parked.schedule_id, parked.due))
+            .collect();
+        let first = due - TIMES * 600;
+        assert_eq!(
+            kept,
+            [
+                (String::from("sch-large"), first),
+                (String::from("sch-once"), due)
+            ],
+            "the one told of: the first, put back until its last try"
+        );
+        let told = told.lock().unwrap().clone();
+        assert_eq!(told.len(), 2, "{told:?}");
+        // Put back for an hour before its last try.
+        let first = told.first().unwrap();
+        assert!(first.contains("7 times"), "{first}");
+    }
+
+    /// In a place that's full, a run turned away again is kept in the place of
+    /// the one before it, under a name none had, and only that one goes: it
+    /// can't be read or dismissed any more. Another's has no room (#1444).
+    #[test]
+    fn a_full_place_takes_one_turned_away_again_for_the_one_before() {
+        let dir = crate::api_auth::tests::scratch("parked-replaced");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&dir.0, &master);
+        let turned = |id: &str, tried: &str, due: i64| Parked {
+            schedule_id: String::from(id),
+            channel: String::from("local"),
+            text: format!("It was tried {tried}: a limit on them was used up."),
+            due,
+            reason: String::from("the run failed"),
+        };
+        let first = "4 times, and its calls were turned away each time";
+        let again = "again, and its calls were turned away again";
+        for n in 1..MAX_PARKED {
+            store.park(&turned(&format!("sch-{n}"), first, 0)).unwrap();
+        }
+        store.park(&turned("sch-0", first, 0)).unwrap();
+        let before = store.parked_with_ids().unwrap();
+        assert_eq!(before.len(), MAX_PARKED);
+        assert!(store.park(&turned("sch-other", again, 1)).is_err(), "full");
+        // Twice, as after a write that failed.
+        for _ in 0..2 {
+            store.park(&turned("sch-0", again, 1)).unwrap();
+        }
+        let after = store.parked_with_ids().unwrap();
+        let (gone, stay) = before.split_last().unwrap();
+        let (new, stayed) = after.split_last().unwrap();
+        assert_eq!(stayed, stay);
+        assert_eq!(new.1, turned("sch-0", again, 1));
+        assert_eq!(
+            (gone.0.as_str(), new.0.as_str()),
+            ("parked-63", "parked-64")
+        );
+        let vault =
+            SealedVault::open_in(&dir.0, &master, hatchling_vault::Store::SCHEDULES).unwrap();
+        assert_eq!(read_json::<Parked>(&vault, &gone.0).unwrap(), None);
+        assert!(!store.dismiss(&gone.0).unwrap(), "it's gone");
+    }
+
+    /// The run a message starts, turned away as its model's calls are used up,
+    /// is put back with its message: it starts again once the time its
+    /// provider gave has come, with no message since (#1444).
+    #[test]
+    fn used_up_calls_hold_the_run_of_a_message_until_the_time_given() {
+        const SERVER: &str = "https://event.used.test/v1";
+        let (config, _dir) = calling("used-up-event", SERVER);
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let hook = Hook {
+            id: String::from("hk-a"),
+            source: HookSource::ChannelMessage {
+                channel: String::from("local"),
+            },
+            task: String::from("the task text"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            held: false,
+        };
+        assert!(store.insert_hook(&hook).unwrap());
+        let launcher = TurnedAway {
+            server: SERVER,
+            started: std::cell::Cell::default(),
+            now: std::cell::Cell::default(),
+        };
+        let mut broker = Broker::starting(&config, &master, &launcher);
+        let first = 1_790_010_000;
+        assert_eq!(broker.tick(first - 60), (Vec::new(), 0, 0));
+        let _ = broker.hub.inject(Message {
+            sender: SenderId(String::from("someone")),
+            channel: ChannelId::local(),
+            text: String::from("hello"),
+        });
+        let put_back = vec![String::from("hk-a")];
+        assert_eq!(broker.tick(first), (put_back.clone(), 1, 1));
+        for hour in 1..9 {
+            let looked = broker.tick(first + hour * 3_600);
+            assert_eq!(looked, (Vec::new(), 1, 1), "{hour}");
+        }
+        assert_eq!(broker.tick(first + 9 * 3_600), (put_back, 2, 2));
+        assert_eq!(store.parked().unwrap().len(), 0, "no failure is kept");
+    }
+
+    /// What's due waits for used-up calls, which its owner then hears of:
+    /// noted at the tick that held it, and not before (#1444).
+    #[test]
+    fn a_tick_notes_that_what_is_due_waits_for_used_up_calls() {
+        use crate::model_hold::{Connection, Notice, Why, turned_away};
+        struct Never;
+        impl Launcher for Never {
+            type Run = Refusable;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+                Err(String::from("it was to wait"))
+            }
+        }
+        let (mut config, _dir, master) = claimed_then_died("used-up-waits");
+        config.vault.root = config.scheduler.root.join("vault");
+        config.scheduler.model_endpoint = Some(String::from("https://waits.used.test/v1"));
+        config.scheduler.model_name = Some(String::from("m"));
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = store
+            .load()
+            .unwrap()
+            .first()
+            .unwrap()
+            .ledger
+            .occurrence
+            .as_ref()
+            .unwrap()
+            .due;
+        assert!(store.put_back("sch-a", due, false).unwrap());
+        let server = Connection::of("https://waits.used.test/v1", "m").unwrap();
+        let until = due + 3_600;
+        turned_away(&server, Why::UsedUp { until }, due - 60, due - 60);
+        let mut notice = Notice::default();
+        let mut told = |second: i64| {
+            let now = Timestamp::from_second(second).unwrap();
+            let mut dispatcher = Dispatcher::<Refusable>::default();
+            let ticked = dispatch_once(&mut dispatcher, &config, &master, None, &Never, now);
+            notice.look(&config, now);
+            (ticked.unwrap().model_waits.len(), bus.after(None).len())
+        };
+        assert_eq!(told(due - 30), (0, 0), "nothing is due");
+        assert_eq!(told(due + 30), (1, 1));
+        assert_eq!(told(due + 90), (1, 1), "once");
     }
 
     /// What's stored of a run that ended in a way v0.13.0 doesn't know, its

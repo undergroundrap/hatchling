@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CronExpr;
 use crate::dispatcher::MISSED_GRACE_SECS;
-use crate::model_hold::ModelHold;
+use crate::model_hold::{Attempt, ModelHold, PutBack};
 use crate::short_memory::Short;
 
 /// A tick that finds the last one more than this long ago records a gap:
@@ -121,6 +121,13 @@ pub enum Outcome {
     /// [`Stopped`](Self::Stopped): a version from before this can't read a
     /// state that holds it, and would start nothing after a downgrade.
     KeyRefused,
+    /// Its model's calls were used up before one was answered (#1444). As
+    /// [`KeyRefused`](Self::KeyRefused) in all else, but on its last try
+    /// ([`Launcher::start_last`]).
+    CallsUsedUp {
+        /// Until when, in Unix seconds, as the provider said.
+        until: i64,
+    },
 }
 
 /// What the clock keeps of one loop.
@@ -170,12 +177,13 @@ impl LoopState {
     /// period later. It's as if it hadn't started: its last start is the one
     /// `before` it, and what it would have read is new to the next (#1457).
     fn how_it_ended(&mut self, outcome: Outcome, asked: bool, before: Option<i64>, at: i64) {
-        self.outcome = Some(if outcome == Outcome::KeyRefused {
+        let turned_away = matches!(outcome, Outcome::KeyRefused | Outcome::CallsUsedUp { .. });
+        self.outcome = Some(if turned_away {
             Outcome::Stopped
         } else {
             outcome
         });
-        if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
+        if turned_away || outcome == Outcome::Stopped {
             self.due = Some(at);
             self.started = before;
         }
@@ -253,6 +261,14 @@ pub trait Run {
     fn more(&self) -> bool {
         false
     }
+
+    /// Whether, now that it has ended, its model answered one of its calls,
+    /// whatever became of it after: one that did its work needn't say. Until
+    /// one of its runs got an answer, a loop that was turned away on its last
+    /// try has no other kind (#1444).
+    fn answered(&self) -> bool {
+        false
+    }
 }
 
 /// Starts background runs.
@@ -267,6 +283,19 @@ pub trait Launcher {
     ///
     /// Returns why it couldn't start.
     fn start(&self, name: &str, missed: bool) -> Result<Self::Run, String>;
+
+    /// Starts `name`'s run for the last time in a row: its model's calls were
+    /// used up each time before (#1444).
+    ///
+    /// Turned away once more, it's to hold nothing else, and its
+    /// [`Outcome::CallsUsedUp`] is taken as [`Outcome::Failed`].
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't start.
+    fn start_last(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        self.start(name, missed)
+    }
 }
 
 /// What, outside the clock, holds background work back.
@@ -313,6 +342,9 @@ pub struct Report {
     pub nothing_new: Vec<String>,
     /// Why nothing could start, when something held it.
     pub held: Option<Held>,
+    /// The loops due with something to do that wait for memory, or for the
+    /// model.
+    pub waiting: Vec<String>,
     /// A gap this tick found before it.
     pub gap: Option<Gap>,
     /// A loop an earlier broker left running.
@@ -328,6 +360,36 @@ struct Flight<R> {
     asked: bool,
     /// When its loop had started before it.
     before: Option<i64>,
+    /// What it is for it to be turned away as its model's calls are used up.
+    attempt: Attempt,
+}
+
+impl<R: Run> Flight<R> {
+    /// How it ended, once it has, and what its loop's next try is by that:
+    /// turned away on its last try, it failed. Not once runs call another
+    /// model than it did.
+    fn poll(&mut self) -> Option<(Outcome, Next)> {
+        let outcome = self.run.poll()?;
+        let over = self.attempt == Attempt::Last && matches!(outcome, Outcome::CallsUsedUp { .. });
+        Some(if over {
+            (Outcome::Failed, Next::Last)
+        } else if outcome == Outcome::Done || self.run.answered() {
+            (outcome, Next::Any)
+        } else {
+            (outcome, Next::AsBefore)
+        })
+    }
+}
+
+/// What a run that ended says of its loop's next one (#1444).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// It was turned away on its last try: the next is a last try too.
+    Last,
+    /// Its model answered it: the next is as any.
+    Any,
+    /// Nothing.
+    AsBefore,
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
@@ -336,14 +398,26 @@ pub struct Clock<R> {
     flight: Option<Flight<R>>,
     /// Since when the computer has been short of memory.
     short: Short,
+    /// How often in a row each loop's run ended as its model's calls were
+    /// used up. Not stored: a restart counts anew.
+    used_up: BTreeMap<String, PutBack>,
+    /// The loops whose last try was turned away too: each run of theirs is a
+    /// last try until one gets an answer (#1444). Not stored either.
+    too_large: BTreeSet<String>,
+    /// What a run started now would call, as last said
+    /// ([`Self::runs_call`]).
+    calls: Option<String>,
 }
 
 impl<R> std::fmt::Debug for Clock<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Clock")
             .field("loops", &self.loops)
+            .field("used_up", &self.used_up)
+            .field("too_large", &self.too_large)
             .field("running", &self.flight.as_ref().map(|flight| &flight.name))
             .field("short", &self.short)
+            .field("calls", &self.calls.is_some())
             .finish()
     }
 }
@@ -356,6 +430,28 @@ impl<R: Run> Clock<R> {
             loops,
             flight: None,
             short: Short::new(),
+            used_up: BTreeMap::new(),
+            too_large: BTreeSet::new(),
+            calls: None,
+        }
+    }
+
+    /// Notes what a run started now would call: `what` names the model, its
+    /// server and the key there is, however the caller writes them, and is
+    /// only compared.
+    ///
+    /// To be said before each look, as
+    /// [`Dispatcher::runs_call`](crate::Dispatcher::runs_call) is: how often a
+    /// run was put back says nothing of another.
+    pub fn runs_call(&mut self, what: &str) {
+        if self.calls.as_deref() == Some(what) {
+            return;
+        }
+        self.calls = Some(what.to_owned());
+        self.used_up.clear();
+        self.too_large.clear();
+        if let Some(flight) = &mut self.flight {
+            flight.attempt = Attempt::Superseded;
         }
     }
 
@@ -441,7 +537,7 @@ impl<R: Run> Clock<R> {
             }
         })?;
         if let Some(flight) = &mut self.flight {
-            if let Some(outcome) = flight.run.poll() {
+            if let Some((outcome, next)) = flight.poll() {
                 // Stopped, it left what it was given: `more` stays as it was.
                 let left = matches!(
                     outcome,
@@ -449,6 +545,8 @@ impl<R: Run> Clock<R> {
                 )
                 .then(|| flight.run.more());
                 let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
+                self.count_used_up(&name, outcome, at);
+                self.next_is(&name, next);
                 self.flight = None;
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
@@ -503,6 +601,69 @@ impl<R: Run> Clock<R> {
         Ok(report)
     }
 
+    /// Notes what kind of run `name`'s next one is.
+    fn next_is(&mut self, name: &str, next: Next) {
+        match next {
+            Next::Last => {
+                self.too_large.insert(name.to_owned());
+            }
+            Next::Any => {
+                self.too_large.remove(name);
+            }
+            Next::AsBefore => {}
+        }
+    }
+
+    /// Counts how often in a row the run of `name` was put back as its model's
+    /// calls were used up, now that the one in flight ended as `outcome` at
+    /// `at`. One that called another model than runs do now says nothing of
+    /// this one.
+    fn count_used_up(&mut self, name: &str, outcome: Outcome, at: i64) {
+        match outcome {
+            Outcome::CallsUsedUp { until } => {
+                if self
+                    .flight
+                    .as_ref()
+                    .is_some_and(|run| run.attempt == Attempt::Superseded)
+                {
+                    return;
+                }
+                let before = self.used_up.get(name);
+                let put_back = before.map_or_else(
+                    || PutBack::first(until, at),
+                    |before| before.again(until, at),
+                );
+                self.used_up.insert(name.to_owned(), put_back);
+            }
+            // Stopped, it says nothing of its calls.
+            Outcome::Stopped => {}
+            Outcome::Done
+            | Outcome::NothingNew
+            | Outcome::Failed
+            | Outcome::Interrupted
+            | Outcome::KeyRefused => {
+                self.used_up.remove(name);
+            }
+        }
+    }
+
+    /// The loops due at `at` in `state` that have something to do.
+    fn due_with_work(&self, state: &State, at: i64) -> Vec<String> {
+        let has_work = |each: &&Loop| {
+            state.loops.get(each.name).is_some_and(|kept| {
+                let active = kept.activity.is_some_and(|seen| Some(seen) > kept.started);
+                kept.due.is_some_and(|due| due <= at)
+                    && (active || kept.more || !each.needs_activity)
+            })
+        };
+        self.loops
+            .iter()
+            .filter(|each| state.on(each.name))
+            .filter(has_work)
+            .map(|each| each.name.to_owned())
+            .collect()
+    }
+
     /// Starts the loop most overdue that has something to do, moving on
     /// each due with nothing new. While the rest `waits`, for memory or for
     /// the model, only one the owner asked for is looked at.
@@ -523,7 +684,7 @@ impl<R: Run> Clock<R> {
         let mut asked = false;
         let mut before = None;
         let mut quiet = Vec::new();
-        store.update(&mut |state| {
+        let kept = store.update(&mut |state| {
             claimed = None;
             quiet.clear();
             if state.running.is_some() {
@@ -564,11 +725,22 @@ impl<R: Run> Clock<R> {
                 break;
             }
         })?;
+        if waits {
+            report.waiting = self.due_with_work(&kept, at);
+        }
         report.nothing_new = quiet;
         let Some((name, missed)) = claimed else {
             return Ok(());
         };
-        match launcher.start(&name, missed) {
+        let put_back = self.used_up.get(&name);
+        let last_try = self.too_large.contains(&name)
+            || put_back.is_some_and(|put_back| put_back.is_spent(at));
+        let started = if last_try {
+            launcher.start_last(&name, missed)
+        } else {
+            launcher.start(&name, missed)
+        };
+        match started {
             Ok(run) => {
                 self.flight = Some(Flight {
                     name: name.clone(),
@@ -576,11 +748,13 @@ impl<R: Run> Clock<R> {
                     stopping: false,
                     asked,
                     before,
+                    attempt: Attempt::started(last_try),
                 });
                 report.started = Some((name, missed));
             }
             Err(reason) => {
                 tracing::warn!(loop_name = %name, %reason, "a background run could not start");
+                self.used_up.remove(&name);
                 store.update(&mut |state| {
                     state.running = None;
                     let kept = state.loops.entry(name.clone()).or_default();

@@ -685,7 +685,12 @@ fn what_was_looked_at_ahead_is_of_its_conversation_alone() {
         let found = ahead.found_of(ended);
         (found.go.len(), found.next)
     };
-    assert_eq!([of(3), of(4), of(6)], [(1, 9), (0, 0), (0, 9)]);
+    // The last one a message was sent in, when it isn't the one noted, may
+    // have messages that weren't found: it looks at all of them again.
+    assert_eq!(
+        [of(3), of(4), of(5), of(6)],
+        [(1, 9), (0, 0), (0, 0), (0, 9)]
+    );
 }
 
 /// A page that goes while a deletion looks through them isn't one that

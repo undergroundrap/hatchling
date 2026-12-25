@@ -2,7 +2,7 @@
 // only what the composer's chip and its menu show. They're shown with a sample
 // of a connected Hatchling's models, so the design can be reviewed.
 import type { CommandResult } from '../protocol/models.js';
-import type { ModelPort, ModelState, ModelView, Reasoning } from '../session/model.js';
+import type { ChoiceResult, ModelPort, ModelState, ModelView, Reasoning, ShownModel, ShownServer } from '../session/model.js';
 const LOCAL = { label: 'first', endpoint: 'http://localhost:11434/v1', name: 'gemma4:12b' };
 const HOSTED = { label: 'openrouter', endpoint: 'https://openrouter.ai/api/v1', name: 'sample/hosted-model' };
 /** What the preview starts with: a local model in use, another beside it, and a hosted one set up. */
@@ -36,16 +36,16 @@ export class ScriptedModel implements ModelPort {
     settling(): () => void {
         return () => undefined;
     }
-    choose(name: string | null): Promise<CommandResult> {
+    choose(name: string | null, _shown: ShownServer): Promise<ChoiceResult> {
         // How hard to think is chosen for one model alone.
         return this.#now({ chosen: name, reasoningChosen: null });
     }
-    switchServer(server: string, _endpoint: string | null): Promise<CommandResult> {
+    switchServer(server: string, _endpoint: string | null): Promise<ChoiceResult> {
         const hosted = server === HOSTED.label;
         const to = hosted ? HOSTED : LOCAL;
         return this.#now({ endpoint: to.endpoint, configured: to.name, chosen: null, available: hosted ? null : SAMPLE_MODEL.available, other: hosted ? LOCAL : HOSTED, switched: hosted, server: to.label, reasoningChosen: null });
     }
-    chooseReasoning(reasoning: Reasoning | null): Promise<CommandResult> {
+    chooseReasoning(reasoning: Reasoning | null, _shown: ShownModel): Promise<ChoiceResult> {
         return this.#now({ reasoningChosen: reasoning });
     }
     #now(change: Partial<ModelView>): Promise<CommandResult> {

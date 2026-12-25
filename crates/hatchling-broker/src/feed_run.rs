@@ -87,6 +87,13 @@ impl<R: Run> Run for FeedRun<R> {
             Self::Other(run) => run.ending(),
         }
     }
+
+    fn answered(&self) -> bool {
+        match self {
+            Self::Ready(_) => false,
+            Self::Other(run) => run.answered(),
+        }
+    }
 }
 
 /// The real launcher, with feed runs answered by the broker.
@@ -113,6 +120,13 @@ impl<L: Launcher> Launcher for FeedLauncher<'_, L> {
             None => self.inner.launch(request).map(FeedRun::Other),
         }
     }
+
+    fn launch_last(&self, request: RunRequest) -> Result<Self::Run, String> {
+        if request.feed.is_some() {
+            return self.launch(request);
+        }
+        self.inner.launch_last(request).map(FeedRun::Other)
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +144,34 @@ mod tests {
         fn ending(&self) -> Option<hatchling_scheduler::Ending> {
             Some(self.0)
         }
+
+        fn answered(&self) -> bool {
+            self.0 == hatchling_scheduler::Ending::Exited(69)
+        }
+    }
+
+    /// Starts runs that end at once, with how it was asked to.
+    struct Asked;
+    impl Launcher for Asked {
+        type Run = Ended;
+        fn launch(&self, _: RunRequest) -> Result<Ended, String> {
+            Ok(Ended(hatchling_scheduler::Ending::Exited(1)))
+        }
+        fn launch_last(&self, _: RunRequest) -> Result<Ended, String> {
+            Ok(Ended(hatchling_scheduler::Ending::Exited(2)))
+        }
+    }
+
+    /// That it's a run's last try is passed on to what starts it (#1444).
+    #[test]
+    fn a_last_try_is_started_as_one() {
+        let config = crate::api_auth::tests::owner_config(None);
+        let launcher = FeedLauncher::new(&config, Asked);
+        let request = crate::run_launcher::tests::request(Vec::new());
+        let code = |run: Result<FeedRun<Ended>, String>| run.unwrap().ending();
+        let exited = |code| Some(hatchling_scheduler::Ending::Exited(code));
+        assert_eq!(code(launcher.launch(request.clone())), exited(1));
+        assert_eq!(code(launcher.launch_last(request)), exited(2));
     }
 
     /// Found on a real install: a failed run's notice said only that
@@ -141,7 +183,11 @@ mod tests {
         let mut wrapped = FeedRun::Other(Ended(ending));
         assert!(matches!(wrapped.poll(), Some(Err(_))));
         assert_eq!(wrapped.ending(), Some(ending));
+        assert!(wrapped.answered(), "whether its model answered, too");
+        let other = FeedRun::Other(Ended(hatchling_scheduler::Ending::Exited(1)));
+        assert!(!other.answered());
         let feed = FeedRun::<Ended>::Ready(Some(Ok(String::from("digest"))));
         assert_eq!(feed.ending(), None, "a feed's digest has no run to end");
+        assert!(!feed.answered(), "and calls no model");
     }
 }
