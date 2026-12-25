@@ -37,7 +37,7 @@ fn said(page: &Path) -> Finding {
                 path.display()
             ),
             fix: format!(
-                "If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. {mend}. Look first at what waits on your Memory page: an idea you sent that only that file held counts as your words once it's moved"
+                "If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. {mend}. Look first at what waits on your Memory page: an idea you sent that only that file held counts as your words once it's moved"
             ),
         };
     }
@@ -95,7 +95,8 @@ mod tests {
             );
             assert!(!what.contains("my own words"), "{what}");
             assert!(
-                fix.contains("restore <backup>") && fix.contains(mends),
+                fix.contains("restore <backup>`, run as root, puts back all that's in it")
+                    && fix.contains(mends),
                 "{fix}"
             );
             std::fs::remove_file(&file).unwrap();

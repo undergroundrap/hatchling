@@ -253,7 +253,7 @@ fn a_damaged_hook_is_said_and_stops_no_schedule() {
     let store = SealedScheduleStore::new(root, &key);
     std::fs::write(root.join("hook-hk-a"), "never sealed").unwrap();
     let waiting = store.waiting().unwrap();
-    assert_eq!((waiting.hooks, waiting.damaged), (1, 0));
+    assert_eq!((waiting.hooks, waiting.damaged), (1, Vec::new()));
     assert!(waiting.hooks_unread);
     assert_eq!(waiting.held, [(String::from("hk-b"), true)]);
 
@@ -335,7 +335,12 @@ fn a_hook_that_cannot_be_read_for_now_stops_no_schedule() {
 /// broke first, and whether it's one record or the list of them (#1293).
 #[test]
 fn schedules_and_hooks_that_cannot_be_read_are_both_told_of() {
-    for name in ["schedule-sch-a", "schedule-index"] {
+    let named = stuck_words(&[String::from("sch-a")]);
+    assert_ne!(named, STUCK);
+    for (name, stuck) in [
+        ("schedule-sch-a", named.as_str()),
+        ("schedule-index", STUCK),
+    ] {
         let config = config(&format!("both-{name}"));
         let root = &config.scheduler.root;
         let key = MasterKey::generate().unwrap();
@@ -346,10 +351,10 @@ fn schedules_and_hooks_that_cannot_be_read_are_both_told_of() {
         let mut notice = HeldNotice::default();
         std::fs::write(root.join(name), "never sealed").unwrap();
         looks(&mut notice, &config, &key, Some(&[]), T0);
-        assert_eq!(told(&bus), [STUCK], "{name}");
+        assert_eq!(told(&bus), [stuck], "{name}");
         std::fs::write(root.join("hook-hk-a"), "never sealed").unwrap();
         looks(&mut notice, &config, &key, Some(&[]), T0 + 3600);
-        assert_eq!(told(&bus), [STUCK, HOOKS_UNREAD], "{name}");
+        assert_eq!(told(&bus), [stuck, HOOKS_UNREAD], "{name}");
         let count = kept_in(&config.scheduler.owner_dir()).unwrap();
         assert!(count.stuck && count.hooks_unread, "{name}: {count:?}");
     }
@@ -369,9 +374,11 @@ fn looks(
 }
 
 /// A record that can't be read stops every schedule: it's told of once a
-/// few looks find it, again a day on, and as it ends, with what's held.
+/// few looks find it, again a day on, and as it ends, with what's held. It
+/// says which schedule's it is, and what removes it (#1260).
 #[test]
 fn a_record_that_cannot_be_read_is_told_of() {
+    const NAMED: &str = "Nothing you scheduled is running, and what starts on an event may not be either: Hatchling can't read one of your schedules, sch-b. While one can't be read, none runs. `hatchling-broker schedule remove sch-b`, run as yourself, removes that one and no other. If you have a backup, `hatchling-broker doctor`, run as root, says how to restore it instead.";
     let config = config("damaged");
     let key = MasterKey::generate().unwrap();
     let bus = Arc::new(Bus::starting_at(1));
@@ -395,16 +402,86 @@ fn a_record_that_cannot_be_read_is_told_of() {
     assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), count);
     notice.look(&config, &key, Some(&[]), at(T0 + 120));
     notice.look(&config, &key, Some(&[]), at(T0 + 180));
-    assert_eq!(told(&bus), [STUCK]);
+    assert_eq!(told(&bus), [NAMED]);
     notice.look(&config, &key, Some(&[]), at(T0 + 119 + DAY));
     assert_eq!(told(&bus).len(), 1);
     notice.look(&config, &key, Some(&[]), at(T0 + 120 + DAY));
-    assert_eq!(told(&bus), [STUCK, STUCK]);
+    assert_eq!(told(&bus), [NAMED, NAMED]);
     whole.put_back();
     let after = T0 + 180 + DAY;
     notice.look(&config, &key, Some(&[]), at(after));
     notice.look(&config, &key, Some(&[]), at(after + 60));
-    assert_eq!(told(&bus), [STUCK, STUCK, RUNS_AGAIN, ONE]);
+    assert_eq!(told(&bus), [NAMED, NAMED, RUNS_AGAIN, ONE]);
+}
+
+/// Of several, the first few are named and the rest counted, and the command
+/// is given for one at a time. An id that isn't as Hatchling writes them is
+/// counted and never said, as what's said goes into a command (#1260).
+#[test]
+fn the_schedules_that_cannot_be_read_are_named_by_their_ids() {
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let long = format!("sch-{}", "a".repeat(129));
+    for odd in [
+        "",
+        "sch-",
+        "sch-A1",
+        "sch-1g",
+        "sch-1 2",
+        "sch-1; rm -rf ~",
+        "sch-1`",
+        "sch-é",
+        "hk-1",
+        "1",
+        long.as_str(),
+    ] {
+        assert_eq!(stuck_words(&ids(&[odd])), STUCK, "{odd}");
+        let text = stuck_words(&ids(&[odd, "sch-2"]));
+        assert!(
+            text.contains("2 of your schedules: sch-2 and 1 more."),
+            "{text}"
+        );
+        assert!(odd.is_empty() || odd == "1" || odd == "sch-" || !text.contains(odd));
+    }
+    assert_eq!(stuck_words(&[]), STUCK);
+    let longest = format!("sch-{}", "a".repeat(128));
+    let command = format!("remove {longest}`, run");
+    assert!(stuck_words(&ids(&[&longest])).contains(&command));
+    let three = stuck_words(&ids(&["sch-09", "sch-af", "sch-3"]));
+    assert!(
+        three.contains("can't read 3 of your schedules: sch-09, sch-af, sch-3."),
+        "{three}"
+    );
+    assert!(
+        three.contains("`hatchling-broker schedule remove`, run as yourself with one of those ids, removes that one and no other."),
+        "{three}"
+    );
+    let four = stuck_words(&ids(&["sch-1", "sch-2", "sch-3", "sch-4"]));
+    assert!(
+        four.contains("4 of your schedules: sch-1, sch-2, sch-3 and 1 more."),
+        "{four}"
+    );
+}
+
+/// The command the owner is told of ends it: the damaged schedule goes, the
+/// others stay, and they're told that what they scheduled can run (#1260).
+#[test]
+fn removing_the_one_named_ends_it() {
+    let config = config("remove-named");
+    let key = MasterKey::generate().unwrap();
+    cut_short(&config, &key, &["sch-a", "sch-b"]);
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    assert!(store.mark_resolved("sch-a").unwrap());
+    let _spoiled = crate::schedule_ops::spoil_record(&config.scheduler.root, "sch-b");
+    assert_eq!(store.waiting().unwrap().damaged, ["sch-b"]);
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let mut notice = HeldNotice::default();
+    looks(&mut notice, &config, &key, Some(&[]), T0);
+    let removed = store.cancel("sch-b", hatchling_scheduler::Creator::Owner);
+    assert!(removed.unwrap());
+    notice.look(&config, &key, Some(&[]), at(T0 + 300));
+    assert_eq!(told(&bus).last().unwrap(), RUNS_AGAIN);
+    assert_eq!(store.load().unwrap().len(), 1, "the other stays");
 }
 
 /// A store that can't be read, or written, is counted at once, as an old
@@ -746,7 +823,7 @@ fn a_backend_failure_is_not_one_damaged_record() {
     cut_short(&config, &key, &["sch-a"]);
     let store = SealedScheduleStore::new(&config.scheduler.root, &key);
     let _ = crate::schedule_ops::spoil_record(&config.scheduler.root, "sch-a");
-    assert_eq!(store.waiting().unwrap().damaged, 1);
+    assert_eq!(store.waiting().unwrap().damaged, ["sch-a"]);
     crate::schedule_ops::block_record(&config.scheduler.root, "sch-a");
     assert!(store.waiting().is_err());
 }

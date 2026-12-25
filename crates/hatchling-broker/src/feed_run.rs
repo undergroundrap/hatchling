@@ -88,6 +88,29 @@ impl<R: Run> Run for FeedRun<R> {
         }
     }
 
+    fn begun(&self) {
+        match self {
+            Self::Ready(_) => (),
+            Self::Other(run) => run.begun(),
+        }
+    }
+
+    /// The wrapped run's cell: a schedule's answer is delivered as coming from
+    /// it, and its line in the chat opens that run's record (#1482).
+    fn cell_id(&self) -> Option<String> {
+        match self {
+            Self::Ready(_) => None,
+            Self::Other(run) => run.cell_id(),
+        }
+    }
+
+    fn server(&self) -> Option<String> {
+        match self {
+            Self::Ready(_) => None,
+            Self::Other(run) => run.server(),
+        }
+    }
+
     fn answered(&self) -> bool {
         match self {
             Self::Ready(_) => false,
@@ -145,6 +168,14 @@ mod tests {
             Some(self.0)
         }
 
+        fn cell_id(&self) -> Option<String> {
+            Some(String::from("cell-7"))
+        }
+
+        fn server(&self) -> Option<String> {
+            Some(String::from("server-7"))
+        }
+
         fn answered(&self) -> bool {
             self.0 == hatchling_scheduler::Ending::Exited(69)
         }
@@ -184,10 +215,47 @@ mod tests {
         assert!(matches!(wrapped.poll(), Some(Err(_))));
         assert_eq!(wrapped.ending(), Some(ending));
         assert!(wrapped.answered(), "whether its model answered, too");
+        assert_eq!(wrapped.cell_id().as_deref(), Some("cell-7"));
+        assert_eq!(wrapped.server().as_deref(), Some("server-7"));
         let other = FeedRun::Other(Ended(hatchling_scheduler::Ending::Exited(1)));
         assert!(!other.answered());
         let feed = FeedRun::<Ended>::Ready(Some(Ok(String::from("digest"))));
         assert_eq!(feed.ending(), None, "a feed's digest has no run to end");
         assert!(!feed.answered(), "and calls no model");
+        assert_eq!((feed.cell_id(), feed.server()), (None, None));
+    }
+
+    /// The methods of [`Run`] have defaults, so a wrapper that leaves one out
+    /// says nothing of the run it wraps, and nobody is told: `FeedRun` left
+    /// out two (#1482). Each wrapper passes on each of them, by the sources.
+    #[test]
+    fn each_wrapper_passes_on_every_method_of_a_run() {
+        let within = |source: &'static str, from: &str| {
+            let (_, after) = source.split_once(from).unwrap();
+            after.split_once("\n}\n").unwrap().0
+        };
+        let a_run = within(
+            include_str!("../../hatchling-scheduler/src/dispatcher.rs"),
+            "\npub trait Run {\n",
+        );
+        let methods: Vec<&str> = a_run
+            .lines()
+            .filter_map(|line| line.strip_prefix("    fn ")?.split_once('('))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(
+            methods.contains(&"poll") && methods.contains(&"cell_id"),
+            "{methods:?}"
+        );
+        for (wrapper, source) in [
+            ("FeedRun", include_str!("feed_run.rs")),
+            ("ScriptRun", include_str!("script_run.rs")),
+        ] {
+            let passed = within(source, &format!("\nimpl<R: Run> Run for {wrapper}<R> {{\n"));
+            for method in &methods {
+                let handed_on = format!("Self::Other(run) => run.{method}()");
+                assert!(passed.contains(&handed_on), "{wrapper} leaves out {method}");
+            }
+        }
     }
 }

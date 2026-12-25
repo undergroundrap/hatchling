@@ -1814,9 +1814,11 @@ test('an answer that ran out of steps offers to keep what was asked; the owner\'
         sampleEvent(3, 3, { kind: 'chat_message', chat_id: 'local', message_id: 'm-3', author: 'agent', text: 'Done.', run: 'run-b' }),
         sampleEvent(4, 4, { kind: 'chat_message', chat_id: 'side-1', message_id: 'm-4', author: 'agent', text: 'Elsewhere.', run: 'run-c', out_of_steps: true }),
         sampleEvent(5, 5, { kind: 'chat_message', chat_id: 'local', message_id: 'm-5', author: 'agent', text: 'No run named.', out_of_steps: true }),
+        // The record of the one that said it's done: it answered the owner.
+        sampleEvent(6, 6, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: 'run-b:summary', run_id: 'run-b', cell_id: 'run-b', ts: sampleTime(6), chat: true, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 10, output_tokens: 5 } }),
     ]);
     const messages = () => adapter.getSnapshot().messages;
-    assert.deepEqual(messages().map(item => item.id), ['m-1', 'm-2', 'm-2:keep', 'm-3', 'm-4', 'm-5'], 'only an answer in the owner\'s chat that names its run');
+    assert.deepEqual(messages().map(item => item.id), ['m-1', 'm-2', 'm-2:keep', 'm-3', 'm-3:trail', 'm-4', 'm-5'], 'only an answer in the owner\'s chat that names its run');
     const offer = messages()[2];
     assert.deepEqual(offer, { ...offer, id: 'm-2:keep', chatId: 'main', source: null, reaction: null, kind: 'choice', role: 'agent', text: 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?', options: ['Keep for later'], selected: null });
     // Any other choice, or an offer that isn't one, keeps nothing and asks the broker nothing.
@@ -1855,8 +1857,9 @@ test('the last answer, when it ran out of steps, offers to keep going first; one
         said(2, 'm-2', 'agent', stopped),
         // Hatchling's own word after it doesn't end the offer.
         said(3, 'm-3', 'system'),
-        // Nor does what a schedule says there.
-        said(4, 'm-3b', 'agent'),
+        // Nor does what a schedule says there, once its run's record says that it was one.
+        said(4, 'm-3b', 'agent', { run: 'run-s' }),
+        sampleEvent(5, 5, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: 's-1:summary', run_id: 's-1', cell_id: 'run-s', ts: sampleTime(5), chat: false, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 10, output_tokens: 5 } }),
     ]);
     assert.deepEqual(offers(), [['m-2:going', ['Keep going'], null], ['m-2:keep', ['Keep for later'], null]], 'keep going comes first');
     assert.deepEqual(adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => item.text), [
@@ -1889,17 +1892,55 @@ test('the last answer, when it ran out of steps, offers to keep going first; one
     reply({ result: 'message_accepted', message_id: 'm-4' });
     assert.deepEqual(await pressed, { ok: true, message: 'Asked the agent to keep going.' });
     // The choice stays shown where it was made; only the new last answer offers it.
-    transport.deliver(said(5, 'm-4', 'user'));
-    transport.deliver(said(6, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
+    transport.deliver(said(6, 'm-4', 'user'));
+    transport.deliver(said(7, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
     assert.deepEqual(offers(), [
         ['m-2:going', ['Keep going'], 'Keep going'], ['m-2:keep', ['Keep for later'], null],
         ['m-5:going', ['Keep going'], null], ['m-5:keep', ['Keep for later'], null],
     ]);
     // The owner says something else instead: that answer is past.
-    transport.deliver(said(7, 'm-6', 'user'));
+    transport.deliver(said(8, 'm-6', 'user'));
     assert.deepEqual(offers().at(-1), ['m-5:keep', ['Keep for later'], null]);
     assert.equal(adapter.getSnapshot().messages.find(item => item.id === 'm-5:keep').text, 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?');
     assert.match((await press('m-5:going')).message, /cannot do this from the app yet/);
+});
+test('“Keep going” is under the owner’s own last answer: what a schedule says in between neither takes it nor gets one (#1482)', () => {
+    const limit = { out_of_steps: true };
+    const theirs = [['m-2:going', ['Keep going']]];
+    const stand = () => {
+        const { transport, adapter } = connected();
+        let seq = 0;
+        const tell = body => replay(transport, [sampleEvent(++seq, seq, body)]);
+        return {
+            said: (id, author, extra = {}) => tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author, text: id, ...extra }),
+            record: (run, chat) => tell({ kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `${run}:summary`, run_id: run, cell_id: run, ts: sampleTime(seq), chat, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 10, output_tokens: 5 } }),
+            goings: () => adapter.getSnapshot().messages.filter(item => item.kind === 'choice' && item.options.includes('Keep going')).map(item => [item.id, item.options]),
+        };
+    };
+    // Between the owner's answer and now, before its run's record came and after.
+    const between = stand();
+    between.said('m-1', 'user');
+    between.said('m-2', 'agent', { run: 'run-a', ...limit });
+    assert.deepEqual(between.goings(), theirs);
+    between.record('run-a', true);
+    between.said('m-3', 'agent', { run: 'run-s' });
+    assert.deepEqual(between.goings(), theirs, 'its record isn’t here yet');
+    between.record('run-s', false);
+    assert.deepEqual(between.goings(), theirs, 'it answered nobody');
+    // Another answer to the owner is the last one.
+    between.said('m-4', 'agent', { run: 'run-b' });
+    between.record('run-b', true);
+    assert.deepEqual(between.goings(), []);
+    // One of a schedule gets none for itself, whatever is said of it.
+    const itself = stand();
+    itself.record('run-s', false);
+    itself.said('m-3', 'agent', { run: 'run-s', ...limit });
+    assert.deepEqual(itself.goings(), []);
+    itself.said('m-1', 'user');
+    itself.said('m-2', 'agent', { run: 'run-a', ...limit });
+    itself.record('run-t', false);
+    itself.said('m-5', 'agent', { run: 'run-t', ...limit });
+    assert.deepEqual(itself.goings(), theirs);
 });
 test('an offer to keep going ends when there is nothing to carry on from, and stays taken when the answer is lost', async () => {
     const started = () => {

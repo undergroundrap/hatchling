@@ -265,7 +265,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
             }],
             0,
             Conversation::default(),
-            SealedConversation::new(store()?, &hub),
+            SealedConversation::new(store()?, &hub, &config),
         );
         let mut message = Some((
             Message {

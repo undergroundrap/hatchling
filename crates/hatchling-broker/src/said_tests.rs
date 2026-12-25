@@ -35,6 +35,7 @@ impl Owner {
         config.memory.root = scratch.0.join("memory");
         let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
         crate::approval_board::board(&config).attach(Arc::clone(&bus));
+        crate::app_stream::stream(&config).attach(Arc::clone(&bus));
         Self {
             config,
             key: MasterKey::generate().unwrap(),
