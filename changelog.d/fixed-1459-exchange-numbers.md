@@ -1,0 +1,1 @@
+- **The conversation's exchanges keep counting on when its index is lost** (part of [#1459](https://github.com/undergroundrap/hatchling/issues/1459), WO-081). An entry of its own says how far the count got, and when you last cleaned up your memory is noted then too.
