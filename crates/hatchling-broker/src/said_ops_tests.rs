@@ -992,3 +992,77 @@ fn with_nowhere_to_keep_them_it_says_so() {
         "nothing was chosen"
     );
 }
+
+/// A page after the first, of what's found by words, looks as far back as
+/// it takes to fill it: what has none of them on the way ends nothing. A
+/// page after the first of the whole list reads no more than it gives.
+#[test]
+fn a_later_page_reads_as_far_as_it_has_to() {
+    let owner = Owner::new("ops-later-pages");
+    let filler = "word ".repeat(500);
+    for each in 0..90 {
+        let what = if each % 2 == 0 { "Garden" } else { "kitchen" };
+        owner.sends(&each.to_string(), &format!("{what} note {each}: {filler}"));
+    }
+    let (count, mut ids, mut next, _) = page(&owner, Some("garden"), None);
+    assert_eq!(count, Some(45));
+    let mut pages = 1;
+    while let Some(after) = next {
+        let (_, more, then, _) = page(&owner, Some("garden"), Some(&after));
+        ids.extend(more);
+        next = then;
+        pages += 1;
+        assert!(pages < 20, "it ends");
+    }
+    assert!(pages > 2, "in pages");
+    assert_eq!(ids.len(), 45, "each is found");
+    // One of the oldest can't be read: only a page that looks there says so.
+    owner.plants("said-0", b"{");
+    let (_, _, after, unread) = page(&owner, None, None);
+    assert!(unread, "the first page counts them all");
+    let after = after.unwrap();
+    let (_, second, _, unread) = page(&owner, None, Some(&after));
+    assert!(
+        !second.is_empty() && !unread,
+        "the second doesn't look there"
+    );
+    let (_, _, _, unread) = page(&owner, Some("garden"), Some(&after));
+    assert!(unread, "what's looked for by words may be there");
+}
+
+/// A page is filled to its last byte.
+#[test]
+fn what_fills_a_page_to_the_byte_is_all_in_it() {
+    for (over, listed) in [(0, vec![1024, 0]), (1, vec![1024])] {
+        let owner = Owner::new(&format!("ops-to-the-byte-{over}"));
+        let store = Said::of(&owner.config, &owner.key).unwrap();
+        let of = |id, text: String| Message {
+            id,
+            at: 1_000,
+            conversation: 0,
+            chat: String::new(),
+            to: String::new(),
+            marked: false,
+            cut: None,
+            text,
+        };
+        let one = "a".repeat(24_000);
+        let had = sent_bytes(&shown(&of(0, one.clone())));
+        let around = sent_bytes(&shown(&of(1024, String::new())));
+        let other = "b".repeat(PAGE_BYTES - had - around + over);
+        for text in [one, other] {
+            let new = crate::conversation_store::said::New {
+                chat: "",
+                at: 1_000,
+                to: None,
+                marked: false,
+                cut: None,
+                text: &text,
+            };
+            store.keep(&new, || true, || 0).unwrap().unwrap();
+        }
+        let (count, ids, next, _) = page(&owner, None, None);
+        assert_eq!((count, ids), (Some(2), listed), "{over}");
+        assert_eq!(next.is_some(), over > 0);
+    }
+}

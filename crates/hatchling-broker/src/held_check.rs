@@ -1012,4 +1012,23 @@ mod tests {
             Ok(true)
         );
     }
+
+    /// The access log's word for each check, which the owner reads: none is
+    /// changed or lost by accident.
+    #[test]
+    fn each_check_has_its_own_word_in_the_access_log() {
+        for (check, purpose) in [
+            (CheckFor::Harness, "harness-check"),
+            (CheckFor::Web, "web-check"),
+            (CheckFor::Search, "search-check"),
+            (CheckFor::Typed, "typed-check"),
+            (CheckFor::FileIn, "file-in-check"),
+            (CheckFor::FileOut, "file-out-check"),
+            (CheckFor::Record, "record-check"),
+            (CheckFor::MemoryEdit, "memory-edit-check"),
+            (CheckFor::Said, "said-check"),
+        ] {
+            assert_eq!(check.purpose(), purpose);
+        }
+    }
 }

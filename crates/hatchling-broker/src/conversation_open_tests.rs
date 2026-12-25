@@ -587,3 +587,36 @@ fn a_slot_that_stays_is_told_when_what_was_written_goes() {
         assert_eq!(gone.unread, before == Before::Goes, "{before:?}");
     }
 }
+
+/// That none below a number is read is new once for that number, and never
+/// for a lower one.
+#[test]
+fn shutting_below_a_number_is_new_once() {
+    let mut open = Open::default();
+    for (number, new, shut) in [
+        (3, true, 3),
+        (3, false, 3),
+        (2, false, 3),
+        (4, true, 4),
+        (4, false, 4),
+    ] {
+        assert_eq!(open.shut_below(number), new, "{number}");
+        assert!(open.skips(shut - 1) && !open.skips(shut), "{number}");
+    }
+}
+
+/// As the broker starts, no run of the broker before is at work: what one
+/// was given is asked of its note, not of what was heard here.
+#[test]
+fn no_run_is_at_work_as_the_broker_starts() {
+    use super::super::at_work;
+    let (config, _scratch, key) = kept("open-starts");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let root = config.scheduler.conversation.as_path();
+    store
+        .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
+        .unwrap();
+    assert!(at_work::of(root).is_some_and(|run| run.id == RUN));
+    store.hold_interrupted(200, |_| {}).unwrap();
+    assert!(at_work::of(root).is_none());
+}

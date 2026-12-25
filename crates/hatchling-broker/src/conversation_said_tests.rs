@@ -1040,3 +1040,87 @@ fn deleting_what_was_written_reaches_what_is_set_aside_of_it() {
         "it differs"
     );
 }
+
+/// A key that deletes a page as it opens the store: once the pages are
+/// listed, and before any is read.
+#[derive(Debug)]
+struct DeletesFirst<'k> {
+    key: &'k MasterKey,
+    page: PathBuf,
+}
+
+impl OpensStores for DeletesFirst<'_> {
+    fn key_for(
+        &self,
+        vault: &hatchling_vault::Vault,
+        root: &std::path::Path,
+        store: Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        std::fs::remove_file(&self.page).unwrap();
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(Store, &std::path::Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
+/// A page deleted since the pages were listed isn't one that couldn't be
+/// read: nothing the owner still has is missing from what's found.
+#[test]
+fn a_page_deleted_since_it_was_listed_isnt_unread() {
+    let (config, _scratch, key) = kept("said-listed-gone");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..4 {
+        keep(&said, &new(&long()));
+    }
+    let page = config.scheduler.conversation.join("said-1");
+    assert!(page.is_file());
+    let deletes = DeletesFirst { key: &key, page };
+    let read = Said::of(&config, &deletes).unwrap().read().unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![0, 1], false));
+}
+
+/// What's read before a message is no more than was asked for: neither the
+/// pages after it nor, once there's enough, the ones further back.
+#[test]
+fn what_is_read_before_one_is_no_more_than_asked() {
+    let (config, _scratch, key) = kept("said-before");
+    let said = Said::of(&config, &key).unwrap();
+    let text = long();
+    for _ in 0..6 {
+        keep(&said, &new(&text));
+    }
+    let whole = said.read_before(2049, text.len() + 1).unwrap();
+    assert_eq!((ids(&whole), whole.unread), (vec![1024, 1025, 2048], false));
+    // With pages that can't be read, one looked at says so.
+    plant(&config, &key, "said-2", b"not a page");
+    let read = said.read_before(1025, 1 << 20).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![0, 1, 1024], false));
+    plant(&config, &key, "said-0", b"not a page");
+    let read = said.read_before(1025, text.len()).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![1024], false), "enough");
+    let read = said.read_before(1025, text.len() + 1).unwrap();
+    assert_eq!((ids(&read), read.unread), (vec![1024], true), "not enough");
+}
+
+/// A deletion that looked at a page it couldn't read looks from the one
+/// after it on, once the store is locked: no message there is passed over.
+#[test]
+fn what_was_looked_at_ends_where_the_next_page_begins() {
+    let (config, _scratch, key) = kept("said-looked");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..4 {
+        keep(&said, &new(&long()));
+    }
+    let look = || {
+        let found = said.look(&vault(&config, &key), &mut |_| true).unwrap();
+        (found.go.len(), found.next, found.unread)
+    };
+    assert_eq!(look(), (4, 1026, false));
+    plant(&config, &key, "said-1", b"not a page");
+    assert_eq!(look(), (2, 2 * NUMBERS, true));
+}

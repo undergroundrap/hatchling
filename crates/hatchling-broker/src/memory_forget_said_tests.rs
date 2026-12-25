@@ -710,3 +710,35 @@ fn a_long_message_is_shown_by_its_start() {
     let whole = "x".repeat(most);
     assert!(shown_in_review(&whole) == whole, "it differs");
 }
+
+/// What a message says is shown only beside a deletion of it that waits:
+/// not beside one the owner decided, nor beside another change.
+#[test]
+fn only_a_deletion_that_waits_shows_its_message() {
+    let owner = Owner::new("mf-shown");
+    remembers(&owner, "The owner likes tea.");
+    owner.sends("a", SAID);
+    owner.new_conversation();
+    let cell = owner.sends("b", ASK);
+    crate::conversation_taint::unheld(&cell);
+    finds(&owner, &cell, "B14 level");
+    let asked = forgets(&owner, &cell, ASK, "said/0");
+    assert_eq!(asked, MemoryResult::Proposed);
+    let waits = waiting(&owner).pop().unwrap();
+    let item = |kind, state| ReviewItem {
+        kind,
+        state,
+        change: String::from(A_MESSAGE),
+        ..waits.clone()
+    };
+    let items = vec![
+        item(ReviewKind::Forget, ReviewState::Waiting),
+        item(ReviewKind::Forget, ReviewState::Rejected),
+        item(ReviewKind::Forget, ReviewState::Approved),
+        item(ReviewKind::Remember, ReviewState::Waiting),
+    ];
+    let as_shown = with_messages(&owner.config, &owner.key, items);
+    let says: Vec<bool> = as_shown.iter().map(|item| item.change == SAID).collect();
+    assert_eq!(says, [true, false, false, false]);
+    assert!(as_shown.iter().skip(1).all(|item| item.change == A_MESSAGE));
+}

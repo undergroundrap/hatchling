@@ -1583,6 +1583,20 @@ fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Co
     }
 }
 
+/// What the chat goes on with as it starts: whether its conversation counts
+/// as one that read from outside, and whether a run has begun there since it
+/// was opened with words held ([`resumes_held`]). Nothing is held of one the
+/// owner has opened since the broker started: the first is numbered 0.
+fn starts_held(store: Option<&ConversationStore<'_>>, hub: &LocalHub, open: u64) -> (bool, bool) {
+    let held = if open == 0 {
+        resumes_held(store, hub)
+    } else {
+        Some(false)
+    };
+    let tainted = conversation_store::resumes_tainted(store) || held.is_none();
+    (tainted, held.unwrap_or_default())
+}
+
 /// Holds in `hub`'s first conversation, the one `store` kept, what was held
 /// in it as not the owner's own words ([`crate::said::hold`]). Whether a run
 /// has begun there since: none when what's held can't be read, and the
@@ -1627,12 +1641,7 @@ pub fn chat_forever<'scope, 'env>(
         let store = store.as_ref()?;
         Some(conversation_store::at_start(store, config))
     });
-    let held = if open == 0 {
-        resumes_held(store.as_ref(), hub)
-    } else {
-        Some(false)
-    };
-    let tainted = conversation_store::resumes_tainted(store.as_ref()) || held.is_none();
+    let (tainted, begun) = starts_held(store.as_ref(), hub, open);
     // The skill descriptions the broker held before it stopped (WO-069):
     // unreadable, none is, and every run told of a skill is tainted.
     crate::conversation_taint::hold_described(store.as_ref().map_or_else(
@@ -1653,7 +1662,7 @@ pub fn chat_forever<'scope, 'env>(
     let keeps = store.map(|store| SealedConversation::new(store, hub).with_said(config));
     let mut chat = Chat::resuming(grants, open, kept, keeps)
         .tainted(tainted)
-        .begun(held.unwrap_or_default())
+        .begun(begun)
         .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
         .with_others(config.scheduler.other_models.clone())
@@ -6344,5 +6353,59 @@ mod tests {
         sends(&hub, "two");
         drop(chat);
         assert_eq!(at_work(&bus), [None, Some(String::from("one")), None]);
+    }
+
+    /// WO-081: with a store or without, a chat goes on; with one, what the
+    /// owner said is kept in it.
+    #[test]
+    fn a_chat_that_may_have_a_store_keeps_what_was_said() {
+        for (has, cell) in [
+            (true, "run-said-may-keep"),
+            (false, "run-said-may-not-keep"),
+        ] {
+            let owner = crate::said::tests::Owner::new(&format!("chat-may-keep-{has}"));
+            let keeps = has.then(|| {
+                let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+                SealedConversation::new(store, &owner.hub).with_said(&owner.config)
+            });
+            let mut chat =
+                Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .with_follow_ups(&owner.hub);
+            let run = spent(None, cell);
+            let launches = SpentSeen::default();
+            run_through(&mut chat, &launches, run, "The dentist is on Friday.", 0);
+            assert_eq!(owner.kept().len(), usize::from(has));
+        }
+    }
+
+    /// WO-081: the conversation a broker starts with counts as one that read
+    /// from outside when it did, or when what's held in it can't be read;
+    /// one opened since holds nothing and no run has begun there.
+    #[test]
+    fn a_chat_starts_with_what_was_held_unless_another_was_opened() {
+        let owner = crate::said::tests::Owner::new("chat-starts-held");
+        let store = || ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let fresh = || LocalHub::new(hatchling_channel::OutputGate::disabled());
+        assert_eq!(starts_held(None, &fresh(), 0), (false, false));
+        assert_eq!(starts_held(Some(&store()), &fresh(), 0), (false, false));
+        let held = "A run plan: three runs a week.";
+        assert!(owner.hub.hold_words(0, held));
+        let stays = conversation_store::said::Before::Stays;
+        store()
+            .start_new_with(|| {}, stays, &[held.to_owned()])
+            .unwrap();
+        owner.sends("1", "Where's the hall?");
+        let hub = fresh();
+        assert_eq!(starts_held(Some(&store()), &hub, 0), (false, true));
+        assert!(!hub.held_words(0).is_empty());
+        let hub = fresh();
+        assert_eq!(starts_held(Some(&store()), &hub, 1), (false, false));
+        assert!(hub.held_words(0).is_empty() && hub.held_words(1).is_empty());
+        assert!(store().taint_if(|| true).unwrap());
+        assert_eq!(starts_held(Some(&store()), &fresh(), 0), (true, true));
+        store().start_new(|| {}).unwrap();
+        assert_eq!(starts_held(Some(&store()), &fresh(), 0), (false, false));
+        owner.plants("held-words", b"{");
+        assert_eq!(starts_held(Some(&store()), &fresh(), 0), (true, false));
     }
 }

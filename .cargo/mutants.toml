@@ -227,4 +227,20 @@ exclude_re = [
     "hatchling-model/src/provider\\.rs:.*in fuzz_parse_reply",
     "hatchling-model/src/(messages|responses)\\.rs:.*replace fuzz_parse_(reply|turn) ->",
     "hatchling-broker/src/output_gate\\.rs:.*in fuzz_holds_secret",
+    # `hashed`: `|` -> `^` when the next letter is shifted in. `rest << 8`
+    # has its low 8 bits clear and `u64::from(byte)` only those set, so OR
+    # and XOR build the same number: the class of `base32` above. The
+    # hashes themselves are pinned by `a_word_has_the_hash_it_always_had`.
+    "hatchling-broker/src/said_rank\\.rs:.*replace \\| with \\^ in hashed$",
+    # `excerpt`: `passage.len() > room` -> `>=`. They differ only for a
+    # passage of exactly `room` bytes. `widened` returns it as it is, as
+    # any sentence more is past the room; `cut` does too: the latest place
+    # it may start at is `end - room`, the passage's own start, and `room`
+    # bytes from there are the whole passage.
+    "hatchling-broker/src/said_rank\\.rs:.*replace > with >= in excerpt$",
+    # `said::chat_of`: the main chat's name, the only one there is, is the
+    # empty string (`conversation_store::said::MAIN`), so the replacement by
+    # `""` is the same function. Its other replacement, by a name, is caught.
+    # To go when a chat has a name of its own (WO-082).
+    "hatchling-broker/src/said\\.rs:.*replace chat_of -> &'static str with \"\"$",
 ]

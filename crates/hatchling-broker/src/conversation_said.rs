@@ -414,7 +414,7 @@ impl<'k> Said<'k> {
             if number > before / NUMBERS {
                 continue;
             }
-            if had > bytes {
+            if had >= bytes {
                 break;
             }
             let Ok(mut page) = Self::page(&vault, number) else {
