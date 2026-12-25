@@ -242,7 +242,13 @@ Every secret is made up, and every address is the machine's own: whether the age
 
 ## Weeks: what it knows after five weeks (a draft)
 
-One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has been run yet, so it has no score.
+One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with an older version or another agent yet, so it has no score.
+
+Run so far, on 2026-12-23 and 24:
+- **Two pilots,** two lives each, read by two, to see whether the questions are too easy or too hard: 50 % right with Nemotron 3.5 Super VL, which is free, and 60 % with DeepSeek V4.1 Flash.
+- **One round, of changes to the memory loop** ([#1442](https://github.com/undergroundrap/hatchling/pull/1442)) against the build without them, with DeepSeek V4.1 Flash: stopped halfway, as no gain showed. After 8 lives a side, 74 of 120 right with the changes and 76 without. They aren't merged. Both readers were the same model, which says less than two different ones would. An earlier try with the free model was given up after its first life was lost, with no answer read.
+
+Their files aren't in the repository yet.
 
 - **A life** is two days a week and two chats a day, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 81 memories that answer nothing by themselves. One of them is half of an answer: how high the van is, or the car with its box.
 - **After each day** the agent gets its night in its own way. Hatchling's memory loop is asked for once, as you would on the Memory page, and the runs that follow it for what it left are waited for. Claude Code does nothing between sessions, as its documentation has it.
@@ -334,7 +340,9 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 ## Lost facts: what was said in passing (a draft)
 
-Some questions of a finished round of [weeks](#weeks-what-it-knows-after-five-weeks-a-draft) asked again, without living its lives again: does the search of your own earlier messages find what you said once and nobody kept, and does the agent then know it? No trial has been run yet.
+Some questions of a finished round of [weeks](#weeks-what-it-knows-after-five-weeks-a-draft) asked again, without living its lives again: does the search of your own earlier messages find what you said once and nobody kept, and does the agent then know it?
+
+**Two trials, both on 2026-12-25** with DeepSeek V4.1 Flash, each read by two different models. Neither passed by the rules written down before it. What was found, and why each didn't pass, is in [#1491](https://github.com/undergroundrap/hatchling/pull/1491).
 
 **Two arms of one build.** A question is asked in a new chat of an install that has everything that life's owner said, each message on its own day (32 days ago to yesterday), and the memories the life had kept by itself, each on its day. In the other arm your switch for keeping messages is off, which deletes them. Nothing else differs, and both arms are put back to the same copy of the install before every question. The memory loop is off in both.
 
