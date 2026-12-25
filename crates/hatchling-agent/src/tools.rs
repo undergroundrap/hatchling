@@ -897,6 +897,12 @@ impl Tool for MemoryReadTool<'_> {
                     tool: self.name().to_owned(),
                     reason: String::from("missing or invalid 'id' argument"),
                 })?;
+        if id.starts_with(hatchling_memory::SAID_ID) {
+            return Ok(ToolOutput::Ok(json!({
+                "found": false,
+                "reason": "that's one of the owner's messages, not a memory: to see more of it, use memory_search with words from the part you need"
+            })));
+        }
         if !self.looks.take() {
             return Ok(no_looks_left());
         }
@@ -5905,6 +5911,11 @@ pub(crate) mod tests {
             Some(&json!(["id"]))
         );
         assert!(read.execute(json!({})).is_err(), "no id");
+        // A message's id, which the search gives beside a memory's: it says
+        // how to see more of it, asks nothing of the broker and costs no look.
+        let message = listed(read.execute(json!({"id": "said/14"})).unwrap());
+        let reason = message.get("reason").and_then(Value::as_str).unwrap();
+        assert!(reason.contains("memory_search"), "{reason}");
         // A read: its id on the wire, the item whole; or why not.
         let (agent, broker) = remembered(recalled(&["kept-1"], &["kept-1"]));
         let whole = listed(
