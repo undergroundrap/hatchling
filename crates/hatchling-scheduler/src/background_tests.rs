@@ -191,7 +191,7 @@ fn a_suspend_shows_up_as_one_catch_up_run() {
     let said = format!("{:?}", rig.clock);
     assert!(
         said.starts_with("Clock { loops: [")
-            && said.ends_with("running: Some(\"memory\"), short: Short(None) }"),
+            && said.ends_with("running: Some(\"memory\"), short: Short(None), calls: false }"),
         "{said}"
     );
     assert_eq!(
@@ -884,52 +884,145 @@ fn a_run_whose_key_was_refused_runs_again_after() {
 /// The same for one whose model's calls were used up (#1444).
 #[test]
 fn a_run_whose_calls_were_used_up_runs_again_after() {
-    a_run_turned_away_runs_again_after(Outcome::CallsUsedUp);
+    a_run_turned_away_runs_again_after(Outcome::CallsUsedUp { until: T0 });
 }
 
-/// A loop's run is put back three times in a row at most as its model's calls
-/// are used up: the next is told that it's the last, and as it fails the loop
-/// moves on (#1444). One that did its work, or whose key was refused, begins
-/// the count anew, and one that was stopped doesn't.
-#[test]
-fn a_run_used_up_three_times_in_a_row_has_one_last_try() {
-    let mut rig = Rig::new(vec![hourly("memory")]);
-    let _ = rig.tick(T0, open());
-    let mut minute = 60;
-    let mut ends = |rig: &mut Rig, outcome: Outcome| {
-        minute += 1;
-        let begun = rig.tick(T0 + minute * 60, open());
-        assert!(begun.started.is_some(), "{minute}: {begun:?}");
-        rig.finish(outcome);
-        minute += 1;
+/// A loop's run whose model's calls were used up, until long ago.
+const USED_UP: Outcome = Outcome::CallsUsedUp { until: T0 };
+
+impl Rig {
+    /// Starts the loop that's due in the minute `at`, and ends its run as
+    /// `outcome` in the next, while the model is held: how it ended.
+    fn runs(&mut self, at: i64, outcome: Outcome) -> Option<Outcome> {
+        let begun = self.tick(T0 + at * 60, open());
+        assert!(begun.started.is_some(), "{at}: {begun:?}");
+        self.finish(outcome);
         let held = Gate {
             model: ModelHold::On,
             ..Gate::default()
         };
-        let _ = rig.tick(T0 + minute * 60, held);
-        if matches!(outcome, Outcome::Done | Outcome::Failed) {
-            minute += 60;
-        }
-    };
-    for (outcome, last_tries) in [
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::Done, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::KeyRefused, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::Stopped, 0),
-        (Outcome::CallsUsedUp, 0),
-        (Outcome::Failed, 1),
-        (Outcome::CallsUsedUp, 1),
-    ] {
-        ends(&mut rig, outcome);
-        let count = rig.starts.last_tries.borrow().len();
-        assert_eq!(count, last_tries, "{outcome:?}, {}", rig.starts.count());
+        let report = self.tick(T0 + (at + 1) * 60, held);
+        report.ended.map(|(_, outcome)| outcome)
     }
-    assert_eq!(*rig.starts.last_tries.borrow(), [10], "the eleventh");
+
+    /// Which of the runs, counted from none, were started as a last try.
+    fn last_tries(&self) -> Vec<usize> {
+        self.starts.last_tries.borrow().clone()
+    }
+}
+
+/// A loop's run is put back three times in a row at most as its model's calls
+/// are used up, an hour on: the next is told that it's the last, and as it's
+/// turned away the loop moves on (#1444). One that did its work, or whose key
+/// was refused, begins the count anew, and one that was stopped doesn't.
+#[test]
+fn a_run_used_up_three_times_in_a_row_has_one_last_try() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let mut minute = 61;
+    for (outcome, last_tries) in [
+        (USED_UP, 0),
+        (USED_UP, 0),
+        (Outcome::Done, 0),
+        (USED_UP, 0),
+        (USED_UP, 0),
+        (Outcome::KeyRefused, 0),
+        (USED_UP, 0),
+        (USED_UP, 0),
+        (Outcome::Stopped, 0),
+        (USED_UP, 0),
+    ] {
+        assert_eq!(rig.runs(minute, outcome), Some(outcome));
+        minute += if outcome == USED_UP { 2 } else { 62 };
+        assert_eq!(rig.last_tries().len(), last_tries, "{outcome:?}");
+    }
+    assert_eq!(rig.runs(minute, USED_UP), Some(Outcome::Failed));
+    assert_eq!(rig.last_tries(), [10], "the eleventh");
+    let next = rig.tick(T0 + (minute + 2) * 60, open());
+    assert_eq!(next.started, None, "a period later");
+    assert_eq!(rig.runs(minute + 62, USED_UP), Some(USED_UP), "anew");
+    assert_eq!(rig.last_tries(), [10]);
+}
+
+/// Put back again before the time its provider gave, as a chat message was
+/// answered meanwhile, it isn't counted once more (#1444).
+#[test]
+fn a_run_used_up_again_before_its_time_is_not_counted() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let away = Outcome::CallsUsedUp {
+        until: T0 + 9 * HOUR,
+    };
+    for minute in [61, 90, 122, 180, 540] {
+        assert_eq!(rig.runs(minute, away), Some(away), "{minute}");
+    }
+    assert_eq!(rig.runs(560, USED_UP), Some(USED_UP), "the third counted");
+    assert_eq!(rig.last_tries(), Vec::<usize>::new());
+    assert_eq!(rig.runs(562, USED_UP), Some(Outcome::Failed));
+    assert_eq!(rig.last_tries(), [6]);
+}
+
+/// A last try that can't be started is no longer waited for: the count goes
+/// with it, as with one that failed (#1444).
+#[test]
+fn a_last_try_that_cannot_start_ends_the_count() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    for minute in [61, 63, 122] {
+        assert_eq!(rig.runs(minute, USED_UP), Some(USED_UP));
+    }
+    rig.starts.refuse.set(true);
+    let refused = rig.tick(T0 + 124 * 60, open());
+    let failed = (String::from("memory"), Outcome::Failed);
+    assert_eq!((refused.started, refused.ended), (None, Some(failed)));
+    assert_eq!(rig.last_tries(), [3]);
+    rig.starts.refuse.set(false);
+    assert_eq!(rig.runs(190, USED_UP), Some(USED_UP));
+    assert_eq!(rig.last_tries(), [3], "it's counted anew");
+}
+
+/// Once runs call another model, server or key, how often a run was turned
+/// away says nothing: it's counted anew, and one that was running then isn't
+/// counted, nor over if it was its last try (#1444).
+#[test]
+fn another_model_begins_a_loops_count_anew() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    rig.clock.runs_call("one");
+    let _ = rig.tick(T0, open());
+    for minute in [61, 63, 122] {
+        rig.clock.runs_call("one");
+        assert_eq!(rig.runs(minute, USED_UP), Some(USED_UP));
+    }
+    let last = rig.tick(T0 + 124 * 60, open());
+    assert!(last.started.is_some());
+    assert_eq!(rig.last_tries(), [3]);
+    rig.clock.runs_call("other");
+    rig.finish(USED_UP);
+    let ended = rig.tick(T0 + 125 * 60, open());
+    assert_eq!(ended.ended.map(|(_, how)| how), Some(USED_UP), "put back");
+    assert!(ended.started.is_some());
+    rig.finish(USED_UP);
+    let _ = rig.tick(T0 + 126 * 60, open());
+    rig.finish(USED_UP);
+    let _ = rig.tick(T0 + 127 * 60, open());
+    rig.finish(Outcome::Stopped);
+    let _ = rig.tick(T0 + 187 * 60, open());
+    assert_eq!(rig.last_tries(), [3], "two that count");
+    rig.finish(USED_UP);
+    let _ = rig.tick(T0 + 188 * 60, open());
+    assert_eq!(rig.last_tries(), [3, 8], "three");
+    // The count alone goes, with nothing in flight.
+    rig.finish(Outcome::Stopped);
+    let _ = rig.tick(
+        T0 + 189 * 60,
+        Gate {
+            paused: true,
+            ..open()
+        },
+    );
+    rig.clock.runs_call("a third");
+    assert!(rig.tick(T0 + 190 * 60, open()).started.is_some());
+    assert_eq!(rig.last_tries(), [3, 8]);
 }
 
 /// A loop waits for the model only when it's due and has something to do,

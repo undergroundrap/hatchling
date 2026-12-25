@@ -146,7 +146,7 @@ fn of_two_times_the_later_holds() {
 /// caught up. A clock set right by seconds leaves it.
 #[test]
 fn a_clock_put_back_lets_used_up_calls_go() {
-    let server = of("clock.used.test");
+    let server = of("put-back.used.test");
     use_up(&server, T0 + 9 * HOUR, T0 - HOUR);
     use_up(&server, T0 + 9 * HOUR, T0);
     assert!(holds(&server, None, T0 - 120), "by seconds");
@@ -204,8 +204,11 @@ fn what_lets_a_refused_key_go_lets_used_up_calls_go() {
     assert!(!held(T0 + 13));
     use_up(&server, until, T0 + 20);
     assert!(held(T0 + 21), "used up again");
-    // The clock set back since: that answer is the newer.
-    crate::model_hold::answered(&server, T0 - 3, T0 - 2);
+    // Answered seconds before that, it may be noted out of order. By minutes,
+    // the clock was set back since: that answer is the newer.
+    crate::model_hold::answered(&server, T0 - 101, T0 - 100);
+    assert!(held(T0 + 21), "two minutes");
+    crate::model_hold::answered(&server, T0 - 102, T0 - 101);
     assert!(!held(T0 + 21));
     key_changed(&config.scheduler, None, at(T0 + 30)).unwrap();
     use_up(&server, until, T0 + 31);
@@ -344,7 +347,6 @@ fn used_up_calls_nothing_waited_for_are_not_told() {
 
 /// Let go by a small call and used up again by the next is what the owner
 /// was told of: they hear nothing new, and hear of the end once it stays so.
-/// Still used up at the time they were told, they're told until when now.
 #[test]
 fn used_up_time_after_time_is_told_once() {
     let (config, _dir) = config("again", "again.used.test");
@@ -364,27 +366,69 @@ fn used_up_time_after_time_is_told_once() {
         notice.look(&config, at(again + 660));
         assert_eq!(told(&bus).len(), 1, "{hour}");
     }
-    use_up(&server, until + 5 * HOUR, T0 + 5 * HOUR);
-    notice.look(&config, at(until - 1));
-    assert_eq!(told(&bus).len(), 1, "the time they know isn't over");
-    notice.look(&config, at(until));
-    notice.look(&config, at(until + 60));
-    let said = told(&bus);
-    assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said.iter().all(|text| text.contains("away until")));
-    let last = until + HOUR;
+    let last = T0 + 5 * HOUR;
     crate::model_hold::answered(&server, last, last + 1);
     notice.look(&config, at(last + 600));
-    assert_eq!(told(&bus).len(), 2, "not yet");
+    assert_eq!(told(&bus).len(), 1, "not yet");
     notice.look(&config, at(last + 601));
-    assert!(told(&bus).get(2).unwrap().ends_with("can run again."));
+    assert!(told(&bus).get(1).unwrap().ends_with("can run again."));
 }
 
-/// A limit that starts over every few minutes, and is met again each time, is
-/// told of once, however long it goes on, and its end once nothing has been
-/// turned away for ten minutes. Met after that, it's another.
+/// A time that's more than an hour later than the one the owner was told is
+/// told anew, with that time: whether the calls were taken in between or not,
+/// and once an hour at most. One that's later by less isn't, however often it
+/// moved on.
 #[test]
-fn a_limit_met_again_each_time_it_passes_is_told_once() {
+fn a_time_much_later_than_the_owner_was_told_is_told_anew() {
+    let (config, _dir) = config("much-later", "much-later.used.test");
+    let server = of("much-later.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        waits_on(&config.scheduler);
+        notice.look(&config, at(second));
+        told(&bus).len()
+    };
+    // Until 15:05, and at 15:06 until 10:05 the next day.
+    use_up(&server, T0 + HOUR, T0);
+    assert_eq!(look(T0 + 1), 1);
+    let (again, day) = (T0 + HOUR + 60, T0 + 20 * HOUR);
+    use_up(&server, day, again);
+    assert_eq!(look(again), 2);
+    let zone = hatchling_scheduler::system_zone();
+    assert_eq!(
+        told(&bus).last().cloned(),
+        Some(used_up_words(
+            "much-later.used.test:443",
+            "m",
+            day,
+            again,
+            zone.as_deref()
+        ))
+    );
+    // A provider that says five minutes later at each answer, up to an hour.
+    for time in 1..=12 {
+        use_up(&server, day + time * 300, again + time * 600);
+        assert_eq!(look(again + time * 600), 2, "{time}");
+    }
+    let moved = again + 2 * HOUR + 1;
+    use_up(&server, day + HOUR + 1, moved);
+    assert_eq!(look(moved), 3, "more than an hour later");
+    // Much later while it holds, and they were just told.
+    use_up(&server, day + 4 * HOUR, moved + 60);
+    for later in [60, 1_800, HOUR - 1] {
+        assert_eq!(look(moved + later), 3, "{later}");
+    }
+    assert_eq!(look(moved + HOUR), 4);
+    assert_eq!(look(moved + 9 * HOUR), 4, "they know that one");
+}
+
+/// A limit that starts over every few minutes, and is met again each time,
+/// is told anew once its time is more than an hour later than the owner was
+/// told, not each time. Its end is told once nothing has been turned away for
+/// ten minutes, and met after that, it's another.
+#[test]
+fn a_limit_met_again_as_it_passes_is_not_told_each_time() {
     let (config, _dir) = config("passes", "passes.used.test");
     let server = of("passes.used.test");
     let bus = app(&config);
@@ -393,26 +437,55 @@ fn a_limit_met_again_each_time_it_passes_is_told_once() {
         notice.look(&config, at(second));
         told(&bus).len()
     };
-    for time in 0..9 {
-        let met = T0 + time * 1_000;
-        // The third time nobody looked as it was over.
+    let mut before = 0;
+    for (time, count) in [1, 1, 1, 1, 2, 2, 2, 2, 3].into_iter().enumerate() {
+        let met = T0 + i64::try_from(time).unwrap() * 1_000;
         for passed in [-519, -460, -1] {
-            assert!(time == 3 || look(met + passed) <= 1, "{time}: {passed}");
+            assert_eq!(look(met + passed), before, "{time}: {passed}");
         }
         use_up(&server, met + 480, met);
         waits_on(&config.scheduler);
-        assert_eq!(look(met + 1), 1, "{time}");
+        assert_eq!(look(met + 1), count, "{time}");
+        before = count;
     }
     let last = T0 + 8 * 1_000 + 480;
-    assert_eq!(look(last + 599), 1);
-    assert_eq!(look(last + 600), 2);
+    assert_eq!(look(last + 599), 3);
+    assert_eq!(look(last + 600), 4);
     use_up(&server, last + 1_080, last + 600);
     waits_on(&config.scheduler);
-    assert_eq!(look(last + 601), 3, "another");
+    assert_eq!(look(last + 601), 5, "another");
     // One met long after is another too, though its end couldn't be told.
     use_up(&server, last + 40_000, last + 30_000);
     waits_on(&config.scheduler);
-    assert_eq!(look(last + 30_001), 4, "another");
+    assert_eq!(look(last + 30_001), 6, "another");
+}
+
+/// A run turned away on its last try holds nothing, and what the owner knows
+/// of isn't over for them until ten minutes after it all the same.
+#[test]
+fn a_last_try_turned_away_puts_off_the_end_the_owner_hears() {
+    let (config, _dir) = config("alone", "alone.used.test");
+    let server = of("alone.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        waits_on(&config.scheduler);
+        notice.look(&config, at(second));
+        told(&bus).len()
+    };
+    turned_away_alone(&server, T0 - 60);
+    assert!(!holds(&server, None, T0), "nothing's known of it");
+    use_up(&server, T0 + HOUR, T0);
+    assert_eq!(look(T0 + 1), 1);
+    // Before the time, it changes nothing of it.
+    turned_away_alone(&server, T0 + 60);
+    assert!(holds(&server, None, T0 + HOUR - 1));
+    assert_eq!(look(T0 + HOUR + 599), 1);
+    turned_away_alone(&server, T0 + HOUR + 599);
+    assert!(!holds(&server, None, T0 + HOUR + 599));
+    assert_eq!(look(T0 + HOUR + 600), 1);
+    assert_eq!(look(T0 + HOUR + 1_198), 1);
+    assert_eq!(look(T0 + HOUR + 1_199), 2, "ten minutes after it");
 }
 
 /// What the owner changed is answered at once: a new key, though a call had
@@ -570,14 +643,20 @@ fn the_owners_words_say_which_model_and_until_when() {
 /// what they can do; and nothing once it's over, or of another model.
 #[test]
 fn a_chat_message_is_told_until_when_in_the_same_words() {
-    let server = of("told.used.test");
+    let server = of("chat-told.used.test");
     assert_eq!(chat_told(&server, at(T0)), None);
     let until = T0 + 9 * HOUR;
     use_up(&server, until, T0);
     let zone = hatchling_scheduler::system_zone();
-    let notice = used_up_words("told.used.test:443", "m", until, T0 + 1, zone.as_deref());
+    let notice = used_up_words(
+        "chat-told.used.test:443",
+        "m",
+        until,
+        T0 + 1,
+        zone.as_deref(),
+    );
     let (away, _) = notice.split_once(" What runs on its own").unwrap();
-    assert!(away.starts_with("told.used.test:443 turns Hatchling's calls to m away until "));
+    assert!(away.starts_with("chat-told.used.test:443 turns Hatchling's calls to m away until "));
     assert_eq!(
         chat_told(&server, at(T0 + 1)),
         Some(format!(
@@ -585,7 +664,7 @@ fn a_chat_message_is_told_until_when_in_the_same_words() {
         ))
     );
     assert_eq!(chat_told(&server, at(until)), None);
-    let other = Connection::of("https://told.used.test/v1", "other").unwrap();
+    let other = Connection::of("https://chat-told.used.test/v1", "other").unwrap();
     assert_eq!(chat_told(&other, at(T0 + 1)), None);
 }
 

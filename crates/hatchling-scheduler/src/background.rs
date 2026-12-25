@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CronExpr;
 use crate::dispatcher::MISSED_GRACE_SECS;
-use crate::model_hold::{MOST_PUT_BACK, ModelHold};
+use crate::model_hold::{Attempt, ModelHold, PutBack};
 use crate::short_memory::Short;
 
 /// A tick that finds the last one more than this long ago records a gap:
@@ -122,8 +122,12 @@ pub enum Outcome {
     /// state that holds it, and would start nothing after a downgrade.
     KeyRefused,
     /// Its model's calls were used up before one was answered (#1444). As
-    /// [`KeyRefused`](Self::KeyRefused) in all else.
-    CallsUsedUp,
+    /// [`KeyRefused`](Self::KeyRefused) in all else, but on its last try
+    /// ([`Launcher::start_last`]).
+    CallsUsedUp {
+        /// Until when, in Unix seconds, as the provider said.
+        until: i64,
+    },
 }
 
 /// What the clock keeps of one loop.
@@ -173,7 +177,7 @@ impl LoopState {
     /// period later. It's as if it hadn't started: its last start is the one
     /// `before` it, and what it would have read is new to the next (#1457).
     fn how_it_ended(&mut self, outcome: Outcome, asked: bool, before: Option<i64>, at: i64) {
-        let turned_away = matches!(outcome, Outcome::KeyRefused | Outcome::CallsUsedUp);
+        let turned_away = matches!(outcome, Outcome::KeyRefused | Outcome::CallsUsedUp { .. });
         self.outcome = Some(if turned_away {
             Outcome::Stopped
         } else {
@@ -273,8 +277,10 @@ pub trait Launcher {
     fn start(&self, name: &str, missed: bool) -> Result<Self::Run, String>;
 
     /// Starts `name`'s run for the last time in a row: its model's calls were
-    /// used up each time before (#1444). Turned away once more, it's to end as
-    /// [`Outcome::Failed`], and to hold nothing else.
+    /// used up each time before (#1444).
+    ///
+    /// Turned away once more, it's to hold nothing else, and its
+    /// [`Outcome::CallsUsedUp`] is taken as [`Outcome::Failed`].
     ///
     /// # Errors
     ///
@@ -346,6 +352,18 @@ struct Flight<R> {
     asked: bool,
     /// When its loop had started before it.
     before: Option<i64>,
+    /// What it is for it to be turned away as its model's calls are used up.
+    attempt: Attempt,
+}
+
+impl<R: Run> Flight<R> {
+    /// How it ended, once it has: turned away on its last try, it failed. Not
+    /// once runs call another model than it did.
+    fn poll(&mut self) -> Option<Outcome> {
+        let outcome = self.run.poll()?;
+        let over = self.attempt == Attempt::Last && matches!(outcome, Outcome::CallsUsedUp { .. });
+        Some(if over { Outcome::Failed } else { outcome })
+    }
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
@@ -354,9 +372,12 @@ pub struct Clock<R> {
     flight: Option<Flight<R>>,
     /// Since when the computer has been short of memory.
     short: Short,
-    /// How many times in a row each loop's run ended as its model's calls were
+    /// How often in a row each loop's run ended as its model's calls were
     /// used up. Not stored: a restart counts anew.
-    used_up: BTreeMap<String, u32>,
+    used_up: BTreeMap<String, PutBack>,
+    /// What a run started now would call, as last said
+    /// ([`Self::runs_call`]).
+    calls: Option<String>,
 }
 
 impl<R> std::fmt::Debug for Clock<R> {
@@ -366,6 +387,7 @@ impl<R> std::fmt::Debug for Clock<R> {
             .field("used_up", &self.used_up)
             .field("running", &self.flight.as_ref().map(|flight| &flight.name))
             .field("short", &self.short)
+            .field("calls", &self.calls.is_some())
             .finish()
     }
 }
@@ -379,6 +401,25 @@ impl<R: Run> Clock<R> {
             flight: None,
             short: Short::new(),
             used_up: BTreeMap::new(),
+            calls: None,
+        }
+    }
+
+    /// Notes what a run started now would call: `what` names the model, its
+    /// server and the key there is, however the caller writes them, and is
+    /// only compared.
+    ///
+    /// To be said before each look, as
+    /// [`Dispatcher::runs_call`](crate::Dispatcher::runs_call) is: how often a
+    /// run was put back says nothing of another.
+    pub fn runs_call(&mut self, what: &str) {
+        if self.calls.as_deref() == Some(what) {
+            return;
+        }
+        self.calls = Some(what.to_owned());
+        self.used_up.clear();
+        if let Some(flight) = &mut self.flight {
+            flight.attempt = Attempt::Superseded;
         }
     }
 
@@ -464,7 +505,7 @@ impl<R: Run> Clock<R> {
             }
         })?;
         if let Some(flight) = &mut self.flight {
-            if let Some(outcome) = flight.run.poll() {
+            if let Some(outcome) = flight.poll() {
                 // Stopped, it left what it was given: `more` stays as it was.
                 let left = matches!(
                     outcome,
@@ -472,8 +513,8 @@ impl<R: Run> Clock<R> {
                 )
                 .then(|| flight.run.more());
                 let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
+                self.count_used_up(&name, outcome, at);
                 self.flight = None;
-                self.count_used_up(&name, outcome);
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
                         state.running = None;
@@ -528,12 +569,25 @@ impl<R: Run> Clock<R> {
     }
 
     /// Counts how often in a row the run of `name` was put back as its model's
-    /// calls were used up, now that one ended as `outcome`.
-    fn count_used_up(&mut self, name: &str, outcome: Outcome) {
+    /// calls were used up, now that the one in flight ended as `outcome` at
+    /// `at`. One that called another model than runs do now says nothing of
+    /// this one.
+    fn count_used_up(&mut self, name: &str, outcome: Outcome, at: i64) {
         match outcome {
-            Outcome::CallsUsedUp => {
-                let times = self.used_up.entry(name.to_owned()).or_default();
-                *times = times.saturating_add(1);
+            Outcome::CallsUsedUp { until } => {
+                if self
+                    .flight
+                    .as_ref()
+                    .is_some_and(|run| run.attempt == Attempt::Superseded)
+                {
+                    return;
+                }
+                let before = self.used_up.get(name);
+                let put_back = before.map_or_else(
+                    || PutBack::first(until, at),
+                    |before| before.again(until, at),
+                );
+                self.used_up.insert(name.to_owned(), put_back);
             }
             // Stopped, it says nothing of its calls.
             Outcome::Stopped => {}
@@ -632,11 +686,12 @@ impl<R: Run> Clock<R> {
         let Some((name, missed)) = claimed else {
             return Ok(());
         };
-        let times = self.used_up.get(&name).copied().unwrap_or_default();
-        let started = if times < MOST_PUT_BACK {
-            launcher.start(&name, missed)
-        } else {
+        let put_back = self.used_up.get(&name);
+        let last_try = put_back.is_some_and(|put_back| put_back.is_spent(at));
+        let started = if last_try {
             launcher.start_last(&name, missed)
+        } else {
+            launcher.start(&name, missed)
         };
         match started {
             Ok(run) => {
@@ -646,11 +701,13 @@ impl<R: Run> Clock<R> {
                     stopping: false,
                     asked,
                     before,
+                    attempt: Attempt::started(last_try),
                 });
                 report.started = Some((name, missed));
             }
             Err(reason) => {
                 tracing::warn!(loop_name = %name, %reason, "a background run could not start");
+                self.used_up.remove(&name);
                 store.update(&mut |state| {
                     state.running = None;
                     let kept = state.loops.entry(name.clone()).or_default();

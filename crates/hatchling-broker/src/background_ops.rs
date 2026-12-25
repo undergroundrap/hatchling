@@ -171,6 +171,7 @@ pub fn tick_once<L: Launcher>(
     }
     let store = SealedBackgroundStore::new(&scheduler.root, key);
     let model = crate::model_hold::hold(scheduler, now);
+    clock.runs_call(&crate::model_hold::runs_call(scheduler));
     let ticked = clock.tick(
         now,
         gate(
@@ -482,6 +483,55 @@ mod tests {
         let memory = whole.loops.get("memory").unwrap();
         assert_eq!(memory.outcome, Some(Released::Stopped));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A key changed, runs may call another account: how often the memory loop
+    /// was turned away as its model's calls are used up is counted anew
+    /// (#1444).
+    #[test]
+    fn a_changed_key_begins_a_used_up_loops_count_anew() {
+        struct UsedUp;
+        impl Run for UsedUp {
+            fn poll(&mut self) -> Option<Outcome> {
+                Some(Outcome::CallsUsedUp { until: T0 })
+            }
+            fn stop(&mut self) {}
+        }
+        struct TurnedAway(std::cell::Cell<u32>);
+        impl Launcher for TurnedAway {
+            type Run = UsedUp;
+            fn start(&self, _: &str, _: bool) -> Result<UsedUp, String> {
+                Ok(UsedUp)
+            }
+            fn start_last(&self, _: &str, _: bool) -> Result<UsedUp, String> {
+                self.0.set(self.0.get() + 1);
+                Ok(UsedUp)
+            }
+        }
+        let root = root("used-up-key");
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        std::fs::create_dir_all(config.owner_dir()).unwrap();
+        let launcher = TurnedAway(std::cell::Cell::default());
+        let mut clock = Clock::new(loops());
+        activity(&config, &key, at(T0)).unwrap();
+        // Each hour the run before is turned away, and one starts again.
+        let mut last_tries = |hour: i64| {
+            let now = at(T0 + hour * 3_600);
+            let report = tick_once(&mut clock, &config, &key, None, &launcher, now).unwrap();
+            assert!(report.started.is_some(), "{hour}");
+            launcher.0.get()
+        };
+        let mut seen = Vec::new();
+        for hour in 1..4 {
+            seen.push(last_tries(hour));
+        }
+        crate::model_hold::key_changed(&config, None, at(T0 + 3 * 3_600 + 60)).unwrap();
+        for hour in 4..8 {
+            seen.push(last_tries(hour));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(seen, [0, 0, 0, 0, 0, 0, 1]);
     }
 
     /// WO-058: a chat run's end is activity. The memory loop is due an hour

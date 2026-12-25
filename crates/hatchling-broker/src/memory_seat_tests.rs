@@ -195,21 +195,21 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
 #[test]
 fn a_run_whose_key_was_refused_says_so_and_is_no_try() {
     for came in [NothingCame::Unsaid, NothingCame::Unfinished] {
-        let seen = came.seen(true, true);
+        let seen = came.seen(true, Some(77));
         assert_eq!(
             seen.to_string(),
             "the model's provider refused Hatchling's key"
         );
         assert_eq!(seen.outcome(), Outcome::KeyRefused);
         assert!(!seen.the_windows());
-        let seen = came.seen(false, true);
+        let seen = came.seen(false, Some(77));
         assert_eq!(seen.to_string(), "the model's calls are used up for now");
-        assert_eq!(seen.outcome(), Outcome::CallsUsedUp);
+        assert_eq!(seen.outcome(), Outcome::CallsUsedUp { until: 77 });
         assert!(!seen.the_windows());
-        assert_eq!(came.seen(false, false).to_string(), came.to_string());
-        assert_eq!(came.seen(false, false).outcome(), Outcome::Failed);
+        assert_eq!(came.seen(false, None).to_string(), came.to_string());
+        assert_eq!(came.seen(false, None).outcome(), Outcome::Failed);
     }
-    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true, true);
+    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true, Some(77));
     assert_eq!(judged.outcome(), Outcome::Failed);
     assert!(judged.the_windows());
 }
@@ -634,11 +634,11 @@ fn a_run_ends_as_its_models_calls_are_used_up() {
     for (tag, code) in [("seat-used-up-1", 1), ("seat-used-up-2", 0)] {
         let mut run = ending(&config, &key, LoopState::default());
         let hit = HeldHit::default();
-        hit.used_up_told();
+        hit.used_up_told(77);
         let cell = crate::run_launcher::tests::exited_run(tag, code, &unfinished);
         run.cell = Some((cell, hit));
         let ends = background::Run::poll(&mut run);
-        assert_eq!(ends, Some(Outcome::CallsUsedUp), "{code}");
+        assert_eq!(ends, Some(Outcome::CallsUsedUp { until: 77 }), "{code}");
     }
 }
 

@@ -97,7 +97,7 @@ use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
-use crate::model_hold::{MOST_PUT_BACK, ModelHold};
+use crate::model_hold::{Attempt, ModelHold, PutBack};
 use crate::schedule::{
     Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
 };
@@ -375,8 +375,12 @@ pub enum Ending {
         acted: bool,
     },
     /// Its model's calls were used up before one was answered, and before it
-    /// did anything, as the broker saw it (#1444): it's always put back.
-    CallsUsedUp,
+    /// did anything, as the broker saw it (#1444): it's put back, unless this
+    /// was its last try ([`Launcher::launch_last`]).
+    CallsUsedUp {
+        /// Until when, in Unix seconds, as the provider said.
+        until: i64,
+    },
 }
 
 /// Where a run's secret was caught going: all the person is told of it,
@@ -410,9 +414,10 @@ pub trait Launcher {
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String>;
 
     /// Starts one run for the last time in a row: its model's calls were used
-    /// up each time before (#1444). Turned away once more, it's to end as any
-    /// run that failed, not as [`Ending::CallsUsedUp`], and to hold nothing
-    /// else.
+    /// up each time before (#1444).
+    ///
+    /// Turned away once more, it's to hold nothing else, and its
+    /// [`Ending::CallsUsedUp`] is taken as a run that failed.
     ///
     /// # Errors
     ///
@@ -576,8 +581,12 @@ pub struct FailureNotice {
     /// Whether it didn't start as its record had lost the script it was
     /// ([`LOST_SCRIPT`]): nothing is wrong with the install then.
     pub lost_script: bool,
-    /// Whether it was a script that was to run once: its schedule goes with
-    /// this run, so it won't run again by itself.
+    /// How many times it was tried, when each time its model's calls were
+    /// used up before one was answered (#1444), and it isn't put back again.
+    pub tries: Option<u32>,
+    /// Whether it was to run once, and was a script or has its
+    /// [`Self::tries`] behind it: its schedule goes with this run, so it
+    /// won't run again by itself.
     pub last: bool,
 }
 
@@ -643,18 +652,20 @@ struct Active<R> {
     event: Option<HookSource>,
     /// Whether its fire was one the owner had retried.
     retried: bool,
+    /// What it is for it to be turned away as its model's calls are used up.
+    attempt: Attempt,
 }
 
 impl<R> Active<R> {
-    /// Whether it ended as its model's calls were used up.
-    const fn used_up(&self) -> bool {
-        matches!(
-            self.ended,
+    /// Until when its model's calls are used up, when it ended for that.
+    const fn used_up(&self) -> Option<i64> {
+        match self.ended {
             Some(Outcome::Failed {
-                ending: Some(Ending::CallsUsedUp),
+                ending: Some(Ending::CallsUsedUp { until }),
                 ..
-            })
-        )
+            }) => Some(until),
+            _ => None,
+        }
     }
 }
 
@@ -720,9 +731,12 @@ pub struct Dispatcher<R> {
     refused: BTreeMap<String, u64>,
     /// The schedules and hooks whose run was put back as its model's calls
     /// were used up (#1444): when that fire was due, `None` for a hook's
-    /// event, and how many times in a row. Not stored: after a restart it's
+    /// event, and how often in a row. Not stored: after a restart it's
     /// counted anew.
-    used_up: BTreeMap<String, (Option<i64>, u32)>,
+    used_up: BTreeMap<String, (Option<i64>, PutBack)>,
+    /// What a run started now would call, as last said
+    /// ([`Self::runs_call`]).
+    calls: Option<String>,
 }
 
 /// An event whose hooks haven't started yet.
@@ -747,6 +761,7 @@ impl<R> Default for Dispatcher<R> {
             told: HashMap::new(),
             refused: BTreeMap::new(),
             used_up: BTreeMap::new(),
+            calls: None,
         }
     }
 }
@@ -763,6 +778,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("told", &self.told.len())
             .field("refused", &self.refused.len())
             .field("used_up", &self.used_up.len())
+            .field("calls", &self.calls.is_some())
             .finish()
     }
 }
@@ -843,6 +859,25 @@ impl<R: Run> Dispatcher<R> {
         !self.uncertain.is_empty()
     }
 
+    /// Notes what a run started now would call: `what` names the model, its
+    /// server and the key there is, however the caller writes them, and is
+    /// only compared.
+    ///
+    /// To be said before each look. How often a run was put back
+    /// ([`Ending::CallsUsedUp`]) says nothing of another, which never turned
+    /// it away: each count begins anew, and one that's still running counts
+    /// for none.
+    pub fn runs_call(&mut self, what: &str) {
+        if self.calls.as_deref() == Some(what) {
+            return;
+        }
+        self.calls = Some(what.to_owned());
+        self.used_up.clear();
+        for active in self.active.values_mut() {
+            active.attempt = Attempt::Superseded;
+        }
+    }
+
     /// Runs one tick at `now`. See the module docs for what it does.
     ///
     /// # Errors
@@ -864,7 +899,7 @@ impl<R: Run> Dispatcher<R> {
         // Looked at whatever else the tick does, so it's right after a pause.
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.poll();
-        self.put_back_refused(services, &mut report);
+        self.put_back_refused(now, services, &mut report);
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         // Taken before anything the store can fail: the caller has them no
@@ -940,10 +975,24 @@ impl<R: Run> Dispatcher<R> {
             .min_by_key(|(last, _)| *last)
     }
 
-    /// Forgets how often each run was put back whose fire isn't waited for
-    /// any more: its schedule was cancelled, or moved on by a pause, or no
-    /// event waits for the hook.
+    /// Forgets how often each schedule's run was put back whose fire isn't
+    /// waited for any more: it was cancelled, or moved on by a pause.
     fn forget_used_up(&mut self, schedules: &[Schedule]) {
+        let Self {
+            active, used_up, ..
+        } = self;
+        used_up.retain(|id, (fire, _)| {
+            let due = schedules
+                .iter()
+                .find(|schedule| schedule.id == *id)
+                .and_then(|schedule| Some(schedule.due()?.as_second()));
+            active.contains_key(id) || fire.is_none() || *fire == due
+        });
+    }
+
+    /// The same for the hooks, as events have gone: one whose event isn't
+    /// kept for it any more. Its next event is another.
+    fn forget_hooks_used_up(&mut self) {
         let Self {
             active,
             events,
@@ -951,23 +1000,19 @@ impl<R: Run> Dispatcher<R> {
             ..
         } = self;
         used_up.retain(|id, (fire, _)| {
-            let due = schedules
-                .iter()
-                .find(|schedule| schedule.id == *id)
-                .and_then(|schedule| Some(schedule.due()?.as_second()));
-            let event = events.iter().any(|event| {
+            let waits = events.iter().any(|event| {
                 let hooks = event.hooks.as_ref();
-                hooks.is_none_or(|ids| ids.contains(id))
+                hooks.is_some_and(|ids| ids.contains(id))
             });
-            active.contains_key(id) || if fire.is_some() { *fire == due } else { event }
+            active.contains_key(id) || fire.is_some() || waits
         });
     }
 
-    /// Whether a run of `id` that starts now has been put back as often as it
-    /// may be, its model's calls used up each time.
-    fn on_its_last_try(&self, id: &str) -> bool {
-        let times = self.used_up.get(id).map(|(_, times)| *times);
-        times.is_some_and(|times| times >= MOST_PUT_BACK)
+    /// Whether a run of `id` that starts at `now` has been put back as often
+    /// as it may be, its model's calls used up each time.
+    fn on_its_last_try(&self, id: &str, now: Timestamp) -> bool {
+        let put_back = self.used_up.get(id).map(|(_, put_back)| *put_back);
+        put_back.is_some_and(|put_back| put_back.is_spent(now.as_second()))
     }
 
     /// Whether `schedule`, its fire `retried` by the owner or not, waits
@@ -1255,6 +1300,7 @@ impl<R: Run> Dispatcher<R> {
                         keeps_running: false,
                         retried: false,
                     },
+                    now,
                     services,
                     report,
                 );
@@ -1266,6 +1312,7 @@ impl<R: Run> Dispatcher<R> {
                 tell_waited(&run, before, now, services, report);
             }
         }
+        self.forget_hooks_used_up();
         Ok(())
     }
 
@@ -1288,6 +1335,7 @@ impl<R: Run> Dispatcher<R> {
                 "paused before its hooks started: none starts on it, then or later"
             );
         }
+        self.forget_hooks_used_up();
     }
 
     /// Whether a run ended since the last look. It asks the runs alone,
@@ -1323,7 +1371,7 @@ impl<R: Run> Dispatcher<R> {
     {
         let mut report = TickReport::default();
         let hold = self.short.holds(services.memory_low, now.as_second());
-        self.put_back_refused(services, &mut report);
+        self.put_back_refused(now, services, &mut report);
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         self.deliver_stored(services, &mut report)?;
@@ -1384,18 +1432,45 @@ impl<R: Run> Dispatcher<R> {
         events
     }
 
+    /// Takes each run that was turned away on its last try as one that
+    /// failed, and finished. Not once runs call another model than it did: its
+    /// count is gone, and it's put back as any.
+    fn end_last_tries(&mut self) {
+        let Self {
+            active, used_up, ..
+        } = self;
+        let mut finished = Vec::new();
+        for (id, active) in active {
+            let over = active.attempt == Attempt::Last && active.used_up().is_some();
+            let Some((_, put_back)) = used_up.get(id).filter(|_| over) else {
+                continue;
+            };
+            let tried = put_back.times().saturating_add(1);
+            tracing::warn!(%id, tried, "the model's provider turned this run away each time it was tried: it isn't put back again");
+            active.ended = Some(turned_away_each_time(tried));
+            if active.kind == Kind::Schedule {
+                finished.push(id.clone());
+            }
+        }
+        for schedule_id in finished {
+            self.keep_event(HookSource::ScheduleRunFinished { schedule_id });
+        }
+    }
+
     /// Puts back each run whose model's provider turned it away before it
     /// did anything (#1444): its schedule is due as it was, so a pause after
     /// that isn't what it missed, and a hook's event is kept for it. It isn't a
     /// fire that failed, and nobody is told of it as one. One the store
     /// can't put back yet is tried again. Those put back as their model's
-    /// calls were used up are counted: a fire is put back for that
-    /// [`MOST_PUT_BACK`] times in a row at most.
+    /// calls were used up are counted ([`PutBack`]): a fire that was for that
+    /// has a last try.
     fn put_back_refused<S: Store, L, D: Delivery>(
         &mut self,
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
+        self.end_last_tries();
         let refused: Vec<(String, i64, bool, Option<HookSource>)> = self
             .active
             .iter()
@@ -1423,18 +1498,34 @@ impl<R: Run> Dispatcher<R> {
                 }
             }
             tracing::warn!(%id, "the model's provider turned this run away before it did anything: it waits, still due");
-            let ended = self.active.remove(&id);
-            if ended.as_ref().is_some_and(Active::used_up) {
-                let fire = ended.filter(|run| run.kind == Kind::Schedule).map(|_| due);
-                let (_, times) = self.used_up.entry(id.clone()).or_insert((fire, 0));
-                *times = times.saturating_add(1);
-            } else {
-                self.used_up.remove(&id);
+            if let Some(ended) = self.active.remove(&id) {
+                self.count_used_up(&id, &ended, now);
             }
             let latest = self.refused.values().max().copied().unwrap_or_default();
             self.refused.insert(id.clone(), latest.saturating_add(1));
             report.put_back.push(id);
         }
+    }
+
+    /// Counts, at `now`, that the run of `id` was put back, if it `ended` as
+    /// its model's calls are used up. One turned away for its key begins the
+    /// count anew, and one that called another model than runs do now says
+    /// nothing of this one.
+    fn count_used_up(&mut self, id: &str, ended: &Active<R>, now: Timestamp) {
+        let before = self.used_up.remove(id);
+        let Some(until) = ended
+            .used_up()
+            .filter(|_| ended.attempt != Attempt::Superseded)
+        else {
+            return;
+        };
+        let now = now.as_second();
+        let put_back = before.map_or_else(
+            || PutBack::first(until, now),
+            |(_, before)| before.again(until, now),
+        );
+        let fire = (ended.kind == Kind::Schedule).then(|| ended.due.as_second());
+        self.used_up.insert(id.to_owned(), (fire, put_back));
     }
 
     /// Stores each result that ended and isn't stored yet. A schedule
@@ -1558,7 +1649,8 @@ impl<R: Run> Dispatcher<R> {
                 reason,
             };
             let task = schedule.task_shown.then_some(schedule.called());
-            let last = schedule.script.is_some() && schedule.ledger.exhausted;
+            let told_of = schedule.script.is_some() || tries(outcome).is_some();
+            let last = told_of && schedule.ledger.exhausted;
             let channel = &schedule.channel;
             if !told.contains_key(id) && tell_failed(id, outcome, channel, (task, last), services) {
                 told.insert(id.clone(), *due);
@@ -1713,6 +1805,7 @@ impl<R: Run> Dispatcher<R> {
                     keeps_running: schedule.keeps_running,
                     retried: schedule.ledger.retried,
                 },
+                now,
                 services,
                 report,
             ),
@@ -1797,6 +1890,7 @@ impl<R: Run> Dispatcher<R> {
                             keeps_running: schedule.keeps_running,
                             retried,
                         },
+                        now,
                         services,
                         report,
                     );
@@ -1860,13 +1954,14 @@ impl<R: Run> Dispatcher<R> {
         }
     }
 
-    /// Starts one run of a schedule or hook: skipped while its previous
+    /// Starts one run of a schedule or hook at `now`: skipped while its previous
     /// run is active, with the grants the creator still holds. A schedule
     /// run starts only on a committed claim; one that can't start is
     /// recorded as such, and parked from the store.
     fn start<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
         start: &Start<'_>,
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
@@ -1900,9 +1995,10 @@ impl<R: Run> Dispatcher<R> {
         };
         // It has its turn: one they retry after this starts again.
         self.refused.remove(&id);
+        let last_try = start.script.is_none() && self.on_its_last_try(&id, now);
         let launched = match start.script {
             Some(script) => services.launcher.launch_script(request, script),
-            None if self.on_its_last_try(&id) => services.launcher.launch_last(request),
+            None if last_try => services.launcher.launch_last(request),
             None => services.launcher.launch(request),
         };
         let (run, ended) = match launched {
@@ -1935,6 +2031,7 @@ impl<R: Run> Dispatcher<R> {
                 ended,
                 event: start.event.clone(),
                 retried: start.retried,
+                attempt: Attempt::started(last_try),
             },
         );
         // A run that didn't start is stored, or for a hook parked, now.
@@ -2017,10 +2114,41 @@ const fn refused_unstarted(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Failed {
-            ending: Some(Ending::KeyRefused { acted: false } | Ending::CallsUsedUp),
+            ending: Some(Ending::KeyRefused { acted: false } | Ending::CallsUsedUp { .. }),
             ..
         }
     )
+}
+
+/// What's kept of a run that was turned away on its last try, before how
+/// many times it was tried.
+const TRIED: &str = "It was tried ";
+
+/// What's kept after that ([`TRIED`]).
+const TURNED_AWAY: &str =
+    " times, and its calls were turned away each time: a limit on them was used up.";
+
+/// What a run comes to that was turned away on its last try, `tried` times in
+/// all (#1444). It's stored as its agent would say it: a server that's busy.
+/// How often is in what's kept for the owner, and read from there
+/// ([`tries`]): a record has no other place for it that an older Hatchling
+/// knows.
+fn turned_away_each_time(tried: u32) -> Outcome {
+    let busy = hatchling_core::run_failure::RunFailure::ModelBusy.code();
+    Outcome::Failed {
+        reason: format!("{TRIED}{tried}{TURNED_AWAY}"),
+        ending: Some(Ending::Exited(i32::from(busy))),
+    }
+}
+
+/// How many times the run that came to `outcome` was tried, when it was
+/// turned away each time ([`turned_away_each_time`]).
+fn tries(outcome: &Outcome) -> Option<u32> {
+    let Outcome::Failed { reason, .. } = outcome else {
+        return None;
+    };
+    let tried = reason.strip_prefix(TRIED)?.strip_suffix(TURNED_AWAY)?;
+    tried.parse().ok()
 }
 
 /// Keeps a stopped run's result, `parked`, for the owner, then holds its
@@ -2042,9 +2170,8 @@ fn hold_stopped<S: Store>(
 
 /// Tells the person on `channel` that the run of `id` failed, or didn't
 /// start, naming `task`, the owner's own text, when there is one: no
-/// scheduled run fails silently. `last` says it was a script that was to run
-/// once. An output isn't told of: it's delivered. Returns whether the notice
-/// went out.
+/// scheduled run fails silently. `last` is [`FailureNotice::last`]. An output
+/// isn't told of: it's delivered. Returns whether the notice went out.
 fn tell_failed<S, L, D: Delivery>(
     id: &str,
     outcome: &Outcome,
@@ -2072,6 +2199,7 @@ fn tell_failed<S, L, D: Delivery>(
         started,
         ending,
         lost_script: matches!(outcome, Outcome::NotStarted { reason } if reason == LOST_SCRIPT),
+        tries: tries(outcome),
         last,
     };
     let told = services.delivery.notify_failure(channel, &notice);
@@ -2418,7 +2546,7 @@ mod tests {
             keeps_running: true,
             retried: false,
         };
-        dispatcher.start(&start, &services, &mut report);
+        dispatcher.start(&start, due, &services, &mut report);
         let asked = launcher.0.borrow();
         let request = asked.first().unwrap();
         assert_eq!(
@@ -2440,7 +2568,7 @@ mod tests {
         assert_eq!(dispatcher.active(), 1);
         drop(asked);
         // A second start while it runs is skipped, not launched again.
-        dispatcher.start(&start, &services, &mut report);
+        dispatcher.start(&start, due, &services, &mut report);
         assert_eq!(launcher.0.borrow().len(), 1);
         assert_eq!(report.skipped, [String::from("sch-1")]);
     }
@@ -2759,6 +2887,7 @@ mod tests {
             started: true,
             ending: Some(Ending::Exited(69)),
             lost_script: false,
+            tries: None,
             last: false,
         };
         assert_eq!(
@@ -2773,6 +2902,7 @@ mod tests {
                         started: false,
                         ending: None,
                         lost_script: false,
+                        tries: None,
                         last: false,
                     }
                 ),
@@ -2905,6 +3035,7 @@ mod tests {
             ended: None,
             event: None,
             retried: false,
+            attempt: Attempt::Counted,
         };
         let mut now_report = TickReport::default();
         deliver_now("hook-1", &active, &output, &services, &mut now_report);
@@ -2932,6 +3063,7 @@ mod tests {
                 ended: Some(output),
                 event: None,
                 retried: false,
+                attempt: Attempt::Counted,
             },
         );
         dispatcher.store_ended(&services, &mut report);
@@ -3103,6 +3235,7 @@ mod tests {
                     }),
                     event: None,
                     retried: false,
+                    attempt: Attempt::Counted,
                 },
             );
             let services = Services {

@@ -284,9 +284,10 @@ impl FakeRun {
     }
 
     /// Ends it as a run whose model's calls were used up before one was
-    /// answered.
-    fn use_up(&self) {
-        *self.ending.borrow_mut() = Some(Ending::CallsUsedUp);
+    /// answered, `until` then.
+    fn use_up(&self, until: &str) {
+        let until = ts(until).as_second();
+        *self.ending.borrow_mut() = Some(Ending::CallsUsedUp { until });
         self.finish(Err("the model's calls are used up"));
     }
 }
@@ -635,7 +636,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, calls: false }"
     );
     schedule(
         &world.store,
@@ -646,7 +647,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0, used_up: 0, calls: false }"
     );
 }
 
@@ -2878,7 +2879,7 @@ fn a_run_whose_calls_were_used_up_is_put_back() {
     };
     schedule(&world.store, "sch-once", once, "2026-09-05T00:00:00Z");
     assert_eq!(world.ticks(60, 61), [(60, String::from("sch-once"))]);
-    world.launcher.run(0).use_up();
+    world.launcher.run(0).use_up(&minute(62));
     world.model = ModelHold::On;
     assert_eq!(world.tick(&minute(61)).put_back, ["sch-once"]);
     assert_eq!(world.tick(&minute(62)).model_waits, ["sch-once"]);
@@ -2896,38 +2897,125 @@ impl World {
     /// The run at `place` ends as its model's calls are used up, in the
     /// minute `at`, which hold it, and are over in the next.
     fn used_up(&mut self, place: usize, at: u32) -> TickReport {
-        self.launcher.run(place).use_up();
+        self.used_up_until(place, at, at + 1)
+    }
+
+    /// The same, but they're used up until the minute `until`, and a call
+    /// that's answered lets go of that at once.
+    fn used_up_until(&mut self, place: usize, at: u32, until: u32) -> TickReport {
+        self.launcher.run(place).use_up(&minute(until));
         self.model = ModelHold::On;
         let report = self.tick(&minute(at));
         self.model = ModelHold::Off;
         report
     }
+
+    /// The runs started as a last try, by their place.
+    fn last_tries(&self) -> Vec<usize> {
+        self.launcher.last_tries.borrow().clone()
+    }
+
+    /// How many times each failed run the owner was told of was tried, and
+    /// whether that was all.
+    fn told_tries(&self) -> Vec<(Option<u32>, bool)> {
+        let failures = self.delivery.failures.borrow();
+        failures
+            .iter()
+            .map(|told| (told.tries, told.last))
+            .collect()
+    }
 }
 
-/// The same fire is put back three times in a row at most as its model's
-/// calls are used up. The fourth is told it's the last: it ends as any that
-/// failed, its owner is told, and a one-off is over (#1444).
-#[test]
-fn a_fire_used_up_three_times_in_a_row_has_one_last_try() {
-    let mut world = World::new();
+/// Stores a schedule of one fire, at 09:00, the minute 60.
+fn once(world: &World, id: &str) {
     let once = ScheduleSpec::Once {
         at: String::from("2026-09-05T09:00"),
         tz: String::from("UTC"),
     };
-    schedule(&world.store, "sch-once", once, "2026-09-05T00:00:00Z");
+    schedule(&world.store, id, once, "2026-09-05T00:00:00Z");
+}
+
+/// The same fire is put back three times in a row at most as its model's
+/// calls are used up, and an hour on the fourth is told it's the last: turned
+/// away again it failed, its owner is told how often it was tried, and a
+/// one-off is over (#1444). So its finishing starts what's on it.
+#[test]
+fn a_fire_used_up_three_times_in_a_row_has_one_last_try() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    let finished = HookSource::ScheduleRunFinished {
+        schedule_id: String::from("sch-once"),
+    };
+    world.hook("hook-1", finished, vec![send("local")]);
     for (time, at) in [(0, 60), (1, 70), (2, 80)] {
         assert_eq!(world.ticks(at, at + 1), [(at, String::from("sch-once"))]);
         let report = world.used_up(time, at + 1);
         assert_eq!(report.put_back, ["sch-once"], "{time}");
-        assert_eq!(*world.launcher.last_tries.borrow(), Vec::<usize>::new());
     }
-    assert_eq!(world.ticks(90, 91).len(), 1);
-    assert_eq!(*world.launcher.last_tries.borrow(), [3]);
-    world.launcher.run(3).finish(Err("the model is busy"));
-    let report = world.tick(&minute(91));
+    assert_eq!(world.ticks(120, 121).len(), 1, "59 minutes on");
+    assert_eq!(world.last_tries(), Vec::<usize>::new());
+    assert_eq!(world.used_up(3, 121).put_back, ["sch-once"]);
+    // The owner paused and went on: it's due as it was, so it's the same fire.
+    world.pauses += 1;
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [4]);
+    let report = world.used_up(4, 131);
+    assert_eq!(report.put_back, Vec::<String>::new());
     assert_eq!(report.removed, ["sch-once"], "{report:?}");
-    assert_eq!(world.delivery.failures.borrow().len(), 1);
-    assert_eq!(world.store.parked.borrow().len(), 1);
+    assert_eq!(world.told_tries(), [(Some(5), true)]);
+    let parked = world.store.parked.borrow().clone();
+    let kept: Vec<_> = parked.iter().map(|parked| parked.text.as_str()).collect();
+    assert_eq!(
+        kept,
+        [
+            "It was tried 5 times, and its calls were turned away each time: a limit on them was used up."
+        ]
+    );
+    assert_eq!(world.ticks(132, 133), [(132, String::from("hook-1"))]);
+}
+
+/// A last try that ends any other way is told of as any that failed, and one
+/// that isn't a one-off runs at its next fire, counted anew (#1444).
+#[test]
+fn a_last_try_that_fails_otherwise_says_what_it_did() {
+    let mut world = World::new();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    world.launcher.run(3).finish(Err("the model is busy"));
+    assert_eq!(world.tick(&minute(131)).parked, ["s"]);
+    assert_eq!(world.told_tries(), [(None, false)]);
+    assert_eq!(world.ticks(240, 241).len(), 1, "noon, its next");
+    assert_eq!(world.used_up(4, 241).put_back, ["s"]);
+    assert_eq!(world.last_tries(), [3]);
+}
+
+/// Put back again before the time its provider gave, as a chat message was
+/// answered meanwhile, a fire isn't counted once more: only what comes after
+/// that time is (#1444).
+#[test]
+fn a_fire_used_up_again_before_its_time_is_not_counted() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    for (time, at) in [(0, 60), (1, 100), (2, 125), (3, 200)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        let report = world.used_up_until(time, at + 1, 600);
+        assert_eq!(report.put_back, ["sch-once"], "{time}");
+    }
+    for (time, at) in [(4, 599), (5, 610)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.last_tries(), Vec::<usize>::new(), "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(620, 621).len(), 1);
+    assert_eq!(world.last_tries(), [6]);
+    assert_eq!(world.used_up(6, 621).removed, ["sch-once"]);
+    assert_eq!(world.told_tries(), [(Some(7), true)]);
 }
 
 /// In a row is of one fire, and for that alone: a run that ends any other
@@ -2935,36 +3023,71 @@ fn a_fire_used_up_three_times_in_a_row_has_one_last_try() {
 /// next fire of a schedule that moved on (#1444).
 #[test]
 fn how_often_a_fire_was_used_up_is_counted_in_a_row() {
-    let mut world = World::new();
-    let often = cron("*/10 * * * *", "UTC");
-    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
-    let mut place = 0;
-    let mut twice = |world: &mut World, at: u32| {
-        for at in [at, at + 2] {
-            assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
-            let _ = world.used_up(place, at + 1);
-            place += 1;
+    for between in ["done", "refused", "moved on"] {
+        let mut world = World::new();
+        let hourly = cron("0 * * * *", "UTC");
+        schedule(&world.store, "s", hourly, "2026-09-05T08:59:00Z");
+        for (time, at) in [(0, 60), (1, 62)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{between}: {at}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
         }
-        assert_eq!(world.ticks(at + 4, at + 5).len(), 1, "{at}");
-        place += 1;
-        world.launcher.run(place - 1)
-    };
-    twice(&mut world, 60).finish(Ok("done"));
-    assert_eq!(world.tick(&minute(65)).delivered, ["s"]);
-    twice(&mut world, 70).refuse(false);
-    world.model = ModelHold::On;
-    assert_eq!(world.tick(&minute(75)).put_back, ["s"], "still due");
-    world.model = ModelHold::Off;
-    twice(&mut world, 76).finish(Ok("done"));
-    assert_eq!(world.tick(&minute(81)).delivered, ["s"]);
-    // Put back three times, and moved on to its next, as a pause does.
-    let _ = twice(&mut world, 90);
-    assert_eq!(world.used_up(11, 95).put_back, ["s"]);
-    if let Some(moved) = world.store.schedules.borrow_mut().get_mut("s") {
-        moved.next_due = ts(&minute(100)).as_second();
+        assert_eq!(world.ticks(64, 65).len(), 1);
+        match between {
+            "done" => {
+                world.launcher.run(2).finish(Ok("done"));
+                assert_eq!(world.tick(&minute(65)).delivered, ["s"]);
+            }
+            "refused" => {
+                world.launcher.run(2).refuse(false);
+                world.model = ModelHold::On;
+                assert_eq!(world.tick(&minute(65)).put_back, ["s"], "still due");
+                world.model = ModelHold::Off;
+            }
+            _ => {
+                // Put back three times, and moved on, as a pause does.
+                assert_eq!(world.used_up(2, 65).put_back, ["s"]);
+                if let Some(moved) = world.store.schedules.borrow_mut().get_mut("s") {
+                    moved.next_due = ts(&minute(125)).as_second();
+                }
+            }
+        }
+        for (time, at) in [(3, 125), (4, 130)] {
+            assert_eq!(world.ticks(at, at + 1).len(), 1, "{between}: {at}");
+            assert_eq!(world.last_tries(), Vec::<usize>::new(), "{between}");
+            assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+        }
     }
-    assert_eq!(world.ticks(96, 101), [(100, String::from("s"))]);
-    assert_eq!(*world.launcher.last_tries.borrow(), Vec::<usize>::new());
+}
+
+/// Once runs call another model, server or key, how often a run was turned
+/// away says nothing: it's counted anew, and one that was running then isn't
+/// counted, nor over if it was its last try (#1444).
+#[test]
+fn another_model_begins_every_used_up_count_anew() {
+    let mut world = World::new();
+    once(&world, "sch-once");
+    world.dispatcher.runs_call("one");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        world.dispatcher.runs_call("one");
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(130, 131).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    world.dispatcher.runs_call("other");
+    assert_eq!(world.used_up(3, 131).put_back, ["sch-once"], "its last");
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    for (time, at) in [(4, 132), (5, 140)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["sch-once"]);
+    }
+    assert_eq!(world.ticks(200, 201).len(), 1, "two that count");
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.used_up(6, 201).put_back, ["sch-once"]);
+    // Three, and none was running as runs called a third.
+    world.dispatcher.runs_call("a third");
+    assert_eq!(world.ticks(210, 211).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
 }
 
 /// An event's run that's turned away as its model's calls are used up is put
@@ -2978,13 +3101,13 @@ fn an_events_run_used_up_is_put_back_with_its_event() {
     let first = world.tick_with(&minute(60), &[local()]);
     assert_eq!(first.launched.len(), 1);
     world.hook("hook-2", local(), vec![send("local")]);
-    for (time, at) in [(0, 61), (1, 63), (2, 65)] {
+    for (time, at) in [(0, 61), (1, 63), (2, 121)] {
         let report = world.used_up(time, at);
         assert_eq!(report.put_back, ["hook-1"], "{time}");
         assert_eq!(report.model_waits, ["hook-1"], "{time}");
         assert_eq!(world.ticks(at + 1, at + 2).len(), 1, "{time}");
     }
-    assert_eq!(*world.launcher.last_tries.borrow(), [3]);
+    assert_eq!(world.last_tries(), [3]);
     let events: Vec<_> = world
         .requests()
         .iter()
@@ -2995,12 +3118,60 @@ fn an_events_run_used_up_is_put_back_with_its_event() {
         vec![Some(local()); 4],
         "the event it was started for"
     );
-    world.launcher.run(3).finish(Err("the model is busy"));
+    world.launcher.run(3).use_up(&minute(124));
     // The next message is another event, though it's come as that one ended,
     // and both hooks are on it.
-    let report = world.tick_with(&minute(68), &[local()]);
+    let report = world.tick_with(&minute(124), &[local()]);
     assert_eq!((report.launched.len(), report.parked.len()), (2, 1));
-    assert_eq!(world.launcher.last_tries.borrow().len(), 1);
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+    assert_eq!(world.last_tries().len(), 1);
+}
+
+/// How often a hook's run was put back is of the event it was for: once that
+/// one is gone, by a pause or as the hook is held for the owner, the next is
+/// counted anew, though it's of the same kind and comes at once (#1444).
+#[test]
+fn a_hooks_count_goes_with_its_event() {
+    for gone in ["paused", "held"] {
+        let mut world = World::new();
+        let local = || message("local");
+        world.hook("hook-1", local(), vec![send("local")]);
+        world.hook("hook-2", local(), vec![send("local")]);
+        let first = world.tick_with(&minute(60), &[local()]);
+        assert_eq!(first.launched.len(), 2);
+        let mine = |world: &World, from: usize| {
+            let requests = world.requests();
+            let mut own = requests.iter().enumerate().skip(from);
+            own.find(|(_, run)| run.schedule_id == "hook-1")
+                .map(|(place, _)| place)
+                .unwrap()
+        };
+        let mut place = mine(&world, 0);
+        for at in [61, 63, 121] {
+            assert_eq!(world.used_up(place, at).put_back, ["hook-1"], "{at}");
+            if at < 121 {
+                assert_eq!(world.ticks(at + 1, at + 2).len(), 1);
+                place = mine(&world, place + 1);
+            }
+        }
+        let hold = |world: &World, held: bool| {
+            for hook in world.store.hooks.borrow_mut().iter_mut() {
+                hook.held = held && hook.id == "hook-1";
+            }
+        };
+        if gone == "paused" {
+            world.paused = Pause::On;
+            world.pauses += 1;
+        } else {
+            hold(&world, true);
+        }
+        assert_eq!(world.tick(&minute(122)).launched, [], "{gone}");
+        world.paused = Pause::Off;
+        hold(&world, false);
+        let next = world.tick_with(&minute(123), &[local()]);
+        assert_eq!(next.launched, [(String::from("hook-1"), false)]);
+        assert_eq!(world.last_tries(), Vec::<usize>::new(), "{gone}");
+    }
 }
 
 /// Only what would start now waits for the model: not a schedule whose fire

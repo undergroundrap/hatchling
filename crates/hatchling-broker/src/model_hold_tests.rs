@@ -116,9 +116,12 @@ fn a_call_answered_since_lets_it_go() {
     assert_eq!(hold(&config.scheduler, at(T0 + 12)), ModelHold::On);
     answered(&server, T0 + 10, T0 + 12);
     assert_eq!(hold(&config.scheduler, at(T0 + 13)), ModelHold::Off);
-    // Answered before the refusal, by a clock set back since: it's newer.
+    // Answered seconds before the refusal, it may be noted out of order. By
+    // minutes, the clock was set back since: it's newer.
     turned_away(&server, Why::Key, T0 + 20, T0 + 20);
-    answered(&server, T0 - 3, T0 - 2);
+    answered(&server, T0 - 101, T0 - 100);
+    assert_eq!(hold(&config.scheduler, at(T0 + 21)), ModelHold::On);
+    answered(&server, T0 - 102, T0 - 101);
     assert_eq!(hold(&config.scheduler, at(T0 + 21)), ModelHold::Off);
     // Why each went is kept for each.
     let other = of("answered.second.test");
@@ -163,6 +166,29 @@ fn a_changed_key_lets_it_go() {
     // Nor before the broker has made its folder: that isn't a failure.
     std::fs::remove_dir_all(config.scheduler.owner_dir()).unwrap();
     key_changed(&config.scheduler, None, at(T0)).unwrap();
+}
+
+/// What runs call is told apart by the model, the server and when a key was
+/// last changed, and by nothing else.
+#[test]
+fn what_runs_call_changes_with_the_model_the_server_and_the_key() {
+    let (mut config, _dir) = config("calls", "calls.refused.test");
+    let first = runs_call(&config.scheduler);
+    turned_away(&of("calls.refused.test"), Why::Key, T0, T0);
+    let_go(&config.scheduler);
+    assert_eq!(runs_call(&config.scheduler), first);
+    config.scheduler.model_name = Some(String::from("other"));
+    let model = runs_call(&config.scheduler);
+    config.scheduler.model_endpoint = Some(String::from("https://calls.other.test/v1"));
+    let server = runs_call(&config.scheduler);
+    key_changed(&config.scheduler, None, at(T0)).unwrap();
+    let key = runs_call(&config.scheduler);
+    key_changed(&config.scheduler, None, at(T0 + 1)).unwrap();
+    let again = runs_call(&config.scheduler);
+    let all = [first, model, server, key, again.clone()];
+    let apart: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(apart.len(), 5, "{all:?}");
+    assert_eq!(runs_call(&config.scheduler), again);
 }
 
 /// The owner choosing the model or its server lets go what runs call now.

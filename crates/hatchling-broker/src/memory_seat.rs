@@ -86,7 +86,10 @@ pub enum NothingCame {
     /// (#1444).
     KeyRefused,
     /// Its model's calls are used up for now, as the broker saw it (#1444).
-    CallsUsedUp,
+    CallsUsedUp {
+        /// Until when, in Unix seconds.
+        until: i64,
+    },
 }
 
 impl NothingCame {
@@ -101,13 +104,16 @@ impl NothingCame {
 
     /// Why its run came to nothing, once the broker's own sight of its model
     /// calls is counted in: `key_refused` when the last was turned away for
-    /// the key, `used_up` when it was as they're used up. A step whose output was judged came to that, all the same.
+    /// the key, `used_up` until when when it was as they're used up. A step
+    /// whose output was judged came to that, all the same.
     #[must_use]
-    pub const fn seen(self, key_refused: bool, used_up: bool) -> Self {
-        if key_refused && matches!(self, Self::Unsaid | Self::Unfinished) {
+    pub const fn seen(self, key_refused: bool, used_up: Option<i64>) -> Self {
+        if !matches!(self, Self::Unsaid | Self::Unfinished) {
+            self
+        } else if key_refused {
             Self::KeyRefused
-        } else if used_up && matches!(self, Self::Unsaid | Self::Unfinished) {
-            Self::CallsUsedUp
+        } else if let Some(until) = used_up {
+            Self::CallsUsedUp { until }
         } else {
             self
         }
@@ -118,7 +124,7 @@ impl NothingCame {
     const fn outcome(self) -> Outcome {
         match self {
             Self::KeyRefused => Outcome::KeyRefused,
-            Self::CallsUsedUp => Outcome::CallsUsedUp,
+            Self::CallsUsedUp { until } => Outcome::CallsUsedUp { until },
             Self::Unsaid | Self::Refused(_) | Self::RefusedTwice(_) | Self::Unfinished => {
                 Outcome::Failed
             }
@@ -138,7 +144,7 @@ impl std::fmt::Display for NothingCame {
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
             Self::KeyRefused => f.write_str("the model's provider refused Hatchling's key"),
-            Self::CallsUsedUp => f.write_str("the model's calls are used up for now"),
+            Self::CallsUsedUp { .. } => f.write_str("the model's calls are used up for now"),
         }
     }
 }

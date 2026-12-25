@@ -3216,7 +3216,7 @@ mod gate_scope_tests {
                 ),
             );
             assert_eq!(status, 429);
-            assert!(hit.used_up() && !hit.key_refused(), "{name}");
+            assert!(hit.used_up().is_some() && !hit.key_refused(), "{name}");
             assert_eq!(hold, hatchling_scheduler::ModelHold::On, "{name}");
         }
     }

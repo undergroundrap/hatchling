@@ -178,7 +178,10 @@ enum TurnedAway {
     /// Hatchling's key.
     Key,
     /// The model's calls are used up.
-    UsedUp,
+    UsedUp {
+        /// Until when, in Unix seconds.
+        until: i64,
+    },
 }
 
 /// What the broker saw a tree do, for one that's turned away by its model's
@@ -192,8 +195,7 @@ struct Seen {
     answered: bool,
     /// Whether it has done something, or may have: more than read.
     acted: bool,
-    /// Whether it isn't put back once more, its model's calls used up or not
-    /// ([`HeldHit::last_try`]).
+    /// Whether it isn't put back once more ([`HeldHit::last_try`]).
     last_try: bool,
 }
 
@@ -322,18 +324,15 @@ impl HeldHit {
     }
 
     /// Notes that the model call just noted ([`Self::key_told`]) was turned
-    /// away as the model's calls are used up. Nothing on its last try.
-    pub(crate) fn used_up_told(&self) {
-        let mut tree = self.tree();
-        if !tree.seen.last_try {
-            tree.seen.turned_away = Some(TurnedAway::UsedUp);
-        }
+    /// away as the model's calls are used up `until` then.
+    pub(crate) fn used_up_told(&self, until: i64) {
+        self.tree().seen.turned_away = Some(TurnedAway::UsedUp { until });
     }
 
     /// Notes that the run has been put back as often as one may be, its
     /// model's calls used up each time: its own call may be too large to ever
-    /// pass. Turned away once more, it ends as any run that failed, and
-    /// nothing waits for what its provider said to it.
+    /// pass. Turned away once more, it isn't put back, and nothing waits for
+    /// what its provider said to it.
     pub(crate) fn last_try(&self) {
         self.tree().seen.last_try = true;
     }
@@ -360,10 +359,14 @@ impl HeldHit {
         self.tree().seen.turned_away == Some(TurnedAway::Key)
     }
 
-    /// Whether its last model call was turned away as the model's calls are
-    /// used up, with none answered before it.
-    pub(crate) fn used_up(&self) -> bool {
-        self.tree().seen.turned_away == Some(TurnedAway::UsedUp)
+    /// Until when its model's calls are used up, when its last was turned away
+    /// for that, with none answered before it.
+    pub(crate) fn used_up(&self) -> Option<i64> {
+        let turned_away = self.tree().seen.turned_away;
+        match turned_away {
+            Some(TurnedAway::UsedUp { until }) => Some(until),
+            Some(TurnedAway::Key) | None => None,
+        }
     }
 
     /// Notes that the tree did something, or may have: it isn't started over.

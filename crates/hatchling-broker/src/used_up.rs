@@ -18,20 +18,27 @@
 //!   answered chat message lifts it.
 //! - **The run itself is put back** only when none of its calls was answered,
 //!   and three times in a row at most: one call may be larger than all the
-//!   provider allows, and would be turned away each time. The fourth time it
-//!   ends as any run that failed, and nothing is held for it
-//!   ([`crate::held_check::HeldHit::last_try`]).
+//!   provider allows, and would be turned away each time. Put back before the
+//!   time of the last that counted, as an answered call let go of that, it
+//!   isn't counted, and the last try is an hour after the first at the
+//!   earliest. Turned away on that ([`crate::held_check::HeldHit::last_try`]),
+//!   it failed. It holds nothing then, unless a call of it was answered:
+//!   then it's the limit, and not that one call.
 //! - **No run is begun to find out,** as one is for a refused key.
 //! - **Let go** at that time, when a call sent since is answered, when the
 //!   clock is put back, and by whatever the owner changes, as a refused key
 //!   is ([`crate::model_hold`]). A key that's refused later goes first, for
 //!   what's begun and what's told. One refused before was taken, as the
 //!   provider counts its calls: that note goes.
-//! - **Told once** ([`Told`]), and only once something waits for it. It's over
-//!   for the owner once nothing has been turned away for a while
+//! - **Told once** ([`Told`]), and only once something waits for it. A time
+//!   that's much later than the one the owner was told is told anew, whether
+//!   it was over in between or not, and once an hour at most ([`ANEW_SECS`]).
+//!   It's over for the owner once nothing has been turned away for a while
 //!   ([`OVER_SECS`]), or a limit that starts over every few minutes would be
 //!   told of twice each time.
-//! - **In memory only,** as a refused key's note is.
+//! - **In memory only,** as a refused key's note is. After a restart nothing
+//!   is held: what's due starts, and the first run that's turned away tells it
+//!   again. How often a run was put back is counted anew too.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -41,17 +48,18 @@ use hatchling_model::{ComeBack, LONGEST_WAIT};
 use hatchling_scheduler::Timestamp;
 
 use crate::Config;
-use crate::model_hold::{Connection, MAX_NOTES, OVER_SECS, clock};
+use crate::model_hold::{Connection, MAX_NOTES, OVER_SECS, PUT_BACK_SECS, clock};
 
 /// The furthest away a time to come back is believed, in seconds: a day, and
 /// ten minutes for a clock that's behind the provider's. At its midnight, the
 /// next is a little more than a day away by such a clock.
 const MOST_SECS: u64 = 86_400 + 600;
 
-/// How far behind a note's last call the clock may be, in seconds, before it
-/// was put back since. Two calls that end at once may be noted out of order,
-/// and a clock is set right by seconds now and then.
-const PUT_BACK_SECS: i64 = 120;
+/// How much later than the time the owner was told the one there is now has to
+/// be, in seconds, for them to be told anew; and how long after they were last
+/// told that is at the earliest. A provider may move its time on a little with
+/// each answer, and one message each time would fill the chat.
+const ANEW_SECS: i64 = 3_600;
 
 /// Until when `response`, come at `at`, says its server takes no more calls,
 /// in Unix seconds, as the agent reads it too ([`ComeBack`]). `None` when it
@@ -77,6 +85,13 @@ pub(crate) fn too_many(response: &EgressResponse, at: i64) -> bool {
     response.status == 429 && said != Some(ComeBack::Never)
 }
 
+/// Whether `response` turns its call away as the account is out of credit,
+/// and not for a limit on how many there may be ([`too_many`]).
+pub(crate) fn out_of_credit(response: &EgressResponse) -> bool {
+    let said = ComeBack::read(response.status, &response.headers, &response.body, 0);
+    said == Some(ComeBack::Never)
+}
+
 /// What's known of one connection whose calls are used up, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Day {
@@ -86,15 +101,14 @@ struct Day {
     last: i64,
     /// When the newest of those calls was sent.
     sent: i64,
-    /// When this began.
-    began: i64,
-    /// When the first of those that came one after another began: each less
-    /// than [`OVER_SECS`] after the one before it was over.
-    first: i64,
     /// Whether something that was due has waited for it.
     waited: bool,
     /// When a call was answered all the same, which let it go.
     answered: Option<i64>,
+    /// When a run on its last try was last turned away, which holds nothing.
+    alone: Option<i64>,
+    /// Whether a call was turned away since as the account is out of credit.
+    spent: bool,
 }
 
 impl Day {
@@ -109,9 +123,11 @@ impl Day {
         now < self.last.saturating_sub(PUT_BACK_SECS)
     }
 
-    /// Since when it's over, however it went, once it is.
+    /// Since when it's over, however it went, once it is: and since when no
+    /// call was turned away.
     fn over(self) -> i64 {
-        self.answered.unwrap_or(self.until).min(self.until)
+        let over = self.answered.unwrap_or(self.until).min(self.until);
+        self.alone.map_or(over, |alone| alone.max(over))
     }
 }
 
@@ -132,10 +148,6 @@ pub(crate) fn turned_away(connection: &Connection, until: i64, sent: i64, at: i6
         day.until = day.until.max(until);
         return;
     }
-    let before = days.get(connection);
-    let first = before
-        .filter(|day| at.abs_diff(day.over()) < OVER_SECS)
-        .map_or(at, |day| day.first);
     if days.len() >= MAX_NOTES && !days.contains_key(connection) {
         let oldest = days.iter().min_by_key(|(_, day)| day.last);
         if let Some(oldest) = oldest.map(|(connection, _)| connection.clone()) {
@@ -154,21 +166,46 @@ pub(crate) fn turned_away(connection: &Connection, until: i64, sent: i64, at: i6
             until,
             last: at,
             sent,
-            began: at,
-            first,
             waited: false,
             answered: None,
+            alone: None,
+            spent: false,
         },
     );
 }
 
+/// Notes that a run on its last try was turned away by `connection`'s provider
+/// at `at`, which holds nothing: it may be that run's own call. What the owner
+/// knows of isn't over for them yet all the same.
+pub(crate) fn turned_away_alone(connection: &Connection, at: i64) {
+    if let Some(day) = days().get_mut(connection) {
+        day.alone = Some(at);
+    }
+}
+
+/// When [`turned_away_alone`] was last noted of `connection`.
+#[cfg(test)]
+pub(crate) fn alone_at(connection: &Connection) -> Option<i64> {
+    days().get(connection)?.alone
+}
+
+/// Notes that `connection`'s provider turned a call away as the account is
+/// out of credit: no time it gave before says when it takes one again.
+pub(crate) fn credit_is_out(connection: &Connection) {
+    if let Some(day) = days().get_mut(connection) {
+        day.spent = true;
+    }
+}
+
 /// Lets `connection` go: a call to it sent at `sent` was answered with
 /// success at `at`. One that was on its way as another was turned away says
-/// nothing about now.
+/// nothing about now, unless the clock was put back since.
 pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
     let mut days = days();
-    let held = days.get_mut(connection).filter(|day| day.holds(at));
-    if let Some(day) = held.filter(|day| sent > day.last || at < day.last) {
+    let held = days
+        .get_mut(connection)
+        .filter(|day| day.answered.is_none() && at < day.until);
+    if let Some(day) = held.filter(|day| sent > day.last || day.put_back(at)) {
         day.answered = Some(at);
         drop(days);
         tracing::info!(
@@ -185,21 +222,24 @@ pub(crate) fn let_go(connection: &Connection) {
     days().remove(connection);
 }
 
-/// Whether `connection`'s calls are used up at `now`. A key `changed` since
-/// the last of them was sent lets it go, as it may be another account's. So
-/// does a clock put back.
+/// Whether `connection`'s calls are used up at `now` ([`held_until`]).
 pub(crate) fn holds(connection: &Connection, changed: Option<i64>, now: i64) -> bool {
+    held_until(connection, changed, now).is_some()
+}
+
+/// Until when `connection`'s calls are used up, if they are at `now`. A key
+/// `changed` since the last of them was sent lets it go, as it may be another
+/// account's. So does a clock put back.
+pub(crate) fn held_until(connection: &Connection, changed: Option<i64>, now: i64) -> Option<i64> {
     let mut days = days();
-    let Some(day) = days.get(connection).copied() else {
-        return false;
-    };
+    let day = days.get(connection).copied()?;
     let changed = changed.is_some_and(|changed| changed >= day.sent && changed <= now);
     if changed || day.put_back(now) {
         days.remove(connection);
-        return false;
+        return None;
     }
     drop(days);
-    day.holds(now)
+    day.holds(now).then_some(day.until)
 }
 
 /// Notes that something due waits for `connection`'s calls: the owner is to
@@ -220,13 +260,19 @@ pub(crate) struct Told(Option<Known>);
 struct Known {
     /// Whose.
     own: Connection,
-    /// Until when: as they were told, or as it's been since, when it was over
-    /// and came again before they were told that ([`Day::first`]).
+    /// Until when, as they were last told.
     until: i64,
-    /// When what they know of began ([`Day::began`]).
-    began: i64,
-    /// When the first of those that came one after another did.
-    first: i64,
+    /// When that was.
+    at: i64,
+}
+
+impl Known {
+    /// Whether the owner needn't be told at `now` that it's `until` then: that
+    /// isn't much later than they were told, or they were told a short while
+    /// ago ([`ANEW_SECS`]).
+    const fn covers(&self, until: i64, now: i64) -> bool {
+        until.saturating_sub(self.until) <= ANEW_SECS || now < self.at.saturating_add(ANEW_SECS)
+    }
 }
 
 impl Told {
@@ -239,10 +285,11 @@ impl Told {
     /// calls are used up, when something waits for that, and once when it's
     /// over. While its key is refused (`key`), only that is told.
     ///
-    /// Told until one time, they're told anew only if it still holds then.
-    /// Over, by its time or a call answered, it's told of a while later
-    /// ([`OVER_SECS`]): turned away again before that, it's what they were
-    /// told of, until the new time. What they changed is told at once.
+    /// They're told anew when it holds until much later than they were told,
+    /// whether it was over in between or not ([`Known::covers`]). Over, by its
+    /// time or a call answered, it's told of a while later ([`OVER_SECS`]):
+    /// turned away again before that, it's what they were told of. What they
+    /// changed is told at once.
     pub(crate) fn look(
         &mut self,
         config: &Config,
@@ -253,8 +300,10 @@ impl Told {
         let now = now.as_second();
         let day = own.and_then(|own| days().get(own).copied());
         if let Some(day) = day.filter(|day| day.holds(now)) {
-            if let Some(own) = own.filter(|own| !self.knows(own, day, now) && !key && day.waited) {
-                self.tell_until(config, own, day, now);
+            let known = self.0.as_ref().filter(|known| own == Some(&known.own));
+            let known = known.is_some_and(|known| known.covers(day.until, now));
+            if let Some(own) = own.filter(|_| !known && !key && day.waited) {
+                self.tell_until(config, own, day.until, now);
             }
             return;
         }
@@ -275,30 +324,15 @@ impl Told {
         }
     }
 
-    /// Whether the owner knows of `day` on `own`: they were told until about
-    /// as long as it holds, or until a time still to come. One that came right
-    /// after what they know of is that, until its own time.
-    fn knows(&mut self, own: &Connection, day: Day, now: i64) -> bool {
-        let Some(known) = self.0.as_mut().filter(|known| known.own == *own) else {
-            return false;
-        };
-        if known.first == day.first && known.began != day.began {
-            known.began = day.began;
-            known.until = day.until;
-        }
-        now < known.until || day.until.abs_diff(known.until) < OVER_SECS
-    }
-
-    /// Tells the owner that `own`'s calls are used up, as `day` says.
-    fn tell_until(&mut self, config: &Config, own: &Connection, day: Day, now: i64) {
+    /// Tells the owner at `now` that `own`'s calls are used up `until` then.
+    fn tell_until(&mut self, config: &Config, own: &Connection, until: i64, now: i64) {
         let zone = hatchling_scheduler::system_zone();
-        let text = used_up_words(own.who(), own.name(), day.until, now, zone.as_deref());
+        let text = used_up_words(own.who(), own.name(), until, now, zone.as_deref());
         if crate::held_notice::tell(config, &text) {
             self.0 = Some(Known {
                 own: own.clone(),
-                until: day.until,
-                began: day.began,
-                first: day.first,
+                until,
+                at: now,
             });
         }
     }
@@ -306,10 +340,12 @@ impl Told {
 
 /// What the owner is told of a chat message that got no answer, `own`'s
 /// calls being used up at `now`: until when, and what they can do. `None`
-/// when that isn't known of them.
+/// when that isn't known of them, or the account was out of credit since: it
+/// may be so still at that time.
 pub(crate) fn chat_told(own: &Connection, now: Timestamp) -> Option<String> {
     let now = now.as_second();
-    let day = days().get(own).copied().filter(|day| day.holds(now))?;
+    let day = days().get(own).copied();
+    let day = day.filter(|day| day.holds(now) && !day.spent)?;
     let zone = hatchling_scheduler::system_zone();
     let away = away_words(own.who(), own.name(), day.until, now, zone.as_deref());
     Some(format!(

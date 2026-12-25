@@ -554,7 +554,7 @@ mod kept_ending {
                     Some(Ending::Exited(i32::from(RunFailure::KeyRefused.code())))
                 }
                 // Put back, it isn't stored: were it, as its agent says it.
-                Some(Ending::CallsUsedUp) => {
+                Some(Ending::CallsUsedUp { .. }) => {
                     let busy = i32::from(RunFailure::ModelBusy.code());
                     return Self::known(Some(Ending::Exited(busy)));
                 }
@@ -916,7 +916,11 @@ mod tests {
         for (ending, known, newer) in [
             (refused, Some(Ending::Exited(68)), refused),
             (memory, None, memory),
-            (Some(Ending::CallsUsedUp), Some(Ending::Exited(86)), None),
+            (
+                Some(Ending::CallsUsedUp { until: 9 }),
+                Some(Ending::Exited(86)),
+                None,
+            ),
             (Some(Ending::TimedOut), Some(Ending::TimedOut), None),
             (None, None, None),
         ] {

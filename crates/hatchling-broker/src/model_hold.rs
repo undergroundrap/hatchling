@@ -56,6 +56,11 @@ const TRY_SECS: u64 = 3600;
 /// none was refused again: ten minutes.
 pub(crate) const OVER_SECS: u64 = 600;
 
+/// How far behind a note's last call the clock may be, in seconds, before it
+/// was put back since. Two calls that end at once may be noted out of order,
+/// and a clock is set right by seconds now and then.
+pub(crate) const PUT_BACK_SECS: i64 = 120;
+
 /// The most connections noted: the one refused longest ago goes past it.
 pub(crate) const MAX_NOTES: usize = 32;
 
@@ -289,12 +294,13 @@ pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
 
 /// Lets go of `connection`'s refused key, as a call sent at `sent` and
 /// answered at `at` shows it was taken, and returns whether there was one.
-/// Not for one that was on its way as another was refused.
+/// Not for one that was on its way as another was refused, unless the clock
+/// was put back since.
 fn key_taken(connection: &Connection, sent: i64, at: i64) -> bool {
     let mut notes = notes();
     let taken = notes
         .get(connection)
-        .is_some_and(|note| sent > note.last || at < note.last);
+        .is_some_and(|note| sent > note.last || at < note.last.saturating_sub(PUT_BACK_SECS));
     if taken {
         forget(&mut notes, connection, Some(at));
     }
@@ -394,6 +400,15 @@ pub(crate) fn waits(scheduler: &SchedulerConfig) {
     if let Some(connection) = Connection::in_use(scheduler) {
         crate::used_up::waits(&connection);
     }
+}
+
+/// What a run started now would call: the model, its server, and the key there
+/// is, as far as when one was last changed says. To be compared with another
+/// alone: how often a run was turned away says nothing of what it calls next
+/// ([`hatchling_scheduler::Dispatcher::runs_call`]).
+pub(crate) fn runs_call(scheduler: &SchedulerConfig) -> String {
+    let changed = keys_changed(&scheduler.owner_dir());
+    format!("{:?} {changed:?}", Connection::in_use(scheduler))
 }
 
 /// When a key was last changed, as [`KEYS_FILE`] in `dir` says.

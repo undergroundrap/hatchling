@@ -1075,6 +1075,7 @@ impl Run for CellRun<'_> {
             end,
             RunEnd::Stopped(_) | RunEnd::OwnerStopped | RunEnd::Paused
         );
+        let used_up = self.put_back_until(matches!(end, RunEnd::Paused));
         if stopped && !self.hold_followups() {
             // Not over until they're held: a follow-up left free would run
             // on its own, another run of tries with nobody asked.
@@ -1108,13 +1109,10 @@ impl Run for CellRun<'_> {
                 self.ending = Some(hatchling_scheduler::Ending::KeyRefused { acted });
                 Err(String::from(crate::chat_run::KEY_REFUSED))
             }
-            // Nor before the time its provider gave. One that did something
-            // ends as any that failed, or that the pause stopped.
-            RunEnd::Paused | RunEnd::Exited { .. }
-                if self.pausable.is_some() && self.hit.used_up() && !self.hit.acted() =>
-            {
+            // Nor before the time its provider gave.
+            RunEnd::Paused | RunEnd::Exited { .. } if used_up.is_some() => {
                 tracing::warn!(run = %self.token, "the run ended as its model's calls are used up");
-                self.ending = Some(hatchling_scheduler::Ending::CallsUsedUp);
+                self.ending = used_up;
                 Err(String::from(crate::chat_run::CALLS_USED_UP))
             }
             RunEnd::Exited { code, errors, .. } => {
@@ -1198,6 +1196,17 @@ pub(crate) enum RunEnd {
 }
 
 impl CellRun<'_> {
+    /// How a run nobody waits for ends that exited, or was `paused`, when its
+    /// model's calls were used up before one was answered. None when it did
+    /// something, or was paused on its last try, which wasn't over then: it
+    /// ends as any that failed, or that the pause stopped.
+    fn put_back_until(&self, paused: bool) -> Option<hatchling_scheduler::Ending> {
+        let counts = self.pausable.is_some() && !self.hit.acted();
+        let until = self.hit.used_up().filter(|_| counts)?;
+        let last = paused && self.hit.is_last_try();
+        (!last).then_some(hatchling_scheduler::Ending::CallsUsedUp { until })
+    }
+
     /// Holds, for the owner, each follow-up this run asked for that hasn't
     /// run: it was stopped, for a secret, by them or by their pause. Whether they're all
     /// held: `false` while the store can't, to try again.
@@ -3474,7 +3483,10 @@ pub(crate) mod tests {
             if alone {
                 run.pausable = Some(Pausable::new(&root, name, &run.hit, false));
             }
-            run.hit.used_up_told();
+            if name.ends_with("-last") {
+                run.hit.last_try();
+            }
+            run.hit.used_up_told(77);
             if acted {
                 run.hit.acts();
             }
@@ -3484,7 +3496,7 @@ pub(crate) mod tests {
         };
         let turned_away = (
             Err(String::from(crate::chat_run::CALLS_USED_UP)),
-            Some(Ending::CallsUsedUp),
+            Some(Ending::CallsUsedUp { until: 77 }),
         );
         assert_eq!(ends("used-up", exited(), true, false), turned_away);
         assert_eq!(
@@ -3495,8 +3507,13 @@ pub(crate) mod tests {
             let (_, ending) = ends(name, exited(), alone, acted);
             assert_eq!(ending, Some(Ending::Exited(busy)), "{name}");
         }
-        let (_, ending) = ends("used-paused-acted", RunEnd::Paused, true, true);
-        assert_eq!(ending, Some(Ending::Paused));
+        // On its last try it says the same: the dispatcher ends it. Paused,
+        // it's the pause that stopped it.
+        assert_eq!(ends("used-last", exited(), true, false), turned_away);
+        for (name, acted) in [("used-paused-acted", true), ("used-paused-last", false)] {
+            let (_, ending) = ends(name, RunEnd::Paused, true, acted);
+            assert_eq!(ending, Some(Ending::Paused), "{name}");
+        }
     }
 
     /// The broker's own minute, whole: while the key is refused a schedule
@@ -3622,7 +3639,7 @@ pub(crate) mod tests {
                 })
             }
             fn ending(&self) -> Option<Ending> {
-                self.0.then_some(Ending::CallsUsedUp)
+                self.0.then_some(Ending::CallsUsedUp { until: 0 })
             }
         }
         impl Launcher for Starts {

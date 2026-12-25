@@ -120,7 +120,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
         Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
         Some(hatchling_scheduler::Ending::KeyRefused { .. }) => String::from(KEY_REFUSED),
-        Some(hatchling_scheduler::Ending::CallsUsedUp) => String::from(CALLS_USED_UP),
+        Some(hatchling_scheduler::Ending::CallsUsedUp { .. }) => String::from(CALLS_USED_UP),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
