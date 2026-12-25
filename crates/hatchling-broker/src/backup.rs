@@ -90,7 +90,7 @@ impl Level {
     const fn takes(self) -> &'static str {
         match self {
             Self::Conversation => {
-                "This clears the main chat and every side chat. Memory, goals, schedules and your keys stay."
+                "This clears the main chat and every side chat, and what a separate chat remembers. Shared memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
                 "This clears the main chat and every side chat, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
@@ -1484,6 +1484,24 @@ pub(crate) mod tests {
         keep(None, "in main");
         keep(Some(&one), "in one");
         keep(Some(&two), "in two");
+        // What a separate chat remembers goes and comes with it (WO-082).
+        let notes = scratch.0.join("notes");
+        let own = || {
+            let talk = &config.scheduler.conversation;
+            let place = crate::memory_sealed::Place::of_chat(&notes, talk, &one);
+            crate::memory_sealed::open(place, key).unwrap()
+        };
+        let me = hatchling_memory::MemoryPrincipal {
+            peer_uid: 4242,
+            session_id: "session-1".parse().unwrap(),
+        };
+        let user = hatchling_memory::MemoryScope::User;
+        let item = "kept-1".parse().unwrap();
+        let always = hatchling_memory::RetentionPolicy::Keep;
+        own()
+            .write(&me, &user, &item, "Its own.", &[], always, 10)
+            .unwrap();
+        let remembers = || own().recall(&me, &user, &item, 11).unwrap().is_some();
         let before = store.side_chats().unwrap();
         let file = scratch.0.join("made.backup");
         make_backup(&config, &keys, Some(&file)).unwrap();
@@ -1498,6 +1516,7 @@ pub(crate) mod tests {
         );
         assert_eq!(store.side_chats().unwrap(), []);
         assert_eq!(SideChats::at_start(&config, key, &hub).all().len(), 0);
+        assert!(!remembers());
 
         let all = places(&config).unwrap();
         let by_name: BTreeMap<&str, &Place> = all
@@ -1515,8 +1534,9 @@ pub(crate) mod tests {
         let main = store.resume().unwrap();
         assert!(main == said("in main"), "the main chat isn't back");
         let served = SideChats::at_start(&config, key, &hub).all();
-        for (side, (id, words)) in served.iter().zip([(one, "in one"), (two, "in two")]) {
-            assert_eq!(side.id, id);
+        assert!(remembers(), "what a chat remembers isn't back");
+        for (side, (id, words)) in served.iter().zip([(&one, "in one"), (&two, "in two")]) {
+            assert_eq!(side.id, *id);
             assert!(
                 side.start.resumed == Resumed::Kept(said(words)),
                 "a side chat isn't back"

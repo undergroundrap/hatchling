@@ -85,6 +85,7 @@ fn config(name: &str, scheduler: bool) -> Config {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),

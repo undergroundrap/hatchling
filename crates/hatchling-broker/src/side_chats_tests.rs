@@ -583,6 +583,140 @@ fn a_list_that_says_more_is_read() {
     assert_eq!(ids(&chats), [id]);
 }
 
+/// A chat shares only when its line plainly says so (WO-082). No word of it,
+/// another word, a later version's, and what isn't one each keep the chat
+/// apart, and cost the owner no chat: the list is read, and written again.
+#[test]
+fn a_chat_whose_line_doesnt_plainly_share_is_separate() {
+    let (config, _scratch, key) = kept("side-shares");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let said = [
+        ("", ChatMemory::Separate),
+        (r#","memory":"shared""#, ChatMemory::Shared),
+        (r#","memory":"separate""#, ChatMemory::Separate),
+        (r#","memory":"Shared""#, ChatMemory::Separate),
+        (r#","memory":"uses""#, ChatMemory::Separate),
+        (r#","memory":null"#, ChatMemory::Separate),
+        (r#","memory":true"#, ChatMemory::Separate),
+        (r#","memory":7"#, ChatMemory::Separate),
+        (r#","memory":{"shared":1}"#, ChatMemory::Separate),
+        (
+            r#","memory":"separate","uses":["chat-1"]"#,
+            ChatMemory::Separate,
+        ),
+    ];
+    let lines: Vec<String> = said
+        .iter()
+        .enumerate()
+        .map(|(number, (memory, _))| {
+            let id = format!("{PREFIX}{number:064x}");
+            format!(r#"{{"id":"{id}","title":"T","opened_at":1{memory}}}"#)
+        })
+        .collect();
+    let list = format!(r#"{{"chats":[{}]}}"#, lines.join(","));
+    let vault = main.install().unwrap();
+    ConversationStore::write(&vault, LIST, list.into_bytes()).unwrap();
+    let expected = said.map(|(_, memory)| memory);
+    let shares = || {
+        let chats = SideChats::at_start(&config, &key, &hub());
+        let listed = chats.list().unwrap();
+        listed.iter().map(|chat| chat.memory).collect::<Vec<_>>()
+    };
+    assert_eq!(shares(), expected);
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let first = format!("{PREFIX}{:064x}", 0);
+    chats.rename(&first, "Renamed").unwrap();
+    assert_eq!(shares(), expected, "written again, it says the same");
+}
+
+/// What a chat shares is in the list before its run is stopped (WO-082): with
+/// the list not written the run goes on, as nothing changed.
+#[test]
+fn what_a_chat_shares_is_kept_before_its_run_is_stopped() {
+    let (config, _scratch, key) = kept("side-shares-first");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    let cell = "run-000000000000000008242011";
+    let hit = crate::held_check::HeldHit::default();
+    let _run = crate::run_launcher::Stoppable::new(cell, &hit);
+    crate::follow_ups::began(cell, &side.hub, 0);
+    let set = || chats.set_memory(&side.id, ChatMemory::Separate);
+    let shares = || chats.list().unwrap().first().unwrap().memory;
+    fail_next(Step::TempWrite);
+    assert!(matches!(set(), Err(Refused::Store(_))));
+    assert_eq!((shares(), hit.over()), (ChatMemory::Shared, false));
+    assert_eq!(set().unwrap().memory, ChatMemory::Separate);
+    assert_eq!((shares(), hit.over()), (ChatMemory::Separate, true));
+    let _ = crate::follow_ups::ended(cell);
+    let unknown = format!("{PREFIX}{}", "0".repeat(64));
+    let none = chats.set_memory(&unknown, ChatMemory::Shared);
+    assert_eq!(none, Err(Refused::Unknown));
+    chats.remove(&side.id).unwrap();
+    let going = chats.set_memory(&side.id, ChatMemory::Shared);
+    assert_eq!(going, Err(Refused::Unknown));
+}
+
+/// What a chat kept for itself goes with it (WO-082), what a write cut short
+/// left of it too, and no other chat's does. What came as it was going goes at
+/// the next start; with a list that can't be read, or none, nothing goes.
+#[test]
+fn what_a_chat_kept_for_itself_goes_with_it() {
+    use crate::memory_sealed::{Place, open_published};
+    let (mut config, scratch, _) = kept("side-own-memory");
+    config.memory.root = scratch.0.join("own-memory");
+    let key = crate::held_keys::published().unwrap();
+    let talk = &config.scheduler.conversation;
+    let me = hatchling_memory::MemoryPrincipal {
+        peer_uid: 4242,
+        session_id: "session-1".parse().unwrap(),
+    };
+    let keep = |id: &str| {
+        let store = open_published(Place::of_chat(&config.memory.root, talk, id)).unwrap();
+        let (scope, always) = (
+            hatchling_memory::MemoryScope::User,
+            hatchling_memory::RetentionPolicy::Keep,
+        );
+        let item = "kept-1".parse().unwrap();
+        store
+            .write(&me, &scope, &item, "Its own.", &[], always, 10)
+            .unwrap();
+    };
+    let own = |id: &str| {
+        let mine = format!("{id}-m");
+        let left = left_of(&config, id).into_iter();
+        left.filter(|name| name.contains(&mine)).count()
+    };
+    let chats = SideChats::at_start(&config, key, &hub());
+    let (gone, stays) = (
+        chats.open("gone").unwrap().id,
+        chats.open("stays").unwrap().id,
+    );
+    keep(&gone);
+    keep(&stays);
+    let (all, theirs) = (own(&gone), own(&stays));
+    assert!(all > 0 && all == theirs);
+    // A chunk no head names.
+    let stray = format!("d{gone}-m{}{}00", "a".repeat(32), "0".repeat(16));
+    std::fs::write(talk.join(&stray), b"cut short").unwrap();
+    chats.remove(&gone).unwrap();
+    chats.finish(&gone);
+    assert_eq!((own(&gone), own(&stays)), (0, theirs));
+    // Approved in the last moment, after its entries went.
+    keep(&gone);
+    let main = ConversationStore::of(&config, key).unwrap();
+    let list = |bytes: &[u8]| {
+        let vault = main.install().unwrap();
+        ConversationStore::write(&vault, LIST, bytes.to_vec()).unwrap();
+    };
+    let read = main.side_chats().unwrap();
+    list(b"no list");
+    let _unread = SideChats::at_start(&config, key, &hub());
+    assert_eq!((own(&gone), own(&stays)), (all, theirs), "not known");
+    list(&serde_json::to_vec(&List { chats: read }).unwrap());
+    let _next = SideChats::at_start(&config, key, &hub());
+    assert_eq!((own(&gone), own(&stays)), (0, theirs));
+}
+
 /// With nowhere to keep a conversation there are no side chats, and none is
 /// opened.
 #[test]

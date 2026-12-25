@@ -92,6 +92,7 @@ fn config(base: &Path, goals: &[GoalsAction]) -> Config {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
@@ -949,7 +950,7 @@ fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun
 /// day, as an approved one is kept. Written straight to the store: keeping
 /// one as the broker does reads every one before it, a minute for hundreds.
 fn keep_due(config: &Config, due: usize) {
-    let store = hatchling_broker::memory_sealed::open_published(&config.memory.root).unwrap();
+    let store = hatchling_broker::memory_sealed::open_published(config.memory.place()).unwrap();
     let principal = hatchling_memory::MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: hatchling_memory::SessionId::generate().unwrap(),

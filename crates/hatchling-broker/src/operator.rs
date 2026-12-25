@@ -697,6 +697,7 @@ mod tests {
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),

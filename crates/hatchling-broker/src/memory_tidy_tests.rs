@@ -93,7 +93,7 @@ fn waiting(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
 /// `copies` the loop found, the broker's record of recalls begun now.
 fn card_at(config: &Config, key: &MasterKey, copies: &[String], at: u64) -> Option<String> {
     crate::memory_sealed::note_recalled(
-        &config.memory.root,
+        config.memory.place(),
         &BTreeSet::from([String::from("record-start")]),
         now(),
     )
@@ -176,7 +176,7 @@ fn what_is_due_comes_first_and_what_is_used_is_left() {
     let used = kept(&config, "They take the bus.");
     let at = now() + IDLE_SECS + 10 * DAY;
     let bare = used.trim_start_matches("user/").to_owned();
-    crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::from([bare]), at - DAY)
+    crate::memory_sealed::note_recalled(config.memory.place(), &BTreeSet::from([bare]), at - DAY)
         .unwrap();
     card_at(&config, &key, &[], at).unwrap();
     let item = waiting(&config, &key).into_iter().next().unwrap();
@@ -866,7 +866,7 @@ fn a_card_too_large_to_keep_is_made_smaller() {
         kept(&config, &format!("Note {at:02}."));
     }
     crate::memory_sealed::note_recalled(
-        &config.memory.root,
+        config.memory.place(),
         &BTreeSet::from([String::from("record-start")]),
         now(),
     )

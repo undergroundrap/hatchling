@@ -258,9 +258,9 @@ fn card(
         .iter()
         .map(|(_, item)| item.id.as_str().to_owned())
         .collect();
-    let recalls = crate::memory_sealed::recalls_of(&config.memory.root, &ids)
+    let recalls = crate::memory_sealed::recalls_of(config.memory.place(), &ids)
         .map_err(|error| error.to_string())?;
-    let since = crate::memory_sealed::recording_since(&config.memory.root)
+    let since = crate::memory_sealed::recording_since(config.memory.place())
         .map_err(|error| error.to_string())?;
     let kept = crate::review_queue::tidy_kept(&owners, key).map_err(|error| error.to_string())?;
     let used = Used {

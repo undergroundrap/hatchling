@@ -212,13 +212,14 @@ fn what_a_run_is_given_is_noted_and_ages() {
             .all(|scope| scope.last_recalled.is_none())
     );
     let ids = BTreeSet::from([york.clone()]);
-    crate::memory_sealed::note_recalled(&config.memory.root, &ids, 1_000_000).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &ids, 1_000_000).unwrap();
     // Idle past 90 days to the second, not at it.
     let (principal, store) = crate::memory_keep::open(&config).unwrap();
     let idle_at = |at| measure(&config, &store, &principal, at).unwrap().idle;
     assert_eq!(idle_at(1_000_000 + IDLE_SECS), 0);
     assert_eq!(idle_at(1_000_000 + IDLE_SECS + 1), 1);
-    crate::memory_sealed::note_recalled(&config.memory.root, &ids, now() - IDLE_SECS - 10).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &ids, now() - IDLE_SECS - 10)
+        .unwrap();
     assert_eq!(measured(&config).idle, 1, "given long ago");
     recall(&config, None);
     let after = measured(&config);
@@ -235,14 +236,14 @@ fn what_a_run_is_given_is_noted_and_ages() {
     );
     let all: BTreeSet<String> = BTreeSet::new();
     assert_eq!(
-        crate::memory_sealed::recalls_of(&config.memory.root, &all)
+        crate::memory_sealed::recalls_of(config.memory.place(), &all)
             .unwrap()
             .len(),
         0,
         "what's no longer kept drops out"
     );
     assert_eq!(
-        crate::memory_sealed::recalls_of(&config.memory.root, &BTreeSet::from([york]))
+        crate::memory_sealed::recalls_of(config.memory.place(), &BTreeSet::from([york]))
             .unwrap()
             .len(),
         0,
@@ -273,19 +274,19 @@ fn the_record_counts_each_time_and_keeps_the_latest() {
         KeptRecord::automatic(None, Some(String::from("local")), now()),
     );
     let ids = BTreeSet::from([york.clone()]);
-    let since = || crate::memory_sealed::recording_since(&config.memory.root).unwrap();
+    let since = || crate::memory_sealed::recording_since(config.memory.place()).unwrap();
     assert_eq!(since(), None, "nothing given yet: no record");
-    crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::new(), 500).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &BTreeSet::new(), 500).unwrap();
     assert_eq!(since(), None, "a run given nothing starts nothing");
-    crate::memory_sealed::note_recalled(&config.memory.root, &ids, 2000).unwrap();
-    crate::memory_sealed::note_recalled(&config.memory.root, &ids, 1000).unwrap();
-    crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::new(), 3000).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &ids, 2000).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &ids, 1000).unwrap();
+    crate::memory_sealed::note_recalled(config.memory.place(), &BTreeSet::new(), 3000).unwrap();
     assert_eq!(
         since(),
         Some(2000),
         "the record began with the first run given something"
     );
-    let recalls = crate::memory_sealed::recalls_of(&config.memory.root, &ids).unwrap();
+    let recalls = crate::memory_sealed::recalls_of(config.memory.place(), &ids).unwrap();
     assert_eq!(
         recalls.get(&york),
         Some(&crate::memory_sealed::Recalls {

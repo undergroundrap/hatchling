@@ -76,6 +76,7 @@ fn test_config(name: &str, socket: &str, agent_uid: u32) -> Result<Config, Strin
         memory: hatchling_broker::MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),

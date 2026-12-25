@@ -700,14 +700,12 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
     // The old words are retired, not removed; the forgotten ones are
     // refused from now on.
     assert_eq!(retired(&config), ["The owner lives in York."]);
-    assert!(crate::memory_refused::refused(
-        &config.scheduler.owners(),
-        "Pepper is the owner's cat."
-    ));
-    assert!(!crate::memory_refused::refused(
-        &config.scheduler.owners(),
-        "The owner lives in York."
-    ));
+    let refused = |words: &str| {
+        let owners = config.scheduler.owners();
+        crate::memory_refused::refused(&owners, config.memory.place(), words)
+    };
+    assert!(refused("Pepper is the owner's cat."));
+    assert!(!refused("The owner lives in York."));
     // The owner's edits aren't kept automatically: the day's keeps stand.
     assert_eq!(crate::memory_keep::keeps_left(&config, 1_800_000_000), left);
     let _ = std::fs::remove_dir_all(&dir);

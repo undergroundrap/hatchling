@@ -1142,6 +1142,14 @@ export type ChannelResult = {
  */
 export type ChatAuthor = 'user' | 'agent' | 'system';
 /**
+ * What a side chat shares of what's remembered and said (v50, WO-082).
+ *
+ * An app or a broker that doesn't know a word here takes it for
+ * [`Self::Separate`]: that never says of a chat that it shares what it
+ * doesn't, or gives it what it isn't to have.
+ */
+export type ChatMemory = 'shared' | 'separate';
+/**
  * One chat message. Its time is its event's `ts`.
  */
 export type ChatMessage = {
@@ -1503,6 +1511,11 @@ export type Decision = 'approve' | 'approve_session' | 'approve_day' | 'approve_
  * they decided.
  */
 export type DecisionRecord = {
+    /**
+     * Whether that chat was kept separate as it asked (WO-082): what was
+     * asked, the summary and the fields, goes when the chat is deleted.
+     */
+    readonly apart?: boolean;
     /**
      * The side chat it was asked in: none for the main one, as in every
      * record from before there were others (WO-078).
@@ -6244,6 +6257,10 @@ export type SetupState = {
 export type SideChatOp = {
     readonly op: 'list';
 } | {
+    /**
+     * What it shares.
+     */
+    readonly memory: ChatMemory;
     readonly op: 'open';
     /**
      * What the owner calls it: one line of 1 to 60 characters.
@@ -6259,6 +6276,16 @@ export type SideChatOp = {
      * What the owner calls it from now on.
      */
     readonly title: string;
+} | {
+    /**
+     * The side chat.
+     */
+    readonly chat_id: string;
+    /**
+     * What it shares from now on.
+     */
+    readonly memory: ChatMemory;
+    readonly op: 'set_memory';
 } | {
     /**
      * The side chat.
@@ -6293,6 +6320,12 @@ export type SideChatResult = {
     readonly result: 'renamed';
 } | {
     /**
+     * It, as it is now.
+     */
+    readonly chat: SideChatView;
+    readonly result: 'memory_set';
+} | {
+    /**
      * Which it was.
      */
     readonly chat_id: string;
@@ -6316,6 +6349,10 @@ export type SideChatView = {
      * Its id: what a message to it names, and its events do.
      */
     readonly chat_id: string;
+    /**
+     * What it shares (WO-082).
+     */
+    readonly memory: ChatMemory;
     /**
      * When it was opened, Unix seconds.
      */

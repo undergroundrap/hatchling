@@ -300,6 +300,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: hatchling_broker::ArtifactConfig::disabled(),
             spaces: hatchling_broker::SpaceConfig::disabled(),
@@ -408,7 +409,11 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             channel_accounts: Vec::new(),
             channel_ingress: None,
             skills: SkillConfig::disabled(),
-            memory: MemoryConfig { root, grants },
+            memory: MemoryConfig {
+                root,
+                grants,
+                own: None,
+            },
             artifacts: hatchling_broker::ArtifactConfig::disabled(),
             spaces: hatchling_broker::SpaceConfig::disabled(),
             web: hatchling_broker::WebConfig::off(),
@@ -481,6 +486,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: hatchling_broker::ArtifactConfig::disabled(),
             spaces: hatchling_broker::SpaceConfig::disabled(),

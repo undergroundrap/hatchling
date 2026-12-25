@@ -26,7 +26,7 @@ async function connected(t, ...sides) {
             if (frame.type === 'action' && LOOKED_AT.test(frame.action.action))
                 asked.push(frame);
             else if (frame.action?.action === 'manage_chats')
-                queueMicrotask(() => handlers.received(JSON.stringify({ type: 'action_result', request_id: frame.request_id, result: { result: 'chats', outcome: { result: 'listed', chats: sides.map(chat_id => ({ chat_id, title: chat_id.slice(5), opened_at: 1790000000 })) } } })));
+                queueMicrotask(() => handlers.received(JSON.stringify({ type: 'action_result', request_id: frame.request_id, result: { result: 'chats', outcome: { result: 'listed', chats: sides.map(chat_id => ({ chat_id, title: chat_id.slice(5), opened_at: 1790000000, memory: 'shared' })) } } })));
         },
     };
     const sound = { open: heard => { sound.heard = heard; return Promise.resolve('open'); }, close() { }, play() { }, mute() { }, unmute: () => Promise.resolve('open'), hush() { }, level: () => 0 };

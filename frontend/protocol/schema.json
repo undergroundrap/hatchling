@@ -2972,6 +2972,21 @@
         }
       ]
     },
+    "ChatMemory": {
+      "description": "What a side chat shares of what's remembered and said (v50, WO-082).\n\nAn app or a broker that doesn't know a word here takes it for\n[`Self::Separate`]: that never says of a chat that it shares what it\ndoesn't, or gives it what it isn't to have.",
+      "oneOf": [
+        {
+          "const": "shared",
+          "description": "It's given what Hatchling remembers, and what the owner writes in it\ncan be found from their other shared chats.",
+          "type": "string"
+        },
+        {
+          "const": "separate",
+          "description": "It's given nothing from outside it, and nothing of it is found,\nremembered or learned elsewhere.",
+          "type": "string"
+        }
+      ]
+    },
     "ChatMessage": {
       "description": "One chat message. Its time is its event's `ts`.",
       "properties": {
@@ -3632,6 +3647,10 @@
     "DecisionRecord": {
       "description": "A decision the owner made, kept: the card as they were shown it, and what\nthey decided.",
       "properties": {
+        "apart": {
+          "description": "Whether that chat was kept separate as it asked (WO-082): what was\nasked, the summary and the fields, goes when the chat is deleted.",
+          "type": "boolean"
+        },
         "chat_id": {
           "description": "The side chat it was asked in: none for the main one, as in every\nrecord from before there were others (WO-078).",
           "type": [
@@ -15004,6 +15023,10 @@
         {
           "description": "Open one.",
           "properties": {
+            "memory": {
+              "$ref": "#/$defs/ChatMemory",
+              "description": "What it shares."
+            },
             "op": {
               "const": "open",
               "type": "string"
@@ -15015,7 +15038,8 @@
           },
           "required": [
             "op",
-            "title"
+            "title",
+            "memory"
           ],
           "type": "object"
         },
@@ -15039,6 +15063,29 @@
             "op",
             "chat_id",
             "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Change what one shares, from its next message on (WO-082): its run\nstops, when it has one. What was read already isn't taken back.",
+          "properties": {
+            "chat_id": {
+              "description": "The side chat.",
+              "type": "string"
+            },
+            "memory": {
+              "$ref": "#/$defs/ChatMemory",
+              "description": "What it shares from now on."
+            },
+            "op": {
+              "const": "set_memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "chat_id",
+            "memory"
           ],
           "type": "object"
         },
@@ -15163,6 +15210,24 @@
           "type": "object"
         },
         {
+          "description": "What it shares was set.",
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/SideChatView",
+              "description": "It, as it is now."
+            },
+            "result": {
+              "const": "memory_set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
           "description": "It was deleted.",
           "properties": {
             "chat_id": {
@@ -15212,6 +15277,10 @@
           "description": "Its id: what a message to it names, and its events do.",
           "type": "string"
         },
+        "memory": {
+          "$ref": "#/$defs/ChatMemory",
+          "description": "What it shares (WO-082)."
+        },
         "opened_at": {
           "description": "When it was opened, Unix seconds.",
           "format": "uint64",
@@ -15226,7 +15295,8 @@
       "required": [
         "chat_id",
         "title",
-        "opened_at"
+        "opened_at",
+        "memory"
       ],
       "type": "object"
     },

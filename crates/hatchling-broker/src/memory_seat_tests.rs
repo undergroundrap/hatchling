@@ -285,7 +285,12 @@ fn the_loop_refuses_what_the_owner_refused_before_a_restart() {
     config.scheduler.root = scratch.0.join("schedules");
     let proposal = crate::memory_proposal::Checked::owner("Pepper is a cat.");
     let before = refused_now(&config, &proposal);
-    crate::memory_refused::refuse(&config.scheduler.owners(), "Pepper is a cat.").unwrap();
+    crate::memory_refused::refuse(
+        &config.scheduler.owners(),
+        config.memory.place(),
+        "Pepper is a cat.",
+    )
+    .unwrap();
     let after = refused_now(&config, &proposal);
     let other = refused_now(
         &config,

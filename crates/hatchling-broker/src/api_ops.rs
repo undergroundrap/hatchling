@@ -5424,6 +5424,7 @@ mod tests {
                 board
                     .propose_memory(
                         &crate::memory_proposal::Checked::owner(&format!("{task}: {words}")),
+                        None,
                         task,
                         crate::memory_keep::ProposedIn::default(),
                         now,
@@ -6458,6 +6459,7 @@ mod tests {
                 decision: Decision::Approve,
                 decided_at: at.clone(),
                 chat_id: None,
+                apart: false,
             })
             .collect();
         keep_lines(&config.scheduler.decisions_log(), decisions.iter());

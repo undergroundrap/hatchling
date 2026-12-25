@@ -164,7 +164,7 @@ fn a_memory_that_stays_takes_none_with_it() {
         peer_uid: owner.config.agent_uid.as_u32(),
         session_id: hatchling_memory::SessionId::generate().unwrap(),
     };
-    let store = crate::memory_sealed::open_published(&owner.config.memory.root).unwrap();
+    let store = crate::memory_sealed::open_published(owner.config.memory.place()).unwrap();
     let mut item = store
         .recall_by_tag(
             &principal,

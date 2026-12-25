@@ -85,7 +85,7 @@ export class LiveSideChats {
         return this.#reading;
     }
     async open(title: string): Promise<CommandResult> {
-        const reply = await this.#ask({ op: 'open', title });
+        const reply = await this.#ask({ op: 'open', title, memory: 'shared' });
         return this.#answer(reply, outcome => {
             if (outcome.result !== 'opened')
                 return undefined;

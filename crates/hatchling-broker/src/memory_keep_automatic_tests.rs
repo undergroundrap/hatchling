@@ -57,7 +57,7 @@ fn recalled(config: &Config, tag: &str) -> Vec<hatchling_memory::MemoryItem> {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    crate::memory_sealed::open_published(&config.memory.root)
+    crate::memory_sealed::open_published(config.memory.place())
         .unwrap()
         .recall_by_tag(
             &principal,
@@ -838,7 +838,11 @@ fn a_forgotten_memorys_words_are_never_kept_again_without_the_owner() {
         ),
         KeptResult::FORGOTTEN
     );
-    let refused = crate::memory_refused::refused(&config.scheduler.owners(), "Pepper is a cat.");
+    let refused = crate::memory_refused::refused(
+        &config.scheduler.owners(),
+        config.memory.place(),
+        "Pepper is a cat.",
+    );
     let again = propose_in(&config, None, "task-f2", &asked, in_chat(), true);
     let kept = recalled(&config, RECALL_TAG);
     let _ = std::fs::remove_dir_all(&dir);
@@ -893,7 +897,8 @@ fn a_denied_or_skipped_cards_words_are_refused_past_a_restart() {
         Decision::Approve,
         Some(&[0]),
     );
-    let refused = |words: &str| crate::memory_refused::refused(&owners, words);
+    let refused =
+        |words: &str| crate::memory_refused::refused(&owners, config.memory.place(), words);
     let found = [
         refused("They hate mornings."),
         refused("They like tea."),

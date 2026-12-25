@@ -21,6 +21,9 @@ struct Echo {
     /// outside.
     cell: Option<String>,
     going: Rc<Cell<usize>>,
+    /// Whether a stop in its chat would have found it, as it was told that
+    /// the chat knows it.
+    known: Rc<Cell<Option<bool>>>,
 }
 
 impl Run for Echo {
@@ -36,6 +39,12 @@ impl Run for Echo {
     fn cell_id(&self) -> Option<String> {
         self.cell.clone()
     }
+
+    fn begun(&self) {
+        let cell = self.cell.as_deref().unwrap();
+        self.known
+            .set(Some(crate::follow_ups::sent_in(cell).is_some()));
+    }
 }
 
 /// Starts an [`Echo`] for each request, and keeps the request.
@@ -45,6 +54,7 @@ struct Echoes {
     cells: Cell<Option<u64>>,
     asked: RefCell<Vec<RunRequest>>,
     going: Rc<Cell<usize>>,
+    known: Rc<Cell<Option<bool>>>,
 }
 
 impl Echoes {
@@ -56,6 +66,7 @@ impl Echoes {
             cells: Cell::new(Some(first)),
             asked: RefCell::default(),
             going: Rc::default(),
+            known: Rc::default(),
         }
     }
 
@@ -85,6 +96,7 @@ impl Launcher for Echoes {
             said,
             cell: cell.map(Self::cell),
             going: Rc::clone(&self.going),
+            known: Rc::clone(&self.known),
         })
     }
 }
@@ -299,6 +311,23 @@ fn a_run_is_joined_only_from_its_own_chat() {
     assert_eq!(kept.exchanges.first().unwrap().user, "ask\n\nbeside");
     let kept = broker.store(None).resume().unwrap();
     assert_eq!(kept.exchanges.first().unwrap().user, "in main");
+}
+
+/// A run is told that its chat knows it only once a stop there finds it
+/// (WO-082): what changed until then stopped nothing, and it looks again.
+#[test]
+fn a_run_looks_again_only_once_a_stop_finds_it() {
+    let (config, _scratch, key) = kept("sides-known");
+    let echoes = Echoes::from(0x0078_c000);
+    let mut broker = Broker::started(&config, &key);
+    let side = broker.open("one");
+    for hub in [&side.hub, &broker.main.clone()] {
+        sends(hub, "ask");
+        assert_eq!(broker.turn(&echoes), Step::Started);
+        assert_eq!(echoes.known.take(), Some(true));
+        broker.settle(&echoes);
+        assert_eq!(echoes.known.take(), None, "once");
+    }
 }
 
 /// A file is given in the main chat, whose runs alone are told of it: a side

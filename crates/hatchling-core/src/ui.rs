@@ -209,7 +209,8 @@ pub use surfaces::{
 /// `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
 /// `blocked_sites`, `blocks_full`, `not_a_site` and `store_shut`, and the
 /// refusal of the owner's input to a browser, `site_blocked` (WO-077). Side
-/// chats (WO-078): the action `manage_chats`, answered `chats`;
+/// chats (WO-078), each with what it shares (WO-082): the action
+/// `manage_chats`, answered `chats`;
 /// `hello` with `side_chats`, without which a client is sent nothing of
 /// one; the event `chats_changed`; the chat an `agent_status`, an
 /// `agent_step` and a `messages_joined` are of, and the one a status waits
@@ -1216,6 +1217,10 @@ pub struct DecisionRecord {
     pub decision: Decision,
     /// When, RFC 3339.
     pub decided_at: String,
+    /// Whether that chat was kept separate as it asked (WO-082): what was
+    /// asked, the summary and the fields, goes when the chat is deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 /// One field of what a confirmation asks.
@@ -1951,6 +1956,23 @@ pub enum GoalOp {
     },
 }
 
+/// What a side chat shares of what's remembered and said (v50, WO-082).
+///
+/// An app or a broker that doesn't know a word here takes it for
+/// [`Self::Separate`]: that never says of a chat that it shares what it
+/// doesn't, or gives it what it isn't to have.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMemory {
+    /// It's given what Hatchling remembers, and what the owner writes in it
+    /// can be found from their other shared chats.
+    Shared,
+    /// It's given nothing from outside it, and nothing of it is found,
+    /// remembered or learned elsewhere.
+    Separate,
+}
+
 /// An operation on the owner's side chats, from their app (v50, WO-078).
 ///
 /// The main chat, `local`, is always there: it's in no list, and can't be
@@ -1966,6 +1988,8 @@ pub enum SideChatOp {
     Open {
         /// What the owner calls it: one line of 1 to 60 characters.
         title: String,
+        /// What it shares.
+        memory: ChatMemory,
     },
     /// Call one something else.
     Rename {
@@ -1973,6 +1997,14 @@ pub enum SideChatOp {
         chat_id: String,
         /// What the owner calls it from now on.
         title: String,
+    },
+    /// Change what one shares, from its next message on (WO-082): its run
+    /// stops, when it has one. What was read already isn't taken back.
+    SetMemory {
+        /// The side chat.
+        chat_id: String,
+        /// What it shares from now on.
+        memory: ChatMemory,
     },
     /// Delete one: its run stops, what it asked is withdrawn, and what was
     /// said in it is removed.
@@ -1992,6 +2024,8 @@ pub struct SideChatView {
     pub title: String,
     /// When it was opened, Unix seconds.
     pub opened_at: u64,
+    /// What it shares (WO-082).
+    pub memory: ChatMemory,
 }
 
 /// Why a [`SideChatOp`] wasn't done. Nothing changed.
@@ -2033,6 +2067,11 @@ pub enum SideChatResult {
     /// It was renamed.
     Renamed {
         /// It, as it's called now.
+        chat: SideChatView,
+    },
+    /// What it shares was set.
+    MemorySet {
+        /// It, as it is now.
         chat: SideChatView,
     },
     /// It was deleted.
@@ -6592,8 +6631,11 @@ mod tests {
         for (op, wire) in [
             (SideChatOp::List, json!({"op": "list"})),
             (
-                SideChatOp::Open { title: title() },
-                json!({"op": "open", "title": "Trip"}),
+                SideChatOp::Open {
+                    title: title(),
+                    memory: ChatMemory::Shared,
+                },
+                json!({"op": "open", "title": "Trip", "memory": "shared"}),
             ),
             (
                 SideChatOp::Rename {
@@ -6601,6 +6643,13 @@ mod tests {
                     title: title(),
                 },
                 json!({"op": "rename", "chat_id": "chat-1", "title": "Trip"}),
+            ),
+            (
+                SideChatOp::SetMemory {
+                    chat_id: id(),
+                    memory: ChatMemory::Separate,
+                },
+                json!({"op": "set_memory", "chat_id": "chat-1", "memory": "separate"}),
             ),
             (
                 SideChatOp::Delete { chat_id: id() },
@@ -6616,8 +6665,10 @@ mod tests {
             chat_id: id(),
             title: title(),
             opened_at: 5,
+            memory: ChatMemory::Shared,
         };
-        let view = json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5});
+        let view =
+            json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5, "memory": "shared"});
         for (outcome, wire) in [
             (
                 SideChatResult::Listed {
@@ -6632,6 +6683,10 @@ mod tests {
             (
                 SideChatResult::Renamed { chat: chat() },
                 json!({"result": "renamed", "chat": view}),
+            ),
+            (
+                SideChatResult::MemorySet { chat: chat() },
+                json!({"result": "memory_set", "chat": view}),
             ),
             (
                 SideChatResult::Deleted { chat_id: id() },
@@ -7725,6 +7780,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(aside.chat_id.as_deref(), Some("chat-1"));
+        assert!(!aside.apart);
         pinned(
             &UiActionResult::Decisions {
                 decisions: vec![DecisionRecord {
@@ -7739,6 +7795,7 @@ mod tests {
                     }],
                     decision: Decision::Approve,
                     decided_at: s("2026-11-03T12:00:00Z"),
+                    apart: false,
                 }],
             },
             &json!({"result": "decisions", "decisions": [{

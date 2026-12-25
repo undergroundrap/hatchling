@@ -59,7 +59,15 @@ fn propose_at(
     if !posts(config) {
         return ScheduleResult::Denied;
     }
-    let grants: Vec<ScheduleGrant> = crate::held_grants(config).into_iter().collect();
+    // From a separate chat (WO-082) it's asked for without that chat's memory:
+    // what's approved and kept has no more, whatever becomes of the chat.
+    let apart = config.memory.own.is_some();
+    let held = crate::held_grants(config).into_iter().collect();
+    let grants = if apart {
+        crate::chat_reach::Reach::Separate.later(held)
+    } else {
+        held
+    };
     let task = task.trim();
     if task.is_empty()
         || task.len() > MAX_TASK_BYTES
@@ -72,7 +80,7 @@ fn propose_at(
         Err(reason) => return unasked(&reason),
     };
     let now = now.as_second();
-    let put = board(config).propose_schedule(&when, task, &grants, &words, asking, now);
+    let put = board(config).propose_schedule((&when, &words), task, &grants, asking, apart, now);
     told(put, words)
 }
 
@@ -571,6 +579,71 @@ mod tests {
         );
         // It waits for the owner until its time, and no longer.
         assert_eq!(card.expires_at.as_deref(), Some("2026-11-12T09:00:00Z"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a separate chat asks to have done later is asked for, approved and
+    /// kept without that chat's memory (WO-082), and its card says so. From
+    /// one that shares it has what the run has.
+    #[test]
+    fn from_a_separate_chat_it_is_asked_for_without_its_memory() {
+        let (mut config, dir) = config("apart", &["localhost:11434"]);
+        let memory = crate::config::MemoryGrant {
+            scope: String::from("user"),
+            action: crate::config::MemoryAction::Recall,
+        };
+        config.memory.grants = vec![memory];
+        config.goals.grants = vec![crate::config::GoalsAction::QueryGoals];
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(std::sync::Arc::clone(&bus));
+        let separate = |config: &Config| {
+            let mut apart = config.clone();
+            apart.memory.own = Some(crate::config::OwnMemory {
+                conversation: dir.join("conversation"),
+                chat: format!("chat-{:064x}", 1),
+            });
+            apart
+        };
+        let apart = separate(&config);
+        let asked = |config: &Config, task: &str, what: &str| -> (Vec<ScheduleGrant>, bool) {
+            let put = propose_at(config, task, ("every", "15m"), what, noon(), "UTC");
+            assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
+            let of = |run: &crate::approval_board::Approved| {
+                if let crate::approval_board::Approved::Schedule(asked) = run {
+                    (asked.task == what).then(|| asked.grants.clone())
+                } else {
+                    None
+                }
+            };
+            let approvals = &board(config);
+            let pending = crate::approvals::State::Pending;
+            let id = approvals
+                .approvals()
+                .find_run(task, pending, |run| of(run).is_some())
+                .unwrap();
+            let request = approvals.approvals().get(&id).unwrap();
+            let last = bus.after(None).pop().unwrap();
+            let UiEventBody::Confirmation(card) = last.body else {
+                unreachable!("no card")
+            };
+            let says = card.fields.iter().any(|field| {
+                field.label == "What it's given" && field.value.starts_with("Only what's written")
+            });
+            (of(request.run()).unwrap(), says)
+        };
+        let of_the_owner = |grant: &ScheduleGrant| {
+            matches!(
+                grant,
+                ScheduleGrant::Memory { .. } | ScheduleGrant::Goals { .. }
+            )
+        };
+        let (shares, says) = asked(&config, "task-1", "Water the plants.");
+        assert_eq!(shares.iter().filter(|one| of_the_owner(one)).count(), 2);
+        assert!(!says);
+        let (cut, says) = asked(&apart, "task-2", "Feed the cat.");
+        assert!(says);
+        let rest = shares.into_iter().filter(|grant| !of_the_owner(grant));
+        assert_eq!(cut, rest.collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1551,6 +1551,7 @@ fn a_hit_kills_the_brokers_long_lived_cell() -> Result<(), String> {
         token_budget: None,
         subagent: false,
         chat: false,
+        chat_memory: None,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),

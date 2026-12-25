@@ -3053,6 +3053,7 @@ mod tests {
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: ArtifactConfig {
                 workspace: Some(scratch.dir("workspace")),

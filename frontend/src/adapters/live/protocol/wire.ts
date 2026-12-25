@@ -1531,6 +1531,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "ChatMemory": {
+        "oneOf": [
+            {
+                "const": "shared",
+                "type": "string"
+            },
+            {
+                "const": "separate",
+                "type": "string"
+            }
+        ]
+    },
     "ChatMessage": {
         "properties": {
             "author": {
@@ -1886,6 +1898,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "DecisionRecord": {
         "properties": {
+            "apart": {
+                "type": "boolean"
+            },
             "chat_id": {
                 "type": [
                     "string",
@@ -7096,6 +7111,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "memory": {
+                        "$ref": "#/$defs/ChatMemory"
+                    },
                     "op": {
                         "const": "open",
                         "type": "string"
@@ -7106,7 +7124,8 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "required": [
                     "op",
-                    "title"
+                    "title",
+                    "memory"
                 ],
                 "type": "object"
             },
@@ -7127,6 +7146,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op",
                     "chat_id",
                     "title"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat_id": {
+                        "type": "string"
+                    },
+                    "memory": {
+                        "$ref": "#/$defs/ChatMemory"
+                    },
+                    "op": {
+                        "const": "set_memory",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "chat_id",
+                    "memory"
                 ],
                 "type": "object"
             },
@@ -7235,6 +7274,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "chat": {
+                        "$ref": "#/$defs/SideChatView"
+                    },
+                    "result": {
+                        "const": "memory_set",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "chat"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
                     "chat_id": {
                         "type": "string"
                     },
@@ -7276,6 +7331,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "chat_id": {
                 "type": "string"
             },
+            "memory": {
+                "$ref": "#/$defs/ChatMemory"
+            },
             "opened_at": {
                 "minimum": 0,
                 "type": "integer"
@@ -7287,7 +7345,8 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         "required": [
             "chat_id",
             "title",
-            "opened_at"
+            "opened_at",
+            "memory"
         ],
         "type": "object"
     },

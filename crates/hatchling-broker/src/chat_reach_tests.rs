@@ -1,0 +1,105 @@
+use hatchling_channel::{LocalHub, OutputGate};
+use hatchling_scheduler::Timestamp;
+use hatchling_vault::StoreKeys;
+
+use super::*;
+use crate::conversation_store::side::SideChats;
+use crate::conversation_store::tests::kept_running as kept;
+
+const SHARED: ChatMemory = ChatMemory::Shared;
+const SEPARATE: ChatMemory = ChatMemory::Separate;
+
+fn chats<'k>(config: &'k Config, keys: &'k StoreKeys) -> SideChats<'k> {
+    SideChats::at_start(config, keys, &LocalHub::new(OutputGate::disabled()))
+}
+
+/// A run asked for in `side`: that chat's own when `chat`, else a schedule's.
+fn asked(side: Option<&str>, chat: bool) -> RunRequest {
+    RunRequest {
+        schedule_id: String::from("sch-1"),
+        task: String::from("t"),
+        grants: Vec::new(),
+        due: Timestamp::UNIX_EPOCH,
+        missed: false,
+        channel: String::from("local"),
+        depth: 0,
+        event: None,
+        space: None,
+        feed: None,
+        chat,
+        side: side.map(str::to_owned),
+        keeps_running: false,
+        history: Vec::new(),
+        earlier: Vec::new(),
+        records: Vec::new(),
+    }
+}
+
+/// What the chat `side`'s own run reaches, and one it asked to be done later.
+fn reaches(config: &Config, keys: &StoreKeys, side: Option<&str>) -> [Reach; 2] {
+    [true, false].map(|chat| Given::now(config, keys, &asked(side, chat)).reach())
+}
+
+/// A run reaches what its chat's line in the list says (WO-082), and what a
+/// chat asked to be done later reaches no more than that chat. The main one
+/// always shares. Deleted, a chat takes nothing from what it asked for. A list
+/// that can't be read, or none, says that no side chat shares.
+#[test]
+fn a_run_reaches_what_its_chat_shares() {
+    let (config, _scratch, keys) = kept("reach-says");
+    let sides = chats(&config, &keys);
+    let open = |title, memory| sides.open_listed(title, memory).unwrap().0.id;
+    let (shares, apart) = (open("a", SHARED), open("b", SEPARATE));
+    let of = |side: Option<&str>| reaches(&config, &keys, side);
+    assert_eq!(of(None), [Reach::Shared; 2]);
+    assert_eq!(of(Some(&shares)), [Reach::Shared; 2]);
+    assert_eq!(of(Some(&apart)), [Reach::Separate; 2]);
+    sides.remove(&shares).unwrap();
+    sides.finish(&shares);
+    assert_eq!(of(Some(&shares)), [Reach::Separate, Reach::Shared]);
+    let list = config.scheduler.conversation.join("chats");
+    std::fs::write(list, b"unread").unwrap();
+    assert_eq!(of(Some(&shares)), [Reach::Separate; 2]);
+    assert_eq!(of(None), [Reach::Shared; 2]);
+    let mut nowhere = config.clone();
+    nowhere.scheduler.conversation = std::path::PathBuf::new();
+    let of_none = reaches(&nowhere, &keys, Some(&shares));
+    assert_eq!(of_none, [Reach::Separate; 2]);
+}
+
+/// A change that came after a run's setting was read, and before the run was
+/// known as its chat's, stopped none: the second look stops it (WO-082). One
+/// changed back, or another chat's change, stops nothing.
+#[test]
+fn a_change_as_a_run_starts_stops_it_at_the_second_look() {
+    let (config, _scratch, keys) = kept("reach-again");
+    let sides = chats(&config, &keys);
+    let side = sides.open("a").unwrap().id;
+    let other = sides.open("b").unwrap().id;
+    let set = |id: &str, memory| {
+        sides.set_memory(id, memory).unwrap();
+    };
+    let looked = |side: Option<&str>, meanwhile: &dyn Fn()| {
+        let given = Given::now(&config, &keys, &asked(side, true));
+        let hit = HeldHit::default();
+        meanwhile();
+        assert!(!hit.over(), "nothing knows the run yet");
+        given.look_again(&hit);
+        hit.stopped()
+    };
+    assert!(!looked(Some(&side), &|| ()));
+    assert!(!looked(Some(&side), &|| set(&other, SEPARATE)));
+    assert!(looked(Some(&side), &|| set(&side, SEPARATE)));
+    assert!(!looked(Some(&side), &|| {
+        set(&side, SHARED);
+        set(&side, SEPARATE);
+    }));
+    assert!(looked(Some(&side), &|| set(&side, SHARED)));
+    assert!(!looked(None, &|| set(&side, SEPARATE)));
+    // One that can't be read any more shares nothing.
+    set(&side, SHARED);
+    let list = config.scheduler.conversation.join("chats");
+    assert!(looked(Some(&side), &|| {
+        std::fs::write(&list, b"unread").unwrap();
+    }));
+}

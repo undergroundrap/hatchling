@@ -77,7 +77,7 @@ function app(options = {}) {
                 order.push(action.action);
                 return action.action === 'start_call' ? { result: 'call_started', call_id: 'call-1' } : { result: 'message_accepted', message_id: 'going' };
             case 'manage_chats':
-                return options.side === undefined ? { result: 'refused', reason: 'unavailable' } : { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: options.side, title: 'Taxes', opened_at: 1790000000 }] } };
+                return options.side === undefined ? { result: 'refused', reason: 'unavailable' } : { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: options.side, title: 'Taxes', opened_at: 1790000000, memory: 'shared' }] } };
             case 'send_message':
                 if (action.chat_id !== 'local') {
                     order.push(`${action.chat_id} ${action.text}`);

@@ -1427,6 +1427,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let Some(cell) = run.cell_id() {
                     self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
+                    run.begun();
                     self.keeps.said(
                         sent_in,
                         &crate::said::Sent {

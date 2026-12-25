@@ -47,6 +47,7 @@ use crate::api_stream::Bus;
 use crate::approvals::{
     Approvals, DECIDE_SECS, Proposal, Refusal, Requested, State, UNWAITED_DECIDE_SECS,
 };
+use crate::config::OwnMemory;
 
 /// What an approved activation runs: the broker's own record of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +124,10 @@ pub struct MemoryKeep {
     pub more: Vec<crate::memory_proposal::Checked>,
     /// Where they were proposed, as the broker knows it: kept with them.
     pub from: crate::memory_keep::ProposedIn,
+    /// The side chat's own memory they're kept in (WO-082), as the run that
+    /// asked had it: what's approved is kept there, whatever the owner has
+    /// that chat share by then. None is what every chat shares.
+    pub own: Option<OwnMemory>,
 }
 
 impl MemoryKeep {
@@ -250,6 +255,9 @@ struct Chats {
     /// The one each request was asked in, for those of the ledger's that
     /// were asked in one.
     asked: BTreeMap<String, String>,
+    /// The tasks among [`Self::tasks`], and the requests among
+    /// [`Self::asked`], of one kept separate as it was asked (WO-082).
+    apart: BTreeSet<String>,
 }
 
 impl Chats {
@@ -258,6 +266,7 @@ impl Chats {
             live: BTreeSet::new(),
             tasks: BTreeMap::new(),
             asked: BTreeMap::new(),
+            apart: BTreeSet::new(),
         }
     }
 
@@ -278,7 +287,21 @@ pub struct AsksIn {
 
 impl Drop for AsksIn {
     fn drop(&mut self) {
-        self.board.chats().tasks.remove(&self.task);
+        let mut chats = self.board.chats();
+        chats.tasks.remove(&self.task);
+        chats.apart.remove(&self.task);
+    }
+}
+
+impl AsksIn {
+    /// The same, from a chat kept separate when `apart` (WO-082): so says the
+    /// record of what the owner decides there.
+    #[must_use]
+    pub fn apart(self, apart: bool) -> Self {
+        if apart {
+            self.board.chats().apart.insert(self.task.clone());
+        }
+        self
     }
 }
 
@@ -368,7 +391,11 @@ pub fn decide_as_owner(
                 })
         });
         for (_, item) in skipped {
-            crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
+            crate::memory_refused::refuse_logged(
+                &config.scheduler.owners(),
+                config.memory.place_of(card.own.as_ref()),
+                &item.content,
+            );
         }
     }
     let site = board
@@ -502,12 +529,25 @@ impl Board {
             .get(&card.confirmation_id)
             .map(|request| request.task);
         let mut chats = self.chats();
-        let Some(chat) = task.and_then(|task| chats.tasks.get(&task).cloned()) else {
+        let Some((task, chat)) = task.and_then(|task| {
+            let chat = chats.tasks.get(&task)?.clone();
+            Some((task, chat))
+        }) else {
             return true;
         };
         let live = chats.live.contains(&chat);
         // No more of these than the ledger has requests.
         chats.asked.retain(|id, _| self.approvals.get(id).is_some());
+        let Chats {
+            tasks,
+            asked,
+            apart,
+            ..
+        } = &mut *chats;
+        apart.retain(|of| tasks.contains_key(of) || asked.contains_key(of));
+        if apart.contains(&task) {
+            apart.insert(card.confirmation_id.clone());
+        }
         chats
             .asked
             .insert(card.confirmation_id.clone(), chat.clone());
@@ -695,9 +735,9 @@ impl Board {
     }
 
     /// Puts `proposal`, which task `task` asks to keep in the owner's memory,
-    /// to the owner at `now` (v18). Approved, the worker keeps exactly those
-    /// words; nothing is kept before. Words the owner said no to aren't
-    /// asked again.
+    /// or in a side chat's `own` (WO-082), to the owner at `now` (v18).
+    /// Approved, the worker keeps exactly those words there; nothing is kept
+    /// before. Words the owner said no to aren't asked again for that memory.
     ///
     /// A task's memories gather on one card (WO-055): while it has one
     /// waiting, this one joins it as a new revision, so a decision on the
@@ -712,6 +752,7 @@ impl Board {
     pub fn propose_memory(
         &self,
         proposal: &crate::memory_proposal::Checked,
+        own: Option<&OwnMemory>,
         task: &str,
         from: crate::memory_keep::ProposedIn,
         now: i64,
@@ -720,10 +761,11 @@ impl Board {
             proposal: proposal.clone(),
             more: Vec::new(),
             from,
+            own: own.cloned(),
         };
-        let waiting = self
-            .approvals
-            .waiting(task, now, |run| matches!(run, Approved::Memory(_)));
+        // One card is of one memory: its words are all kept in it.
+        let same = |run: &Approved| matches!(run, Approved::Memory(card) if card.own == single.own);
+        let waiting = self.approvals.waiting(task, now, same);
         let Some((id, Approved::Memory(card))) = waiting
             .as_ref()
             .map(|request| (request.id.as_str(), request.run()))
@@ -768,6 +810,7 @@ impl Board {
             proposal: card.proposal.clone(),
             more,
             from: card.from.clone(),
+            own: card.own.clone(),
         };
         match self.put_card(&grown, Some(id), task, now) {
             // Decided or lapsed since it was read: this one starts a card.
@@ -778,18 +821,24 @@ impl Board {
         }
     }
 
-    /// Whether the owner said no to keeping `proposal`'s words (WO-057), on
-    /// a card of its own or by skipping it on one: then it's never kept
-    /// without a card either.
+    /// Whether the owner said no to keeping `proposal`'s words (WO-057) in
+    /// `own`, or in what every chat shares when it's none, on a card of its
+    /// own or by skipping it on one: then it's never kept there without a
+    /// card either.
     #[must_use]
-    pub fn refuses_memory(&self, proposal: &crate::memory_proposal::Checked) -> bool {
-        self.approvals.refuses(&memory_fingerprint(proposal))
+    pub fn refuses_memory(
+        &self,
+        proposal: &crate::memory_proposal::Checked,
+        own: Option<&OwnMemory>,
+    ) -> bool {
+        self.approvals.refuses(&memory_fingerprint(proposal, own))
     }
 
-    /// Refuses `proposal`'s words from now on (WO-057): the owner rejected
-    /// them on their Review page, as a denied card's are.
+    /// Refuses `proposal`'s words from now on (WO-057), for what every chat
+    /// shares: the owner rejected them on their Review page, as a denied
+    /// card's are.
     pub fn deny_memory(&self, proposal: &crate::memory_proposal::Checked) {
-        self.approvals.deny(&memory_fingerprint(proposal));
+        self.approvals.deny(&memory_fingerprint(proposal, None));
     }
 
     /// Puts `card` to the owner as a revision of request `revising`, or as
@@ -802,15 +851,20 @@ impl Board {
         now: i64,
     ) -> Result<Requested, CardRefusal> {
         let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
-        let parts: Vec<serde_json::Value> =
-            items.iter().map(|item| memory_fingerprint(item)).collect();
+        let own = card.own.as_ref();
+        let parts: Vec<serde_json::Value> = items
+            .iter()
+            .map(|item| memory_fingerprint(item, own))
+            .collect();
         let (action, fingerprint) = if let [only] = items.as_slice() {
-            (memory_action(only), memory_fingerprint(only))
+            (memory_action(only, own), memory_fingerprint(only, own))
         } else {
             let kept: Vec<serde_json::Value> = items.iter().map(|item| memory_item(item)).collect();
+            let action =
+                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": kept });
             (
-                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": kept }),
-                json!({ "op": "memory.keep", "items": parts }),
+                of_chat(action, own),
+                of_chat(json!({ "op": "memory.keep", "items": parts }), own),
             )
         };
         let proposal = Proposal {
@@ -835,7 +889,9 @@ impl Board {
 
     /// Puts scheduled work, `task` to run as `when` (said as `words`) with
     /// `grants`, which session task `asking` proposes, to the owner at `now`
-    /// (v19). Approved, the worker creates exactly that, as theirs.
+    /// (v19). Approved, the worker creates exactly that, as theirs. Asked for
+    /// in a chat kept `apart` (WO-082), its card says that it's given nothing
+    /// of what's remembered there.
     ///
     /// # Errors
     ///
@@ -843,11 +899,11 @@ impl Board {
     /// or the record has no canonical form.
     pub fn propose_schedule(
         &self,
-        when: &hatchling_core::ScheduleSpec,
+        (when, words): (&hatchling_core::ScheduleSpec, &str),
         task: &str,
         grants: &[hatchling_core::ScheduleGrant],
-        words: &str,
         asking: &str,
+        apart: bool,
         now: i64,
     ) -> Result<Requested, Refusal> {
         let requested = self.approvals.propose(
@@ -888,7 +944,14 @@ impl Board {
                     code: false,
                 },
             ];
-            let fields = fields.into_iter().chain(self.elsewhere(asking)).collect();
+            let given = apart.then(|| ConfirmationField {
+                label: String::from("What it's given"),
+                value: String::from(ONLY_WHATS_HERE),
+                source: FieldSource::Broker,
+                code: false,
+            });
+            let fields = fields.into_iter().chain(given);
+            let fields = fields.chain(self.elsewhere(asking)).collect();
             self.publish(schedule_card(&requested, "Schedule this?", fields));
         }
         Ok(requested)
@@ -1207,6 +1270,7 @@ impl Board {
             .approvals
             .get(id)
             .and_then(|request| request.kept().map(<[usize]>::to_vec));
+        let apart = self.chats().apart.contains(id);
         if let (Some(card), Some(path)) = (card, path) {
             let decided_at = Timestamp::from_second(now)
                 .unwrap_or_else(|_| Timestamp::now())
@@ -1243,6 +1307,7 @@ impl Board {
                         .collect(),
                     decision,
                     decided_at,
+                    apart,
                 },
             );
         }
@@ -1274,6 +1339,10 @@ impl Board {
         })
     }
 }
+
+/// What the card of scheduled work that a separate chat asks for says of what
+/// it runs with (WO-082).
+const ONLY_WHATS_HERE: &str = "Only what's written here. This chat is kept separate, so nothing remembered in it is given to it.";
 
 /// The card that puts scheduled work, `requested`, to the owner: what it
 /// asks, and its `fields`.
@@ -1640,15 +1709,28 @@ fn settled(
     }
 }
 
+/// `what` is asked about a memory, of the side chat whose `own` it is, named
+/// (WO-082): asking the same of another is another request.
+fn of_chat(mut what: serde_json::Value, own: Option<&OwnMemory>) -> serde_json::Value {
+    if let (Some(own), Some(fields)) = (own, what.as_object_mut()) {
+        fields.insert(String::from("chat"), json!(own.chat));
+    }
+    what
+}
+
 /// What approving `proposal` alone would keep, as the approval freezes it:
-/// its [`memory_item`], with the format and scope.
-fn memory_action(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+/// its [`memory_item`], with the format and scope, and whose `own` memory
+/// it's kept in.
+fn memory_action(
+    proposal: &crate::memory_proposal::Checked,
+    own: Option<&OwnMemory>,
+) -> serde_json::Value {
     let mut frozen = memory_item(proposal);
     if let Some(fields) = frozen.as_object_mut() {
         fields.insert(String::from("format"), json!(2));
         fields.insert(String::from("scope"), json!("user"));
     }
-    frozen
+    of_chat(frozen, own)
 }
 
 /// What approving `proposal` would keep, alone or as an item of a card,
@@ -1687,8 +1769,12 @@ fn memory_item(proposal: &crate::memory_proposal::Checked) -> serde_json::Value 
 /// those, and a no to the words holds however they're changed. Nor which
 /// memory a correction names, which the agent chooses too: a no to the
 /// words as a correction holds whichever it names. A correction is its own
-/// request, as approving it also retires a kept memory.
-fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+/// request, as approving it also retires a kept memory. And so is one to
+/// keep them in a side chat's `own` memory (WO-082).
+fn memory_fingerprint(
+    proposal: &crate::memory_proposal::Checked,
+    own: Option<&OwnMemory>,
+) -> serde_json::Value {
     let mut effect = serde_json::Map::new();
     effect.insert(String::from("op"), json!("memory.keep"));
     effect.insert(
@@ -1698,7 +1784,26 @@ fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json:
     if proposal.supersedes.is_some() {
         effect.insert(String::from("corrects"), json!(true));
     }
-    serde_json::Value::Object(effect)
+    of_chat(serde_json::Value::Object(effect), own)
+}
+
+/// What the owner is told a yes to a card does: to one memory, or to each of
+/// several, kept in what every chat shares or in a separate chat's own.
+const fn memory_operation(one: bool, own: bool) -> &'static str {
+    match (one, own) {
+        (true, false) => {
+            "Keep this in your memory. The agent is given it in every chat and scheduled run from now on, as something you approved. You can forget it in Memory (Settings, then Data controls)."
+        }
+        (false, false) => {
+            "Keep each of these in your memory. The agent is given them in every chat and scheduled run from now on, as things you approved. You can forget any of them in Memory (Settings, then Data controls)."
+        }
+        (true, true) => {
+            "Keep this in the separate chat that asked, and nowhere else. The agent is given it in that chat alone, as something you approved. You can forget it under Memory in that chat's menu."
+        }
+        (false, true) => {
+            "Keep each of these in the separate chat that asked, and nowhere else. The agent is given them in that chat alone, as things you approved. You can forget any of them under Memory in that chat's menu."
+        }
+    }
 }
 
 /// The card the owner is shown for `card`, as `requested`: one memory as
@@ -1710,34 +1815,27 @@ fn memory_card(card: &MemoryKeep, requested: &Requested) -> ConfirmationRequest 
         source: FieldSource::Agent,
         code: false,
     };
-    let operation = |value: &str| ConfirmationField {
+    let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
+    let operation = ConfirmationField {
         label: String::from("Operation"),
-        value: String::from(value),
+        value: String::from(memory_operation(items.len() == 1, card.own.is_some())),
         source: FieldSource::Broker,
         code: false,
     };
-    let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
     let (summary, fields, items, approve) = if let [only] = items.as_slice() {
         (
             String::from(memory_summary(only.kind)),
-            [
-                operation(
-                    "Keep this in your memory. The agent is given it in every chat and scheduled run from now on, as something you approved. You can forget it in Memory (Settings, then Data controls).",
-                ),
-                words(only),
-            ]
-            .into_iter()
-            .chain(memory_fields(only))
-            .collect(),
+            [operation, words(only)]
+                .into_iter()
+                .chain(memory_fields(only))
+                .collect(),
             Vec::new(),
             "Remember it",
         )
     } else {
         (
             format!("Remember these {} things?", items.len()),
-            vec![operation(
-                "Keep each of these in your memory. The agent is given them in every chat and scheduled run from now on, as things you approved. You can forget any of them in Memory (Settings, then Data controls).",
-            )],
+            vec![operation],
             items
                 .iter()
                 .map(|item| ConfirmationItem {
@@ -1853,6 +1951,9 @@ fn kept_of(
     kept: Option<&[usize]>,
     now: i64,
 ) -> Result<String, String> {
+    // Where the run that asked kept: this is the broker's own setting.
+    let mut place = config.clone();
+    place.memory.own.clone_from(&keep.own);
     // Each memory on the card is kept as its own, under the one approval,
     // and each is said: one that couldn't be kept doesn't hide the others.
     // Only those the owner kept, when they kept some (WO-055).
@@ -1864,7 +1965,7 @@ fn kept_of(
         .filter(|(place, _)| kept.is_none_or(|kept| kept.contains(place)))
         .map(|(_, item)| item);
     for item in chosen {
-        match kept_one(config, id, item, &keep.from, now) {
+        match kept_one(&place, id, item, &keep.from, now) {
             Ok(text) => said.push(text),
             Err(text) => {
                 failed = true;
@@ -1876,7 +1977,8 @@ fn kept_of(
     if failed { Err(said) } else { Ok(said) }
 }
 
-/// Keeps `proposal`, one memory the owner approved in request `id`.
+/// Keeps `proposal`, one memory the owner approved in request `id`, where
+/// `config` keeps.
 fn kept_one(
     config: &Config,
     id: &str,
@@ -1886,7 +1988,7 @@ fn kept_one(
 ) -> Result<String, String> {
     let content = &proposal.content;
     crate::memory_keep::keep(config, proposal, Some(id), from, now)
-        .map(|keeping| crate::memory_keep::said(content, &keeping))
+        .map(|keeping| crate::memory_keep::said(config.memory.place(), content, &keeping))
         .map_err(|error| {
             tracing::error!(%id, %error, "an approved memory wasn't kept");
             String::from(
@@ -2034,7 +2136,7 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("x")
         };
         assert_eq!(
-            memory_action(&full),
+            memory_action(&full, None),
             json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "x", "kind": "guidance", "why": "w", "how_to_apply": "h", "description": "d", "check_by": "2099-01-01"})
         );
         let absent = crate::memory_proposal::Checked {
@@ -2042,7 +2144,7 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("They have no car.")
         };
         assert_eq!(
-            memory_action(&absent),
+            memory_action(&absent, None),
             json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They have no car.", "kind": "owner", "absence": true})
         );
         let shown: Vec<String> = memory_fields(&absent)
@@ -2058,7 +2160,7 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("They sold their car.")
         };
         assert_eq!(
-            memory_action(&correcting),
+            memory_action(&correcting, None),
             json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They sold their car.", "kind": "owner", "supersedes": "kept-1", "replaces": "They have a car."})
         );
         let replaces: Vec<(String, String)> = memory_fields(&correcting)
@@ -2122,7 +2224,7 @@ mod tests {
         let words = |text: &str| crate::memory_refused::digest(text);
         let owner = crate::memory_proposal::Checked::owner;
         assert_eq!(
-            memory_fingerprint(&owner("x")),
+            memory_fingerprint(&owner("x"), None),
             json!({"op": "memory.keep", "words": words("x")})
         );
         let full = crate::memory_proposal::Checked {
@@ -2134,8 +2236,14 @@ mod tests {
             absence: true,
             ..owner("x")
         };
-        assert_eq!(memory_fingerprint(&full), memory_fingerprint(&owner(" X ")));
-        assert_ne!(memory_fingerprint(&full), memory_fingerprint(&owner("y")));
+        assert_eq!(
+            memory_fingerprint(&full, None),
+            memory_fingerprint(&owner(" X "), None)
+        );
+        assert_ne!(
+            memory_fingerprint(&full, None),
+            memory_fingerprint(&owner("y"), None)
+        );
         let correcting = crate::memory_proposal::Checked {
             supersedes: Some(crate::memory_proposal::Replaced {
                 id: String::from("kept-1"),
@@ -2144,7 +2252,7 @@ mod tests {
             ..owner("They sold their car.")
         };
         assert_eq!(
-            memory_fingerprint(&correcting),
+            memory_fingerprint(&correcting, None),
             json!({"op": "memory.keep", "words": words("They sold their car."), "corrects": true})
         );
     }
@@ -2360,6 +2468,7 @@ mod tests {
         let memory = board
             .propose_memory(
                 &crate::memory_proposal::Checked::owner("likes teal"),
+                None,
                 "t2",
                 crate::memory_keep::ProposedIn::default(),
                 100,
@@ -2368,6 +2477,7 @@ mod tests {
         let late = board
             .propose_memory(
                 &crate::memory_proposal::Checked::owner("has a corgi"),
+                None,
                 "t3",
                 crate::memory_keep::ProposedIn::default(),
                 100,
@@ -2378,14 +2488,17 @@ mod tests {
             .unwrap();
         let schedule = board
             .propose_schedule(
-                &hatchling_core::ScheduleSpec::Cron {
-                    expr: String::from("0 9 * * *"),
-                    tz: String::from("UTC"),
-                },
+                (
+                    &hatchling_core::ScheduleSpec::Cron {
+                        expr: String::from("0 9 * * *"),
+                        tz: String::from("UTC"),
+                    },
+                    "every day at nine",
+                ),
                 "Water the plants.",
                 &[],
-                "every day at nine",
                 "t5",
+                false,
                 100,
             )
             .unwrap();

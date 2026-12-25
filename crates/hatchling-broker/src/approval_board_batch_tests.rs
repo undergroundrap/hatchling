@@ -45,7 +45,13 @@ fn ask(
     task: &str,
     now: i64,
 ) -> Result<crate::approvals::Requested, CardRefusal> {
-    board.propose_memory(&Checked::owner(words), task, ProposedIn::default(), now)
+    board.propose_memory(
+        &Checked::owner(words),
+        None,
+        task,
+        ProposedIn::default(),
+        now,
+    )
 }
 
 fn correcting(words: &str, id: &str) -> Checked {
@@ -192,6 +198,7 @@ fn a_refused_correction_stays_refused_whichever_memory_it_names() {
     let first = board
         .propose_memory(
             &correcting("Pepper is a cat.", "kept-1"),
+            None,
             "t1",
             ProposedIn::default(),
             100,
@@ -210,6 +217,7 @@ fn a_refused_correction_stays_refused_whichever_memory_it_names() {
     assert_eq!(
         board.propose_memory(
             &correcting("Pepper is a cat.", "kept-2"),
+            None,
             "t2",
             ProposedIn::default(),
             102
@@ -242,6 +250,7 @@ fn one_card_corrects_a_memory_once() {
     let first = board
         .propose_memory(
             &correcting("Pepper is a cat.", "kept-1"),
+            None,
             "t1",
             ProposedIn::default(),
             100,
@@ -250,6 +259,7 @@ fn one_card_corrects_a_memory_once() {
     assert_eq!(
         board.propose_memory(
             &correcting("Pepper is a hamster.", "kept-1"),
+            None,
             "t1",
             ProposedIn::default(),
             101
@@ -259,6 +269,7 @@ fn one_card_corrects_a_memory_once() {
     let other = board
         .propose_memory(
             &correcting("Lives in Madrid.", "kept-2"),
+            None,
             "t1",
             ProposedIn::default(),
             102,
@@ -303,7 +314,7 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
         ..Checked::owner("pepper is a CAT.")
     };
     assert_eq!(
-        board.propose_memory(&reasoned, "t3", ProposedIn::default(), 103),
+        board.propose_memory(&reasoned, None, "t3", ProposedIn::default(), 103),
         Err(CardRefusal::Ledger(Refusal::Denied))
     );
     let site = board.propose_site(

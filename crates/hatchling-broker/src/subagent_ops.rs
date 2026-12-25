@@ -185,7 +185,11 @@ fn child_config_with(
         earlier: Vec::new(),
         records: Vec::new(),
     };
-    let mut child = crate::run_launcher::scoped_config_with(parent, &request, model, token, socket);
+    // What of its chat's its parent has, it has: the parent's own memory
+    // comes with `parent`, and isn't worked out again (WO-082).
+    let as_parent = (model, crate::chat_reach::Reach::Shared);
+    let mut child =
+        crate::run_launcher::scoped_config_with(parent, &request, as_parent, token, socket);
     child.scheduler = SchedulerConfig {
         // The model it calls: its session asks that server for no other.
         model_endpoint: model.endpoint.clone(),
@@ -728,6 +732,7 @@ fn child_run_with(
         token_budget: Some(crate::run_launcher::RUN_TOKENS),
         subagent: true,
         chat: false,
+        chat_memory: None,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -777,6 +782,7 @@ mod tests {
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: ArtifactConfig::disabled(),
             spaces: SpaceConfig::disabled(),

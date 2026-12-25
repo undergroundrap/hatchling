@@ -35,6 +35,7 @@ use hatchling_broker::activation::CONFIRMATION_TTL_SECS;
 use hatchling_broker::api_stream::Bus;
 use hatchling_broker::approval_board;
 use hatchling_broker::approvals::State;
+use hatchling_broker::memory_sealed::Place;
 use hatchling_broker::{
     ArtifactConfig, Config, ConfirmError, EgressConfig, GoalsAction, MemoryAction, MemoryConfig,
     MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, confirm_activation,
@@ -136,6 +137,7 @@ impl World {
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: ArtifactConfig {
                 root: base.join("artifacts"),
@@ -1617,6 +1619,7 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
                 0,
             )
             .unwrap(),
+            None,
             "a-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
             now,
@@ -1642,6 +1645,7 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
                 0,
             )
             .unwrap(),
+            None,
             "another-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
             now,
@@ -2349,6 +2353,7 @@ fn an_idea_captured_from_the_feed_keeps_its_items_whole_trust_chain() {
             scope: String::from("user"),
             action: MemoryAction::Recall,
         }],
+        own: None,
     };
     let me = principal();
     // Kept sealed, as the broker keeps them, under this process's keys.
@@ -2358,7 +2363,7 @@ fn an_idea_captured_from_the_feed_keeps_its_items_whole_trust_chain() {
         .append_tracking(&me, &"whatsapp".parse().unwrap(), "buy the paper", 1)
         .unwrap();
     let goal = goals.create_goal(&me, "Run 5k", "", 1).unwrap();
-    hatchling_broker::memory_sealed::open_published(&memory_root)
+    hatchling_broker::memory_sealed::open_published(Place::shared(&memory_root))
         .unwrap()
         .write(
             &me,

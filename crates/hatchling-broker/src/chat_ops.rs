@@ -1,5 +1,5 @@
 //! What the owner does with their side chats in the app (WO-078): list them,
-//! open one, call it something else, delete it.
+//! open one, call it something else, set what it shares (WO-082), delete it.
 //!
 //! Each needs the owner's own grants, which [`crate::api_ops::Ops`] checks
 //! first: no cell reaches any of this. Every app is told that the list
@@ -18,6 +18,7 @@ impl From<Listed> for SideChatView {
             chat_id: chat.id,
             title: chat.title,
             opened_at: u64::try_from(chat.opened_at).unwrap_or(0),
+            memory: chat.memory,
         }
     }
 }
@@ -58,15 +59,17 @@ fn act(
             let chats = sides.list()?.into_iter().map(SideChatView::from).collect();
             Ok(SideChatResult::Listed { chats })
         }
-        SideChatOp::Open { title } => {
-            let (side, listed) = sides.open_listed(title)?;
+        SideChatOp::Open { title, memory } => {
+            let (side, listed) = sides.open_listed(title, *memory)?;
             crate::api_ops::keep_side_for_the_app(&side, bus);
             tracing::info!("the owner opened a side chat");
             Ok(SideChatResult::Opened {
                 chat: listed.into(),
             })
         }
-        SideChatOp::Rename { chat_id, .. } | SideChatOp::Delete { chat_id }
+        SideChatOp::Rename { chat_id, .. }
+        | SideChatOp::SetMemory { chat_id, .. }
+        | SideChatOp::Delete { chat_id }
             if chat_id == LOCAL_CHAT =>
         {
             Err(Refused::MainChat)
@@ -74,6 +77,11 @@ fn act(
         SideChatOp::Rename { chat_id, title } => Ok(SideChatResult::Renamed {
             chat: sides.rename(chat_id, title)?.into(),
         }),
+        SideChatOp::SetMemory { chat_id, memory } => {
+            let chat = sides.set_memory(chat_id, *memory)?;
+            tracing::info!(memory = ?chat.memory, "the owner set what a side chat shares");
+            Ok(SideChatResult::MemorySet { chat: chat.into() })
+        }
         SideChatOp::Delete { chat_id } => {
             sides.remove(chat_id)?;
             tracing::info!("the owner deleted a side chat");
@@ -109,7 +117,9 @@ fn why(refused: &Refused) -> (SideChatRefusal, String) {
         ),
         Refused::MainChat => (
             SideChatRefusal::MainChat,
-            String::from("The main chat is always there: it can't be renamed or deleted."),
+            String::from(
+                "The main chat is always there, and always shared: it can't be renamed, deleted or kept separate.",
+            ),
         ),
         Refused::Unreadable => (
             SideChatRefusal::Unreadable,

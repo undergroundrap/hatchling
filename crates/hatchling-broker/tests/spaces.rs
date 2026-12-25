@@ -80,6 +80,7 @@ fn config(name: &str) -> (Base, Config) {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig {

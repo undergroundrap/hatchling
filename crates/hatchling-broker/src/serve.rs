@@ -1000,8 +1000,10 @@ fn serve_session(
     });
     // What a side chat's run asks its owner is asked there (WO-078).
     let side_chat = config.scheduler.side_chat.as_deref();
-    let _asks_in =
-        side_chat.map(|chat| crate::approval_board::board(config).of_chat(&gate_scope, chat));
+    let _asks_in = side_chat.map(|chat| {
+        let asks = crate::approval_board::board(config).of_chat(&gate_scope, chat);
+        asks.apart(config.memory.own.is_some())
+    });
     // The channel registry: one endpoint per configured channel, owned
     // by this session, with the channel accounts' secrets loaded from
     // the sealed vault into it. Unknown ids, or accounts that
@@ -5521,7 +5523,7 @@ mod run_record_tests {
     /// Serves a run's session as the broker serves one, `cell`'s, in the
     /// tree `hit` ends, until `driven` is done with its agent's end.
     fn with_session(
-        served: (&Config, &MasterKey, &LocalHub),
+        served: (&Config, &dyn OpensStores, &LocalHub),
         cell: &str,
         hit: &HeldHit,
         driven: impl FnOnce(&UnixStream),
@@ -5532,7 +5534,7 @@ mod run_record_tests {
     /// [`with_session`], in a broker whose spawner is `spawner`.
     fn with_session_beside(
         spawner: Option<crate::spawner::Spawner>,
-        (config, key, hub): (&Config, &MasterKey, &LocalHub),
+        (config, key, hub): (&Config, &dyn OpensStores, &LocalHub),
         cell: &str,
         hit: &HeldHit,
         driven: impl FnOnce(&UnixStream),
@@ -5569,6 +5571,158 @@ mod run_record_tests {
             drop(agent);
             served.join().unwrap().unwrap();
         });
+    }
+
+    /// What a chat kept separate has of a request (WO-082).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Apart {
+        /// An answer from its own memory.
+        Own,
+        /// None: it's about the owner, and told outside the chat.
+        Nothing,
+        /// What any chat has. It's of this run or of the owner's settings, or
+        /// it's the one computer and browser all chats use. What it asks to
+        /// have done later is cut where it's asked.
+        Same,
+    }
+
+    /// Every kind is named, so a new one doesn't compile until somebody has
+    /// said what it means for a separate chat.
+    const fn of_a_separate_chat(request: &SessionRequest) -> Apart {
+        match request {
+            SessionRequest::Memory(_)
+            | SessionRequest::Query(hatchling_core::QueryOp::Memory { .. }) => Apart::Own,
+            SessionRequest::Goals(_)
+            | SessionRequest::Query(
+                hatchling_core::QueryOp::Goals { .. } | hatchling_core::QueryOp::Tracking { .. },
+            )
+            | SessionRequest::Suggest(_) => Apart::Nothing,
+            SessionRequest::Egress(_)
+            | SessionRequest::Channel(_)
+            | SessionRequest::Skill(_)
+            | SessionRequest::Schedule(_)
+            | SessionRequest::Hook(_)
+            | SessionRequest::Artifact(_)
+            | SessionRequest::Space(_)
+            | SessionRequest::Subagent(_)
+            | SessionRequest::Web(_)
+            | SessionRequest::Browser(_)
+            | SessionRequest::Room(_)
+            | SessionRequest::Chat(_) => Apart::Same,
+        }
+    }
+
+    /// A run of a separate chat is answered as one of the main chat to every
+    /// kind of request (WO-082), but from its own memory, and with none of the
+    /// owner's goals nor their Ideas page. What's decided of what it asked says
+    /// that it was a separate chat's.
+    #[test]
+    fn a_separate_chat_is_answered_as_its_kind_of_request_says() {
+        use crate::chat_reach::Reach;
+        let dir = crate::api_auth::tests::scratch("serve-apart");
+        let mut config = chat_run_config(&dir.0);
+        config.scheduler.root = dir.0.join("schedules");
+        config.channels = vec![String::from("local")];
+        config.memory.root = dir.0.join("memory");
+        config.memory.grants = vec![crate::config::MemoryGrant {
+            scope: String::from("user"),
+            action: crate::config::MemoryAction::Recall,
+        }];
+        config.goals.root = dir.0.join("goals");
+        config.goals.grants = vec![
+            crate::config::GoalsAction::QueryGoals,
+            crate::config::GoalsAction::TrackingAppend,
+        ];
+        // The broker's one key: a separate chat's memory is with its
+        // conversation.
+        let key = crate::held_keys::published().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let side = format!("chat-{:064x}", 1);
+        let board = crate::approval_board::board(&config);
+        board.chat_opened(&side);
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board.attach(std::sync::Arc::clone(&bus));
+        let decisions = dir.0.join("decisions");
+        board.keep_decisions(decisions.clone());
+        let says_no = || {
+            let card = bus.after(None).into_iter().rev().find_map(|event| {
+                if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                    Some(card)
+                } else {
+                    None
+                }
+            });
+            let card = card.unwrap();
+            let no = hatchling_core::ui::Decision::Deny;
+            let decided = board.decide(&card.confirmation_id, card.revision, &card.digest, no, 1);
+            assert!(decided.is_ok(), "{decided:?}");
+        };
+        let model = crate::model_choice::server(&config.scheduler);
+        // What the owner said no to is asked of them once, from any chat.
+        let answers = |side: Option<String>, reach: Reach, later: &str| {
+            // Each its own run: a run keeps one follow-up.
+            let run = if side.is_some() {
+                "run-0000000000000000000000d2"
+            } else {
+                "run-0000000000000000000000d1"
+            };
+            let request = reach.cut(hatchling_scheduler::RunRequest {
+                grants: crate::held_grants(&config).into_iter().collect(),
+                chat: true,
+                side,
+                ..crate::run_launcher::seat_request(&config, "tidy", false, &model)
+            });
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let mut scoped = crate::run_launcher::scoped_config_with(
+                &config,
+                &request,
+                (&model, reach),
+                run,
+                socket,
+            );
+            scoped.web.attended = true;
+            let mut said = Vec::new();
+            with_session((&scoped, key, &hub), run, &HeldHit::default(), |agent| {
+                for (request, _) in gate_scope_tests::every_op_while_paused() {
+                    write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+                    let Ok(frame) = read_frame(agent) else {
+                        unreachable!("not answered: {request:?}");
+                    };
+                    let mut answer: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                    // What it made has a name of its own.
+                    answer.as_object_mut().unwrap().remove("id");
+                    said.push((request, answer));
+                }
+                let asks = serde_json::json!({
+                    "kind": "schedule", "op": "propose", "timing": "every", "value": "15m",
+                    "task": later
+                });
+                write_frame(agent, &serde_json::to_vec(&asks).unwrap()).unwrap();
+                let frame = read_frame(agent).unwrap();
+                let put: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                let result = put.get("result").and_then(serde_json::Value::as_str);
+                assert_eq!(result, Some("proposed"), "{put}");
+                says_no();
+            });
+            said
+        };
+        let main = answers(None, Reach::Shared, "Water the plants.");
+        let apart = answers(Some(side), Reach::Separate, "Feed the cat.");
+        for ((request, main), (_, apart)) in main.into_iter().zip(apart) {
+            let is = of_a_separate_chat(&request);
+            let result = apart.get("result").and_then(serde_json::Value::as_str);
+            let refused = matches!(result, Some("denied" | "unasked"));
+            if is == Apart::Nothing {
+                assert!(refused && apart != main, "{request:?}: {apart} for {main}");
+            } else {
+                assert_eq!(apart, main, "{request:?}, {is:?}");
+            }
+        }
+        let decided = crate::decisions::list(&decisions).into_iter();
+        let asked: Vec<_> = decided
+            .map(|one| (one.chat_id.is_some(), one.apart))
+            .collect();
+        assert_eq!(asked, [(true, true), (false, false)], "the newest first");
     }
 
     /// A blocked site is refused to a run of every kind, served as the broker
@@ -5639,7 +5793,7 @@ mod run_record_tests {
         ] {
             crate::conversation_taint::began(cell, read, false);
             let computer = crate::spawner::tests::saying_what_is_asked();
-            let served = (&config, &key, &hub);
+            let served: (&Config, &dyn OpensStores, &LocalHub) = (&config, &key, &hub);
             with_session_beside(Some(computer), served, cell, &HeldHit::default(), |agent| {
                 answers.push(
                     write_frame(agent, &asking(time))
@@ -6703,7 +6857,7 @@ mod memory_proposal_tests {
             peer_uid: config.agent_uid.as_u32(),
             session_id: SessionId::generate().unwrap(),
         };
-        let record = crate::memory_sealed::open_published(&config.memory.root)
+        let record = crate::memory_sealed::open_published(config.memory.place())
             .unwrap()
             .recall_by_tag(
                 &principal,
@@ -7711,7 +7865,7 @@ mod recall_ask_tests {
             peer_uid: rustix::process::getuid().as_raw(),
             session_id: SessionId::generate().unwrap(),
         };
-        let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+        let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
         let recall: hatchling_memory::Tag = crate::memory_keep::RECALL_TAG.parse().unwrap();
         let keep = |id: &str, words: &str, at: u64| {
             store

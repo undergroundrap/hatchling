@@ -425,7 +425,7 @@ fn a_loops_correction_retires_only_what_it_checked() {
         "{already:?}"
     );
     assert_eq!(
-        crate::memory_keep::said("They moved to York.", &already),
+        crate::memory_keep::said(config.memory.place(), "They moved to York.", &already),
         "Already remembered: “They moved to York.” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
     );
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));

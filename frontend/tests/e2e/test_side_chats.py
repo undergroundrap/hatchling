@@ -31,7 +31,7 @@ BROKER = """(() => {
         if (op.op === 'open') {
             if (chats.length === 3)
                 return refused('full', 'You have as many side chats as there can be. Delete one to open another.');
-            chats.push({ chat_id: `chat-${++opened}`, title: op.title, opened_at: 1790000000 + opened });
+            chats.push({ chat_id: `chat-${++opened}`, title: op.title, opened_at: 1790000000 + opened, memory: op.memory });
             setTimeout(() => tell({ kind: 'chats_changed' }));
             return { result: 'opened', chat: chats.at(-1) };
         }
@@ -121,7 +121,7 @@ BROKER = """(() => {
         close() { }
     };
 })()"""
-TAXES, GARDEN = {'chat_id': 'chat-taxes', 'title': 'Taxes', 'opened_at': 1790000000}, {'chat_id': 'chat-garden', 'title': 'Garden', 'opened_at': 1789000000}
+TAXES, GARDEN = {'chat_id': 'chat-taxes', 'title': 'Taxes', 'opened_at': 1790000000, 'memory': 'shared'}, {'chat_id': 'chat-garden', 'title': 'Garden', 'opened_at': 1789000000, 'memory': 'shared'}
 
 
 class Files(SimpleHTTPRequestHandler):
@@ -402,7 +402,7 @@ class SideChatTests(unittest.TestCase):
             self.assertAlmostEqual(off, 0, delta=1)
 
     def test_each_mark_in_the_list_has_a_shape_of_its_own_in_the_same_place(self):
-        self.open(TAXES, GARDEN, *({'chat_id': f'chat-{name.lower()}', 'title': name, 'opened_at': 1788000000} for name in ('Oslo', 'Books')))
+        self.open(TAXES, GARDEN, *({'chat_id': f'chat-{name.lower()}', 'title': name, 'opened_at': 1788000000, 'memory': 'shared'} for name in ('Oslo', 'Books')))
         states = {'Taxes': ('is-working', 'Hatchling is working.'), 'Garden': ('is-waiting', 'Waiting its turn.'), 'Oslo': ('is-asking', 'Waiting for your answer.'), 'Books': ('is-new', 'Unread.')}
         self.broker("broker.status('working', 'chat-taxes'); broker.status('working', 'chat-garden', 'chat-taxes'); broker.ask('ask-1', 'chat-oslo'); broker.chat('chat-books', 'm1', 'agent', 'All read.');")
         for name, (state, said) in states.items():

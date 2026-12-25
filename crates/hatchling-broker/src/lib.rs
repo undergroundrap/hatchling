@@ -63,6 +63,11 @@ pub mod channel;
     reason = "a private module's own; `pub` would trip `unreachable_pub`"
 )]
 mod chat_ops;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_reach;
 pub mod chat_run;
 #[allow(
     clippy::redundant_pub_crate,
@@ -302,8 +307,8 @@ pub mod windows_setup;
 pub use config::{
     ArtifactConfig, ChannelAccountSpec, Config, DEFAULT_MAX_CONNECTIONS, EgressAllowlist,
     EgressConfig, FollowupScope, GoalsAction, GoalsConfig, MAX_MAX_CONNECTIONS, MemoryAction,
-    MemoryConfig, MemoryGrant, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig, VaultConfig,
-    WebConfig,
+    MemoryConfig, MemoryGrant, OwnMemory, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig,
+    VaultConfig, WebConfig,
 };
 pub use error::Error;
 pub use goals_ops::{handle_goals_op, handle_query_op};

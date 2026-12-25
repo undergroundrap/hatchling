@@ -168,7 +168,7 @@ pub fn handle_query_op(
         }
     };
     let memory_store = if matches!(query, FeedQuery::Memory { .. }) {
-        match crate::memory_sealed::open_published(&memory.root) {
+        match crate::memory_sealed::open_published(memory.place()) {
             Ok(store) => Some(store),
             Err(source) => {
                 tracing::error!(%source, "memory store open failed for a query");
@@ -224,7 +224,7 @@ pub(crate) fn read_feed(
     query: &FeedQuery,
 ) -> Option<Vec<FeedItem>> {
     let memory_store = if matches!(query, FeedQuery::Memory { .. }) {
-        match crate::memory_sealed::open_published(&memory.root) {
+        match crate::memory_sealed::open_published(memory.place()) {
             Ok(store) => Some(store),
             Err(source) => {
                 tracing::error!(%source, "memory store open failed for a feed read");
@@ -328,6 +328,7 @@ mod tests {
 
     use super::*;
     use crate::config::MemoryGrant;
+    use crate::memory_sealed::Place;
 
     const ALL_GOALS: [GoalsAction; 6] = [
         GoalsAction::GoalCreate,
@@ -365,6 +366,7 @@ mod tests {
         MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         }
     }
 
@@ -716,7 +718,7 @@ mod tests {
         let goals_root = test_root("memory-goals");
         let memory_root = test_root("memory-store");
         let p = principal(7);
-        crate::memory_sealed::open_published(&memory_root)
+        crate::memory_sealed::open_published(Place::shared(&memory_root))
             .unwrap()
             .write(
                 &p,
@@ -748,6 +750,7 @@ mod tests {
             let memory = MemoryConfig {
                 root: memory_root.clone(),
                 grants,
+                own: None,
             };
             assert_eq!(
                 handle_query_op(&config, &memory, &op, &p).unwrap(),
@@ -759,6 +762,7 @@ mod tests {
         let memory = MemoryConfig {
             root: memory_root.clone(),
             grants: vec![grant("user", MemoryAction::Recall)],
+            own: None,
         };
         let (found, next) =
             items(handle_query_op(&goals_config(&goals_root, &[]), &memory, &op, &p).unwrap());
@@ -768,6 +772,28 @@ mod tests {
             found.first().map(|i| i.provenance().store),
             Some(SourceStore::Memory)
         );
+        // For a separate chat's run it's that chat's own memory (WO-082),
+        // which has none of it: this is a second door to the same one.
+        let apart = MemoryConfig {
+            own: Some(crate::config::OwnMemory {
+                conversation: memory_root.join("conversation"),
+                chat: format!("chat-{:064x}", 1),
+            }),
+            ..memory.clone()
+        };
+        let none = goals_config(&goals_root, &[]);
+        assert_eq!(
+            items(handle_query_op(&none, &apart, &op, &p).unwrap()),
+            (Vec::new(), None)
+        );
+        let feed = |memory: &MemoryConfig| {
+            let query = FeedQuery::Memory {
+                tag: "feed".parse().unwrap(),
+                after: None,
+            };
+            read_feed(&none, memory, &p, &query).unwrap().len()
+        };
+        assert_eq!((feed(&memory), feed(&apart)), (1, 0));
         let _ = std::fs::remove_dir_all(&goals_root);
         let _ = std::fs::remove_dir_all(&memory_root);
     }
@@ -782,6 +808,7 @@ mod tests {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         };
         let p = principal(7);
         let bad_ops = [
@@ -977,6 +1004,7 @@ mod tests {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         };
         let recall = QueryOp::Memory {
             tag: String::from("feed"),
@@ -1089,6 +1117,7 @@ mod frame_bound_tests {
 
     use super::handle_query_op;
     use crate::config::{GoalsConfig, MemoryAction, MemoryConfig, MemoryGrant};
+    use crate::memory_sealed::Place;
 
     #[test]
     fn the_largest_accepted_memory_item_pages_within_one_frame() {
@@ -1104,7 +1133,7 @@ mod frame_bound_tests {
             peer_uid: 7,
             session_id: SessionId::from_str("sess-w47").unwrap(),
         };
-        let store = crate::memory_sealed::open_published(&memory_root).unwrap();
+        let store = crate::memory_sealed::open_published(Place::shared(&memory_root)).unwrap();
         let write = |content: &str| {
             store.write(
                 &p,
@@ -1130,6 +1159,7 @@ mod frame_bound_tests {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         };
         let query = QueryOp::Memory {
             tag: String::from("feed"),

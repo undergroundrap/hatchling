@@ -35,6 +35,7 @@ use crate::Config;
 use crate::approval_board::board;
 use crate::config::MemoryAction;
 use crate::memory_keep::ProposedIn;
+use crate::memory_sealed::Place;
 
 /// Why a forget waits for the owner, as they and the log are told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,9 +255,35 @@ pub(crate) fn forgetting() -> MutexGuard<'static, ()> {
 /// The agent is told: something failed, and the log says what.
 const COULDNT: &str = "Hatchling couldn't do it: its log says why";
 
-/// What the owner is told of a memory forgotten.
-fn forgot(content: &str) -> String {
-    format!("Forgot: “{content}” You can restore it from your Memory page for 30 days.")
+/// The agent is told: in a chat kept separate (WO-082), a forget that isn't
+/// plainly the owner's word waits nowhere, and how they can say it.
+pub const ASK_IN_ONE_LINE: &str = "nothing of a chat kept separate waits on the Memory page: ask the owner to say in one line of their own what to forget";
+
+/// The agent is told: in a chat kept separate, only the owner can forget it
+/// once the conversation read from outside.
+pub const ONLY_THE_OWNER: &str = "this conversation was given words that may not be the owner's, and nothing of a chat kept separate waits on the Memory page: only the owner can forget it, under Memory in this chat's menu";
+
+/// What the agent is told of a forget in a separate chat that `waits` for the
+/// owner anywhere else (WO-082).
+fn refused_apart(waits: Waits) -> MemoryResult {
+    tracing::info!(
+        reason = waits.logged(),
+        "a forget was refused: nothing of a separate chat waits on the Memory page"
+    );
+    unasked(match waits {
+        Waits::Unnamed | Waits::Quoted => ASK_IN_ONE_LINE,
+        Waits::ByRun | Waits::Outside | Waits::Pasted => ONLY_THE_OWNER,
+    })
+}
+
+/// What the owner is told of a memory forgotten, of those at `place`.
+fn forgot(place: Place<'_>, content: &str) -> String {
+    let from = if place.is_own() {
+        "under Memory in this chat's menu"
+    } else {
+        "from your Memory page"
+    };
+    format!("Forgot: “{content}” You can restore it {from} for 30 days.")
 }
 
 fn unasked(reason: &str) -> MemoryResult {
@@ -379,7 +406,8 @@ pub fn forget_asked(
                     memory_id = %item.id,
                     "a memory was forgotten at the owner's word"
                 );
-                let told = format!("{}{}", forgot(&item.content), went.told());
+                let forgot = forgot(config.memory.place(), &item.content);
+                let told = format!("{forgot}{}", went.told());
                 board(config).tell_from_run(from.chat.as_deref(), &told, None);
                 MemoryResult::Forgotten
             }
@@ -621,7 +649,8 @@ fn staled(
     key: &dyn hatchling_vault::OpensStores,
     mut items: Vec<ReviewItem>,
 ) -> Option<Vec<ReviewItem>> {
-    let turned = crate::memory_sealed::turned(&config.memory.root)
+    // What waits there is of what every chat shares (WO-082).
+    let turned = crate::memory_sealed::turned(Place::shared(&config.memory.root))
         .inspect_err(|error| {
             tracing::error!(%error, "a forget couldn't wait: when memories were forgotten doesn't read");
         })
@@ -662,6 +691,9 @@ fn wait(
     from: &ProposedIn,
     waits: Waits,
 ) -> MemoryResult {
+    if config.memory.own.is_some() {
+        return refused_apart(waits);
+    }
     let Some(key) = key else {
         tracing::error!("a forget couldn't wait: the Review page's key isn't held here");
         return unasked(COULDNT);
@@ -794,7 +826,7 @@ fn forget_now_since(
     item: &MemoryItem,
     (now, since): (u64, Option<i64>),
 ) -> Result<Forgot, hatchling_memory::Error> {
-    let root = &config.memory.root;
+    let place = config.memory.place();
     let _forgetting = forgetting();
     match store.recall(principal, &MemoryScope::User, &item.id, now)? {
         None => return Ok(Forgot::Gone),
@@ -802,26 +834,32 @@ fn forget_now_since(
         Some(_) => {}
     }
     if let Some(since) = since {
-        let turned = crate::memory_sealed::turned(root)?;
+        let turned = crate::memory_sealed::turned(place)?;
         if turned.at(item.id.as_str()).is_some_and(|at| at >= since) {
             return Ok(Forgot::Turned);
         }
     }
-    if !crate::memory_sealed::note_forgotten(root, item, now)? {
+    if !crate::memory_sealed::note_forgotten(place, item, now)? {
         return Ok(Forgot::Full);
     }
     let removed = store.remove_as_read(principal, &MemoryScope::User, item);
     if !matches!(removed, Ok(Rewrite::Done)) {
         // Held, so what's listed under its id is what this noted.
-        if let Err(error) = crate::memory_sealed::take_forgotten(root, &item.id, now) {
+        if let Err(error) = crate::memory_sealed::take_forgotten(place, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
     }
     match removed? {
         Rewrite::Done => {
-            turned_logged(root, &item.id);
-            crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
-            if let Some(key) = key {
+            turned_logged(place, &item.id);
+            crate::memory_refused::refuse_logged(
+                &config.scheduler.owners(),
+                config.memory.place(),
+                &item.content,
+            );
+            // The loop reads nothing of a separate chat's (WO-082): what's
+            // forgotten in one curates nothing it keeps.
+            if let Some(key) = key.filter(|_| !place.is_own()) {
                 crate::memory_curated::mark_now(config, key);
             }
             Ok(Forgot::Done)
@@ -899,7 +937,8 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                             memory_id = %kept.id,
                             "a memory was forgotten as the owner approved"
                         );
-                        format!("{}{}{more}", forgot(&kept.content), went.told())
+                        let forgot = forgot(config.memory.place(), &kept.content);
+                        format!("{forgot}{}{more}", went.told())
                     }
                     Ok((Forgot::Gone, _)) => String::from(
                         "Approved, but nothing was forgotten: that memory is already gone.",
@@ -971,7 +1010,7 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
     match opened {
         Ok(((principal, store), _forgetting)) => {
             crate::memory_keep::let_go_of_retired_logged(
-                &config.memory.root,
+                config.memory.place(),
                 &store,
                 &principal,
                 now,
@@ -981,7 +1020,7 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
             tracing::error!(%error, "the owner's memory couldn't be opened to let go of what's retired");
         }
     }
-    match crate::memory_sealed::forgotten(&config.memory.root, now) {
+    match crate::memory_sealed::forgotten(config.memory.place(), now) {
         Ok(all) => {
             let mut left = crate::memory_keep::PAGE_BYTES;
             let mut forgotten = Vec::new();
@@ -1053,10 +1092,10 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
     let Some((MemoryScope::User, id)) = crate::memory_keep::parse_kept_id(id, &principal) else {
         return KeptResult::NotFound;
     };
-    let root = &config.memory.root;
+    let place = config.memory.place();
     let _forgetting = forgetting();
     let now = now_secs();
-    let forgotten = match crate::memory_sealed::forgotten(root, now) {
+    let forgotten = match crate::memory_sealed::forgotten(place, now) {
         Ok(all) => match all.into_iter().find(|forgotten| forgotten.item.id == id) {
             Some(forgotten) => forgotten,
             None => return KeptResult::NotFound,
@@ -1086,24 +1125,26 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
             return KeptResult::Failed;
         }
     }
-    if let Err(error) = crate::memory_sealed::take_forgotten(root, &id, now) {
+    if let Err(error) = crate::memory_sealed::take_forgotten(place, &id, now) {
         tracing::error!(%error, memory_id = %id, "a restored memory is still listed as one to restore");
     }
-    if let Err(error) =
-        crate::memory_refused::lift(&config.scheduler.owners(), &forgotten.item.content)
-    {
+    if let Err(error) = crate::memory_refused::lift(
+        &config.scheduler.owners(),
+        config.memory.place(),
+        &forgotten.item.content,
+    ) {
         tracing::warn!(%error, "a restored memory's words are still refused");
     }
-    turned_logged(root, &id);
+    turned_logged(place, &id);
     tracing::info!(memory_id = %id, "a memory the agent forgot was restored");
     KeptResult::Restored
 }
 
 /// Notes that the memory `id` was forgotten or restored just now (#1147),
 /// logged when it can't be.
-pub(crate) fn turned_logged(root: &std::path::Path, id: &hatchling_memory::MemoryId) {
+pub(crate) fn turned_logged(place: Place<'_>, id: &hatchling_memory::MemoryId) {
     let now = hatchling_scheduler::Timestamp::now().as_millisecond();
-    if let Err(error) = crate::memory_sealed::note_turned(root, id, now) {
+    if let Err(error) = crate::memory_sealed::note_turned(place, id, now) {
         tracing::error!(%error, memory_id = %id, "a forget that waited on this memory may not show as stale");
     }
 }

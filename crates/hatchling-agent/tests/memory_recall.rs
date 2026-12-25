@@ -13,6 +13,7 @@ use common::{BrokerBehavior, FixtureBroker, Scratch};
 use hatchling_agent::memory::{self, MemoryScope};
 use hatchling_agent::memory_provider::{BrokerMemoryProvider, RECALL_TAG};
 use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
+use hatchling_broker::memory_sealed::Place;
 use hatchling_broker::{MemoryAction, MemoryGrant};
 use hatchling_loop::{FakeModel, LoopBudget, MemoryProvider, Message, ModelAction};
 
@@ -33,6 +34,7 @@ fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
         model_probed: None,
         run_subagent: false,
         run_chat: false,
+        run_apart: false,
         run_history: Vec::new(),
         run_earlier: Vec::new(),
         run_now: None,
@@ -237,7 +239,7 @@ fn a_contradicted_memory_is_corrected_by_the_id_it_is_recalled_with() {
         peer_uid: rustix::process::getuid().as_raw(),
         session_id: hatchling_memory::SessionId::generate().unwrap(),
     };
-    hatchling_broker::memory_sealed::open_published(&root)
+    hatchling_broker::memory_sealed::open_published(Place::shared(&root))
         .unwrap()
         .keep(
             &principal,

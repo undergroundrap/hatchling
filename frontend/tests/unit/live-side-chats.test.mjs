@@ -19,8 +19,8 @@ class FakeTransport {
     }
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const TAXES = { chat_id: 'chat-taxes', title: 'Taxes', opened_at: 1790000000 };
-const GARDEN = { chat_id: 'chat-garden', title: 'Garden', opened_at: 1790000100 };
+const TAXES = { chat_id: 'chat-taxes', title: 'Taxes', opened_at: 1790000000, memory: 'shared' };
+const GARDEN = { chat_id: 'chat-garden', title: 'Garden', opened_at: 1790000100, memory: 'shared' };
 /** The app connected to a broker that this test is, with `lists` answered to what it reads first; none leaves that waiting. */
 async function stand(...chats) {
     const transport = new FakeTransport();
@@ -97,7 +97,7 @@ test('a list asked for before a change isn’t taken: it’s read once more, how
 test('opening, renaming and deleting one is asked of the broker, and what it answers is here at once', async () => {
     const live = await stand(TAXES);
     const opened = await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
-    assert.deepEqual(opened, { op: { op: 'open', title: 'Garden' }, did: { ok: true, message: 'Side chat opened.', id: 'chat-garden' } });
+    assert.deepEqual(opened, { op: { op: 'open', title: 'Garden', memory: 'shared' }, did: { ok: true, message: 'Side chat opened.', id: 'chat-garden' } });
     assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes']);
     // Told of it by the list first, it's there once all the same.
     await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
@@ -363,7 +363,7 @@ test('a chat opened or named here takes nothing from one the app doesn’t know 
     await live.outcome(live.asked('rename').at(-1), { result: 'renamed', chat: { ...GARDEN, title: 'Plants' } });
     await naming;
     live.changed();
-    const all = [TAXES, { ...GARDEN, title: 'Plants' }, { chat_id: 'chat-new', title: 'New', opened_at: 1790000200 }];
+    const all = [TAXES, { ...GARDEN, title: 'Plants' }, { chat_id: 'chat-new', title: 'New', opened_at: 1790000200, memory: 'shared' }];
     await live.list(...all);
     assert.deepEqual(kept(), ['t1', 'n1']);
     // Deleted here, only that one goes: another may have been opened just then too.
@@ -373,7 +373,7 @@ test('a chat opened or named here takes nothing from one the app doesn’t know 
     await live.outcome(live.asked('delete').at(-1), { result: 'deleted', chat_id: 'chat-taxes' });
     assert.equal((await deleting).ok, true);
     live.changed();
-    await live.list(...all.slice(1), { chat_id: 'chat-newer', title: 'Newer', opened_at: 1790000300 });
+    await live.list(...all.slice(1), { chat_id: 'chat-newer', title: 'Newer', opened_at: 1790000300, memory: 'shared' });
     assert.deepEqual([kept(), live.port.gone()], [['n1', 'n2'], []]);
 });
 test('what was said in a chat deleted here is let go of then, not only out of sight', async () => {

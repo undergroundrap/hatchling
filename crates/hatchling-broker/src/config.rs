@@ -13,6 +13,7 @@ use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, SecretName, SocketPath};
 use crate::Error;
 use crate::cell::CellIds;
 use crate::environment as env;
+use crate::memory_sealed::Place;
 
 /// Default socket mode: owner-only. The fail-closed default — the
 /// operator opens it deliberately for the production uid layout.
@@ -496,6 +497,38 @@ pub struct MemoryConfig {
     /// the broker answers [`Denied`](hatchling_core::MemoryResult::Denied)
     /// for any op it holds no grant for, before touching the store.
     pub grants: Vec<MemoryGrant>,
+    /// The side chat kept separate whose own memory this is (WO-082), set on
+    /// its runs' configuration alone: none is what every chat shares.
+    pub own: Option<OwnMemory>,
+}
+
+impl MemoryConfig {
+    /// Where the memory this configures is kept. What reads or writes memory
+    /// is given this, never the root alone: a separate chat's run would be
+    /// answered from what every chat shares.
+    #[must_use]
+    pub fn place(&self) -> Place<'_> {
+        self.place_of(self.own.as_ref())
+    }
+
+    /// Where a side chat's `own` memory is kept, and what every chat shares
+    /// when it's none.
+    pub(crate) fn place_of<'a>(&'a self, own: Option<&'a OwnMemory>) -> Place<'a> {
+        own.map_or_else(
+            || Place::shared(&self.root),
+            |own| Place::of_chat(&self.root, &own.conversation, &own.chat),
+        )
+    }
+}
+
+/// Where a side chat kept separate has its own memory (WO-082): among its
+/// conversation's entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnMemory {
+    /// The conversation store's directory.
+    pub conversation: PathBuf,
+    /// The side chat's id.
+    pub chat: String,
 }
 
 /// One memory grant: a (scope, action) pair the agent may perform.
@@ -1144,12 +1177,14 @@ fn parse_memory(dir: Option<String>, grants_raw: Option<String>) -> Result<Memor
         return Ok(MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         });
     };
     if dir.trim().is_empty() {
         return Ok(MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         });
     }
     let root = PathBuf::from(dir);
@@ -1194,7 +1229,11 @@ fn parse_memory(dir: Option<String>, grants_raw: Option<String>) -> Result<Memor
             grants.push(MemoryGrant { scope, action });
         }
     }
-    Ok(MemoryConfig { root, grants })
+    Ok(MemoryConfig {
+        root,
+        grants,
+        own: None,
+    })
 }
 
 /// Parses the goals configuration: store root and grants.

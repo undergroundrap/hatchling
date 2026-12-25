@@ -92,6 +92,7 @@ fn config(base: &Base, ingress: bool) -> Config {
         memory: MemoryConfig {
             root: PathBuf::from("/nonexistent/hatchling-memory"),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),

@@ -5,7 +5,8 @@ use std::time::Duration;
 use hatchling_channel::{ChannelId, Message, OutputGate, SenderId};
 use hatchling_core::conversation::Conversation;
 use hatchling_core::ui::{
-    ActionRefusal, ApiOutcome, ChatAuthor, ConfirmationRequest, Decision, UiAction, UiActionResult,
+    ActionRefusal, ApiOutcome, ChatAuthor, ChatMemory, ConfirmationRequest, Decision, UiAction,
+    UiActionResult,
 };
 use hatchling_core::{ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{Schedule, Store as _};
@@ -119,7 +120,8 @@ impl World<'_> {
 
     fn open(&self, title: &str) -> String {
         let title = title.to_owned();
-        let SideChatResult::Opened { chat } = self.chats(SideChatOp::Open { title }) else {
+        let memory = ChatMemory::Shared;
+        let SideChatResult::Opened { chat } = self.chats(SideChatOp::Open { title, memory }) else {
             unreachable!("none is opened")
         };
         chat.chat_id
@@ -189,11 +191,11 @@ impl World<'_> {
             tz: String::from("UTC"),
         };
         let asked = board(self.config).propose_schedule(
-            &daily,
+            (&daily, "every day at 9:00"),
             what,
             &[posts()],
-            "every day at 9:00",
             task,
+            false,
             now(),
         );
         asked.unwrap().id
@@ -304,10 +306,15 @@ fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
                 SideChatOp::List,
                 SideChatOp::Open {
                     title: String::from("x"),
+                    memory: ChatMemory::Shared,
                 },
                 SideChatOp::Rename {
                     chat_id: chat_id(),
                     title: String::from("x"),
+                },
+                SideChatOp::SetMemory {
+                    chat_id: chat_id(),
+                    memory: ChatMemory::Separate,
                 },
                 SideChatOp::Delete { chat_id: chat_id() },
             ] {
@@ -334,13 +341,15 @@ fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
             }
         }
         assert_eq!(world.listed(), [(id, String::from("Mine"))]);
+        let shares = world.sides.list().unwrap();
+        assert!(shares.iter().all(|chat| chat.memory == ChatMemory::Shared));
         assert_eq!(world.said(), []);
     });
 }
 
 /// What can't be done is refused by its reason, and in words an owner reads:
 /// the 33rd chat, a name that isn't one, a chat that isn't there, and the
-/// main chat, which is never renamed or deleted.
+/// main chat, which is never renamed, deleted or kept separate.
 #[test]
 fn what_cant_be_done_is_said_in_plain_words() {
     use SideChatRefusal::{Full, MainChat, Title, Unknown};
@@ -348,6 +357,7 @@ fn what_cant_be_done_is_said_in_plain_words() {
         let why = |op| world.why_not(op);
         let open = |title: &str| SideChatOp::Open {
             title: title.to_owned(),
+            memory: ChatMemory::Shared,
         };
         let rename = |chat_id: &str, title: &str| SideChatOp::Rename {
             chat_id: chat_id.to_owned(),
@@ -356,13 +366,26 @@ fn what_cant_be_done_is_said_in_plain_words() {
         let delete = |chat_id: &str| SideChatOp::Delete {
             chat_id: chat_id.to_owned(),
         };
-        for op in [rename(LOCAL_CHAT, "x"), delete(LOCAL_CHAT)] {
+        let separate = |chat_id: &str| SideChatOp::SetMemory {
+            chat_id: chat_id.to_owned(),
+            memory: ChatMemory::Separate,
+        };
+        for op in [
+            rename(LOCAL_CHAT, "x"),
+            separate(LOCAL_CHAT),
+            delete(LOCAL_CHAT),
+        ] {
             let (reason, said) = why(op);
             assert_eq!(reason, MainChat);
             assert!(said.starts_with("The main chat is always there"), "{said}");
         }
         let gone = format!("chat-{}", "0".repeat(64));
-        for op in [rename(&gone, "x"), delete(&gone), delete("../index")] {
+        for op in [
+            rename(&gone, "x"),
+            separate(&gone),
+            delete(&gone),
+            delete("../index"),
+        ] {
             let (reason, said) = why(op);
             assert_eq!(
                 (reason, said.as_str()),
@@ -409,6 +432,7 @@ fn without_a_list_to_read_the_main_chat_still_works() {
             SideChatOp::List,
             SideChatOp::Open {
                 title: String::from("x"),
+                memory: ChatMemory::Shared,
             },
         ];
         ops.map(|op| world.why_not(op))
@@ -858,6 +882,79 @@ fn a_decision_says_which_chat_it_was_asked_in() {
     });
 }
 
+/// What the owner decided in a separate chat goes with it (WO-082), what was
+/// asked there once it shared does not, and a chat that always shared keeps
+/// its own.
+#[test]
+fn what_was_asked_in_a_separate_chat_goes_with_it() {
+    world("ops-decisions-apart", |world| {
+        let log = world.config.scheduler.decisions_log();
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        board(world.config).keep_decisions(log.clone());
+        let answers = |id: &str, apart: bool| {
+            let asks = board(world.config).of_chat("side-task", id).apart(apart);
+            let what = format!("Feed the cat, {apart}, in {id}.");
+            let asked = world.asks_to_schedule("side-task", &what);
+            drop(asks);
+            world.approves(&asked);
+        };
+        let [was_apart, is_apart, shares] = ["a", "b", "c"].map(|title| world.open(title));
+        for (id, apart) in [
+            (&was_apart, true),
+            (&was_apart, false),
+            (&is_apart, false),
+            (&shares, false),
+        ] {
+            answers(id, apart);
+        }
+        world
+            .sides
+            .set_memory(&is_apart, ChatMemory::Separate)
+            .unwrap();
+        for id in [&was_apart, &is_apart, &shares] {
+            world.delete(id);
+            world.sides.finish(id);
+        }
+        let mut decided = crate::decisions::list(&log);
+        decided.reverse();
+        let said: Vec<bool> = decided.iter().map(|one| !one.fields.is_empty()).collect();
+        assert_eq!(said, [false, true, false, true]);
+        let kept = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(kept.matches("Feed the cat").count(), 2);
+        assert_eq!(kept.matches(crate::decisions::ASKED_APART).count(), 2);
+    });
+}
+
+/// What was decided in a separate chat, and couldn't be let go of as it was
+/// deleted, goes at the next start, and the chat's line with it (WO-082).
+#[test]
+fn decisions_that_couldnt_go_do_at_the_next_start() {
+    world("ops-decisions-stuck", |world| {
+        let log = world.config.scheduler.decisions_log();
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        board(world.config).keep_decisions(log.clone());
+        let id = world.open("Mine");
+        let asks = board(world.config).of_chat("side-task", &id).apart(true);
+        let asked = world.asks_to_schedule("side-task", "Feed the cat.");
+        drop(asks);
+        world.approves(&asked);
+        let aside = log.with_extension("aside");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        world.delete(&id);
+        world.sides.finish(&id);
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let lines = || store.side_chats().unwrap().len();
+        assert_eq!(lines(), 1, "it's tried again");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        let _next = SideChats::at_start(world.config, world.key, world.hub);
+        assert_eq!(lines(), 0);
+        let [one]: [_; 1] = crate::decisions::list(&log).try_into().unwrap();
+        assert_eq!(one.summary, crate::decisions::ASKED_APART);
+    });
+}
+
 /// A block of a site answers what waits for it in every chat (WO-077): each
 /// card closes in its own chat, and its decision says which that was.
 #[test]
@@ -1039,10 +1136,12 @@ fn stayed(parts: &str) -> String {
 fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
     let messages = "its messages";
     let asked = "what it asked to remember or forget";
+    let decided = "what you decided in it";
     let traces = "what its runs' models were sent";
     for (at, (stuck, said)) in [
         (vec![messages], format!("its name and {messages}")),
         (vec![asked], format!("its name and {asked}")),
+        (vec![decided], format!("its name and {decided}")),
         (vec![traces], format!("its name and {traces}")),
         (
             vec![messages, asked],
@@ -1054,7 +1153,7 @@ fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
         ),
         (
             vec!["the list"],
-            format!("its name, {messages}, {asked} and {traces}"),
+            format!("its name, {messages}, {asked}, {decided} and {traces}"),
         ),
     ]
     .into_iter()
@@ -1076,6 +1175,9 @@ fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
                 let page = world.config.scheduler.root.join("review-index");
                 // Not one that's damaged, which a later start couldn't help.
                 std::fs::create_dir(page).unwrap();
+            }
+            if stuck.contains(&decided) {
+                std::fs::create_dir_all(world.config.scheduler.decisions_log()).unwrap();
             }
             if stuck.contains(&traces) {
                 let _stuck = Stuck::request_of(world.config, &side);
@@ -1424,6 +1526,65 @@ fn what_stayed_of_a_chat_is_said_before_what_tracing_left() {
     });
 }
 
+/// The owner sets what a side chat shares as they open it, and later
+/// (WO-082). Set, its run is stopped, and no other chat's; what waits there
+/// still waits. Set to what it is already, nothing is stopped.
+#[test]
+fn what_a_side_chat_shares_is_set_and_stops_its_run_alone() {
+    world("ops-shares", |world| {
+        let opened = world.chats(SideChatOp::Open {
+            title: String::from("Taxes"),
+            memory: ChatMemory::Separate,
+        });
+        let SideChatResult::Opened { chat } = opened else {
+            unreachable!("not opened")
+        };
+        assert_eq!(chat.memory, ChatMemory::Separate);
+        let (one, two) = (chat.chat_id, world.open("Two"));
+        let hub_of = |id: &str| world.sides.get(id).unwrap().hub;
+        let cells = [
+            "run-000000000000000008242001",
+            "run-000000000000000008242002",
+            "run-000000000000000008242003",
+        ];
+        let hits: [HeldHit; 3] = std::array::from_fn(|_| HeldHit::default());
+        let _runs: Vec<Stoppable> = std::iter::zip(cells, &hits)
+            .map(|(cell, hit)| Stoppable::new(cell, hit))
+            .collect();
+        for (cell, hub) in std::iter::zip(cells, [&hub_of(&one), world.hub, &hub_of(&two)]) {
+            crate::follow_ups::began(cell, hub, 0);
+        }
+        world.sends(&one, "It waits.");
+        let over = || hits.each_ref().map(HeldHit::over);
+        let set = |memory| {
+            let set = world.chats(SideChatOp::SetMemory {
+                chat_id: one.clone(),
+                memory,
+            });
+            let SideChatResult::MemorySet { chat } = set else {
+                unreachable!("not set")
+            };
+            assert_eq!((&chat.chat_id, chat.memory), (&one, memory));
+        };
+        set(ChatMemory::Separate);
+        assert_eq!(over(), [false; 3], "it is that already");
+        set(ChatMemory::Shared);
+        assert_eq!(over(), [true, false, false]);
+        assert_eq!(hub_of(&one).waiting(), ["It waits."]);
+        let kept: Vec<ChatMemory> = world
+            .sides
+            .list()
+            .unwrap()
+            .iter()
+            .map(|chat| chat.memory)
+            .collect();
+        assert_eq!(kept, [ChatMemory::Shared; 2]);
+        for cell in cells {
+            let _ = crate::follow_ups::ended(cell);
+        }
+    });
+}
+
 /// Chats still being removed don't count towards the 32 there may be. They're
 /// bounded all the same, and then what's said isn't that there are 32.
 #[test]
@@ -1431,6 +1592,7 @@ fn chats_being_removed_leave_room_up_to_a_bound() {
     world("ops-room", |world| {
         let open = |title: &str| SideChatOp::Open {
             title: title.to_owned(),
+            memory: ChatMemory::Shared,
         };
         let going: Vec<String> = (0..32).map(|_| world.open("Going")).collect();
         for id in &going {

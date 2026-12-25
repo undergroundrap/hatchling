@@ -591,6 +591,11 @@ impl Cell<Ready> {
         let asking = hatchling_loop::Loop::new(&registry, kind)
             .with_system_note(&note)
             .with_now(self.config().run_now.as_deref());
+        let asking = if self.config().run_apart {
+            asking.with_system_note(crate::capabilities::APART)
+        } else {
+            asking
+        };
         // Which model runs it, from the broker's settings (WO-056).
         let asking = asking.with_model(
             self.config().model_name.as_deref(),
@@ -805,6 +810,7 @@ mod tests {
             model_probed: None,
             run_subagent: false,
             run_chat: false,
+            run_apart: false,
             run_history: Vec::new(),
             run_earlier: Vec::new(),
             run_now: None,
@@ -871,6 +877,14 @@ mod tests {
     /// exchange's sides in their own roles.
     #[test]
     fn a_chat_turns_loop_gives_the_model_its_conversation() {
+        for apart in [false, true] {
+            a_chat_turns_loop(apart);
+        }
+    }
+
+    /// A chat turn's loop, in a chat kept separate when `apart`, which the
+    /// model is told then and only then (WO-082).
+    fn a_chat_turns_loop(apart: bool) {
         use hatchling_core::framing::{read_frame, write_frame};
         use hatchling_loop::{FakeModel, Message, ModelAction};
         let (broker, agent) = UnixStream::pair().unwrap();
@@ -878,6 +892,7 @@ mod tests {
         config.broker = BrokerAddress::Connection(handed(agent));
         config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
         config.run_chat = true;
+        config.run_apart = apart;
         config.run_history = vec![hatchling_core::conversation::ChatExchange {
             user: String::from("Two drinks?"),
             assistant: String::from("1. Tea. 2. Coffee."),
@@ -922,6 +937,8 @@ mod tests {
             matches!(history.first(), Some(Message::System(text)) if text.contains(&note)),
             "the model fact reaches the model"
         );
+        let told = matches!(history.first(), Some(Message::System(text)) if text.contains(crate::capabilities::APART));
+        assert_eq!(told, apart);
         let earlier = hatchling_core::conversation::render_earlier(&[String::from(
             "I only drink hot drinks.",
         )]);

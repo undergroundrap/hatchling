@@ -89,6 +89,10 @@ pub struct Config {
     /// (`HATCHLING_RUN_CHAT`): set by the broker for a chat turn, which
     /// then speaks with the chat prompt rather than the worker's.
     pub run_chat: bool,
+    /// Whether that chat is kept separate (`HATCHLING_RUN_APART`, WO-082):
+    /// set by the broker, which gives the run nothing from outside it. The
+    /// model is told so.
+    pub run_apart: bool,
     /// The conversation before a chat turn's message
     /// (`HATCHLING_RUN_HISTORY`, WO-026): the broker's record of its last
     /// exchanges, oldest first, bounded. Empty for every other run.
@@ -224,14 +228,10 @@ impl Config {
         let model_context_window = get(env::HATCHLING_MODEL_CONTEXT_WINDOW.name)
             .map(|raw| parse_context_window(&raw))
             .transpose()?;
-        let run_subagent = run_flag(
-            get(env::HATCHLING_RUN_SUBAGENT.name).as_deref(),
-            "HATCHLING_RUN_SUBAGENT",
-        )?;
-        let run_chat = run_flag(
-            get(env::HATCHLING_RUN_CHAT.name).as_deref(),
-            "HATCHLING_RUN_CHAT",
-        )?;
+        let flag = |name: &'static str| run_flag(get(name).as_deref(), name);
+        let run_subagent = flag(env::HATCHLING_RUN_SUBAGENT.name)?;
+        let run_chat = flag(env::HATCHLING_RUN_CHAT.name)?;
+        let run_apart = flag(env::HATCHLING_RUN_APART.name)?;
         let model_max_steps = set_max_steps.unwrap_or_else(|| default_steps(run_chat));
         let (run_history, run_earlier, run_records) =
             parse_run_conversation(&get, run_chat, model_context_window)?;
@@ -269,6 +269,7 @@ impl Config {
             model_context_window,
             run_subagent,
             run_chat,
+            run_apart,
             run_history,
             run_earlier,
             run_now: parse_run_now(get(env::HATCHLING_RUN_NOW.name))?,
@@ -1138,6 +1139,25 @@ mod tests {
                 })
             ));
         }
+    }
+
+    /// WO-082: whether the chat is kept separate, 0 or 1 and nothing else.
+    #[test]
+    fn a_separate_chat_is_read_strictly() {
+        let mut vars = valid_vars();
+        assert!(!Config::parse(lookup(&vars)).unwrap().run_apart);
+        for (raw, expected) in [("0", false), ("1", true)] {
+            vars.insert("HATCHLING_RUN_APART", raw);
+            assert_eq!(Config::parse(lookup(&vars)).unwrap().run_apart, expected);
+        }
+        vars.insert("HATCHLING_RUN_APART", "separate");
+        assert!(matches!(
+            Config::parse(lookup(&vars)),
+            Err(Error::InvalidConfig {
+                key: "HATCHLING_RUN_APART",
+                ..
+            })
+        ));
     }
 
     #[test]

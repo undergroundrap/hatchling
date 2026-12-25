@@ -46,6 +46,7 @@ use crate::Config;
 use crate::approval_board::{CardRefusal, board};
 use crate::approvals::Refusal;
 use crate::config::MemoryAction;
+use crate::memory_sealed::Place;
 
 /// The tag a run's recall reads: what's kept is given to later runs.
 pub const RECALL_TAG: &str = "recall";
@@ -451,8 +452,7 @@ fn propose_from(
     // The owner's, whether this is the broker or one of its runs.
     let automatic = crate::memory_mode::mode(&config.scheduler.owners())
         == crate::memory_mode::Mode::Automatic
-        && !board(config).refuses_memory(&proposal)
-        && !crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content);
+        && !crate::memory_seat::refused_now(config, &proposal);
     if automatic
         && clean
         && open(config).is_ok_and(|(principal, store)| {
@@ -481,7 +481,7 @@ fn propose_from(
         }
     }
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    match board(config).propose_memory(&proposal, task, from, now) {
+    match board(config).propose_memory(&proposal, config.memory.own.as_ref(), task, from, now) {
         Ok(_) => MemoryResult::Proposed,
         Err(refusal) => unasked(card_refused(&refusal)),
     }
@@ -621,7 +621,7 @@ fn keep_at_once(
     drop(correcting);
     match kept {
         Ok(keeping) => {
-            let said = said(&proposal.content, &keeping);
+            let said = said(config.memory.place(), &proposal.content, &keeping);
             // What later runs see in its place in their index, which the
             // owner approves nothing of here, so it's said (#1107): kept
             // only with a memory kept new. Its quote marks made plain, so it
@@ -636,7 +636,8 @@ fn keep_at_once(
                 _ => String::new(),
             };
             let text = format!(
-                "{said}{listed} Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{}",
+                "{said}{listed} Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or {}.{}",
+                on_its_page(config.memory.place()),
                 first_automatic(config)
             );
             let board = board(config);
@@ -644,7 +645,8 @@ fn keep_at_once(
                 Keeping::Kept { id }
                 | Keeping::Replaced { id, .. }
                 | Keeping::Corrected { id, .. } => {
-                    board.tell_from_run(from.chat.as_deref(), &text, Some(format!("user/{id}")));
+                    let link = named(config, id);
+                    board.tell_from_run(from.chat.as_deref(), &text, Some(link));
                 }
                 Keeping::Already => board.tell_from_run(from.chat.as_deref(), &text, None),
             }
@@ -660,6 +662,26 @@ fn keep_at_once(
             MemoryResult::MemoryError
         }
     }
+}
+
+/// Where the owner finds what's kept at `place`, to forget it.
+const fn on_its_page(place: Place<'_>) -> &'static str {
+    if place.is_own() {
+        "under Memory in this chat's menu"
+    } else {
+        "on the Memory page"
+    }
+}
+
+/// How the owner's app names the memory `id`, kept where `config` keeps, to
+/// forget it: by whose it is, every chat's or one side chat's (WO-082).
+fn named(config: &Config, id: &MemoryId) -> String {
+    let whose = config
+        .memory
+        .own
+        .as_ref()
+        .map_or("user", |own| own.chat.as_str());
+    format!("{whose}/{id}")
 }
 
 /// What the first memory kept automatically adds to its notice, once, on a
@@ -718,11 +740,15 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
 /// A correction's words come only when they're the owner's own
 /// ([`Waiting::owners_words`]): of a memory with several waiting, the
 /// newest of those, so words from outside can't hide them. None when the
-/// page can't be read, which the log says.
+/// page can't be read, which the log says, and none for a separate chat's
+/// run (WO-082), which isn't given what they'd correct.
 pub(crate) fn waiting_corrections(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
 ) -> Vec<hatchling_memory::WaitingCorrection> {
+    if config.memory.own.is_some() {
+        return Vec::new();
+    }
     let scheduler = &config.scheduler.owners();
     let items = match crate::review_queue::list(scheduler, key) {
         Ok(items) => items,
@@ -797,6 +823,11 @@ pub(crate) fn wait_for_review(
     heard: Heard,
     unpasted: bool,
 ) -> Option<MemoryResult> {
+    // A separate chat's is a card in it (WO-082): the page shows what's kept
+    // for every chat, where what was said there has no place.
+    if config.memory.own.is_some() {
+        return None;
+    }
     let scheduler = &config.scheduler.owners();
     // The same words waiting already: asked once, with each who asked noted.
     // One decided or gone since it was listed is asked anew.
@@ -956,7 +987,11 @@ pub fn reviewed(
     };
     if item.state != hatchling_core::ui::ReviewState::Approved {
         board(config).deny_memory(&waiting.proposal);
-        crate::memory_refused::refuse_logged(&config.scheduler.owners(), &waiting.proposal.content);
+        crate::memory_refused::refuse_logged(
+            &config.scheduler.owners(),
+            config.memory.place(),
+            &waiting.proposal.content,
+        );
         return;
     }
     let now = SystemTime::now()
@@ -984,30 +1019,41 @@ pub fn reviewed(
                 "Approved, but it wasn't kept: the memory store couldn't be written. The broker's log says why.",
             )
         },
-        |keeping| said(&waiting.proposal.content, &keeping),
+        |keeping| said(config.memory.place(), &waiting.proposal.content, &keeping),
     );
     board(config).tell_in(from.chat.as_deref(), &told);
 }
 
-/// What the owner is told of `content`, kept as `keeping` says.
+/// What the owner is told of `content`, kept at `place` as `keeping` says.
 #[must_use]
-pub fn said(content: &str, keeping: &Keeping) -> String {
+pub fn said(place: Place<'_>, content: &str, keeping: &Keeping) -> String {
+    let (at, from_now, page) = if place.is_own() {
+        (
+            " in this chat",
+            "The agent is given it here from now on, and nowhere else.",
+            "under Memory in this chat's menu",
+        )
+    } else {
+        (
+            "",
+            "The agent is given it from now on.",
+            "on your Memory page",
+        )
+    };
     match keeping {
-        Keeping::Kept { .. } => {
-            format!("Remembered: “{content}” The agent is given it from now on.")
-        }
-        Keeping::Already => format!("Already remembered: “{content}” It's kept once."),
+        Keeping::Kept { .. } => format!("Remembered{at}: “{content}” {from_now}"),
+        Keeping::Already => format!("Already remembered{at}: “{content}” It's kept once."),
         Keeping::Corrected { retired: true, .. } => format!(
-            "Already remembered: “{content}” What it corrects isn't given to the agent any more."
+            "Already remembered{at}: “{content}” What it corrects isn't given to the agent any more."
         ),
         Keeping::Corrected { retired: false, .. } => format!(
-            "Already remembered: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
+            "Already remembered{at}: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still {page} and out of date, forget it there."
         ),
         Keeping::Replaced { retired: true, .. } => format!(
-            "Remembered: “{content}” It replaces what it corrects, which the agent isn't given any more."
+            "Remembered{at}: “{content}” It replaces what it corrects, which the agent isn't given any more."
         ),
         Keeping::Replaced { retired: false, .. } => format!(
-            "Remembered: “{content}” What it would replace had changed or been forgotten meanwhile, so nothing else changed."
+            "Remembered{at}: “{content}” What it would replace had changed or been forgotten meanwhile, so nothing else changed."
         ),
     }
 }
@@ -1067,6 +1113,14 @@ fn keep_alone(
     now: i64,
     as_read: Option<&hatchling_memory::MemoryItem>,
 ) -> Result<Keeping, hatchling_memory::Error> {
+    // A separate chat's own went with it (WO-082): nothing is kept there
+    // again, by a yes that was already being acted on as it was deleted.
+    let gone = |own: &crate::config::OwnMemory| board(config).is_deleted(Some(&own.chat));
+    if config.memory.own.as_ref().is_some_and(gone) {
+        return Err(hatchling_memory::Error::Io {
+            source: std::io::Error::other("the side chat it's for was deleted"),
+        });
+    }
     let content = proposal.content.as_str();
     let (principal, store) = open(config)?;
     let now_secs = u64::try_from(now).unwrap_or(0);
@@ -1321,7 +1375,7 @@ fn name_onward(
 /// When the store or what may be restored can't be read, or one can't be
 /// removed: nothing more is.
 pub(crate) fn let_go_of_retired(
-    root: &std::path::Path,
+    place: Place<'_>,
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     now: u64,
@@ -1340,7 +1394,7 @@ pub(crate) fn let_go_of_retired(
             named.extend(history_of(store, principal, &kept, now)?.0);
         }
     }
-    for forgotten in crate::memory_sealed::forgotten(root, now)? {
+    for forgotten in crate::memory_sealed::forgotten(place, now)? {
         named.extend(history_of(store, principal, &forgotten.item, now)?.0);
     }
     let mut let_go = Vec::new();
@@ -1358,12 +1412,12 @@ pub(crate) fn let_go_of_retired(
 
 /// [`let_go_of_retired`], logged when it fails: the memories it let go of.
 pub(crate) fn let_go_of_retired_logged(
-    root: &std::path::Path,
+    place: Place<'_>,
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     now: u64,
 ) -> Vec<hatchling_memory::MemoryItem> {
-    let_go_of_retired(root, store, principal, now).unwrap_or_else(|error| {
+    let_go_of_retired(place, store, principal, now).unwrap_or_else(|error| {
         tracing::error!(%error, "retired memories nothing shows any more couldn't be let go");
         Vec::new()
     })
@@ -1504,6 +1558,9 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;
     }
+    if let Some((of_chat, op)) = in_its_chat(config, op) {
+        return handle_kept_op(&of_chat, &op);
+    }
     match op {
         KeptOp::Mode => {
             return KeptResult::Mode {
@@ -1574,6 +1631,32 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
     }
 }
 
+/// `op` on a memory a side chat has of its own (WO-082), which its notice
+/// there names by that chat ([`named`]): the same on that chat's, where it's
+/// one of this broker's. Not one of a run's, whose place is already set.
+fn in_its_chat(config: &Config, op: &KeptOp) -> Option<(Config, KeptOp)> {
+    type Of = fn(String) -> KeptOp;
+    let (id, of): (_, Of) = if let KeptOp::Forget { id } = op {
+        (id, |id| KeptOp::Forget { id })
+    } else if let KeptOp::Confirm { id } = op {
+        (id, |id| KeptOp::Confirm { id })
+    } else if let KeptOp::Restore { id } = op {
+        (id, |id| KeptOp::Restore { id })
+    } else {
+        return None;
+    };
+    let (chat, memory) = id.split_once('/')?;
+    if config.memory.own.is_some() || !board(config).has_chat(chat) {
+        return None;
+    }
+    let mut of_chat = config.clone();
+    of_chat.memory.own = Some(crate::config::OwnMemory {
+        conversation: config.scheduler.conversation.clone(),
+        chat: chat.to_owned(),
+    });
+    Some((of_chat, of(format!("user/{memory}"))))
+}
+
 /// Forgets the owner's kept memory `id` for good, from their Memory page:
 /// a copy kept to be restored goes with it, and so does what it replaced,
 /// back to the first, their words refused from then on.
@@ -1610,7 +1693,7 @@ fn forget_for_good(
     // gone already: one that can't be read may be removed still.
     if !matches!(read, Ok(None))
         && scope == MemoryScope::User
-        && crate::memory_sealed::take_forgotten(&config.memory.root, &id, now)
+        && crate::memory_sealed::take_forgotten(config.memory.place(), &id, now)
             .inspect_err(|error| {
                 tracing::error!(%error, "a memory forgotten for good is still kept to be restored");
             })
@@ -1623,15 +1706,15 @@ fn forget_for_good(
         Ok(true) => {
             let owners = config.scheduler.owners();
             if let Some(said) = said {
-                crate::memory_refused::refuse_logged(&owners, &said.content);
+                crate::memory_refused::refuse_logged(&owners, config.memory.place(), &said.content);
             }
             if scope == MemoryScope::User {
-                crate::memory_forget::turned_logged(&config.memory.root, &id);
+                crate::memory_forget::turned_logged(config.memory.place(), &id);
             }
             for old in &replaced {
-                crate::memory_refused::refuse_logged(&owners, &old.content);
+                crate::memory_refused::refuse_logged(&owners, config.memory.place(), &old.content);
             }
-            let_go_of_retired_logged(&config.memory.root, store, principal, now);
+            let_go_of_retired_logged(config.memory.place(), store, principal, now);
             KeptResult::FORGOTTEN
         }
         Ok(false) => KeptResult::NotFound,
@@ -1850,7 +1933,7 @@ pub(crate) fn open(
     };
     Ok((
         principal,
-        crate::memory_sealed::open_published(&config.memory.root)?,
+        crate::memory_sealed::open_published(config.memory.place())?,
     ))
 }
 
@@ -2063,7 +2146,7 @@ mod tests {
             peer_uid: config.agent_uid.as_u32(),
             session_id: SessionId::generate().unwrap(),
         };
-        let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+        let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
         store
             .recall_by_tag(
                 &principal,
@@ -2364,7 +2447,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             peer_uid: config.agent_uid.as_u32(),
             session_id: SessionId::generate().unwrap(),
         };
-        crate::memory_sealed::open_published(&config.memory.root)
+        crate::memory_sealed::open_published(config.memory.place())
             .unwrap()
             .recall_by_tag(
                 &principal,
@@ -3205,10 +3288,14 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             "They live in York.",
             "They live in Leeds.",
         ] {
-            assert!(crate::memory_refused::refused(&owners, gone), "{gone}");
+            assert!(
+                crate::memory_refused::refused(&owners, config.memory.place(), gone),
+                "{gone}"
+            );
         }
         assert!(!crate::memory_refused::refused(
             &owners,
+            config.memory.place(),
             "Their cat is Tom."
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3234,7 +3321,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             .find(|item| item.content == "They live in York.")
             .unwrap();
         // The agent forgets it at 100, as `forget_now` does.
-        assert!(crate::memory_sealed::note_forgotten(&config.memory.root, &york, 100).unwrap());
+        assert!(crate::memory_sealed::note_forgotten(config.memory.place(), &york, 100).unwrap());
         assert_eq!(
             store
                 .remove_as_read(&principal, &MemoryScope::User, &york)
@@ -3243,14 +3330,14 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         );
         config.scheduler.root = dir.join("schedules");
         let last = 100 + crate::memory_sealed::RESTORE_SECS - 1;
-        let root = &config.memory.root;
+        let place = config.memory.place();
         assert!(
-            let_go_of_retired(root, &store, &principal, last)
+            let_go_of_retired(place, &store, &principal, last)
                 .unwrap()
                 .is_empty()
         );
         assert!(stored(&config, "kept-leeds"), "York may still be restored");
-        let let_go = let_go_of_retired(root, &store, &principal, last + 1).unwrap();
+        let let_go = let_go_of_retired(place, &store, &principal, last + 1).unwrap();
         assert_eq!(
             let_go
                 .iter()
@@ -3262,6 +3349,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let owners = config.scheduler.owners();
         assert!(!crate::memory_refused::refused(
             &owners,
+            config.memory.place(),
             "They live in Leeds."
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3286,7 +3374,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             .find(|item| item.content == "They live in York.")
             .unwrap();
         // Forgotten long ago.
-        assert!(crate::memory_sealed::note_forgotten(&config.memory.root, &york, 100).unwrap());
+        assert!(crate::memory_sealed::note_forgotten(config.memory.place(), &york, 100).unwrap());
         assert_eq!(
             store
                 .remove_as_read(&principal, &MemoryScope::User, &york)

@@ -11,6 +11,8 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::memory_sealed::Place;
+
 /// How often memories past their time are removed.
 pub const EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -24,7 +26,7 @@ pub fn purge(root: &Path, now_secs: u64) -> Result<usize, hatchling_memory::Erro
     if root.as_os_str().is_empty() {
         return Ok(0);
     }
-    crate::memory_sealed::open_published(root)?.purge_expired(now_secs)
+    crate::memory_sealed::open_published(Place::shared(root))?.purge_expired(now_secs)
 }
 
 /// Removes the memories at `root` past their time now, then waits
@@ -73,7 +75,7 @@ mod tests {
     fn kept(name: &str) -> (crate::api_auth::tests::Scratch, PathBuf, MemoryPrincipal) {
         let scratch = crate::api_auth::tests::scratch(&format!("memory-expiry-{name}"));
         let root = scratch.0.join("memory");
-        let store = crate::memory_sealed::open_published(&root).unwrap();
+        let store = crate::memory_sealed::open_published(Place::shared(&root)).unwrap();
         let owner = me();
         for scope in [MemoryScope::User, MemoryScope::Session] {
             store
@@ -110,7 +112,7 @@ mod tests {
         name: &str,
         now_secs: u64,
     ) -> bool {
-        crate::memory_sealed::open_published(root)
+        crate::memory_sealed::open_published(Place::shared(root))
             .unwrap()
             .recall(owner, scope, &id(name), now_secs)
             .unwrap()

@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use hatchling_broker::held_keys::start;
+use hatchling_broker::memory_sealed::Place;
 use hatchling_broker::{
     Config, EgressConfig, GoalsConfig, MemoryAction, MemoryConfig, MemoryGrant, SchedulerConfig,
     VaultConfig, goals_sealed, memory_sealed,
@@ -59,6 +60,7 @@ fn config(base: &Path) -> Config {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),
@@ -130,7 +132,7 @@ fn a_start_seals_what_was_kept_before_and_hands_the_keys_on() {
     config.goals.root = PathBuf::new();
     start(&config, &key).unwrap();
     assert!(
-        memory_sealed::open_published(&memory_root).is_err(),
+        memory_sealed::open_published(Place::shared(&memory_root)).is_err(),
         "no keys before memory starts"
     );
     assert!(goals_sealed::open_published(&goals_root).is_err());
@@ -138,7 +140,7 @@ fn a_start_seals_what_was_kept_before_and_hands_the_keys_on() {
     config.memory.root.clone_from(&memory_root);
     config.goals.root.clone_from(&goals_root);
     start(&config, &key).unwrap();
-    let store = memory_sealed::open_published(&memory_root).unwrap();
+    let store = memory_sealed::open_published(Place::shared(&memory_root)).unwrap();
     let item = store
         .recall(&me, &MemoryScope::User, &id, 6)
         .unwrap()

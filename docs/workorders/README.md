@@ -123,6 +123,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [079](workorder-079-scripts-on-a-schedule.md) | A schedule runs a script its owner approved | yes | IN-PROGRESS |
 | [080](workorder-080-a-computer-to-build-in.md) | A computer to build in: a cell made for one run, and thrown away after it | yes | QUEUED |
 | [081](workorder-081-what-you-said.md) | What you said can be found again | yes | IN-PROGRESS |
+| [082](workorder-082-a-chat-kept-separate.md) | A chat kept separate: a memory of its own, and nothing in or out | yes | IN-PROGRESS |
 
 ## Candidates
 

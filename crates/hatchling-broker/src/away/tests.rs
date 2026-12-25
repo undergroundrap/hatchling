@@ -213,15 +213,28 @@ fn blocking_a_site_counts_as_being_there_and_the_list_does_not() {
     }
 }
 
-/// Opening, naming and deleting a chat are the owner's being there; the app
-/// reading the list isn't (WO-078).
+/// Opening, naming and deleting a chat, and setting what it shares, are the
+/// owner's being there; the app reading the list isn't (WO-078).
 #[test]
 fn what_the_owner_does_with_chats_counts_as_being_there() {
-    use hatchling_core::ui::SideChatOp;
+    use hatchling_core::ui::{ChatMemory, SideChatOp};
     let title = || String::from("Taxes");
     let chat_id = || String::from("chat-1");
     let ops = [
-        (SideChatOp::Open { title: title() }, true),
+        (
+            SideChatOp::Open {
+                title: title(),
+                memory: ChatMemory::Shared,
+            },
+            true,
+        ),
+        (
+            SideChatOp::SetMemory {
+                chat_id: chat_id(),
+                memory: ChatMemory::Separate,
+            },
+            true,
+        ),
         (
             SideChatOp::Rename {
                 chat_id: chat_id(),

@@ -1670,7 +1670,7 @@ test('the file with what the owner has said names the side chat each message was
     const { transport, adapter } = connected();
     const last = action => transport.sent.findLast(frame => frame.action?.action === action);
     await flush();
-    answer(transport, last('manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000 }] } });
+    answer(transport, last('manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000, memory: 'shared' }] } });
     await flush();
     const real = { document: globalThis.document, create: URL.createObjectURL }, link = { setAttribute() { }, click() { }, remove() { } };
     let blob = null;
@@ -1701,7 +1701,7 @@ test('chat: typed events become messages; replays replace, never duplicate; a si
     transport.deliver(sampleEvent(17, 20, { kind: 'chat_message', chat_id: 'main', message_id: 'message-2', author: 'agent', text: 'On it. Four helpers are working.' }));
     transport.deliver(sampleEvent(18, 21, { kind: 'chat_message', chat_id: 'side-1', message_id: 'message-9', author: 'system', text: 'A [notice](https://example.invalid) as plain text.' }));
     assert.deepEqual([adapter.getSnapshot().messages.length, adapter.getSnapshot().chats.length], [3, 1], 'not shown before the list has its chat');
-    answer(transport, transport.sent.find(frame => frame.action?.action === 'manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000 }] } });
+    answer(transport, transport.sent.find(frame => frame.action?.action === 'manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000, memory: 'shared' }] } });
     await flush();
     const after = adapter.getSnapshot();
     assert.equal(after.messages.length, 4);
