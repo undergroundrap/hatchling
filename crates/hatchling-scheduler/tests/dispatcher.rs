@@ -2994,6 +2994,26 @@ fn a_fire_used_up_three_times_in_a_row_has_one_last_try() {
     assert_eq!(world.ticks(132, 133), [(132, String::from("hook-1"))]);
 }
 
+/// How often a fire was put back is kept while its run goes on, over ticks at
+/// which the schedule's due time is its next fire's (#1444).
+#[test]
+fn a_fire_used_up_by_runs_of_some_minutes_has_one_last_try() {
+    let mut world = World::new();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    let fire = world.next_due("s");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 3).len(), 1, "{at}");
+        assert_ne!(world.next_due("s"), fire, "{at}");
+        assert_eq!(world.used_up(time, at + 3).put_back, ["s"], "{at}");
+        assert_eq!(world.next_due("s"), fire, "{at}");
+    }
+    assert_eq!(world.ticks(143, 146).len(), 1);
+    assert_eq!(world.last_tries(), [3]);
+    assert_eq!(world.used_up(3, 146).parked, ["s"]);
+    assert_eq!(world.told_tries(), [(Some(4), false)]);
+}
+
 /// A last try that ends any other way is told of as any that failed, and one
 /// that isn't a one-off runs at its next fire, counted anew (#1444).
 #[test]
@@ -3062,6 +3082,76 @@ fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered()
         assert_eq!(world.last_tries(), [3, 4, 5, 6], "{failed}");
         assert_eq!(world.used_up(7, 781).put_back, ["s"], "{failed}");
     }
+}
+
+/// A run that doesn't say whether its model answered it.
+struct Unsaid(FakeRun);
+
+impl Run for Unsaid {
+    fn poll(&mut self) -> Option<Result<String, String>> {
+        self.0.poll()
+    }
+
+    fn ending(&self) -> Option<Ending> {
+        self.0.ending()
+    }
+}
+
+#[derive(Default)]
+struct LaunchesUnsaid(FakeLauncher);
+
+impl Launcher for LaunchesUnsaid {
+    type Run = Unsaid;
+
+    fn launch(&self, request: RunRequest) -> Result<Unsaid, String> {
+        self.0.launch(request).map(Unsaid)
+    }
+
+    fn launch_last(&self, request: RunRequest) -> Result<Unsaid, String> {
+        self.0.launch_last(request).map(Unsaid)
+    }
+
+    fn launch_script(&self, request: RunRequest, _: &ScheduledScript) -> Result<Unsaid, String> {
+        self.launch(request)
+    }
+}
+
+/// One that failed and doesn't say isn't taken for one that was answered: the
+/// next fire is a last try still (#1444).
+#[test]
+fn a_run_that_does_not_say_leaves_the_next_fire_a_last_try() {
+    let store = MemStore::default();
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&store, "s", often, "2026-09-05T08:59:00Z");
+    let (launcher, delivery) = (LaunchesUnsaid::default(), FakeDelivery::default());
+    let (held, authenticated) = (held(), BTreeSet::from([String::from("local")]));
+    let mut dispatcher = Dispatcher::default();
+    let mut started = |at: u32| {
+        let services = Services {
+            store: &store,
+            launcher: &launcher,
+            delivery: &delivery,
+            held: &held,
+            events: &[],
+            authenticated: &authenticated,
+            paused: Pause::Off,
+            pauses: 0,
+            memory_low: false,
+            model: ModelHold::Off,
+        };
+        let report = dispatcher.tick(ts(&minute(at)), &services).unwrap();
+        report.launched.len()
+    };
+    for (place, at) in [(0, 60), (1, 61), (2, 62), (3, 122)] {
+        assert_eq!(started(at), 1, "{at}");
+        launcher.0.run(place).use_up(&minute(at + 1));
+    }
+    assert_eq!(started(123), 0, "its last try was turned away");
+    assert_eq!(started(240), 1, "noon");
+    launcher.0.run(4).finish(Err("no room"));
+    assert_eq!(started(241), 0);
+    assert_eq!(started(420), 1, "15:00");
+    assert_eq!(*launcher.0.last_tries.borrow(), [3, 4, 5]);
 }
 
 /// Its owner hears of it once a day at most: at the first, and at the first

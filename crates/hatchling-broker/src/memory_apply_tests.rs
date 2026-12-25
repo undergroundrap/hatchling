@@ -644,18 +644,21 @@ fn with_no_store_every_write_fails_and_drops_stay_drops() {
 
 #[test]
 fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
-    let unread = |numbers: &[u64], read_to, waiting: &[u64]| {
+    let unread_of = |numbers: &[u64], last: Option<u64>, read_to, waiting: &[u64]| {
         let exchanges: Vec<_> = numbers.iter().map(|n| (*n, ())).collect();
         LoopState {
             read_to,
             waiting: waiting.to_vec(),
             ..LoopState::default()
         }
-        .of(&exchanges)
+        .of(last)
         .unread(exchanges)
         .into_iter()
         .map(|(n, ())| n)
         .collect::<Vec<_>>()
+    };
+    let unread = |numbers: &[u64], read_to, waiting: &[u64]| {
+        unread_of(numbers, numbers.last().copied(), read_to, waiting)
     };
     let none = Vec::<u64>::new();
     assert_eq!(unread(&[3, 4, 5], None, &[]), [3, 4, 5]);
@@ -666,13 +669,19 @@ fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
     // Those it passed over are still to read (#806).
     assert_eq!(unread(&[3, 4, 5, 6], Some(5), &[2, 4]), [4, 6]);
     assert_eq!(unread(&[3, 4, 5], Some(5), &[3]), [3]);
-    assert_eq!(unread(&[3], Some(5), &[3]), [3], "all that's left");
+    assert_eq!(
+        unread_of(&[3], Some(5), Some(5), &[3]),
+        [3],
+        "all that's left"
+    );
+    assert_eq!(unread_of(&[3, 4], Some(5), Some(5), &[]), none, "deleted");
     let left = LoopState {
         read_to: Some(5),
         waiting: vec![3],
         ..LoopState::default()
     };
-    assert_eq!(left.clone().of(&[(3, ())]), left, "not a cleared store");
+    assert_eq!(left.clone().of(Some(5)), left, "not a cleared store");
+    assert_eq!(left.clone().of(None), left, "nor one with none yet");
 }
 
 /// What two runs of a night did is added up, each count by itself.
@@ -862,6 +871,9 @@ fn with_ask_me_the_loop_keeps_nothing_on_its_own() {
         changes,
         ["The build runs on CI.", "The owner has a dog called Rook."]
     );
+    // Clean, so nothing is said of whose words they are.
+    let plain = "Asked by a scheduled or background run, so it's kept only if you approve it.";
+    assert!(waiting.iter().all(|item| item.why.starts_with(plain)));
     assert!(asked.record.unwrap().check_by.is_some());
 }
 
@@ -1027,8 +1039,8 @@ fn the_windows_skipped_are_bounded() {
 }
 
 /// #868: a keep that waits because it rests on words from before the
-/// owner last changed their memory says so on its card; one that waits for
-/// another reason says where it was asked, as before.
+/// owner last changed their memory says so on its card, and one from a
+/// conversation that read from outside says whose its words may be.
 #[test]
 fn a_keep_from_before_a_curation_says_so_on_its_card() {
     let (config, dir, key) = broker("before-curation");
@@ -1072,7 +1084,7 @@ fn a_keep_from_before_a_curation_says_so_on_its_card() {
     );
     assert!(
         whys.iter().any(|(change, why)| *change == "The owner likes tea."
-            && *why == "Asked by a scheduled or background run, so it's kept only if you approve it."),
+            && *why == "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."),
         "{whys:?}"
     );
 }

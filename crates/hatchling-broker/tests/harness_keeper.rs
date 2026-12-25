@@ -744,6 +744,7 @@ fn a_checks_line_says_what_it_was_for_and_whose_run_it_was() -> Result<(), Strin
         (CheckFor::FileIn, "file-in-check"),
         (CheckFor::FileOut, "file-out-check"),
         (CheckFor::MemoryEdit, "memory-edit-check"),
+        (CheckFor::Said, "said-check"),
     ] {
         for (asked, found) in [(EGRESS_KEY, true), ("a clean text", false)] {
             let answer = install

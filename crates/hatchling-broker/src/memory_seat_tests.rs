@@ -432,6 +432,112 @@ fn the_seat_judges_with_the_owners_last_curation() {
     );
 }
 
+/// WO-081: a run given an exchange whose message the owner deletes before
+/// it's judged comes to nothing: no claim of it is kept or waits for them.
+#[test]
+fn a_reading_of_a_deleted_message_comes_to_nothing() {
+    let scratch = crate::api_auth::tests::scratch("seat-deleted");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    for user in ["Hello.", "My dog is called Rook."] {
+        let exchange = ChatExchange {
+            user: String::from(user),
+            assistant: String::from("Noted."),
+        };
+        conversation.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        let kept = store.keep_if(|| true, &conversation, None, None, None);
+        assert!(kept.unwrap());
+    }
+    let judges = |unread: Vec<(u64, bool)>| {
+        let mut run = ending(&config, &key, LoopState::default());
+        run.reads.unread = unread;
+        run.judge_said(&finished(&keep(), false), 1_800_000_000)
+            .map(|(judged, _)| judged.len())
+    };
+    assert_eq!(judges(vec![(0, true), (1, true)]), Ok(1));
+    let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+        .unwrap();
+    let came = judges(vec![(0, true), (1, true)]);
+    assert_eq!(came, Err(NothingCame::Deleted));
+    // One it only passed over wasn't given to it.
+    assert_eq!(judges(vec![(0, true), (1, false)]), Ok(1));
+    // Whether one was deleted can't be read: the run failed, and isn't one
+    // that starts again at once.
+    let noted = config.scheduler.conversation.join("said-open");
+    std::fs::remove_file(&noted).unwrap();
+    std::fs::create_dir(&noted).unwrap();
+    let came = judges(vec![(0, true)]);
+    assert_eq!(came, Err(NothingCame::Untold));
+    // Whatever became of the key or of the model's calls: what they deleted
+    // stays the reason.
+    let seen = [
+        (false, None),
+        (true, None),
+        (false, Some(77)),
+        (true, Some(77)),
+    ];
+    for (refused, used_up) in seen {
+        let ends = |came: NothingCame| came.seen(refused, used_up).outcome();
+        assert_eq!(ends(NothingCame::Untold), Outcome::Failed);
+        assert_eq!(ends(NothingCame::Deleted), Outcome::Stopped);
+    }
+}
+
+/// WO-081: the newest exchanges the loop read are deleted: what's left was
+/// read before, so nothing is unread, and no run is paid for.
+#[test]
+fn deleting_the_newest_it_read_has_nothing_read_again() {
+    let scratch = crate::api_auth::tests::scratch("seat-newest-deleted");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    let mut say = |user: &str| {
+        let exchange = ChatExchange {
+            user: String::from(user),
+            assistant: String::from("Noted."),
+        };
+        conversation.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        let server = Some("localhost:11434");
+        let kept = store.keep_if(|| true, &conversation, None, None, server);
+        assert!(kept.unwrap());
+    };
+    for user in ["Hello.", "My dog is called Rook.", "Rook is three."] {
+        say(user);
+    }
+    let read = || {
+        let state = LoopState {
+            read_to: Some(2),
+            ..LoopState::default()
+        };
+        let model = crate::model_choice::Server {
+            endpoint: Some(String::from("http://localhost:11434/v1")),
+            ..crate::model_choice::server(&config.scheduler)
+        };
+        let (state, reads) = reads(&config, &key, state, &model).unwrap();
+        (state.read_to, reads.unread)
+    };
+    assert_eq!(read(), (Some(2), Vec::new()));
+    let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+        .unwrap();
+    assert_eq!(read(), (Some(2), Vec::new()));
+    // The next is new.
+    say("The hall is free.");
+    assert_eq!(read(), (Some(2), vec![(3, true)]));
+}
+
 /// What the seat makes of [`keep`], judged with `config`'s stores opened
 /// with `key`.
 fn seat_verdicts(

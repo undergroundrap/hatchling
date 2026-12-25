@@ -1216,7 +1216,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 "none of your schedules runs, and what starts on an event may not either: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
-                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
+                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If you have a backup, `hatchling-broker restore <backup>` puts that schedule back instead, and with it everything else Hatchling kept, as it was then. If Hatchling doesn't start, the log says what to do first",
             ),
         },
         Ok(count) if count.hooks_unread => Finding::Waits {
@@ -3201,6 +3201,33 @@ mod tests {
             stuck,
             left: 0,
             hooks_unread: false,
+        }
+    }
+
+    /// The chat's notice of a schedule that can't be read sends the owner here
+    /// for how to restore a backup, so that's said, whether or not the hooks
+    /// read, and that it puts back more than the one schedule (#1260).
+    #[test]
+    fn what_the_chat_says_doctor_tells_of_a_damaged_schedule_it_tells() {
+        let notice = crate::held_notice::stuck_words(&[String::from("sch-1")]);
+        assert!(
+            notice.ends_with("If you have a backup, `hatchling-broker doctor`, run as root, says how to restore it instead."),
+            "{notice}"
+        );
+        for hooks_unread in [false, true] {
+            let mut waiting = count(0, true);
+            waiting.hooks_unread = hooks_unread;
+            let Finding::Waits { fix, .. } = held_said(Ok(waiting)) else {
+                unreachable!("none runs");
+            };
+            for part in [
+                "removes it alone",
+                "If the log names none, and you have a backup,|If you have a backup,",
+                "`hatchling-broker restore <backup>` puts ",
+                "everything Hatchling kept, as it was then|everything else Hatchling kept, as it was then",
+            ] {
+                assert!(part.split('|').any(|said| fix.contains(said)), "{fix}");
+            }
         }
     }
 

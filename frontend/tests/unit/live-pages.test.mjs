@@ -612,6 +612,9 @@ test('the app has the files go on as it hears of them, and warns before one is l
     adapter.conversations.start = async (...given) => { order.push(given); return { ok: true, message: '' }; };
     await app.conversations.start('main', 'idea');
     assert.deepEqual(order, ['main', ['main', 'idea']]);
+    // The way that deletes what was written in the last one is asked for as such (WO-081).
+    await app.conversations.start('main', undefined, true);
+    assert.deepEqual(order.splice(2), ['main', ['main', undefined, true]]);
     // Nor does one that waits for a choice of a model go into it: it's in its box before that's asked for.
     app.delivery.choosing = () => true;
     assert.equal(app.delivery.enqueue('main', 'For the old one', []), true);

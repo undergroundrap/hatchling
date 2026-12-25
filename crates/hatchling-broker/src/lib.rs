@@ -227,6 +227,10 @@ mod room_ops;
     reason = "the spawner and the launcher share the kept session"
 )]
 mod room_session;
+pub mod said;
+pub mod said_ops;
+pub mod said_rank;
+pub mod said_search;
 pub mod secret_ops;
 pub use redactions::{FileAudit, FileOverrides, run_operator, run_redactions};
 pub mod broker_user;

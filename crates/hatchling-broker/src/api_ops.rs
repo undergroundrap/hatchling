@@ -44,8 +44,8 @@ use hatchling_core::ui::{
     ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
     FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
     LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
-    RoomDiskView, RunsOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp,
-    UiAction, UiActionResult, UiEventBody, VaultProtection,
+    RoomDiskView, RunsOp, SaidOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView,
+    SuggestionOp, UiAction, UiActionResult, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -56,6 +56,7 @@ use crate::browser_board::{InputRefusal, OwnerAct};
 use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
+use crate::conversation_store::said::Before;
 use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
@@ -93,6 +94,8 @@ enum Owned<'a> {
     Review(&'a ReviewOp),
     /// The skills they enable (WO-046).
     Skills(&'a SkillsOp),
+    /// Their own earlier messages (WO-081).
+    Said(&'a SaidOp),
     /// What each of their runs' model was sent and answered (WO-060).
     Runs(&'a RunsOp),
 }
@@ -362,9 +365,7 @@ impl<'a> Ops<'a> {
                 self.send(chat_id, text, replies)
             }
             UiAction::KeepGoing { chat_id } => self.keep_going(owns, chat_id, replies),
-            UiAction::NewConversation { chat_id, idea } => {
-                self.new_conversation(owns, chat_id, idea.as_deref())
-            }
+            UiAction::NewConversation { .. } => self.new_conversation(owns, action),
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
@@ -390,6 +391,7 @@ impl<'a> Ops<'a> {
             }
             UiAction::ManageGoals { op } => self.owned(owns, Owned::Goals(op)),
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
+            UiAction::ManageSaid { op } => self.owned(owns, Owned::Said(op)),
             UiAction::ManageSkills { op } => self.owned(owns, Owned::Skills(op)),
             UiAction::ListDecisions {} => self.owned(owns, Owned::Decisions),
             UiAction::ListCovered {} => self.owned(owns, Owned::Covered),
@@ -517,6 +519,9 @@ impl<'a> Ops<'a> {
                     Timestamp::now().as_second(),
                 ),
             },
+            Owned::Said(op) => UiActionResult::Said {
+                outcome: crate::said_ops::handle(self.config, self.key, op),
+            },
             Owned::Covered => UiActionResult::Covered {
                 covered: crate::covered::list(self.config),
             },
@@ -537,7 +542,11 @@ impl<'a> Ops<'a> {
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
                     | SuggestionOp::Restore { .. }) => {
-                        crate::suggestions::handle(self.config, self.hub, op)
+                        let done = crate::suggestions::handle(self.config, self.hub, op);
+                        if let SuggestionOp::Start { id } = op {
+                            self.hold_words_of(id);
+                        }
+                        done
                     }
                 },
             },
@@ -587,22 +596,33 @@ impl<'a> Ops<'a> {
         }
     }
 
-    /// The models the server in use lists, when it does.
-    fn models_listed(&self) -> Option<Vec<String>> {
-        crate::model_choice::server(&self.config.scheduler)
-            .endpoint
-            .as_deref()
-            .and_then(crate::model_choice::available)
-    }
-
     /// The owner's `action` on the model: read it, choose it, choose how
     /// hard it thinks, or switch its server.
     fn model(&self, action: &UiAction) -> (UiActionResult, ApiOutcome) {
-        if let UiAction::SetModel { name } = action {
-            return self.set_model(name.as_deref());
+        use crate::model_choice::Shown;
+        if let UiAction::SetModel {
+            name,
+            server,
+            endpoint,
+        } = action
+        {
+            let shown = Shown {
+                server: server.as_deref(),
+                endpoint: endpoint.as_deref(),
+            };
+            return self.set_model(name.as_deref(), shown);
         }
-        if let UiAction::SetModelReasoning { reasoning } = action {
-            return self.set_model_reasoning(*reasoning);
+        if let UiAction::SetModelReasoning {
+            reasoning,
+            server,
+            endpoint,
+        } = action
+        {
+            let shown = Shown {
+                server: server.as_deref(),
+                endpoint: endpoint.as_deref(),
+            };
+            return self.set_model_reasoning(*reasoning, shown);
         }
         if let UiAction::SwitchModelServer {
             other,
@@ -617,21 +637,31 @@ impl<'a> Ops<'a> {
 
     /// The model Hatchling uses, and the models its server has.
     fn read_model(&self) -> (UiActionResult, ApiOutcome) {
-        let model = crate::model_choice::state(&self.config.scheduler, self.models_listed());
+        let listed = crate::model_choice::listed(&self.config.scheduler);
+        let model = crate::model_choice::state(&self.config.scheduler, listed);
         (UiActionResult::Model { model }, ApiOutcome::Served)
     }
 
     /// Chooses `name` as the model runs call, or the operator's again with
-    /// none, answered with the model as it then stands.
-    fn set_model(&self, name: Option<&str>) -> (UiActionResult, ApiOutcome) {
+    /// none, answered with the model as it then stands. Only while the
+    /// server the owner was `shown` is the one in use.
+    fn set_model(
+        &self,
+        name: Option<&str>,
+        shown: crate::model_choice::Shown<'_>,
+    ) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::NotSet;
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
-        let available = self.models_listed();
-        match crate::model_choice::set(&self.config.scheduler, name, available.as_deref()) {
-            Ok(limited) => {
+        let scheduler = &self.config.scheduler;
+        let set = crate::model_choice::listed_for(scheduler, shown).and_then(|listed| {
+            crate::model_choice::set(scheduler, name, listed.as_ref(), shown)
+                .map(|limited| (limited, listed))
+        });
+        match set {
+            Ok((limited, listed)) => {
                 self.tell_limited(limited);
-                crate::model_hold::let_go(&self.config.scheduler);
-                let model = crate::model_choice::state(&self.config.scheduler, available);
+                crate::model_hold::let_go(scheduler);
+                let model = crate::model_choice::state(scheduler, listed);
                 (UiActionResult::Model { model }, ApiOutcome::Served)
             }
             Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther | NotSet::Moved) => {
@@ -653,14 +683,16 @@ impl<'a> Ops<'a> {
     }
 
     /// Chooses how hard the model in use thinks, or the operator's again
-    /// with none (WO-063), answered with the model as it then stands.
+    /// with none (WO-063), answered with the model as it then stands. Only
+    /// while the server the owner was `shown` is the one in use.
     fn set_model_reasoning(
         &self,
         reasoning: Option<hatchling_core::ModelReasoning>,
+        shown: crate::model_choice::Shown<'_>,
     ) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::NotSet;
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
-        match crate::model_choice::set_reasoning(&self.config.scheduler, reasoning) {
+        match crate::model_choice::set_reasoning(&self.config.scheduler, reasoning, shown) {
             Ok(()) => {
                 tracing::info!(
                     reasoning = reasoning.map(hatchling_core::ModelReasoning::as_setting),
@@ -1271,22 +1303,45 @@ impl Ops<'_> {
         (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
     }
 
+    /// Holds what the app puts in the chat box for the suggestion `id` in the
+    /// conversation open now ([`crate::said::hold_in`]): should no new one
+    /// start for it, that's the one it's sent in.
+    fn hold_words_of(&self, id: &str) {
+        let Some(hub) = self.hub else {
+            return;
+        };
+        let words = crate::suggestions::words_of(self.config, id);
+        if words.is_empty() {
+            return;
+        }
+        let conversation = hub.conversation();
+        if let Err(error) = crate::said::hold_in(self.config, self.key, hub, conversation, &words) {
+            tracing::warn!(%error, "words in the owner's chat box aren't held past a restart");
+        }
+        hub.put_in_box();
+    }
+
     /// Starts a new conversation on the local channel (WO-026): the next
     /// run is given nothing said before it. Every app of the owner's is
     /// told, in Hatchling's words, where the new one starts. When the owner
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
-    /// new conversation like any.
-    fn new_conversation(
-        &self,
-        owns: bool,
-        chat_id: &str,
-        idea: Option<&str>,
-    ) -> (UiActionResult, ApiOutcome) {
+    /// new conversation like any. With `forget`, what the owner wrote in the
+    /// last one is deleted (WO-081).
+    fn new_conversation(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
+        let UiAction::NewConversation {
+            chat_id,
+            idea,
+            forget,
+        } = action
+        else {
+            return refused(ActionRefusal::BadRequest);
+        };
+        let (idea, forget) = (idea.as_deref(), *forget);
         if chat_id != LOCAL_CHAT {
             return refused(ActionRefusal::BadRequest);
         }
@@ -1296,14 +1351,28 @@ impl Ops<'_> {
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             return refused(ActionRefusal::Unavailable);
         };
+        // What the app puts in the chat box for it isn't the owner's own
+        // words, though they send it: held from the start.
+        let held: Vec<String> = idea
+            .map(|idea| crate::suggestions::words_of(self.config, idea))
+            .into_iter()
+            .collect();
         // Only an idea the owner started has a conversation of its own.
         let idea = idea
             .filter(|idea| crate::suggestions::is_started(self.config, idea))
             .map(str::to_owned);
-        let start = || match idea {
-            Some(idea) => hub.new_conversation_for(idea),
-            None => hub.new_conversation(),
+        let start = || {
+            match idea {
+                Some(idea) => hub.new_conversation_for(idea),
+                None => hub.new_conversation(),
+            }
+            for words in &held {
+                // It has none yet, so they're held.
+                let _ = hub.hold_words(hub.conversation(), words);
+            }
         };
+        let before = if forget { Before::Goes } else { Before::Stays };
+        let mut text = String::from(self.new_conversation_says(forget));
         // The Library is told first, in two steps (WO-041, WO-043): its
         // next conversation with handing over off, then, once the chat has
         // moved on, on. A new conversation it can't be told of doesn't
@@ -1325,12 +1394,19 @@ impl Ops<'_> {
         // conversation the owner is told started outlives a restart. What
         // the memory loop hasn't read is set aside for it alone (#797).
         match ConversationStore::of(self.config, self.key) {
-            Some(store) => {
-                if let Err(error) = store.start_new(start) {
+            Some(store) => match store.start_new_with(start, before, &held) {
+                Ok(gone) => {
+                    let said = [(gone.unread, MESSAGES_UNREAD), (gone.maybe, MESSAGES_MAYBE)];
+                    for (_, more) in said.iter().filter(|(so, _)| *so && forget) {
+                        text.push(' ');
+                        text.push_str(more);
+                    }
+                }
+                Err(error) => {
                     tracing::error!(%error, "a new conversation couldn't start");
                     return refused(ActionRefusal::Unavailable);
                 }
-            }
+            },
             None => start(),
         }
         if let (Some(library), Some(number)) = (&library, begun) {
@@ -1340,7 +1416,6 @@ impl Ops<'_> {
         }
         // The traces of the conversation left behind go with it (WO-060), and
         // the owner is told when they didn't all go (#1427).
-        let mut text = String::from(NEW_CONVERSATION);
         if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
             let now = Timestamp::now().as_second();
             if let Err(error) = traces.forget_chat_before(LOCAL_CHAT, now) {
@@ -1369,11 +1444,41 @@ impl Ops<'_> {
             ApiOutcome::Served,
         )
     }
+
+    /// What the owner is told where a new conversation starts: what becomes
+    /// of what they wrote in the last (WO-081), as it is.
+    fn new_conversation_says(&self, forget: bool) -> &'static str {
+        if forget {
+            NEW_CONVERSATION_FORGOTTEN
+        } else if ConversationStore::of(self.config, self.key).is_some()
+            && crate::said::keeps(&self.config.scheduler)
+        {
+            NEW_CONVERSATION_KEPT
+        } else {
+            NEW_CONVERSATION
+        }
+    }
 }
 
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// [`NEW_CONVERSATION`], where the owner's messages are kept (WO-081).
+pub const NEW_CONVERSATION_KEPT: &str = "New conversation. The agent isn't given anything said before this, but it can search what you wrote.";
+
+/// [`NEW_CONVERSATION`], when the owner chose to delete what they wrote in
+/// the last one too (WO-081).
+pub const NEW_CONVERSATION_FORGOTTEN: &str =
+    "New conversation. What you wrote in the last one is deleted for good.";
+
+/// What comes after [`NEW_CONVERSATION_FORGOTTEN`] when that isn't sure of
+/// all of it.
+pub const MESSAGES_UNREAD: &str = "Some of your earlier messages couldn't be read or deleted, so one of it may still be there: delete them all on your Memory page to be sure.";
+
+/// What comes after it when where the last conversation began isn't known,
+/// and what's kept of an earlier one may be of it.
+pub const MESSAGES_MAYBE: &str = "Hatchling can't tell where it began, so some of what you wrote in it may still be here, or wait to be read for your memory tonight: delete them all on your Memory page to be sure.";
 
 /// What the app shows with it when what earlier runs' models were sent
 /// couldn't all be removed (#1427).
@@ -4111,7 +4216,11 @@ mod tests {
         let owner = caller(&held);
         let partial = caller(held.get(..1).unwrap_or_default());
         let mut replies = Replies::default();
-        let choose = |reasoning| UiAction::SetModelReasoning { reasoning };
+        let choose = |reasoning| UiAction::SetModelReasoning {
+            reasoning,
+            server: None,
+            endpoint: Some(String::from("https://models.example/v1")),
+        };
         assert_eq!(
             ops.handle(&partial, &choose(Some(High)), &mut replies),
             (
@@ -4173,6 +4282,8 @@ mod tests {
         let mut replies = Replies::default();
         let choose = |name: Option<&str>| UiAction::SetModel {
             name: name.map(str::to_owned),
+            server: None,
+            endpoint: Some(String::from("https://models.example/v1")),
         };
         for action in [UiAction::ReadModel {}, choose(Some("gemma4:12b"))] {
             assert_eq!(
@@ -4304,6 +4415,8 @@ mod tests {
         };
         let choose = |name: &str| UiAction::SetModel {
             name: Some(String::from(name)),
+            server: Some(String::from("first")),
+            endpoint: Some(String::from("https://openrouter.ai/api/v1")),
         };
         let to_other = |other| UiAction::SwitchModelServer {
             other,
@@ -4455,6 +4568,195 @@ mod tests {
             "{result:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A choice of a model, or of how hard it thinks, is only for the server
+    /// and address it names: for another, or one that names none, as before
+    /// v50, it's refused as a switch to a server that moved is, and nothing
+    /// changes (#1441).
+    #[test]
+    fn a_choice_for_another_server_is_refused_and_changes_nothing() {
+        let dir = scratch("api-made-for");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("anthropic"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-5"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        crate::model_choice::switch(&config.scheduler, true, &|_| true).unwrap();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        // As they come in, so that what's left out is what's left out there.
+        let ask = |action: serde_json::Value| {
+            let action: UiAction = serde_json::from_value(action).unwrap();
+            ops.handle(&caller(&held), &action, &mut Replies::default())
+        };
+        let read = || ask(serde_json::json!({"action": "read_model"}));
+        let before = read();
+        let choices = [
+            serde_json::json!({"action": "set_model", "name": "small"}),
+            serde_json::json!({"action": "set_model"}),
+            serde_json::json!({"action": "set_model_reasoning", "reasoning": "high"}),
+            serde_json::json!({"action": "set_model_reasoning"}),
+        ];
+        let made_for = |choice: &serde_json::Value, shown: serde_json::Value| {
+            let mut action = choice.clone();
+            let named = shown.as_object().unwrap().clone();
+            action.as_object_mut().unwrap().extend(named);
+            ask(action)
+        };
+        for shown in [
+            serde_json::json!({}),
+            serde_json::json!({"server": "first", "endpoint": "https://models.example/v1"}),
+            serde_json::json!({"server": "anthropic", "endpoint": "https://models.example/v1"}),
+            serde_json::json!({"server": "first", "endpoint": "https://api.anthropic.com/v1"}),
+        ] {
+            for choice in &choices {
+                assert!(
+                    made_for(choice, shown.clone())
+                        == (
+                            UiActionResult::Refused {
+                                reason: ActionRefusal::BadRequest
+                            },
+                            ApiOutcome::Refused
+                        ),
+                    "a choice for another server wasn't refused as one"
+                );
+                assert!(read() == before, "a refused choice changed the model");
+            }
+        }
+        let there =
+            serde_json::json!({"server": "anthropic", "endpoint": "https://api.anthropic.com/v1"});
+        for choice in &choices {
+            let (result, outcome) = made_for(choice, there.clone());
+            assert_eq!(outcome, ApiOutcome::Served);
+            assert!(
+                matches!(&result, UiActionResult::Model { model } if model.server.as_deref() == Some("anthropic")),
+                "a choice for the server in use is taken"
+            );
+        }
+    }
+
+    /// A model its server doesn't list is refused, as the list is asked of
+    /// the server the choice is for; one it lists is taken, and the answer
+    /// has that list.
+    #[test]
+    fn a_model_its_server_doesnt_list_is_refused() {
+        let dir = scratch("api-not-listed");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let mut choose = |name: &str| {
+            let (address, served) = crate::model_window::answering(vec![
+                String::from("HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"big\"}]}"),
+                String::from("HTTP/1.0 404 Not Found\r\n\r\n"),
+            ]);
+            let endpoint = format!("http://{address}/v1");
+            config.scheduler.model_endpoint = Some(endpoint.clone());
+            let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+            let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+            let action = UiAction::SetModel {
+                name: Some(name.to_owned()),
+                server: None,
+                endpoint: Some(endpoint),
+            };
+            let (result, _) = ops.handle(&caller(&held), &action, &mut Replies::default());
+            assert_eq!(served.join().unwrap().len(), 2, "the list was asked for");
+            result
+        };
+        assert!(
+            choose("small")
+                == UiActionResult::Refused {
+                    reason: ActionRefusal::BadRequest
+                },
+            "a model that isn't on the server was let through"
+        );
+        assert!(
+            matches!(choose("big"), UiActionResult::Model { model }
+                if model.chosen.as_deref() == Some("big")
+                    && model.available == Some(vec![String::from("big")])),
+            "a model on the server is taken"
+        );
+    }
+
+    /// The owner's server is switched while its list is asked for, which
+    /// takes a while: a model chosen meanwhile is refused, and nothing
+    /// changes on the new server; a thinking level taken before it is
+    /// answered with the server that answers now, without the old one's list
+    /// (#1441).
+    #[test]
+    fn a_switch_while_the_list_is_asked_for_is_seen() {
+        let dir = scratch("api-list-switched");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("anthropic"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-5"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let mut answers = Vec::new();
+        for choice in [
+            serde_json::json!({"action": "set_model", "name": "big"}),
+            serde_json::json!({"action": "set_model_reasoning", "reasoning": "high"}),
+        ] {
+            let switching = config.scheduler.clone();
+            crate::model_choice::switch(&switching, false, &|_| true).unwrap();
+            let (address, served) = crate::model_window::answering_and(
+                vec![
+                    String::from("HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"big\"}]}"),
+                    String::from("HTTP/1.0 404 Not Found\r\n\r\n"),
+                ],
+                move |answered| {
+                    if answered == 0 {
+                        crate::model_choice::switch(&switching, true, &|_| true).unwrap();
+                    }
+                },
+            );
+            let endpoint = format!("http://{address}/v1");
+            config.scheduler.model_endpoint = Some(endpoint.clone());
+            let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+            let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+            let mut action = choice;
+            action.as_object_mut().unwrap().extend([
+                (String::from("server"), serde_json::json!("first")),
+                (String::from("endpoint"), serde_json::json!(endpoint)),
+            ]);
+            let action: UiAction = serde_json::from_value(action).unwrap();
+            answers.push(ops.handle(&caller(&held), &action, &mut Replies::default()));
+            assert_eq!(served.join().unwrap().len(), 2, "the list was asked for");
+            let now = crate::model_choice::state(&config.scheduler, None);
+            assert_eq!(now.server.as_deref(), Some("anthropic"));
+            assert_eq!((now.chosen, now.reasoning_chosen), (None, None));
+        }
+        assert!(
+            answers.first()
+                == Some(&(
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::BadRequest
+                    },
+                    ApiOutcome::Refused
+                )),
+            "a model chosen for the server before was let through"
+        );
+        assert!(
+            matches!(answers.get(1), Some((UiActionResult::Model { model }, ApiOutcome::Served))
+                if model.server.as_deref() == Some("anthropic") && model.available.is_none()),
+            "a level that was taken is answered with the server in use"
+        );
     }
 
     /// A switch by name is checked as the other is: egress grants the
@@ -5043,6 +5345,22 @@ mod tests {
             (
                 UiActionResult::Memory {
                     outcome: hatchling_core::ui::KeptResult::Off
+                },
+                ApiOutcome::Served
+            )
+        );
+        let said = UiAction::ManageSaid {
+            op: SaidOp::ForgetAll,
+        };
+        assert_eq!(
+            ops.handle(&partial, &said, &mut replies).1,
+            ApiOutcome::Refused
+        );
+        assert_eq!(
+            ops.handle(&owner, &said, &mut replies),
+            (
+                UiActionResult::Said {
+                    outcome: hatchling_core::ui::SaidResult::Off
                 },
                 ApiOutcome::Served
             )
@@ -5732,6 +6050,7 @@ mod tests {
         let new = |chat: &str| UiAction::NewConversation {
             chat_id: chat.to_owned(),
             idea: None,
+            forget: false,
         };
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         // A caller holding less than the owner's grants can't.
@@ -5793,6 +6112,7 @@ mod tests {
             let new = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
                 idea: idea.map(str::to_owned),
+                forget: false,
             };
             let mut replies = Replies::default();
             assert_eq!(
@@ -5815,6 +6135,130 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// WO-081: "New conversation" says what becomes of what the owner wrote:
+    /// it can be found still, or, as they chose beside it, it's deleted.
+    /// When some couldn't be read, it says that too.
+    #[test]
+    fn a_new_conversation_keeps_what_the_owner_wrote_or_deletes_it() {
+        let owner = crate::said::tests::Owner::new("api-new");
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(
+            &owner.config,
+            &owner.key,
+            &skills,
+            Some(&owner.hub),
+            Arc::clone(&bus),
+        );
+        let new = |forget| {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+                forget,
+            };
+            let caller = Caller::new(String::from("uid 1000"), held_grants(&owner.config));
+            let done = ops.handle(&caller, &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text).unwrap_or_default()
+        };
+        owner.sends("a", "The car is a Fiat.");
+        assert_eq!(new(false), NEW_CONVERSATION_KEPT);
+        owner.sends("b", "The dentist is on Friday.");
+        assert_eq!(new(true), NEW_CONVERSATION_FORGOTTEN);
+        assert!(owner.has_kept(&["The car is a Fiat."]));
+        owner.plants("said-0", b"{");
+        let told = format!("{NEW_CONVERSATION_FORGOTTEN} {MESSAGES_UNREAD}");
+        assert_eq!(new(true), told);
+        assert_eq!(new(false), NEW_CONVERSATION_KEPT);
+        // One from before messages were kept, an earlier one's words still
+        // waiting for the night.
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        let exchange = hatchling_core::conversation::ChatExchange {
+            user: String::from("Before."),
+            assistant: String::from("Yes."),
+        };
+        talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+        owner.new_conversation();
+        owner.plants("index", br#"{"next":9,"kept":0,"slots":25}"#);
+        let told = new(true);
+        assert!(told.ends_with(MESSAGES_MAYBE) && told.starts_with(NEW_CONVERSATION_FORGOTTEN));
+        crate::said::choose(&owner.config.scheduler, false).unwrap();
+        assert_eq!(new(false), NEW_CONVERSATION);
+    }
+
+    /// WO-081: what the app puts in the owner's chat box for a suggestion
+    /// is held where it may be sent: in the new conversation started for
+    /// it, and in the one open as it's started. For one that isn't on the
+    /// page it's held that there were some.
+    #[test]
+    fn what_the_app_put_in_the_chat_box_is_held_where_its_sent() {
+        let owner = crate::said::tests::Owner::new("api-held");
+        let dir = owner.config.scheduler.root.parent().unwrap();
+        let waiting = crate::suggestions::tests::waiting(dir, "A run plan");
+        let words = crate::suggestions::words_of(&owner.config, &waiting);
+        assert!(words.starts_with("A run plan: "));
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(
+            &owner.config,
+            &owner.key,
+            &skills,
+            Some(&owner.hub),
+            Arc::clone(&bus),
+        );
+        let ask = |action: &UiAction| {
+            let caller = Caller::new(String::from("uid 1000"), held_grants(&owner.config));
+            let done = ops.handle(&caller, action, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+        };
+        let start = |id: &str| UiAction::ManageSuggestions {
+            op: SuggestionOp::Start { id: id.to_owned() },
+        };
+        let new = |idea: Option<&str>| UiAction::NewConversation {
+            chat_id: String::from(LOCAL_CHAT),
+            idea: idea.map(str::to_owned),
+            forget: false,
+        };
+        let held = || {
+            let here = owner.hub.held_words(owner.hub.conversation());
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            assert_eq!(store.held_words(""), Ok(here.clone()), "past a restart too");
+            here
+        };
+        ask(&start("idea-none"));
+        assert!(held().is_empty());
+        ask(&start(&waiting));
+        assert_eq!(held(), [words.as_str()]);
+        ask(&new(None));
+        assert!(held().is_empty());
+        ask(&new(Some(&waiting)));
+        assert_eq!(held(), [words.as_str()]);
+        ask(&new(Some("idea-none")));
+        assert_eq!(held(), [""]);
+        // One the owner kept from a chat, and in the conversation open.
+        let quote = "> Pay the deposit today";
+        let here = owner.hub.conversation();
+        let run = String::from("run-1");
+        owner
+            .hub
+            .offer(run.clone(), quote.to_owned(), String::new(), here);
+        ask(&UiAction::ManageSuggestions {
+            op: SuggestionOp::Keep { run },
+        });
+        let words = format!("{}: {quote}", crate::suggestions::KEPT_TITLE);
+        assert!(!crate::said::others_words(&words));
+        let page = crate::suggestions::handle(&owner.config, Some(&owner.hub), &SuggestionOp::List);
+        let hatchling_core::ui::SuggestionResult::Listed { suggestions, .. } = page else {
+            unreachable!("no page");
+        };
+        let card = suggestions.iter().find(|card| card.summary == quote);
+        ask(&start(&card.unwrap().suggestion_id));
+        assert!(held().contains(&words));
+        assert!(owner.hub.takes_put(here), "the next one sent is held whole");
     }
 
     /// A new conversation whose last one's traces couldn't all be removed
@@ -5841,6 +6285,7 @@ mod tests {
             let new = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
                 idea: None,
+                forget: false,
             };
             let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
             assert_eq!(done.1, ApiOutcome::Served);
@@ -5880,6 +6325,7 @@ mod tests {
         let new = |idea: &str| UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),
             idea: Some(idea.to_owned()),
+            forget: false,
         };
         let states = || {
             let UiActionResult::Suggestions {
@@ -6176,6 +6622,7 @@ mod tests {
         let new = UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),
             idea: None,
+            forget: false,
         };
         let owner = caller(&[local_send()]);
         let store = ConversationStore::of(&config, &key).unwrap();
@@ -6224,7 +6671,7 @@ mod tests {
         assert_eq!(library.standing().unwrap(), (0, true));
         assert_eq!(
             chats(&bus),
-            [(ChatAuthor::System, String::from(NEW_CONVERSATION))]
+            [(ChatAuthor::System, String::from(NEW_CONVERSATION_KEPT))]
         );
         // A Library that can't be told refuses the new conversation: the
         // chat stays where it was, so nothing given after is grouped with

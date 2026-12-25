@@ -1,4 +1,4 @@
-use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SchedulePlan};
+use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SaidOp, SchedulePlan};
 use hatchling_core::{ScheduleOp, ScheduleSpec};
 use hatchling_vault::MasterKey;
 
@@ -177,6 +177,23 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::ManageRuns { op: RunsOp::List }, false),
     ] {
         assert_eq!(counts(&action), there, "{action:?}");
+    }
+}
+
+/// Deleting what they wrote before, or turning keeping it off, is the
+/// owner's being there; the app reading the list isn't (WO-081).
+#[test]
+fn deleting_what_was_said_counts_as_being_there_and_the_list_does_not() {
+    let list = SaidOp::List {
+        find: Some(String::from("w")),
+        after: None,
+    };
+    for (op, there) in [
+        (list, false),
+        (SaidOp::ForgetAll, true),
+        (SaidOp::Keep { on: false }, true),
+    ] {
+        assert_eq!(counts(&UiAction::ManageSaid { op }), there);
     }
 }
 

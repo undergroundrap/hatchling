@@ -27,7 +27,10 @@ SECOND = "Which word did I ask you to remember?"
 THIRD = "Still there after a restart?"
 FOURTH = "And now, what do you remember?"
 FIFTH = "And after another restart?"
-NOTICE = "New conversation. The agent isn't given anything said before this."
+NOTICE = (
+    "New conversation. The agent isn't given anything said before this, "
+    "but it can search what you wrote."
+)
 KEPT = "Kept from before the broker restarted: the agent is still given this conversation."
 # A chat run starts a cell for the turn: give it longer than a step.
 TURN_TIMEOUT_MS = 120_000

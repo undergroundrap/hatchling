@@ -167,7 +167,7 @@ export class ChatBook {
     trail(event: ActivityEvent): void {
         if (event.event !== 'run_summary')
             return;
-        this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did) });
+        this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said) });
         this.#isAnswer.set(event.cell_id, event.chat);
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */

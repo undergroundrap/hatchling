@@ -73,7 +73,8 @@
 //!      start, until a run of it gets an answer from its model: its own
 //!      request may be too large, and the rest would wait for it at every
 //!      fire. Its owner is told of it once a day at most, and only one
-//!      they're told of is kept, in the place of the one kept before.
+//!      they're told of, or that couldn't be told, is kept, in the place of
+//!      the one kept before.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held
@@ -1056,7 +1057,7 @@ impl<R: Run> Dispatcher<R> {
     /// Forgets how often each schedule's run was put back whose fire isn't
     /// waited for any more: it was cancelled, or moved on by a pause. And
     /// forgets that the last try of one was turned away, once it's gone or
-    /// changed.
+    /// changed. A hook's put-backs have no fire, as it has none here.
     fn forget_used_up(&mut self, schedules: &[Schedule]) {
         let Self {
             active,
@@ -1076,7 +1077,7 @@ impl<R: Run> Dispatcher<R> {
                 .iter()
                 .find(|schedule| schedule.id == *id)
                 .and_then(|schedule| Some(schedule.due()?.as_second()));
-            active.contains_key(id) || fire.is_none() || *fire == due
+            active.contains_key(id) || *fire == due
         });
     }
 

@@ -543,6 +543,38 @@ test('Forget, and a tidy’s, takes what was being written of that memory with i
         assert.equal(hasUnsavedNotes(tidy.ctx), left, String(place));
     }
 });
+test('approving asks what it does: keeps a memory, forgets one, or deletes a message for good (WO-081)', () => {
+    const entry = (forgets, atOnce = true) => ({ id: 'r1', kind: 'Something the agent would forget', change: 'They like tea.', why: '', date: '', state: 'waiting', outcome: '', atOnce, forgets, candidates: [], fields: [] });
+    const asked = (made) => {
+        const review = { current: () => ({ kind: 'read', entries: [made] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened() { } };
+        const { root, ctx } = page({ review });
+        const questions = [];
+        ctx.dialogs.confirm = (...what) => questions.push(what.slice(0, 2).join(' '));
+        buttonNamed(root, 'Approve').fire('click');
+        return questions[0];
+    };
+    assert.equal(asked(entry('memory')), 'Forget this? It’s forgotten at once, and the agent isn’t given it from the next chat on. You can restore it here for 30 days. Your messages that say all of it are deleted for good.');
+    assert.equal(asked(entry('message')), 'Delete this message of yours? It’s deleted at once, for good, and can’t be restored. What the model already read in the conversation that’s open, and an older backup, still have it.');
+    assert.match(asked(entry(null)), /^Remember this\? It’s kept at once/u);
+    assert.match(asked(entry(null, false)), /^Approve this change\? Hatchling applies it the next time/u);
+});
+test('forgetting a memory says beforehand that the messages that say all of it go too, and a tidy says nothing of messages', () => {
+    const made = page({ memory: [ENTRY] });
+    const questions = [];
+    made.ctx.dialogs.confirm = (title, body) => questions.push(body);
+    buttonNamed(made.root, 'Forget').fire('click');
+    assert.deepEqual(questions, ['The agent isn’t given it from the next chat on, and your messages that say all of it are deleted for good. This can’t be undone.']);
+    const candidates = [{ words: 'Sam is vegetarian.', why: 'Not used.', outcome: '' }];
+    const review = { current: () => ({ kind: 'read', entries: [{ id: 'z', kind: 'Memory', state: 'waiting', change: 'Tidy', why: '', date: '', fields: [], candidates }] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened() { } };
+    const tidy = page({ review });
+    tidy.ctx.dialogs.confirm = (title, body) => questions.push(body);
+    const box = findAll(tidy.root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:'))[0];
+    box.checked = true;
+    box.fire('change');
+    buttonNamed(tidy.root, 'Forget the ticked ones').fire('click');
+    assert.equal(questions.length, 2);
+    assert.doesNotMatch(questions[1], /message/u);
+});
 test('proposals that can’t be read again are still there to decide, beside why', () => {
     const waiting = { id: 'r1', kind: 'Something to remember about you', change: 'They like tea.', why: '', date: '', state: 'waiting', outcome: '', atOnce: true, candidates: [], fields: [] };
     const review = list => ({ current: () => list, decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened() { } });

@@ -21,9 +21,12 @@
 //!     so does one that quotes a line quoting someone (#1458);
 //!   - a correct of a memory the owner approved, about them or how they
 //!     want the agent to work, waits for them;
-//!   - a keep from a conversation that read from outside waits, as does
-//!     one past the day's automatic keeps;
-//!   - a check applies: it only sets the day to ask.
+//!   - of a run that read what a conversation that read from outside left,
+//!     all it finds waits or isn't done (WO-081): a correct and a keep wait,
+//!     and a merge and a check are dropped, for the next clean run to do;
+//!   - a keep past the day's automatic keeps waits;
+//!   - a check applies otherwise: it only sets the day to ask, and its
+//!     reason holds no secret the vault holds.
 //!
 //! Nothing here writes. Apply is slice 2's.
 
@@ -471,6 +474,10 @@ pub enum Dropped {
     TooMany,
     /// The owner's words it quotes don't say what it keeps (#805).
     Unsupported,
+    /// It merges or asks about memories kept already, in a run that read what
+    /// a conversation that read from outside left (WO-081): nothing of it
+    /// could wait for the owner, and the next clean run can do it.
+    LeftForClean,
 }
 
 /// The fewest words the owner's quoted words come to, for a keep or a
@@ -513,6 +520,86 @@ fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> 
 /// Names and numbers are what poisoning changes.
 pub(crate) fn supports(quoted: &str, words: &str) -> bool {
     unsaid(quoted, words).is_none()
+}
+
+/// Whether the owner's message `said` says some of `words`, a memory
+/// (WO-081), but maybe not all: [`supports`], of words that have a term at
+/// all. Words with none would be said by every message.
+pub(crate) fn says_some(said: &str, words: &str) -> bool {
+    !terms(words).is_empty() && supports(said, words)
+}
+
+/// Whether the owner's message `said` says `words`, a memory (WO-081), so
+/// that it's deleted with it when they forget that.
+///
+/// Every term of the memory stands in one passage of it, two neighbouring
+/// sentences, numbers by value and words by their stem: "I like tea" says
+/// "The owner likes tea". Half of them, enough to keep a memory the owner
+/// was asked about, isn't enough to delete what they wrote: "My sister likes
+/// gymnastics" would go with the tea. Terms all over a long message say
+/// nothing together either.
+///
+/// One or two terms are in much that isn't it, so then the passage has to
+/// say nothing else ([`FEW_TERMS`]): "I'm vegetarian" says "The user is
+/// vegetarian", and "Book a vegetarian place for Ana" doesn't.
+pub(crate) fn says_all(said: &str, words: &str) -> bool {
+    has_all(said, words, |few, terms, said| {
+        !few || said.iter().all(|word| terms.contains(word))
+    })
+}
+
+/// Whether a passage of `said` has every term of `words` in it, whatever
+/// else it says: less than [`says_all`] of a memory of few terms.
+pub(crate) fn mentions_all(said: &str, words: &str) -> bool {
+    has_all(said, words, |_, _, _| true)
+}
+
+/// What each term of `words` begins with, however it ends: a text without
+/// it says that term nowhere. Empty, as in every text, for a number, which
+/// a word may say as well. None for what an apostrophe leaves, which
+/// [`has_all`] doesn't look for either: "I got a cat" says "I've got a cat".
+pub(crate) fn begins_of(words: &str) -> Vec<String> {
+    let begins = |term: &String| {
+        if number(term).is_some() {
+            return String::new();
+        }
+        crate::said_rank::without_ending(term).to_owned()
+    };
+    terms(words)
+        .iter()
+        .filter(|term| !LEFT_BY_APOSTROPHES.contains(&term.as_str()))
+        .map(begins)
+        .collect()
+}
+
+/// A memory of fewer terms than this is said only by a passage that says
+/// nothing else.
+const FEW_TERMS: usize = 3;
+
+/// What an apostrophe leaves of "I'm", "I've", "I'll", "you're" and "I'd":
+/// it says nothing. Of "don't" it leaves what says something.
+const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
+
+/// The terms of a text, each by its stem and a number by its value.
+type Stems = std::collections::BTreeSet<String>;
+
+/// Whether a passage of `said` has every term of `words` in it, and `alone`
+/// says so, given whether those are few, them, and the passage's own.
+fn has_all(said: &str, words: &str, alone: impl Fn(bool, &Stems, &Stems) -> bool) -> bool {
+    let stems = |text: &str| -> Stems {
+        let of = |term: &String| {
+            let term = compared(term);
+            crate::said_rank::without_ending(&term).to_owned()
+        };
+        let says = |term: &&String| !LEFT_BY_APOSTROPHES.contains(&term.as_str());
+        terms(text).iter().filter(says).map(of).collect()
+    };
+    let terms = stems(words);
+    !terms.is_empty()
+        && crate::said_rank::passages(said).iter().any(|passage| {
+            let said = stems(passage);
+            terms.is_subset(&said) && alone(terms.len() < FEW_TERMS, &terms, &said)
+        })
 }
 
 /// What of `words` the owner's `quoted` words don't say, by
@@ -958,19 +1045,21 @@ fn judge_correct(
         id: old.id.to_string(),
         content: old.content.clone(),
     });
-    let verdict = if crate::memory_keep::owners_own(old) {
-        Verdict::Wait(Waits::OwnersOwn)
-    } else if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
-        Verdict::Wait(Waits::ReadFromOutside)
-    } else if facts.ideas.is_none() {
-        Verdict::Wait(Waits::IdeasUnread)
-    } else if *keeps_left == 0 {
-        Verdict::Wait(Waits::DayFull)
-    } else {
-        // It's kept automatically, so it's one of the day's, as a keep is.
-        *keeps_left -= 1;
-        Verdict::Apply
-    };
+    // Whose words they may be comes first: the owner is told that.
+    let verdict =
+        if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
+            Verdict::Wait(Waits::ReadFromOutside)
+        } else if crate::memory_keep::owners_own(old) {
+            Verdict::Wait(Waits::OwnersOwn)
+        } else if facts.ideas.is_none() {
+            Verdict::Wait(Waits::IdeasUnread)
+        } else if *keeps_left == 0 {
+            Verdict::Wait(Waits::DayFull)
+        } else {
+            // It's kept automatically, so it's one of the day's, as a keep is.
+            *keeps_left -= 1;
+            Verdict::Apply
+        };
     (verdict, Some(proposal))
 }
 
@@ -1057,7 +1146,24 @@ fn judge_keep(
     (verdict, Some(proposal))
 }
 
-/// The rule for one grounded claim.
+/// The rule for asking the owner about the memory `said`, for `why`: the
+/// loop's own words, which its page shows them and its record keeps, so they
+/// hold no secret, as said or as shown.
+fn judge_check(said: &str, why: &str, facts: &Facts<'_>) -> Verdict {
+    if (facts.holds_secret)(why) || (facts.holds_secret)(&crate::memory_apply::reason_shown(why)) {
+        Verdict::Drop(Dropped::Secret)
+    } else if facts.tainted {
+        Verdict::Drop(Dropped::LeftForClean)
+    } else if memory(said, facts).is_none() {
+        Verdict::Drop(Dropped::Unknown)
+    } else {
+        Verdict::Apply
+    }
+}
+
+/// The rule for one grounded claim. Of a run that read what a conversation
+/// that read from outside left, all it finds waits for the owner, or isn't
+/// done.
 fn judge_one(
     claim: &LoopClaim,
     snapshot: &Snapshot,
@@ -1066,13 +1172,11 @@ fn judge_one(
     keeps_left: &mut usize,
 ) -> Ruling {
     match claim {
+        LoopClaim::Merge { .. } if facts.tainted => (Verdict::Drop(Dropped::LeftForClean), None),
         LoopClaim::Merge { memories, keep, .. } => judge_merge(memories, keep, facts),
-        LoopClaim::Check { memory: said, .. } => {
-            if memory(said, facts).is_none() {
-                return (Verdict::Drop(Dropped::Unknown), None);
-            }
-            (Verdict::Apply, None)
-        }
+        LoopClaim::Check {
+            memory: said, why, ..
+        } => (judge_check(said, why, facts), None),
         LoopClaim::Correct {
             memory: said,
             words,

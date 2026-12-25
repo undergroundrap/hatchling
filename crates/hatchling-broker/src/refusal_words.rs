@@ -77,7 +77,7 @@ fn web(result: &WebResult) -> Option<&'static str> {
 
 fn browser(result: &BrowserResult) -> Option<&'static str> {
     match result {
-        BrowserResult::Denied { .. } => Some(SAID_NO),
+        BrowserResult::Denied { .. } => Some("the owner said no to this"),
         BrowserResult::Expired { .. } => Some(TOO_LATE),
         BrowserResult::Unasked { reason } => Some(unasked(*reason)),
         BrowserResult::Refused { reason } => Some(site(reason).unwrap_or(
@@ -98,7 +98,8 @@ fn browser(result: &BrowserResult) -> Option<&'static str> {
     }
 }
 
-/// What's said of a site the owner said no to.
+/// What's said of a site the owner said no to reading. In the browser it may
+/// be one act they said no to, and not its site.
 const SAID_NO: &str = "the owner said no to this site";
 
 /// What's said of a site the owner was asked for, and didn't decide on.

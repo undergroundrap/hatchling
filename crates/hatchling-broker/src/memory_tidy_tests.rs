@@ -204,12 +204,34 @@ fn what_is_due_comes_first_and_what_is_used_is_left() {
     let _ = std::fs::remove_dir_all(&fresh_dir);
 }
 
+/// What the owner wrote in their chats, with `text` in it.
+fn written<'c>(
+    config: &'c Config,
+    key: &'c MasterKey,
+    text: &str,
+) -> crate::conversation_store::said::Said<'c> {
+    let new = crate::conversation_store::said::New {
+        chat: "",
+        at: 100,
+        to: None,
+        marked: false,
+        cut: None,
+        text,
+    };
+    let messages = crate::conversation_store::said::Said::of(config, key).unwrap();
+    messages.keep(&new, || true, || 0).unwrap();
+    messages
+}
+
 /// The owner forgets some and keeps the rest: only what they chose is
 /// forgotten, as the Memory page's Forget does; what changed since the
-/// card isn't; what they kept is never proposed again.
+/// card isn't; what they kept is never proposed again. What they wrote in
+/// their chats stays (WO-081): they didn't ask that it be forgotten.
 #[test]
 fn only_what_the_owner_chose_is_forgotten() {
-    let (config, dir, key) = broker("decide");
+    let (mut config, dir, key) = broker("decide");
+    config.scheduler.conversation = dir.join("conversation");
+    let messages = written(&config, &key, "I live in York.");
     let york = kept(&config, "They live in York.");
     let cat = kept(&config, "They have a cat named Pepper.");
     let bus = kept(&config, "They take the bus.");
@@ -270,6 +292,7 @@ fn only_what_the_owner_chose_is_forgotten() {
     assert_eq!(choice(&york), Some(TidyChoice::Forgotten));
     assert_eq!(choice(&bus), Some(TidyChoice::Forgotten));
     assert_eq!(choice(&cat), Some(TidyChoice::Kept));
+    assert_eq!(messages.read().unwrap().messages.len(), 1);
     let listed = |config: &Config| {
         if let KeptResult::Listed { kept, .. } =
             crate::memory_keep::handle_kept_op(config, &KeptOp::List { after: None })

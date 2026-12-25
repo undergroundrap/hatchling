@@ -118,6 +118,9 @@ pub enum Heard {
     /// owner approved about them, or how they want the agent to work
     /// ([`owners_own`]).
     Replaces,
+    /// The memory loop's, from a conversation that read from outside, or in
+    /// words it can't tell are the owner's (WO-081).
+    MaybeAnothers,
     /// The memory loop's, from a clean conversation, but the words of the
     /// agent's ideas can't be read, so it may be one of theirs (#1458).
     IdeasUnread,
@@ -685,6 +688,9 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (_, Heard::IdeasUnread) => {
             "Hatchling can't read all of your Ideas page's records, so it can't tell whether these are your words or an idea of the agent's: it's kept only if you approve it. `hatchling-broker doctor` says more."
         }
+        (_, Heard::MaybeAnothers) => {
+            "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -835,6 +841,9 @@ pub(crate) fn wait_for_review(
                     }
                     Heard::Replaces => {
                         "It would replace something you approved, so it's kept only if you approve it there."
+                    }
+                    Heard::MaybeAnothers => {
+                        "It's from a conversation that read something from outside, or its words can't all be told to be yours. They may be somebody else's, so it's kept only if you approve it there."
                     }
                     Heard::Clean | Heard::Outside | Heard::IdeasUnread => {
                         "This conversation read from outside, so it's kept only if you approve it there."
@@ -1209,6 +1218,31 @@ fn history_of(
     Ok((named, retired))
 }
 
+/// What the owner's memory `listed`, by its id as their page lists it, says,
+/// and what each it had replaced said, back to the first: what a message of
+/// theirs is held to when they forget it (WO-081). Nothing when it's gone or
+/// doesn't read: then nothing goes with it.
+pub(crate) fn words_of(config: &Config, listed: &str) -> Vec<String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let Ok((principal, store)) = open(config) else {
+        return Vec::new();
+    };
+    let Some((scope, id)) = parse_kept_id(listed, &principal) else {
+        return Vec::new();
+    };
+    let Ok(Some(item)) = store.recall(&principal, &scope, &id, now) else {
+        return Vec::new();
+    };
+    let replaced = history_of(&store, &principal, &item, now)
+        .map(|(_, retired)| retired)
+        .unwrap_or_default();
+    std::iter::once(item.content)
+        .chain(replaced.into_iter().map(|old| old.content))
+        .collect()
+}
+
 /// Adds what `item`'s record names as replaced or merged to `named`, by
 /// id, and those not named before to `next`.
 fn name_onward(
@@ -1558,7 +1592,7 @@ fn forget_for_good(
                 crate::memory_refused::refuse_logged(&owners, &old.content);
             }
             let_go_of_retired_logged(&config.memory.root, store, principal, now);
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         }
         Ok(false) => KeptResult::NotFound,
         Err(error) => {
@@ -2519,7 +2553,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let read = || match handle_kept_op(&config, &KeptOp::Document) {
             KeptResult::Document { text, version } => Some((text, version)),
             KeptResult::Listed { .. }
-            | KeptResult::Forgotten
+            | KeptResult::Forgotten { .. }
             | KeptResult::RecentlyForgotten { .. }
             | KeptResult::Restored
             | KeptResult::Confirmed
@@ -2585,7 +2619,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: id_of("Keep answers short.")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         let (after, after_version) = read().unwrap();
         assert!(!after.contains("Keep answers short."), "{after}");
@@ -3020,7 +3054,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: format!("user/{york}")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert_eq!(
             approve(&config, "task-f", 40),
@@ -3119,7 +3153,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     id: format!("user/{bath}")
                 }
             ),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert!(!stored(&config, &bath));
         assert!(!stored(&config, &york), "what it replaced went with it");
@@ -3961,7 +3995,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert!(first.starts_with("user/kept-"), "{first}");
         assert_eq!(
             handle_kept_op(&config, &forget(&first)),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         assert_eq!(
             handle_kept_op(&config, &forget(&first)),
@@ -3969,7 +4003,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         );
         assert_eq!(
             handle_kept_op(&config, &forget("project/note")),
-            KeptResult::Forgotten
+            KeptResult::FORGOTTEN
         );
         for bad in ["note", "session/note", "user/bad id", "user/"] {
             assert_eq!(

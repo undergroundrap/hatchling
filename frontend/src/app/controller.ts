@@ -26,6 +26,7 @@ import type { GoalsPort } from '../session/goals.js';
 import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
+import type { SaidPort } from '../session/said.js';
 import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { HappeningsPort } from '../session/happenings.js';
@@ -80,7 +81,7 @@ function isRoute(value: string): value is Route { return ['chat', 'search', 'fee
 const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Search', feed: 'Feed', ideas: 'Ideas', goals: 'Goals', library: 'Library', browser: 'Browser', memory: 'Memory', schedule: 'Schedule', notifications: 'Notifications', published: 'Published', setup: 'Set up' };
 /** Composition/controller: UI view state is local; product mutations cross the adapter only. */
 export class App implements AppContext {
-    readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
+    readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', saidFind: '', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
     readonly delivery: ChatDelivery;
     readonly tray: FileTray | undefined;
     readonly contentLoading: ContentLoading;
@@ -131,6 +132,9 @@ export class App implements AppContext {
     }
     get memoryDetails(): MemoryDetailsPort | undefined {
         return this.adapter.memoryDetails;
+    }
+    get whatYouSaid(): SaidPort | undefined {
+        return this.adapter.whatYouSaid;
     }
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
@@ -190,6 +194,7 @@ export class App implements AppContext {
         readonly blocks?: BlockedSitesPort;
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
+        readonly whatYouSaid?: SaidPort;
         readonly attention?: AttentionPort;
         readonly scheduleEdits?: ScheduleEditPort;
         readonly happenings?: HappeningsPort;

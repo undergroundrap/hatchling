@@ -961,6 +961,18 @@ mod tests {
         broker.join().unwrap()
     }
 
+    /// How long a provider's time to come back is away goes by the clock.
+    #[test]
+    fn now_is_by_the_clock() {
+        let clock = || {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH);
+            i64::try_from(since.unwrap().as_secs()).unwrap()
+        };
+        let before = clock();
+        let said = now();
+        assert!((before..=clock()).contains(&said), "{said}");
+    }
+
     /// A call turned away until tomorrow, as `OpenRouter` says it of a day's
     /// calls, is the only one: each more could count against the limit. A
     /// time soon is waited for once, in place of guessing (#1444).

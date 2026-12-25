@@ -90,6 +90,9 @@ pub struct Trail {
     /// Model calls that went with thinking turned off after one went
     /// with it on (#876).
     thinking_off: u32,
+    /// How many of the owner's earlier messages its searches gave it
+    /// (WO-081).
+    said: u32,
     /// What it did outside itself, counted from its record (WO-053).
     did: hatchling_core::run_record::Did,
     peak_input_tokens: u64,
@@ -157,6 +160,7 @@ impl Trail {
             model_calls_refused: 0,
             thought: false,
             thinking_off: 0,
+            said: 0,
             did: hatchling_core::run_record::Did::default(),
             peak_input_tokens: 0,
             peak_parts: None,
@@ -205,8 +209,8 @@ impl Trail {
     /// is told. On its last try such a run holds nothing: once it had one,
     /// it's the limit that's met, and not a call too large for it. An error in
     /// place of the answer is none, whatever its status
-    /// ([`crate::no_answer`]). A status that says why there's no answer is
-    /// noted for the run (#1276).
+    /// ([`crate::no_answer`]). A status that says why there's no answer, or
+    /// such an error, is noted for the run (#1276).
     pub(crate) fn key_told(
         &self,
         request: &hatchling_egress::EgressRequest,
@@ -217,8 +221,11 @@ impl Trail {
         let Some(own) = self.own_call(request) else {
             return;
         };
-        let answered = (200..300).contains(&response.status)
-            && !crate::no_answer::failed_unsaid(&response.body);
+        let is_success = (200..300).contains(&response.status);
+        let failed = is_success
+            .then(|| crate::no_answer::failed_unsaid(&response.body))
+            .flatten();
+        let answered = is_success && failed.is_none();
         let had_answer = self
             .run
             .as_ref()
@@ -246,7 +253,8 @@ impl Trail {
         }
         if let Some(run) = &self.run {
             run.key_told(refused);
-            run.server_told(crate::held_check::ServerSaid::of(response.status));
+            let by_status = || crate::held_check::ServerSaid::of(response.status);
+            run.server_told(failed.or_else(by_status));
             // Close to that time no answer says it's worth waiting for, and
             // the agent has asked for minutes by then. On its last try it's
             // turned away for any 429.
@@ -724,8 +732,18 @@ impl Trail {
     }
 
     /// Notes the skills `response` tells the session of (WO-069), by name,
-    /// each once, at most [`crate::conversation_taint::MAX_TOLD`].
+    /// each once, at most [`crate::conversation_taint::MAX_TOLD`], and how
+    /// many of the owner's earlier messages it gives (WO-081): never which.
     pub fn told(&mut self, response: &SessionResponse) {
+        if let SessionResponse::Memory(MemoryResult::Recalled {
+            said: Some(found), ..
+        }) = response
+        {
+            let given = found.own.len() + found.pasted.len();
+            self.said = self
+                .said
+                .saturating_add(u32::try_from(given).unwrap_or(u32::MAX));
+        }
         let SessionResponse::Skill(SkillResult::Listed { skills, .. }) = response else {
             return;
         };
@@ -821,6 +839,7 @@ impl Trail {
                 peak_input_tokens: self.peak_input_tokens,
                 output_tokens: self.output_tokens,
                 thinking_off: self.thinking_off,
+                said: self.said,
                 did: self.did,
                 context_window: self.context_window,
                 model_on_cpu: self.model_on_cpu,
@@ -1400,6 +1419,47 @@ mod tests {
         assert_eq!(skills.len(), crate::conversation_taint::MAX_TOLD);
     }
 
+    /// WO-081: a run's record says how many of the owner's earlier messages
+    /// its searches gave it, and none of what they say.
+    #[test]
+    fn a_runs_record_counts_the_owners_messages_it_was_given() {
+        let hit = |id: &str| hatchling_core::SaidHit {
+            id: id.to_owned(),
+            day: String::from("24 December, today"),
+            elsewhere: false,
+            text: String::from("Quillmere"),
+        };
+        let recalled = |said| {
+            SessionResponse::Memory(MemoryResult::Recalled {
+                index_json: Vec::new(),
+                items_json: Vec::new(),
+                left_out: 0,
+                waiting_json: Vec::new(),
+                subjects_json: Vec::new(),
+                said,
+            })
+        };
+        let mut trail = Trail::new(None, "run", "cell");
+        trail.told(&recalled(None));
+        trail.told(&recalled(Some(hatchling_core::SaidFound {
+            own: vec![hit("said/1"), hit("said/2")],
+            pasted: vec![hit("said/3")],
+            ..hatchling_core::SaidFound::default()
+        })));
+        trail.told(&recalled(Some(hatchling_core::SaidFound {
+            own: vec![hit("said/1")],
+            ..hatchling_core::SaidFound::default()
+        })));
+        trail.model_call(Some(10), Some(1));
+        let summary = trail.summary();
+        let Some(SubagentEvent::RunSummary { said, .. }) = &summary else {
+            unreachable!("no summary");
+        };
+        assert_eq!(*said, 4);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("Quillmere") && !json.contains("said/"));
+    }
+
     #[test]
     fn listing_the_skills_is_no_skills_use() {
         for (request, tool) in [
@@ -1928,8 +1988,9 @@ mod tests {
     }
 
     /// What a run's own model's server answers a call with is known when it
-    /// says why there's none, by its status alone; the next call it asks, and
-    /// any other status, ends that. Nothing else it asks for says any (#1276).
+    /// says why there's none, by its status or by an error that came in place
+    /// of an answer; the next call it asks, and any other reply, ends that.
+    /// Nothing else it asks for says any (#1276).
     #[test]
     fn a_run_is_known_by_what_its_server_said_to_its_last_call() {
         use crate::held_check::ServerSaid;
@@ -1973,6 +2034,25 @@ mod tests {
             mine.key_told(&own, &reply(502, b"{}"), now, now);
             mine.key_told(&own, &reply(status, b"{}"), now, now);
             assert_eq!(hit.server_said(), said, "{status}");
+        }
+        // A relay says 200 before it knows, and its error comes in the reply.
+        for (body, said) in [
+            (
+                &b"data: {\"error\":{\"code\":502}}\n\n"[..],
+                Some(ServerSaid::Fault),
+            ),
+            (b"{\"error\":{\"message\":\"busy\"}}", Some(ServerSaid::Fault)),
+            (
+                b"data: {\"error\":{\"code\":404}}\n\n",
+                Some(ServerSaid::NoSuchModel),
+            ),
+            (
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\ndata: {\"error\":{}}\n\n",
+                None,
+            ),
+        ] {
+            mine.key_told(&own, &reply(200, body), now, now);
+            assert_eq!(hit.server_said(), said, "{}", String::from_utf8_lossy(body));
         }
         mine.key_told(&own, &reply(404, b"{}"), now, now);
         mine.asks_its_model();
@@ -2083,6 +2163,43 @@ mod tests {
         told(&last, b"{}", now + 7);
         assert!(held(now + 7) && chat(now + 7), "it's the limit");
         assert_eq!(last.used_up(), None, "it had an answer: it ends as any");
+    }
+
+    /// Only a 429 on a run's last try counts as turned away on it, and only a
+    /// refusal that names the credit says that it's out: a server's error, or a
+    /// limit on a minute's calls, changes nothing of what's known (#1444).
+    #[test]
+    fn another_failure_says_nothing_of_used_up_calls() {
+        let endpoint = "https://trail.other.test/v1";
+        let own = crate::model_hold::Connection::of(endpoint, "mine").unwrap();
+        let now = 1_798_034_700;
+        let why = crate::model_hold::Why::UsedUp { until: now + 3_600 };
+        crate::model_hold::turned_away(&own, why, now, now);
+        for (last, status, alone) in [
+            (false, 500, None),
+            (false, 429, None),
+            (true, 500, None),
+            (true, 429, Some(now + 1)),
+        ] {
+            let hit = crate::held_check::HeldHit::default();
+            if last {
+                hit.last_try();
+            }
+            Trail::new(None, "run", "cell")
+                .asking(Some(endpoint), Some("mine"))
+                .own_model(true)
+                .in_run(hit)
+                .key_told(
+                    &model_call("trail.other.test:443", "mine"),
+                    &reply(status, b"{}"),
+                    now + 1,
+                    now + 1,
+                );
+            assert_eq!(crate::used_up::alone_at(&own), alone, "{last} {status}");
+            let at = hatchling_scheduler::Timestamp::from_second(now + 2).unwrap();
+            let chat = crate::used_up::chat_told(&own, at);
+            assert!(chat.is_some(), "{last} {status}: until when is known");
+        }
     }
 
     /// A run that only read can be started over once its key is taken; one
@@ -2419,6 +2536,7 @@ mod tests {
                 peak_input_tokens: 5400,
                 output_tokens: 320,
                 thinking_off: 0,
+                said: 0,
                 did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
@@ -2644,6 +2762,7 @@ mod tests {
                 peak_input_tokens: 40,
                 output_tokens: 2,
                 thinking_off: 0,
+                said: 0,
                 did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
@@ -2725,6 +2844,7 @@ mod tests {
             failed.summary(),
             Some(SubagentEvent::RunSummary {
                 thinking_off: 0,
+                said: 0,
                 ..
             })
         ));

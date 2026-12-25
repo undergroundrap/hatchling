@@ -11,12 +11,15 @@ use hatchling_core::chat_stream::THINKING_FIELDS;
 use hatchling_model::stream::is_stream;
 use serde_json::Value;
 
-/// Whether `body`, a model's reply that came with success, holds an error and
-/// nothing the model said before it: a stream's, or one JSON reply's. One that
-/// can't be read as either isn't known to.
-pub(crate) fn failed_unsaid(body: &[u8]) -> bool {
+use crate::held_check::ServerSaid;
+
+/// What the server said in `body`, a model's reply that came with success,
+/// when that holds an error and nothing the model said before it: a stream's,
+/// or one JSON reply's. One that can't be read as either isn't known to.
+pub(crate) fn failed_unsaid(body: &[u8]) -> Option<ServerSaid> {
     if !is_stream(body) {
-        return serde_json::from_slice(body).is_ok_and(|reply| is_error(&reply));
+        let reply = serde_json::from_slice(body).ok()?;
+        return is_error(&reply).then(|| said(&reply));
     }
     let text = String::from_utf8_lossy(body);
     let mut data = String::new();
@@ -26,14 +29,32 @@ pub(crate) fn failed_unsaid(body: &[u8]) -> bool {
         } else if line.is_empty() && !data.is_empty() {
             let event = serde_json::from_str(&std::mem::take(&mut data)).unwrap_or_default();
             if is_error(&event) {
-                return true;
+                return Some(said(&event));
             }
             if says_something(&event) {
-                return false;
+                return None;
             }
         }
     }
-    false
+    None
+}
+
+/// What `event`, an error, says (#1276). A relay gives the status its server
+/// answered with as the error's `code`, so a 404 there means what the status
+/// does. Whatever else it is, the server answered with an error of its own.
+fn said(event: &Value) -> ServerSaid {
+    let is_404 = |code: &Value| {
+        code.as_u64() == Some(404) || code.as_str().is_some_and(|code| code.trim() == "404")
+    };
+    if ["/error/code", "/code", "/response/error/code"]
+        .iter()
+        .filter_map(|at| event.pointer(at))
+        .any(is_404)
+    {
+        ServerSaid::NoSuchModel
+    } else {
+        ServerSaid::Fault
+    }
 }
 
 /// The type a Messages or a Responses event names; empty for a chat
@@ -106,12 +127,47 @@ mod tests {
                 r#"{"type":"response.failed","response":{"error":{"code":"server_error"}}}"#,
             ],
         ] {
-            assert!(failed_unsaid(&stream(events)), "{events:?}");
+            assert_eq!(
+                failed_unsaid(&stream(events)),
+                Some(ServerSaid::Fault),
+                "{events:?}"
+            );
         }
         let split = b"data: {\"error\":\r\ndata: {\"code\":429}}\r\n\r\n";
-        assert!(failed_unsaid(split));
-        assert!(failed_unsaid(b"data: {\"error\":{}}"), "its last line");
-        assert!(failed_unsaid(br#"{"error":{"code":502}}"#));
+        assert_eq!(failed_unsaid(split), Some(ServerSaid::Fault));
+        assert_eq!(
+            failed_unsaid(b"data: {\"error\":{}}"),
+            Some(ServerSaid::Fault),
+            "its last line"
+        );
+        assert_eq!(
+            failed_unsaid(br#"{"error":{"code":502}}"#),
+            Some(ServerSaid::Fault)
+        );
+    }
+
+    /// Of an error's codes only a 404 says that the model isn't there, wherever
+    /// an API's error has its code; any other, or none, is a fault (#1276).
+    #[test]
+    fn an_error_says_what_its_code_does() {
+        let gone = Some(ServerSaid::NoSuchModel);
+        let fault = Some(ServerSaid::Fault);
+        for (event, says) in [
+            (r#"{"error":{"code":404,"message":"no endpoints"}}"#, gone),
+            (r#"{"error":{"code":" 404 "}}"#, gone),
+            (r#"{"type":"error","code":"404"}"#, gone),
+            (
+                r#"{"response":{"error":{"code":404}},"type":"response.failed"}"#,
+                gone,
+            ),
+            (r#"{"error":{"code":4040}}"#, fault),
+            (r#"{"error":{"code":"model_not_found"}}"#, fault),
+            (r#"{"error":{"message":"404"}}"#, fault),
+            (r#"{"error":"404"}"#, fault),
+        ] {
+            assert_eq!(failed_unsaid(&stream(&[event])), says, "{event}");
+            assert_eq!(failed_unsaid(event.as_bytes()), says, "{event}");
+        }
     }
 
     /// An error after the model began to answer came of a call that was
@@ -127,11 +183,19 @@ mod tests {
             r#"{"type":"response.output_item.added","item":{}}"#,
             r#"{"type":"response.output_text.delta","delta":"He"}"#,
         ] {
-            assert!(!failed_unsaid(&stream(&[said, TOLD])), "{said}");
+            assert_eq!(failed_unsaid(&stream(&[said, TOLD])), None, "{said}");
         }
-        assert!(!failed_unsaid(&stream(&["{}", "[DONE]"])));
+        assert_eq!(failed_unsaid(&stream(&["{}", "[DONE]"])), None);
         for whole in [&b"{}"[..], br#"{"error":null,"output":[]}"#, b"busy", b""] {
-            assert!(!failed_unsaid(whole), "{whole:?}");
+            assert_eq!(failed_unsaid(whole), None, "{whole:?}");
         }
+    }
+
+    /// An event is over at its empty line, and not at another field between
+    /// two lines of its data.
+    #[test]
+    fn an_event_is_read_whole_with_other_fields_within_its_data() {
+        let told = "event: error\ndata: {\"error\":\nid: 7\ndata: {\"code\":429}}\n\n";
+        assert_eq!(failed_unsaid(told.as_bytes()), Some(ServerSaid::Fault));
     }
 }

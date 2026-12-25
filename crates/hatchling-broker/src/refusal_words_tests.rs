@@ -309,3 +309,14 @@ fn a_trail_says_why_a_site_was_refused_and_not_which() {
     assert_eq!(summary.matches("the owner said no to this site").count(), 1);
     assert!(!summary.contains(".example"), "{summary}");
 }
+
+/// In the browser the owner may have said no to one act, as a click that
+/// orders something, so it isn't said to be the site; reading a page is a
+/// site's.
+#[test]
+fn a_no_in_the_browser_isnt_said_to_be_the_sites() {
+    let clicked = SessionResponse::Browser(BrowserResult::Denied { site: theirs() });
+    assert_eq!(of(&clicked), Some("the owner said no to this"));
+    let read = SessionResponse::Web(WebResult::Denied { site: theirs() });
+    assert_eq!(of(&read), Some("the owner said no to this site"));
+}

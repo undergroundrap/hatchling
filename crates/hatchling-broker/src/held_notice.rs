@@ -240,7 +240,7 @@ impl HeldNotice {
 
 /// Whether to tell at `now` what was told at `last`: the first time since
 /// the broker started, `again` seconds on, or after the clock was set back.
-fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
+pub(crate) fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
     last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
 }
 
@@ -274,7 +274,7 @@ fn words(held: usize, hooks: usize) -> Option<String> {
 /// What the owner is told when nothing they scheduled can run: which of
 /// their schedules can't be read, when `damaged` names any whose id can be
 /// said, and the command that removes it.
-fn stuck_words(damaged: &[String]) -> String {
+pub(crate) fn stuck_words(damaged: &[String]) -> String {
     let named: Vec<&str> = damaged
         .iter()
         .map(String::as_str)

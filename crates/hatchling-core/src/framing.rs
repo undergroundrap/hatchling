@@ -18,7 +18,9 @@ use crate::Error;
 /// v47 lets a proposal of scheduled work name a Python file, which the
 /// broker then runs by itself, with no agent (`ScheduleOp::Propose`'s
 /// `script`, WO-079), and a listing says what an approved one is and how it
-/// has gone (`ScheduleSummary`'s `script`).
+/// has gone (`ScheduleSummary`'s `script`). And a run's memory search is
+/// given the owner's own earlier messages (`MemoryResult::Recalled`'s
+/// `said`, WO-081).
 /// v46 retires the vault session (#1282): a cell asks for nothing in the
 /// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
 /// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an

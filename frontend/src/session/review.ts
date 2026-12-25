@@ -20,6 +20,8 @@ export interface ReviewEntry {
     readonly outcome: string;
     /** Whether approving it applies it at once, as a memory to keep does, rather than when its work next runs. */
     readonly atOnce: boolean;
+    /** What approving it takes away: a memory, or a message of the owner's own (WO-081). Null when it takes nothing. */
+    readonly forgets: 'memory' | 'message' | null;
     /** A tidy's memories (WO-062), each kept or forgotten by the owner: empty for any other kind. */
     readonly candidates: readonly TidyEntry[];
     /** What approving a memory keeps or retires beside its words and its reason: empty for anything else. */

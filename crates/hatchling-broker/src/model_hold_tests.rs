@@ -17,8 +17,8 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
 }
 
-/// A broker's settings of its own, its model on `server`: notes are kept by
-/// server for the whole process, so each test names servers no other does.
+/// A broker's settings of its own, its model on `server`. Notes are kept by
+/// server, in lists of the test's own (`own_lists`).
 fn config(name: &str, server: &str) -> (Config, crate::api_auth::tests::Scratch) {
     let scratch = crate::api_auth::tests::scratch(&format!("model-hold-{name}"));
     let root = scratch.0.join("schedules");

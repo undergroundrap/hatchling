@@ -108,6 +108,10 @@ pub enum CheckFor {
     /// The owner's edit of their memory file (WO-059): a memory that holds
     /// one refuses the save, naming the memory, never the secret.
     MemoryEdit,
+    /// A message of the owner's (WO-081): before it's kept, when one that
+    /// holds a secret isn't, and before a search gives it, when one that
+    /// holds one saved since is deleted instead.
+    Said,
 }
 
 impl CheckFor {
@@ -123,6 +127,7 @@ impl CheckFor {
             Self::FileOut => "file-out-check",
             Self::Record => "record-check",
             Self::MemoryEdit => "memory-edit-check",
+            Self::Said => "said-check",
         }
     }
 }
@@ -185,13 +190,14 @@ enum TurnedAway {
 }
 
 /// What a model's server answered a call with that says why the run got no
-/// answer from it, by its status as the broker's own proxy saw it (#1276).
+/// answer from it, by its status, or the error in place of the answer, as the
+/// broker's own proxy saw it (#1276).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerSaid {
     /// That it found nothing there (404): most often it doesn't have the
     /// model, or not for this account.
     NoSuchModel,
-    /// That it failed (5xx).
+    /// That it failed (5xx), or an error that came with success.
     Fault,
 }
 
@@ -1093,5 +1099,24 @@ mod tests {
             on_record(&dir.0.join("vault"), asked, None, 1, Ok(true)),
             Ok(true)
         );
+    }
+
+    /// The access log's word for each check, which the owner reads: none is
+    /// changed or lost by accident.
+    #[test]
+    fn each_check_has_its_own_word_in_the_access_log() {
+        for (check, purpose) in [
+            (CheckFor::Harness, "harness-check"),
+            (CheckFor::Web, "web-check"),
+            (CheckFor::Search, "search-check"),
+            (CheckFor::Typed, "typed-check"),
+            (CheckFor::FileIn, "file-in-check"),
+            (CheckFor::FileOut, "file-out-check"),
+            (CheckFor::Record, "record-check"),
+            (CheckFor::MemoryEdit, "memory-edit-check"),
+            (CheckFor::Said, "said-check"),
+        ] {
+            assert_eq!(check.purpose(), purpose);
+        }
     }
 }

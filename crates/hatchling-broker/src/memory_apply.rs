@@ -174,15 +174,13 @@ pub struct Lost {
 pub type Unread = (u64, bool);
 
 impl LoopState {
-    /// As it is for `exchanges`, all there are: from the start when their
-    /// numbers start again below the last it read, as a store that was
-    /// cleared does, and the newest isn't one it passed over.
+    /// As it is for a store that gave `last` as its last number: from the
+    /// start when that's below the last it read, as in a store that was
+    /// cleared. Not the newest there is: one the owner deleted, or that was
+    /// let go, isn't there any more (WO-081).
     #[must_use]
-    pub fn of<T>(self, exchanges: &[(u64, T)]) -> Self {
-        let again = exchanges.last().is_some_and(|(newest, _)| {
-            Some(*newest) < self.read_to && !self.waiting.contains(newest)
-        });
-        if again {
+    pub fn of(self, last: Option<u64>) -> Self {
+        if last.is_some_and(|last| Some(last) < self.read_to) {
             Self {
                 read_to: None,
                 waiting: Vec::new(),
@@ -196,8 +194,9 @@ impl LoopState {
     }
 
     /// As it is with a damaged record of ideas set aside at `lost`, none when
-    /// there's none, and `newest` the last exchange there is. One it hasn't
-    /// seen before may be from after any of those.
+    /// there's none, and `newest` the last number the store gave: no exchange
+    /// there is has a higher one. One it hasn't seen before may be from after
+    /// any of those.
     #[must_use]
     pub fn beside(self, lost: Option<(i64, i64)>, newest: Option<u64>) -> Self {
         let lost = lost.map(|when| match self.lost {
@@ -464,9 +463,12 @@ impl Applied {
             Dropped::Refused => &mut why.refused,
             Dropped::Secret => &mut why.secret,
             Dropped::Unfit => &mut why.unfit,
-            Dropped::DifferentKinds | Dropped::Unknown | Dropped::LosesWords | Dropped::TooMany => {
-                &mut why.tidying
-            }
+            // Each is a tidying it may not do, as the page says it.
+            Dropped::DifferentKinds
+            | Dropped::Unknown
+            | Dropped::LosesWords
+            | Dropped::TooMany
+            | Dropped::LeftForClean => &mut why.tidying,
         };
         *count = count.saturating_add(1);
     }
@@ -802,10 +804,12 @@ impl Writer<'_> {
         };
         // One citing words from before the owner's last curation, or
         // resting only on ones read late (#806), says so on its card (#868).
-        // So does one that waits because the agent's ideas can't be read.
+        // So does one that waits because the agent's ideas can't be read, or
+        // because its words may be somebody else's (WO-081).
         let heard = match judged.verdict {
             Verdict::Wait(Waits::BeforeCuration) => crate::memory_keep::Heard::Earlier,
             Verdict::Wait(Waits::IdeasUnread) => crate::memory_keep::Heard::IdeasUnread,
+            Verdict::Wait(Waits::ReadFromOutside) => crate::memory_keep::Heard::MaybeAnothers,
             Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
                 crate::memory_keep::Heard::Outside
             }
@@ -860,7 +864,7 @@ impl Writer<'_> {
 /// (#857): its model's words, each run of spaces and control characters one
 /// space, cut to [`crate::memory_proposal::MAX_REASON_BYTES`] at a
 /// character's edge, as a reason the agent gives is held to.
-fn reason_shown(why: &str) -> String {
+pub(crate) fn reason_shown(why: &str) -> String {
     let said = why
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())

@@ -256,6 +256,7 @@ impl Vault {
     /// The file stored under `name`, opened: [`Error::NotFound`] if there
     /// is none. A link, or anything else that isn't a file, is refused.
     fn open_entry(&self, name: &SecretName) -> Result<std::fs::File, Error> {
+        crate::fault::at(crate::fault::Step::Read)?;
         open_file(&self.path(name)).map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound { name: name.clone() }
@@ -320,6 +321,7 @@ impl Vault {
     /// [`remove`](Self::remove), logged by the caller: for a sealed store
     /// that writes many entries for one thing, and logs the thing.
     pub(crate) fn remove_unlogged(&self, name: &SecretName) -> Result<(), Error> {
+        crate::fault::at(crate::fault::Step::Remove)?;
         std::fs::remove_file(self.path(name)).map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound { name: name.clone() }
@@ -511,7 +513,6 @@ mod tests {
     /// A failure injected at each step of the atomic write (WO-025): before
     /// the rename, the entry is as it was; at the directory's sync, after
     /// the rename, the new entry is already in place.
-    #[cfg(feature = "fault-injection")]
     #[test]
     fn a_failed_write_changes_the_entry_only_from_its_rename() {
         use crate::fault::{Step, fail_next};

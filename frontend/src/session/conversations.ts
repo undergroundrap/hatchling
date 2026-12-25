@@ -97,6 +97,6 @@ export class Conversations {
     }
 }
 export interface ConversationPort {
-    /** Start a new conversation in `chatId`: for the idea `idea` on the Ideas page, when the owner started one. */
-    start(chatId: string, idea?: string): Promise<CommandResult>;
+    /** Start a new conversation in `chatId`: for the idea `idea` on the Ideas page, when the owner started one. With `forget`, what they wrote in the last one is deleted for good (WO-081). */
+    start(chatId: string, idea?: string, forget?: boolean): Promise<CommandResult>;
 }

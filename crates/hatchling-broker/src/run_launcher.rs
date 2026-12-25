@@ -1061,14 +1061,22 @@ fn model_failed(code: i32) -> bool {
 /// The status a run is told to have ended with whose agent exited `code`:
 /// that one, or, when the agent got no answer from its model and the broker
 /// saw its server give one that says why, what the server `said` (#1276).
+/// The two statuses for that are the broker's own: from an agent, either says
+/// no more than that it got no answer.
 fn explained(code: i32, said: Option<crate::held_check::ServerSaid>) -> i32 {
     use crate::held_check::ServerSaid;
     use hatchling_core::run_failure::RunFailure;
-    let unavailable = RunFailure::from_code(code) == Some(RunFailure::ModelUnavailable);
-    let failure = match said.filter(|_| unavailable) {
+    let unanswered = matches!(
+        RunFailure::from_code(code),
+        Some(RunFailure::ModelUnavailable | RunFailure::NoSuchModel | RunFailure::ServerFault)
+    );
+    if !unanswered {
+        return code;
+    }
+    let failure = match said {
         Some(ServerSaid::NoSuchModel) => RunFailure::NoSuchModel,
         Some(ServerSaid::Fault) => RunFailure::ServerFault,
-        None => return code,
+        None => RunFailure::ModelUnavailable,
     };
     i32::from(failure.code())
 }
@@ -2479,14 +2487,18 @@ pub(crate) mod tests {
         config.scheduler.model_name = Some(String::from("owner-chooses"));
         config.scheduler.model_reasoning = Disabled;
         assert!(config.scheduler.enabled());
-        crate::model_choice::set_reasoning(&config.scheduler, Some(High)).unwrap();
+        let shown = crate::model_choice::Shown {
+            server: None,
+            endpoint: Some("http://localhost:11434/v1"),
+        };
+        crate::model_choice::set_reasoning(&config.scheduler, Some(High), shown).unwrap();
         let run = scoped_config(&config, &request(Vec::new()), "run-chosen", run_socket());
         assert_eq!(run.scheduler.model_reasoning, High);
         assert_eq!(
             scheduled_run(&config, &request(Vec::new())).model_reasoning,
             High
         );
-        crate::model_choice::set_reasoning(&config.scheduler, None).unwrap();
+        crate::model_choice::set_reasoning(&config.scheduler, None, shown).unwrap();
         let run = scoped_config(&config, &request(Vec::new()), "run-operator", run_socket());
         assert_eq!(run.scheduler.model_reasoning, Disabled);
         assert_eq!(
@@ -3517,6 +3529,25 @@ pub(crate) mod tests {
             ),
             ("said-steps", steps, Some(ServerSaid::Fault), steps),
             ("said-plain", 1, Some(ServerSaid::NoSuchModel), 1),
+            // Its agent's word alone makes neither of the broker's two.
+            (
+                "said-by-itself",
+                code(RunFailure::NoSuchModel),
+                None,
+                unavailable,
+            ),
+            (
+                "said-fault-by-itself",
+                code(RunFailure::ServerFault),
+                None,
+                unavailable,
+            ),
+            (
+                "said-otherwise",
+                code(RunFailure::NoSuchModel),
+                Some(ServerSaid::Fault),
+                code(RunFailure::ServerFault),
+            ),
         ] {
             let mut run = exited_run(name, exits, "");
             run.hit.server_told(said);
