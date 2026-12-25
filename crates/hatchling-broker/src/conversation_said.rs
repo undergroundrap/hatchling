@@ -895,7 +895,6 @@ impl ConversationStore<'_> {
         (before, ahead): (Before, Ahead),
     ) -> Result<Gone, String> {
         let said = self.said();
-        Self::bound_going(vault, last, || Ok(said.next_message(vault)))?;
         let open = self.open_beside(vault, last)?;
         let counted = open.and_then(|open| open.talk);
         let mut talk = match counted {

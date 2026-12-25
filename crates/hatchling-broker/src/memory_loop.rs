@@ -21,9 +21,12 @@
 //!     so does one that quotes a line quoting someone (#1458);
 //!   - a correct of a memory the owner approved, about them or how they
 //!     want the agent to work, waits for them;
-//!   - a keep from a conversation that read from outside waits, as does
-//!     one past the day's automatic keeps;
-//!   - a check applies: it only sets the day to ask.
+//!   - of a run that read what a conversation that read from outside left,
+//!     all it finds waits or isn't done (WO-081): a correct and a keep wait,
+//!     and a merge and a check are dropped, for the next clean run to do;
+//!   - a keep past the day's automatic keeps waits;
+//!   - a check applies otherwise: it only sets the day to ask, and its
+//!     reason holds no secret the vault holds.
 //!
 //! Nothing here writes. Apply is slice 2's.
 
@@ -471,6 +474,10 @@ pub enum Dropped {
     TooMany,
     /// The owner's words it quotes don't say what it keeps (#805).
     Unsupported,
+    /// It merges or asks about memories kept already, in a run that read what
+    /// a conversation that read from outside left (WO-081): nothing of it
+    /// could wait for the owner, and the next clean run can do it.
+    LeftForClean,
 }
 
 /// The fewest words the owner's quoted words come to, for a keep or a
@@ -1038,19 +1045,21 @@ fn judge_correct(
         id: old.id.to_string(),
         content: old.content.clone(),
     });
-    let verdict = if crate::memory_keep::owners_own(old) {
-        Verdict::Wait(Waits::OwnersOwn)
-    } else if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
-        Verdict::Wait(Waits::ReadFromOutside)
-    } else if facts.ideas.is_none() {
-        Verdict::Wait(Waits::IdeasUnread)
-    } else if *keeps_left == 0 {
-        Verdict::Wait(Waits::DayFull)
-    } else {
-        // It's kept automatically, so it's one of the day's, as a keep is.
-        *keeps_left -= 1;
-        Verdict::Apply
-    };
+    // Whose words they may be comes first: the owner is told that.
+    let verdict =
+        if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
+            Verdict::Wait(Waits::ReadFromOutside)
+        } else if crate::memory_keep::owners_own(old) {
+            Verdict::Wait(Waits::OwnersOwn)
+        } else if facts.ideas.is_none() {
+            Verdict::Wait(Waits::IdeasUnread)
+        } else if *keeps_left == 0 {
+            Verdict::Wait(Waits::DayFull)
+        } else {
+            // It's kept automatically, so it's one of the day's, as a keep is.
+            *keeps_left -= 1;
+            Verdict::Apply
+        };
     (verdict, Some(proposal))
 }
 
@@ -1137,7 +1146,24 @@ fn judge_keep(
     (verdict, Some(proposal))
 }
 
-/// The rule for one grounded claim.
+/// The rule for asking the owner about the memory `said`, for `why`: the
+/// loop's own words, which its page shows them and its record keeps, so they
+/// hold no secret, as said or as shown.
+fn judge_check(said: &str, why: &str, facts: &Facts<'_>) -> Verdict {
+    if (facts.holds_secret)(why) || (facts.holds_secret)(&crate::memory_apply::reason_shown(why)) {
+        Verdict::Drop(Dropped::Secret)
+    } else if facts.tainted {
+        Verdict::Drop(Dropped::LeftForClean)
+    } else if memory(said, facts).is_none() {
+        Verdict::Drop(Dropped::Unknown)
+    } else {
+        Verdict::Apply
+    }
+}
+
+/// The rule for one grounded claim. Of a run that read what a conversation
+/// that read from outside left, all it finds waits for the owner, or isn't
+/// done.
 fn judge_one(
     claim: &LoopClaim,
     snapshot: &Snapshot,
@@ -1146,13 +1172,11 @@ fn judge_one(
     keeps_left: &mut usize,
 ) -> Ruling {
     match claim {
+        LoopClaim::Merge { .. } if facts.tainted => (Verdict::Drop(Dropped::LeftForClean), None),
         LoopClaim::Merge { memories, keep, .. } => judge_merge(memories, keep, facts),
-        LoopClaim::Check { memory: said, .. } => {
-            if memory(said, facts).is_none() {
-                return (Verdict::Drop(Dropped::Unknown), None);
-            }
-            (Verdict::Apply, None)
-        }
+        LoopClaim::Check {
+            memory: said, why, ..
+        } => (judge_check(said, why, facts), None),
         LoopClaim::Correct {
             memory: said,
             words,

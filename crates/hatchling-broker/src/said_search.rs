@@ -5,8 +5,9 @@
 //! any, what and how much; the agent's cell only asks.
 //!
 //! - **Only a run answering the owner in their chat** ([`Asks::own`]), that
-//!   the chat registered. A schedule's, a hook's, a subagent's and the
-//!   memory loop's are told they weren't searched.
+//!   the chat registered. A schedule's, a hook's and a subagent's are told
+//!   they weren't searched. The memory loop's run is told nothing: it may
+//!   recall nothing at all, so its search is refused before this.
 //! - **Not what the run has already,** and not what went to another model
 //!   server, unless this run's is on this computer or the owner allowed it
 //!   ([`Reader::may_read`]). The run is told how many there are like that,

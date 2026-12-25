@@ -11,7 +11,9 @@
 //!   by those marks, not by the conversation open now. The marked ones are
 //!   passed over, and read by a run right after
 //!   ([`background::Run::more`]): it's given the owner's own typed messages
-//!   alone, and what it finds waits for the owner.
+//!   alone, and all it finds waits for the owner, or isn't done: what it
+//!   would keep or correct waits, and what it would merge or ask about is
+//!   left to the next clean run.
 //! - **Its cell.** A scheduled run's, with no grants and no follow-up, its
 //!   packet in its cell config: the memory kind's prompt, the loop's
 //!   assignment and its records. The cell runs `seat memory`.

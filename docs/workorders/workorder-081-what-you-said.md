@@ -53,7 +53,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 
 ### Who is given it
 
-- **Only the chat's own run, answering the owner,** by the broker's record of the run. A schedule's, a hook's, a subagent's or the nightly run's search is told that they weren't searched.
+- **Only the chat's own run, answering the owner,** by the broker's record of the run. A schedule's, a hook's or a subagent's search is told that they weren't searched. The nightly run may recall nothing at all: its search is refused.
 - **From all of the owner's chats,** one from another marked "in another chat", without its name.
 - **Not what went to another model server,** unless the model is on this computer or the owner allowed that server: the rule and the switch the nightly run has ([#806](https://github.com/undergroundrap/hatchling/issues/806)). The run is told how many were held back, whatever it searched for, so the number says nothing of what's in them.
 
@@ -112,7 +112,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] When an older and a newer message share the searched name, both come, the newer first.
 - [ ] A run gets at most 8 messages and 3 KiB a search, and 24 KiB in all, whatever its cell claims.
 - [ ] A run's record says how many messages it was given, and none of their words.
-- [ ] A schedule's, hook's, subagent's or background run's search returns no message, and says they weren't searched.
+- [ ] A schedule's, hook's or subagent's search returns no message, and says they weren't searched. The nightly run's search is refused.
 - [ ] A message that went to another model server isn't given, and is counted, until the owner allows that server.
 - [ ] A message holding a vault secret isn't kept; one whose secret is saved later is removed instead of given.
 - [ ] Forgetting a memory removes each message that says it and the one that asked; Restore brings back none.
@@ -133,7 +133,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 
 - [ ] A clean chat's fact is kept on a night when another chat was tainted.
 - [ ] A tainted chat's fact still waits, whichever chat is open.
-- [ ] The run for tainted chats is given no answer of the agent's and no message shaped like a paste, and whatever it finds waits for the owner.
+- [ ] The run for tainted chats is given no answer of the agent's and no message shaped like a paste, and all it finds waits for the owner, or isn't done: a memory it would keep or correct waits, and a merge or a question about one is left to the next clean run.
 - [ ] Every exchange passed over in the first run is read in the second or the next night, once.
 
 **C** (the next pull request: nothing of it is built yet)

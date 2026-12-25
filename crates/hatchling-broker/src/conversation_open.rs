@@ -207,8 +207,9 @@ impl ConversationStore<'_> {
     /// The run `run` is about to be at work: an entry that's lost is written
     /// anew first, so that it ends before what that run is given. Later it
     /// couldn't be told that the run came after. For a run already known to
-    /// be at work there's nothing to settle, so nothing is read: a lost
-    /// entry closes its exchange too ([`Self::noted_or_lost`]).
+    /// be at work nothing is read. That saves the reading and makes no
+    /// difference anyone could see: a lost entry closes its exchange too
+    /// ([`Self::noted_or_lost`]).
     ///
     /// One that can't be is logged: the run's exchange isn't read then.
     pub(super) fn settle_open(&self, run: &str) {

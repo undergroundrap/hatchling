@@ -275,6 +275,88 @@ fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
     }
 }
 
+/// The handle of the memory `run` is given that says `words`.
+fn memory_that_says(run: &MemoryRun<'_, '_>, words: &str) -> String {
+    run.reads
+        .snapshot
+        .records()
+        .find(|record| {
+            matches!(record.handle, Handle::Memory { .. }) && record.text.contains(words)
+        })
+        .unwrap()
+        .handle
+        .to_string()
+}
+
+/// WO-081: all that the run of a conversation that read from outside finds
+/// waits for the owner, or isn't done: a memory and a correction wait, on a
+/// card that says the words may be somebody else's, and a merge and a question
+/// leave the memories they're about as they were. In a clean run each is done.
+#[test]
+fn nothing_a_marked_run_finds_is_done_without_the_owner() {
+    for marked in [true, false] {
+        let mut owner = Owner::new(&format!("all-waits-{marked}"));
+        owner.has("The build runs on the sandbox.", "work");
+        owner.has("Notes live in the wiki.", "pointer");
+        owner.has("Notes live in the team wiki.", "pointer");
+        owner.has("The garage opens at nine.", "work");
+        owner.says("The build runs on CI now. My dog is called Rook.");
+        if marked {
+            owner.reads_outside();
+        }
+        let mut run = owner.run();
+        let [build, notes, team, garage] =
+            ["sandbox", "in the wiki", "team", "garage"].map(|words| memory_that_says(&run, words));
+        let cites = |quote: &str| json!([{"handle": "message:chat/0-owner", "quote": quote}]);
+        let claims = json!([
+            {"claim": "merge", "memories": [notes, team], "keep": team,
+             "cites": [{"handle": notes}, {"handle": team}]},
+            {"claim": "correct", "memory": build, "words": "The build runs on CI.",
+             "cites": cites("The build runs on CI now.")},
+            {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+             "cites": cites("My dog is called Rook.")},
+            {"claim": "check", "memory": garage, "why": "It's a while ago.",
+             "cites": [{"handle": garage}]},
+        ]);
+        let (judged, _) = run.judge_said(&line(&claims), unix_now()).unwrap();
+        let made: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
+        let left = Verdict::Drop(Dropped::LeftForClean);
+        let expected = if marked {
+            [left, WAITS, WAITS, left]
+        } else {
+            [APPLY; 4]
+        };
+        assert_eq!(made, expected, "marked: {marked}");
+        let recalled = || {
+            let there = crate::memory_keep::recalled(&owner.config, unix_now()).unwrap();
+            let mut items: Vec<_> = there.into_iter().map(|(_, item)| item).collect();
+            items.sort_by(|a, b| a.content.cmp(&b.content));
+            items
+        };
+        let before = recalled();
+        run.done(&judged, false, "run-1");
+        let applied = run.applied().unwrap();
+        let did = (
+            applied.merged,
+            applied.corrected,
+            applied.kept,
+            applied.asked,
+        );
+        if marked {
+            assert_eq!((did, applied.waiting), ((0, 0, 0, 0), 2));
+            assert_eq!((applied.dropped, applied.reasons.tidying), (2, 2));
+            assert!(recalled() == before, "a memory changed");
+            let cards =
+                crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key).unwrap();
+            assert_eq!(cards.len(), 2);
+            let says_whose = |why: &str| why.contains("They may be somebody else's");
+            assert!(cards.iter().all(|card| says_whose(&card.why)));
+        } else {
+            assert_eq!((did, applied.waiting), ((1, 1, 1, 1), 0));
+        }
+    }
+}
+
 /// What a run read is judged by its own exchanges' marks: another
 /// conversation's reading from outside meanwhile changes nothing, and its own
 /// does. So does a store that can't say.
@@ -1502,6 +1584,7 @@ fn what_is_left_out_is_counted_by_why() {
         (Dropped::Unknown, 2),
         (Dropped::LosesWords, 3),
         (Dropped::TooMany, 4),
+        (Dropped::LeftForClean, 5),
     ]
     .into_iter()
     .flat_map(|(reason, times)| {
@@ -1537,15 +1620,15 @@ fn what_is_left_out_is_counted_by_why() {
             refused: 5,
             secret: 6,
             unfit: 7,
-            tidying: 10,
+            tidying: 15,
         };
         let only = Applied {
-            dropped: 37,
+            dropped: 42,
             reasons,
             ..Applied::default()
         };
         assert_eq!(applied, only);
-        assert_eq!(applied.and(applied).reasons.tidying, 20);
+        assert_eq!(applied.and(applied).reasons.tidying, 30);
         // A merge is a tidying, whatever it was dropped for.
         for reason in [
             Dropped::NotTheOwners,

@@ -74,9 +74,9 @@ impl ConversationStore<'_> {
     /// Gives a deletion of all that isn't finished, and doesn't say how far
     /// it reaches, its end: `index`, whose next number is about to be given,
     /// and past each message there is, as `messages` tells. Called with the
-    /// store locked before a message or an exchange is kept, or a
-    /// conversation started: those come after it. Where `messages` can't
-    /// tell, the next message kept gives their end.
+    /// store locked before a message or an exchange is kept: those come after
+    /// it. Where `messages` can't tell, the next message kept gives their
+    /// end. A new conversation gives no number, so it needs none.
     ///
     /// # Errors
     ///
