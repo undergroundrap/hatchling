@@ -1,6 +1,6 @@
 # WO-079: A schedule runs a script its owner approved
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-core` (the proposal's file, what a schedule's summary says of its script, one read action), `crates/hatchling-scheduler` (a schedule that is a script's), `crates/hatchling-broker` (the card, the sealed copy, the run by itself in a fresh Room, what's posted), `crates/hatchling-sys` (the copy's place in the Room), `crates/hatchling-agent` (the proposal tool), `frontend/` (the card, and Schedules)
 **Issue:** [#1453](https://github.com/undergroundrap/hatchling/issues/1453)
 **Trust boundary:** yes <!-- a program runs in the Room with nobody there, on a yes given earlier -->
@@ -49,46 +49,56 @@ The agent can write a script with its owner in a chat, and can't run it on Monda
 
 ## Acceptance criteria
 
-- [ ] An approved script runs at its time with no app open, and what it printed is in the owner's chat. No model is called and no agent cell is started.
-- [ ] The bytes on the card, in the store and in the Room are the same.
-- [ ] A script with a control character, an invisible one, one that turns the reading direction, bytes that aren't UTF-8, or 16,385 bytes makes no card. Nor does one that Python would read by another encoding, or one with letters dressed as others, in it or in its path.
-- [ ] The card and **Show script** lay every line out left to right, whatever its letters, and box each letter that may be taken for a plain one, an East Asian one beside plain letters or digits too.
-- [ ] A card for a file that has a script on the schedule says so, and the yes leaves one of them.
-- [ ] A script removed, replaced or reset while it waits never runs, and one that's running ends.
-- [ ] After a restore every script is stopped until the owner starts it.
-- [ ] The card holds the whole script with line numbers, when it runs, what it may do at most, and what it can't promise. When the chat had read from outside, it says so.
-- [ ] A yes for one script never schedules another: a decision on a card whose script isn't the one waiting is refused.
-- [ ] A stored script with a byte changed, a missing one, and one that doesn't match its schedule start nothing, and the owner is told.
-- [ ] After the workspace's file is edited or deleted, or made a link, the approved bytes run, and the result says the file is different or gone.
-- [ ] `import helper`, with `helper.py` beside the original and in the working folder, fails and runs nothing of it.
-- [ ] No other job is in the Room while the script runs. A process left by a chat's command isn't there when it starts, and one the script leaves isn't there for the next chat.
-- [ ] No job in the Room can write, rename or remove the approved copy, and a chat that starts meanwhile doesn't take it away.
-- [ ] While a chat's run is going, a due script waits, unclaimed, and then runs once. Something else in the Room holds it up for an hour at most: then it isn't run that time, which is no failure. While a script runs, a chat's command waits, is told why, and runs after it.
-- [ ] A pause ends a script that's running. What one printed that had ended by then isn't lost, and one that hadn't started is told as that. A broker stopped half way holds the schedule and doesn't run it again by itself.
-- [ ] With the Room's disk full, nothing starts and the owner is told.
-- [ ] The third failure in a row stops the schedule. The owner's **Run again** starts it.
-- [ ] Nothing a script printed is in a later run's input.
-- [ ] A scheduled run, a hook's and a subagent are still refused every Room request, and can't propose a script.
-- [ ] A schedule stored before this loads as it did, without a script.
-- [ ] A schedule that is a script's keeps its place: a change of place is refused. Its only permission is to post to the owner's chat.
-- [ ] Neither the log nor Activity holds the script's text or what it printed.
-- [ ] Removing the schedule removes the sealed copy, and nothing runs after.
-- [ ] Only the owner can read a schedule's script back.
+- [x] An approved script runs at its time with no app open, and what it printed is in the owner's chat. No model is called and no agent cell is started. `a_due_script_runs_without_an_agent_and_posts_what_it_printed`, `what_a_script_printed_waits_for_an_app_with_none_open` (`script_run_tests.rs`); `a_scripts_schedule_runs_the_script_and_no_agent` (`dispatcher.rs`).
+- [x] The bytes on the card, in the store and in the Room are the same. `the_card_shows_the_whole_script_and_what_it_cannot_promise`, `a_yes_keeps_the_copy_that_was_on_the_card` (`script_proposal_tests.rs`); `a_due_script_runs_without_an_agent_and_posts_what_it_printed` (`script_run_tests.rs`); `a_script_runs_alone_and_its_session_ends_with_it` (`room_session/tests.rs`); `an_approved_script_is_put_whole_read_only_and_no_skill_is_touched` (`room_skills/tests.rs`); `the_room_has_the_scripts_own_bytes` (`tests/room_disk`, as root in a real Room).
+- [x] A script with a control character, an invisible one, one that turns the reading direction, bytes that aren't UTF-8, or 16,385 bytes makes no card. Nor does one that Python would read by another encoding, or one with letters dressed as others, in it or in its path. `a_script_with_what_the_owner_would_not_see_is_refused`, `a_file_that_is_no_text_is_refused`, `a_script_past_its_bound_is_refused`, `a_script_that_names_another_encoding_is_refused`, `a_script_with_letters_dressed_as_others_is_refused` (`approved_script.rs`); `a_path_the_owner_cannot_be_shown_is_not_asked`, `what_cannot_be_shown_or_run_is_not_asked` (`script_proposal_tests.rs`); `a_script_that_is_not_what_it_shows_is_refused` (`tests/room_disk`, as root in a real Room).
+- [x] The card and **Show script** lay every line out left to right, whatever its letters, and box each letter that may be taken for a plain one, an East Asian one beside plain letters or digits too. "a program on a card is every line of it, numbered, and what is hidden in it is shown", "each letter of a program that may be taken for a plain one is boxed, in words too (WO-079)", "the app boxes the letters that the broker counts, and no others (WO-079)", "Schedules says which file a script was taken from, and reads the approved copy back" (`script-schedule.test.mjs`); `test_05d_a_script_is_laid_out_in_the_order_it_runs` (`test_approvals.py`).
+- [x] A card for a file that has a script on the schedule says so, and the yes leaves one of them. `the_card_says_which_script_it_replaces`, `a_yes_keeps_the_copy_that_was_on_the_card` (`script_proposal_tests.rs`); `another_script_of_the_same_file_replaces_the_one_before` (`script_tests.rs`).
+- [x] A script removed, replaced or reset while it waits never runs, and one that's running ends. `a_script_removed_as_it_waits_never_runs`, `a_script_removed_as_it_runs_is_stopped`, `a_script_removed_since_its_claim_runs_nothing`, `a_script_reset_since_its_claim_runs_nothing` (`script_run_tests.rs`); `a_stopped_script_ends_with_all_it_started`, `a_script_ends_when_its_broker_goes` (`tests/room_disk`, as root in a real Room); `nothing_is_changed_beside_a_broker_still_serving` (`backup.rs`).
+- [x] After a restore every script is stopped until the owner starts it. `a_restored_script_is_stopped_until_its_owner_starts_it` (`script_tests.rs`); `a_backups_scripts_come_back_stopped`, `a_restore_puts_no_script_in_place_that_would_run` (`backup.rs`); "a script that came back from a backup says so, not that it failed (WO-079)" (`live-schedules.test.mjs`).
+- [x] The card holds the whole script with line numbers, when it runs, what it may do at most, and what it can't promise. When the chat had read from outside, it says so. `the_card_shows_the_whole_script_and_what_it_cannot_promise`, `the_longest_script_is_on_the_card_whole` (`script_proposal_tests.rs`); "a program on a card is every line of it, numbered, and what is hidden in it is shown" (`script-schedule.test.mjs`); `a_scripts_card_says_what_its_chat_had_read` (`serve.rs`); `test_05d_a_script_is_laid_out_in_the_order_it_runs` (`test_approvals.py`).
+- [x] A yes for one script never schedules another: a decision on a card whose script isn't the one waiting is refused. `the_yes_is_for_this_script_at_this_time`, `a_yes_for_one_script_schedules_no_other` (`script_proposal_tests.rs`); `a_decision_on_a_site_card_is_bound_to_what_the_run_had_read` (`approval_board.rs`).
+- [x] A stored script with a byte changed, a missing one, and one that doesn't match its schedule start nothing, and the owner is told. `a_copy_that_is_not_the_approved_one_is_never_handed_on` (`script_tests.rs`); `a_copy_that_is_not_the_approved_one_is_not_run`, `a_changed_or_missing_copy_starts_nothing_and_the_owner_is_told` (`script_run_tests.rs`).
+- [x] After the workspace's file is edited or deleted, or made a link, the approved bytes run, and the result says the file is different or gone. `a_changed_file_runs_nothing_new_and_the_owner_is_told`, `a_change_of_the_file_is_told_once` (`script_run_tests.rs`); `nothing_is_handed_back_through_a_link_or_from_outside_the_workspace` (`hatchling-room/tests.rs`); `a_file_made_a_link_is_not_read_and_the_copy_still_runs` (`tests/room_disk`, as root in a real Room).
+- [x] `import helper`, with `helper.py` beside the original and in the working folder, fails and runs nothing of it. `a_script_cannot_import_a_file_of_the_agents` (`tests/room_disk`, as root in a real Room).
+- [x] No other job is in the Room while the script runs. A process left by a chat's command isn't there when it starts, and one the script leaves isn't there for the next chat. `nothing_runs_beside_a_script_or_after_it` (`tests/room_disk`, as root in a real Room); `a_script_runs_alone_and_its_session_ends_with_it`, `a_script_is_not_started_beside_a_job`, `a_script_is_not_started_beside_a_script`, `an_idle_session_makes_way_for_a_script`, `a_scripts_session_is_over_when_the_script_is` (`room_session/tests.rs`).
+- [x] No job in the Room can write, rename or remove the approved copy, and a chat that starts meanwhile doesn't take it away. `no_work_in_the_room_can_change_the_copy` (`tests/room_disk`, as root in a real Room); `an_approved_script_survives_a_refresh_of_the_skills` (`room_skills/tests.rs`).
+- [x] While a chat's run is going, a due script waits, unclaimed, and then runs once. Something else in the Room holds it up for an hour at most: then it isn't run that time, which is no failure. While a script runs, a chat's command waits, is told why, and runs after it. `a_due_script_waits_for_the_chats_run`, `a_claimed_script_waits_for_a_chat_that_began_since`, `a_script_waits_for_the_computer_and_then_runs_once`, `a_script_asks_again_after_a_rest_and_only_for_its_time`, `a_brokers_launcher_waits_an_hour_and_asks_every_few_seconds` (`script_run_tests.rs`); `a_due_script_waits_unclaimed_for_the_computer` (`dispatcher.rs`); `failures_in_a_row_are_counted_and_a_good_run_ends_the_count` (`script_tests.rs`); `a_script_runs_alone_and_its_session_ends_with_it`, `a_job_that_waits_out_a_script_is_told_why`, `a_job_in_line_goes_on_to_the_next_session` (`room_session/tests.rs`); `a_chats_command_waits_for_the_script_and_then_runs` (`tests/room_disk`, as root in a real Room).
+- [x] A pause ends a script that's running. What one printed that had ended by then isn't lost, and one that hadn't started is told as that. A broker stopped half way holds the schedule and doesn't run it again by itself. `a_pause_ends_a_running_script`, `a_script_paused_before_it_started_is_told_as_that`, `a_pause_after_a_script_ended_loses_nothing_it_printed`, `a_script_that_ended_by_itself_is_never_told_as_cut_off`, `the_owners_pause_reaches_a_scripts_run` (`script_run_tests.rs`); `a_script_left_in_flight_is_held_and_never_run_again_by_itself` (`dispatcher.rs`); `a_stopped_script_ends_with_all_it_started` (`tests/room_disk`, as root in a real Room).
+- [x] With the Room's disk full, nothing starts and the owner is told. `a_full_disk_starts_no_script` (`tests/room_disk`, as root in a real Room); `each_failure_is_told_as_what_it_is` (`script_run_tests.rs`); `a_script_whose_copy_cannot_be_laid_is_not_started` (`room_session/tests.rs`).
+- [x] The third failure in a row stops the schedule. The owner's **Run again** starts it. `three_failures_in_a_row_stop_the_schedule` (`script_run_tests.rs`); `failures_in_a_row_are_counted_and_a_good_run_ends_the_count` (`script_tests.rs`); `a_script_that_keeps_failing_is_due_no_more` (`dispatcher.rs`); "a script that’s stopped waits for the owner, who runs it again (WO-079)" (`live-schedules.test.mjs`).
+- [x] Nothing a script printed is in a later run's input. `what_a_script_printed_is_in_no_later_runs_input` (`script_run_tests.rs`); `an_approved_script_has_one_command_and_it_is_held_to_the_ordinary_limit` (`room_session/tests.rs`).
+- [x] A scheduled run, a hook's and a subagent are still refused every Room request, and can't propose a script. `only_a_chat_can_propose_a_script_or_run_a_command` (`serve.rs`); `what_may_not_be_asked_is_never_asked` (`room_ops/tests.rs`); `only_a_chat_run_waits_for_the_owner` (`run_launcher.rs`).
+- [x] A schedule stored before this loads as it did, without a script. `a_schedule_stored_before_scripts_runs_as_an_agents` (`script_run_tests.rs`).
+- [x] A schedule that is a script's keeps its place: a change of place is refused. Its only permission is to post to the owner's chat. `a_scripts_schedule_keeps_its_place` (`change_tests.rs`); `an_approved_script_is_kept_sealed_and_whole` (`script_tests.rs`); "a script posts in the chat it was approved for, so no other place is offered (WO-079)" (`live-schedule-edit.test.mjs`).
+- [x] Neither the log nor Activity holds the script's text or what it printed. `the_log_and_activity_have_nothing_a_script_printed` (`script_run_tests.rs`); `a_yes_keeps_the_copy_that_was_on_the_card`, `the_log_has_no_word_of_a_script_that_is_asked_for` (`script_proposal_tests.rs`); "a script’s run on a schedule is a thread of its own, with how it went and never what it printed (WO-079)" (`live-adapter.test.mjs`).
+- [x] Removing the schedule removes the sealed copy, and nothing runs after. `a_removed_schedule_takes_its_copy_along` (`script_tests.rs`); `a_script_removed_since_its_claim_runs_nothing` (`script_run_tests.rs`).
+- [x] Only the owner can read a schedule's script back. `only_the_whole_owner_reads_a_schedules_script` (`api_ops.rs`).
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] The schema and the app's types generated from it are committed.
-- [ ] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md`, `docs/arch/protocol.md`, `docs/local-api.md`, `docs/skills.md` and `your-security.md`.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
+- [x] `cd frontend && npm ci && npm run check`.
+- [x] The schema and the app's types generated from it are committed.
+- [x] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md`, `docs/arch/protocol.md`, `docs/local-api.md`, `docs/skills.md` and `your-security.md`.
 
 ## Evidence
 
-Filled in at close.
+It landed in [#1474](https://github.com/undergroundrap/hatchling/pull/1474), `a7e7c951f` on main.
+
+- **The full check, on the tree that was merged** (`b05c6190`)**:** 7003 tests on Rust 1.98.1, and the lints on 1.98.1 and 1.85.0.
+- **Faults put in by hand:** 108, all caught ([on GitHub's machines](https://github.com/undergroundrap/hatchling/actions/runs/51676899863)), and 38 in the app, all caught.
+- **Faults made by the tool:** 495, none missed; 68 of them did not compile ([on GitHub's machines](https://github.com/undergroundrap/hatchling/actions/runs/51676947882)).
+- **The tests in a real Room** (`tests/room_disk`) need root, and ran in the pull request's checks ("cells as root").
+- **The app:** `npm run check` passed on that tree, and its browser tests in the pull request's checks.
+- **The schema** is at API version 50 and session protocol 47, with the app's types made from it.
+- **The docs:** `docs/arch/trust-boundary.md`, `docs/arch/protocol.md`, `docs/local-api.md`, `docs/skills.md` and `your-security.md` tell what a script may do and what it can't promise.
+- **Found while closing:** each criterion was split into its clauses, and 13 of the 25 had one that no test held. Each has its test now. They found no fault in the code.
+- **Not run by a test:** the commands `hatchling-broker reset` and `restore` themselves, as root on an install, with a script on the schedule. The parts they call are tested, and that a script ends as its broker goes.
 
 ## Notes
 
