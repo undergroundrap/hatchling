@@ -2046,6 +2046,43 @@ mod tests {
         assert_eq!(last.used_up(), None, "it had an answer: it ends as any");
     }
 
+    /// Only a 429 on a run's last try counts as turned away on it, and only a
+    /// refusal that names the credit says that it's out: a server's error, or a
+    /// limit on a minute's calls, changes nothing of what's known (#1444).
+    #[test]
+    fn another_failure_says_nothing_of_used_up_calls() {
+        let endpoint = "https://trail.other.test/v1";
+        let own = crate::model_hold::Connection::of(endpoint, "mine").unwrap();
+        let now = 1_798_034_700;
+        let why = crate::model_hold::Why::UsedUp { until: now + 3_600 };
+        crate::model_hold::turned_away(&own, why, now, now);
+        for (last, status, alone) in [
+            (false, 500, None),
+            (false, 429, None),
+            (true, 500, None),
+            (true, 429, Some(now + 1)),
+        ] {
+            let hit = crate::held_check::HeldHit::default();
+            if last {
+                hit.last_try();
+            }
+            Trail::new(None, "run", "cell")
+                .asking(Some(endpoint), Some("mine"))
+                .own_model(true)
+                .in_run(hit)
+                .key_told(
+                    &model_call("trail.other.test:443", "mine"),
+                    &reply(status, b"{}"),
+                    now + 1,
+                    now + 1,
+                );
+            assert_eq!(crate::used_up::alone_at(&own), alone, "{last} {status}");
+            let at = hatchling_scheduler::Timestamp::from_second(now + 2).unwrap();
+            let chat = crate::used_up::chat_told(&own, at);
+            assert!(chat.is_some(), "{last} {status}: until when is known");
+        }
+    }
+
     /// A run that only read can be started over once its key is taken; one
     /// that did anything else, or tried and may have, can't (#1444).
     #[test]

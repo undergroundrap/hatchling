@@ -134,4 +134,12 @@ mod tests {
             assert!(!failed_unsaid(whole), "{whole:?}");
         }
     }
+
+    /// An event is over at its empty line, and not at another field between
+    /// two lines of its data.
+    #[test]
+    fn an_event_is_read_whole_with_other_fields_within_its_data() {
+        let told = "event: error\ndata: {\"error\":\nid: 7\ndata: {\"code\":429}}\n\n";
+        assert!(failed_unsaid(told.as_bytes()));
+    }
 }

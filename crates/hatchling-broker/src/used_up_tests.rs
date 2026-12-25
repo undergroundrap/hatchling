@@ -653,6 +653,48 @@ fn used_up_calls_over_behind_a_refused_key_have_no_end_of_their_own() {
     assert_eq!(look(T0 + 2 * HOUR + 60).len(), 3);
 }
 
+/// A refused key that's taken again is still told of when nothing waited for
+/// the calls used up since: once those are over.
+#[test]
+fn a_keys_end_is_told_after_used_up_calls_nothing_waited_for() {
+    let (config, _dir) = config("key-end", "key-end.used.test");
+    let server = of("key-end.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        let _ = hold(&config.scheduler, at(second));
+        notice.look(&config, at(second));
+        told(&bus)
+    };
+    crate::model_hold::turned_away(&server, Why::Key, T0, T0);
+    waits_on(&config.scheduler);
+    assert_eq!(look(T0 + 1).len(), 1);
+    key_changed(&config.scheduler, None, at(T0 + HOUR)).unwrap();
+    use_up(&server, T0 + 9 * HOUR, T0 + HOUR + 1);
+    assert_eq!(look(T0 + HOUR + 2).len(), 1, "nothing can run yet");
+    let said = look(T0 + 10 * HOUR);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.last().unwrap().contains("refused Hatchling's key can"));
+}
+
+/// An answer that comes just as the time is up isn't what ended it, and two
+/// minutes are the most a clock may differ by and still be the same one.
+#[test]
+fn the_time_given_and_the_clocks_two_minutes_are_to_the_second() {
+    let server = of("second.used.test");
+    use_up(&server, T0 + HOUR, T0);
+    answered(&server, T0 + 1, T0 + HOUR);
+    assert_eq!(held_until(&server, None, T0 + HOUR - 1), Some(T0 + HOUR));
+    answered(&server, T0 + 1, T0 + HOUR - 1);
+    assert_eq!(held_until(&server, None, T0 + HOUR - 1), None);
+    let known = Known {
+        own: server,
+        until: T0 + HOUR,
+        at: T0,
+    };
+    assert!(!known.is_ahead(T0 - 120) && known.is_ahead(T0 - 121));
+}
+
 /// Each model's used-up calls are told for themselves: another's are news
 /// though one's are known, and a call to another says nothing of the one
 /// they were told of.
