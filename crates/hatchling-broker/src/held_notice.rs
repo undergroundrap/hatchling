@@ -18,7 +18,8 @@
 //! one damaged record, none fires. A few looks in a row find that before
 //! it's told of, as one may be a passing error, and it's told of at most
 //! once a day. So is its end, as the last word in the chat would otherwise
-//! be that nothing runs.
+//! be that nothing runs. Of a damaged record it says whose it is, by the
+//! schedule's id alone, and the command that removes that one (#1260).
 //!
 //! A fire that an earlier broker left in flight, and that can't be saved as
 //! held, keeps only its own schedule from firing (#1293). That's told of
@@ -59,6 +60,13 @@ const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
 
 /// What they're told then.
 const STUCK: &str = "Nothing you scheduled is running, and what starts on an event may not be either: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+
+/// The most schedules named to the owner at once as ones that can't be read.
+const NAMED: usize = 3;
+
+/// The most characters of a schedule's id after its `sch-` for it to be said:
+/// four times what Hatchling gives one.
+const MAX_ID_HEX: usize = 128;
 
 /// What they're told when the hooks can't be read.
 const HOOKS_UNREAD: &str = "Nothing that starts on an event is running: Hatchling can't read what's set to. `hatchling-broker doctor`, run as root, says what to do.";
@@ -159,7 +167,7 @@ impl HeldNotice {
         };
         let count = Count {
             held: waiting.held.len(),
-            stuck: left.is_none() || !read || waiting.damaged > 0,
+            stuck: left.is_none() || !read || !waiting.damaged.is_empty(),
             left: left.map_or(0, <[String]>::len),
             hooks_unread: waiting.hooks_unread,
         };
@@ -173,7 +181,8 @@ impl HeldNotice {
             self.hooks.looks = 0;
         }
         if count.stuck {
-            self.alarmed |= self.stuck.found(config, STUCK, now);
+            let text = stuck_words(&waiting.damaged);
+            self.alarmed |= self.stuck.found(config, &text, now);
             return;
         }
         self.stuck.looks = 0;
@@ -231,7 +240,7 @@ impl HeldNotice {
 
 /// Whether to tell at `now` what was told at `last`: the first time since
 /// the broker started, `again` seconds on, or after the clock was set back.
-fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
+pub(crate) fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
     last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
 }
 
@@ -260,6 +269,54 @@ fn words(held: usize, hooks: usize) -> Option<String> {
     Some(format!(
         "{which} Open the Schedule tab: Needs you says why, and you can run it again or mark it resolved."
     ))
+}
+
+/// What the owner is told when nothing they scheduled can run: which of
+/// their schedules can't be read, when `damaged` names any whose id can be
+/// said, and the command that removes it.
+pub(crate) fn stuck_words(damaged: &[String]) -> String {
+    let named: Vec<&str> = damaged
+        .iter()
+        .map(String::as_str)
+        .filter(|id| is_schedule_id(id))
+        .take(NAMED)
+        .collect();
+    let more = damaged.len().saturating_sub(named.len());
+    let (which, remove) = match named.as_slice() {
+        [] => return String::from(STUCK),
+        [only] if more == 0 => (
+            format!("one of your schedules, {only}"),
+            format!("`hatchling-broker schedule remove {only}`, run as yourself,"),
+        ),
+        _ => {
+            let count = damaged.len();
+            let rest = if more == 0 {
+                String::new()
+            } else {
+                format!(" and {more} more")
+            };
+            (
+                format!("{count} of your schedules: {}{rest}", named.join(", ")),
+                String::from(
+                    "`hatchling-broker schedule remove`, run as yourself with one of those ids,",
+                ),
+            )
+        }
+    };
+    format!(
+        "Nothing you scheduled is running, and what starts on an event may not be either: Hatchling can't read {which}. While one can't be read, none runs. {remove} removes that one and no other. If you have a backup, `hatchling-broker doctor`, run as root, says how to restore it instead."
+    )
+}
+
+/// Whether `id` is as Hatchling writes a schedule's: said to the owner in a
+/// command to run, it holds nothing but `sch-` and lowercase hex digits.
+fn is_schedule_id(id: &str) -> bool {
+    id.strip_prefix("sch-").is_some_and(|hex| {
+        (1..=MAX_ID_HEX).contains(&hex.len())
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// What the owner is told of `left` schedules whose last fire can't be saved

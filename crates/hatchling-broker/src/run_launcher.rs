@@ -882,6 +882,10 @@ impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the run `request` asks for, ended by `hit`.
     fn launch_run(&self, request: &RunRequest, hit: &HeldHit) -> Result<CellRun<'scope>, String> {
         let (run, scoped) = launch_parts(self.config, request);
+        // Its cell runs before the chat can note what it was given.
+        if request.chat {
+            hit.waits_for_marks();
+        }
         let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
@@ -1058,6 +1062,29 @@ fn model_failed(code: i32) -> bool {
     )
 }
 
+/// The status a run is told to have ended with whose agent exited `code`:
+/// that one, or, when the agent got no answer from its model and the broker
+/// saw its server give one that says why, what the server `said` (#1276).
+/// The two statuses for that are the broker's own: from an agent, either says
+/// no more than that it got no answer.
+fn explained(code: i32, said: Option<crate::held_check::ServerSaid>) -> i32 {
+    use crate::held_check::ServerSaid;
+    use hatchling_core::run_failure::RunFailure;
+    let unanswered = matches!(
+        RunFailure::from_code(code),
+        Some(RunFailure::ModelUnavailable | RunFailure::NoSuchModel | RunFailure::ServerFault)
+    );
+    if !unanswered {
+        return code;
+    }
+    let failure = match said {
+        Some(ServerSaid::NoSuchModel) => RunFailure::NoSuchModel,
+        Some(ServerSaid::Fault) => RunFailure::ServerFault,
+        None => RunFailure::ModelUnavailable,
+    };
+    i32::from(failure.code())
+}
+
 impl Run for CellRun<'_> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
@@ -1116,7 +1143,8 @@ impl Run for CellRun<'_> {
                 Err(String::from(crate::chat_run::CALLS_USED_UP))
             }
             RunEnd::Exited { code, errors, .. } => {
-                self.ending = Some(hatchling_scheduler::Ending::Exited(code));
+                let told = explained(code, self.hit.server_said());
+                self.ending = Some(hatchling_scheduler::Ending::Exited(told));
                 if model_failed(code) {
                     if let Some((endpoint, name)) = &self.model {
                         crate::probe_memory::forget(endpoint, name);
@@ -1157,6 +1185,10 @@ impl Run for CellRun<'_> {
 
     fn cell_id(&self) -> Option<String> {
         Some(self.token.clone())
+    }
+
+    fn begun(&self) {
+        self.hit.marked();
     }
 
     fn server(&self) -> Option<String> {
@@ -1624,6 +1656,28 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
 /// How often a run's session checks for its connection or its stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
+/// How long a chat run's session waits for the chat to note what the run was
+/// given, before it answers. The chat does it as soon as the run has started;
+/// what it waits for there is the disk, and the key's keeper.
+const MARKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Whether the session of the run in `cell` answers it, once the chat noted
+/// what it was given: not when it's stopped before that. When that isn't
+/// there `within` the time, it's answered as one of which nothing can be told.
+fn answers(hit: &HeldHit, stop: &AtomicBool, cell: &str, within: Duration) -> bool {
+    if hit.until_marked(stop, within) || hit.over() {
+        return true;
+    }
+    if stop.load(Ordering::Acquire) {
+        return false;
+    }
+    tracing::warn!(
+        "a run is answered before what it was given is noted: it counts as one that read from outside"
+    );
+    crate::conversation_taint::unsure(cell);
+    true
+}
+
 /// Serves the one session a run gets, on the connection its helper sends
 /// on `handoff`, as the run's cell `cell_id`. Returns once `stop` is set
 /// without a connection, or the helper goes without sending one: a run
@@ -1659,6 +1713,9 @@ fn serve_run_session(
             }
         }
     };
+    if !answers(hit, stop, cell_id.as_str(), MARKED_WITHIN) {
+        return;
+    }
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,
@@ -1730,6 +1787,22 @@ pub fn until_next_tick(now: Timestamp) -> Duration {
     Duration::from_secs(whole).saturating_sub(Duration::from_nanos(nanos))
 }
 
+/// What starts the dispatcher's runs, a launcher in a launcher: a script its
+/// owner approved is the broker's to run (WO-079), a feed is answered by the
+/// broker, and every other run gets its own cell. What asks a run anything
+/// asks through all of them, so each has to pass it on (#1482).
+pub(crate) fn dispatchers<'scope, 'env>(
+    scope: &'scope Scope<'scope, 'env>,
+    config: &'env Config,
+    key: &'env dyn OpensStores,
+    hub: Option<&'env LocalHub>,
+    env: RunEnv,
+) -> impl Launcher {
+    let cells = CellLauncher::new(scope, config, key, env);
+    let feeds = crate::feed_run::FeedLauncher::new(config, cells);
+    crate::script_run::ScriptLauncher::new(scope, config, key, hub, feeds)
+}
+
 /// The dispatcher loop: tick after each minute boundary, forever, with
 /// the real launcher, store, and delivery.
 pub fn dispatch_forever<'scope, 'env>(
@@ -1739,21 +1812,12 @@ pub fn dispatch_forever<'scope, 'env>(
     hub: Option<&'env LocalHub>,
     env: RunEnv,
 ) -> ! {
-    // Feed runs are answered by the broker; every other run
-    // gets its own cell.
     let memory = crate::memory_seat::MemoryLauncher::new(
         CellLauncher::new(scope, config, key, env.clone()),
         config,
         key,
     );
-    // A script its owner approved is the broker's to run too (WO-079).
-    let launcher = crate::script_run::ScriptLauncher::new(
-        scope,
-        config,
-        key,
-        hub,
-        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
-    );
+    let launcher = dispatchers(scope, config, key, hub, env);
     let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart
@@ -3035,6 +3099,53 @@ pub(crate) mod tests {
         helper_run(&script, &dir, Duration::from_secs(30))
     }
 
+    /// A run whose chat never notes what it was given is answered as one of
+    /// which nothing can be told, one its owner stopped is told so, and one
+    /// whose session is stopped isn't answered.
+    #[test]
+    fn a_run_nothing_was_noted_of_is_answered_as_one_that_read() {
+        use crate::conversation_taint::{began, clean, ended};
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let waiting = || {
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            hit
+        };
+        let stopped = waiting();
+        stopped.stop();
+        let long = Duration::from_secs(60);
+        for (cell, hit, stop, within, answered, stays) in [
+            ("run-marks-there", HeldHit::default(), &on, long, true, true),
+            (
+                "run-marks-late",
+                waiting(),
+                &on,
+                Duration::ZERO,
+                true,
+                false,
+            ),
+            ("run-marks-stopped", stopped, &on, long, true, true),
+            ("run-marks-gone", waiting(), &off, long, false, true),
+        ] {
+            began(cell, false, false);
+            assert_eq!(answers(&hit, stop, cell, within), answered, "{cell}");
+            assert_eq!(clean(cell), stays, "{cell}");
+            let _ = ended(cell);
+        }
+    }
+
+    /// A cell's run told that its chat noted what it was given lets its
+    /// session go on.
+    #[test]
+    fn a_cells_run_goes_on_once_its_told_that_its_noted() {
+        let run = run_that_says("noted", "done");
+        run.hit.waits_for_marks();
+        let waits = |run: &CellRun<'_>| !run.hit.until_marked(&run.stop, Duration::ZERO);
+        assert!(waits(&run), "until it's told");
+        run.begun();
+        assert!(!waits(&run), "and no longer");
+    }
+
     /// A cell's run that exited with `code`, having written `output`, for the
     /// tests of what waits on one.
     pub(crate) fn exited_run<'scope>(tag: &str, code: i32, output: &str) -> CellRun<'scope> {
@@ -3470,6 +3581,63 @@ pub(crate) mod tests {
         );
         assert_eq!(paused("key-paused-acted", true, true), Some(Ending::Paused));
         assert_eq!(paused("paused-alone", false, false), Some(Ending::Paused));
+    }
+
+    /// A run whose agent got no answer from its model ends by what its server
+    /// said, when the broker saw that; one that ended for another reason ends
+    /// as its agent says (#1276).
+    #[test]
+    fn a_run_its_server_told_why_ends_with_that() {
+        use crate::held_check::ServerSaid;
+        use hatchling_core::run_failure::RunFailure;
+        let code = |failure: RunFailure| i32::from(failure.code());
+        let unavailable = code(RunFailure::ModelUnavailable);
+        let steps = code(RunFailure::OutOfSteps);
+        for (name, exits, said, ends) in [
+            ("said-none", unavailable, None, unavailable),
+            (
+                "said-no-model",
+                unavailable,
+                Some(ServerSaid::NoSuchModel),
+                code(RunFailure::NoSuchModel),
+            ),
+            (
+                "said-fault",
+                unavailable,
+                Some(ServerSaid::Fault),
+                code(RunFailure::ServerFault),
+            ),
+            ("said-steps", steps, Some(ServerSaid::Fault), steps),
+            ("said-plain", 1, Some(ServerSaid::NoSuchModel), 1),
+            // Its agent's word alone makes neither of the broker's two.
+            (
+                "said-by-itself",
+                code(RunFailure::NoSuchModel),
+                None,
+                unavailable,
+            ),
+            (
+                "said-fault-by-itself",
+                code(RunFailure::ServerFault),
+                None,
+                unavailable,
+            ),
+            (
+                "said-otherwise",
+                code(RunFailure::NoSuchModel),
+                Some(ServerSaid::Fault),
+                code(RunFailure::ServerFault),
+            ),
+        ] {
+            let mut run = exited_run(name, exits, "");
+            run.hit.server_told(said);
+            // The log keeps the agent's own word.
+            let failed = run.poll().unwrap().unwrap_err();
+            let logged = format!("the run exited {exits}:");
+            assert!(failed.starts_with(&logged), "{failed}");
+            let ending = Some(hatchling_scheduler::Ending::Exited(ends));
+            assert_eq!(run.ending(), ending, "{name}");
+        }
     }
 
     /// A run says whether its model answered it as the broker saw that,

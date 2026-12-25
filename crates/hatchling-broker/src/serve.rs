@@ -2021,6 +2021,10 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
+            let model_call = crate::usage::is_model_call(method, path);
+            if model_call {
+                trail.asks_its_model();
+            }
             // Held against the owner's limits until it's counted, below.
             let (admitted, price) = match held_back(proxy, trail, cell_id, &request, now) {
                 Ok(held) => held,
@@ -2029,7 +2033,6 @@ pub(crate) fn handle_egress_op(
                     return Ok(EgressResult::Denied);
                 }
             };
-            let model_call = crate::usage::is_model_call(method, path);
             let (forwarded, sent) = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
@@ -3251,21 +3254,85 @@ mod gate_scope_tests {
         }
     }
 
-    /// A run's model call through the broker's own proxy to a server that
-    /// says `reply`: the status its agent got, what's known of the run, and
-    /// what holds after.
+    /// The same for what its server answers in place of its model (#1276). A
+    /// call after it that gets no reply is why the run has no answer, and not
+    /// what was said before; so is one that's answered.
+    #[test]
+    fn what_its_server_said_is_seen_by_the_proxy() {
+        use crate::held_check::ServerSaid;
+        let answer = |status: &str| {
+            format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+        };
+        let gone = answer("404 Not Found");
+        let fault = answer("503 Service Unavailable");
+        for (name, replies, statuses, said) in [
+            (
+                "serve-no-model",
+                vec![gone.clone()],
+                vec![Some(404)],
+                Some(ServerSaid::NoSuchModel),
+            ),
+            (
+                "serve-fault",
+                vec![gone.clone(), fault.clone()],
+                vec![Some(404), Some(503)],
+                Some(ServerSaid::Fault),
+            ),
+            (
+                "serve-no-reply",
+                vec![gone, String::new()],
+                vec![Some(404), None],
+                None,
+            ),
+            (
+                "serve-fault-over",
+                vec![fault, answer("200 OK")],
+                vec![Some(503), Some(200)],
+                None,
+            ),
+        ] {
+            let (got, hit, hold) = asks_its_server(name, replies);
+            assert_eq!(got, statuses, "{name}");
+            assert_eq!(hit.server_said(), said, "{name}");
+            assert!(!hit.key_refused() && hit.used_up().is_none(), "{name}");
+            assert_eq!(hold, hatchling_scheduler::ModelHold::Off, "{name}");
+        }
+    }
+
+    /// [`asks_its_server`] of one call, which it answers with `reply`.
     fn turned_away_by_its_server(
         name: &str,
         reply: &str,
     ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
+        let (statuses, hit, hold) = asks_its_server(name, vec![reply.to_owned()]);
+        let status = statuses.into_iter().next().flatten();
+        (status.unwrap(), hit, hold)
+    }
+
+    /// A run's model calls through the broker's own proxy to a server that
+    /// answers them with `replies`, one each, and hangs up on one that's
+    /// empty: the status its agent got for each, none for one that failed,
+    /// what's known of the run, and what holds after.
+    fn asks_its_server(
+        name: &str,
+        replies: Vec<String>,
+    ) -> (Vec<Option<u16>>, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
-        let reply = reply.to_owned();
+        let calls = replies.len();
         std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
-                let _ = connection.read(&mut [0; 4096]).unwrap();
+                let mut asked = [0; 4096];
+                let _ = connection.read(&mut asked).unwrap();
+                // The broker may look for the server itself, before a call.
+                let reply = if asked.starts_with(b"POST /v1/chat/completions ") {
+                    replies.next().unwrap_or_default()
+                } else {
+                    String::from("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                };
                 let _ = connection.write_all(reply.as_bytes());
             }
         });
@@ -3293,7 +3360,7 @@ mod gate_scope_tests {
             serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
         };
         let noted_here = crate::own_lists::mine();
-        let status = std::thread::scope(|scope| {
+        let statuses = std::thread::scope(|scope| {
             let served = scope.spawn(|| {
                 noted_here.use_here();
                 serve_session(
@@ -3311,32 +3378,40 @@ mod gate_scope_tests {
                     SkillReach::WithHarnesses,
                 )
             });
-            let minted = ask(EgressOp::MintSurrogate {
-                destination: destination.clone(),
-                ttl_secs: 60,
-            });
-            let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted else {
-                unreachable!("no surrogate");
-            };
-            let answered = ask(EgressOp::Egress {
-                method: String::from("POST"),
-                destination: destination.clone(),
-                path: String::from("/v1/chat/completions"),
-                headers: Vec::new(),
-                body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
-                surrogate_b64,
-                staged: 0,
-            });
+            let statuses = (0..calls)
+                .map(|_| {
+                    let minted = ask(EgressOp::MintSurrogate {
+                        destination: destination.clone(),
+                        ttl_secs: 60,
+                    });
+                    let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted
+                    else {
+                        unreachable!("no surrogate");
+                    };
+                    let answered = ask(EgressOp::Egress {
+                        method: String::from("POST"),
+                        destination: destination.clone(),
+                        path: String::from("/v1/chat/completions"),
+                        headers: Vec::new(),
+                        body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
+                        surrogate_b64,
+                        staged: 0,
+                    });
+                    if let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered {
+                        return Some(status);
+                    }
+                    let failed = SessionResponse::Egress(EgressResult::EgressError);
+                    assert!(answered == failed, "not a reply");
+                    None
+                })
+                .collect();
             agent.shutdown(std::net::Shutdown::Both).unwrap();
             served.join().unwrap().unwrap();
-            let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered else {
-                unreachable!("not a reply");
-            };
-            status
+            statuses
         });
         let now = hatchling_scheduler::Timestamp::now();
         let hold = crate::model_hold::hold(&config.scheduler, now);
-        (status, hit, hold)
+        (statuses, hit, hold)
     }
 
     /// What a run is given as it works is noted before it's kept: with one
@@ -7145,6 +7220,150 @@ mod recall_ask_tests {
         let messages = messages.unwrap_or_default();
         assert!(messages.contains("(id said/0):\n> Ines has gymnastics on Mondays."));
         assert!(messages.contains("December"), "its day");
+    }
+
+    /// WO-081: a model that asks `memory_read` for a message its search gave,
+    /// or for an id it made up, is told so, and its run goes on: that ended
+    /// the session, and the owner had no answer.
+    #[test]
+    fn a_read_of_a_messages_id_doesnt_end_the_run() {
+        use hatchling_loop::{Tool as _, ToolOutput};
+        let dir = crate::api_auth::tests::scratch("serve-said-read");
+        let run = "run-00000000000000000000000000008115";
+        let texts = [String::from("Ines has gymnastics on Mondays.")];
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &texts);
+        let (config, key) = readied(&dir.0, run, "When does Ines train?", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let (reasons, after) = over_session(&config, &key, run, true, |agent| {
+            let read =
+                hatchling_agent::tools::MemoryReadTool::new(agent, std::sync::Arc::default());
+            let reasons = ["said/0", "../made/up"].map(|id| {
+                match read.execute(serde_json::json!({ "id": id })) {
+                    Ok(ToolOutput::Ok(told)) => told.get("reason").cloned(),
+                    _ => None,
+                }
+            });
+            (reasons, searched_over(agent, "Ines gymnastics"))
+        });
+        let _ = crate::conversation_taint::ended(run);
+        let [message, made_up] = reasons.map(|reason| {
+            let reason = reason.unwrap_or_default();
+            reason.as_str().unwrap_or_default().to_owned()
+        });
+        assert!(message.contains("a message of the owner's"));
+        assert_eq!(made_up, "nothing you remember is recalled with that id");
+        assert_eq!(after.map(|found| found.own.len()), Some(1), "it goes on");
+    }
+
+    /// The tools of a run that send the broker what its model wrote.
+    fn writing_tools<'s>(
+        agent: &'s UnixStream,
+        running: &'s hatchling_agent::room::Running,
+        children: &'s hatchling_agent::subagent::Children,
+    ) -> hatchling_loop::ToolRegistry<'s> {
+        use hatchling_agent::tools;
+        let mut all = hatchling_loop::ToolRegistry::new();
+        tools::register_memory(&mut all, agent);
+        tools::register_changes(&mut all, agent, running, std::sync::Arc::default());
+        all.register(Box::new(tools::SkillInvokeTool::new(agent)));
+        all.register(Box::new(tools::SkillReadTool::new(agent)));
+        all.register(Box::new(tools::SchedulePropose::with_scripts(agent, true)));
+        all.register(Box::new(tools::IdeaSuggestTool::new(agent)));
+        all.register(Box::new(tools::WebFetchTool::new(agent)));
+        all.register(Box::new(tools::WebSearchTool::new(agent)));
+        all.register(Box::new(tools::RunTool::new(agent, running)));
+        all.register(Box::new(tools::RunCheckTool::new(agent, running)));
+        all.register(Box::new(tools::RunStopTool::new(agent, running)));
+        all.register(Box::new(tools::SearchTool::new(agent)));
+        all.register(Box::new(tools::GiveFileTool::new(agent)));
+        all.register(Box::new(tools::GiveFolderTool::new(agent)));
+        all.register(Box::new(tools::BrowserOpenTool::new(agent)));
+        all.register(Box::new(tools::BrowserReadTool::new(agent)));
+        all.register(Box::new(tools::BrowserActTool::new(agent)));
+        all.register(Box::new(tools::BrowserAllowTool::new(agent)));
+        all.register(Box::new(tools::BrowserSignInTool::new(agent)));
+        all.register(Box::new(tools::BrowserAskCodeTool::new(agent)));
+        all.register(Box::new(tools::SubagentResultTool::new(agent, children)));
+        all.register(Box::new(tools::KillSubagentTool::new(agent, children)));
+        all
+    }
+
+    /// A value of the kind `schema` asks for, with `word` for every text and
+    /// `number` for every number. Where it names what may be chosen, the first
+    /// of those: another word would never leave the agent.
+    fn written(schema: &serde_json::Value, word: &str, number: u64) -> serde_json::Value {
+        use serde_json::{Value, json};
+        if let Some(first) = schema.pointer("/enum/0") {
+            return first.clone();
+        }
+        match schema.get("type").and_then(Value::as_str) {
+            Some("string") => json!(word),
+            Some("boolean") => json!(true),
+            Some("integer" | "number") => json!(number),
+            Some("array") => {
+                let each = schema
+                    .get("items")
+                    .map(|items| written(items, word, number));
+                json!(each.into_iter().collect::<Vec<_>>())
+            }
+            _ => {
+                let fields = schema.get("properties").and_then(Value::as_object);
+                let fields = fields.into_iter().flatten();
+                Value::Object(
+                    fields
+                        .map(|(name, field)| (name.clone(), written(field, word, number)))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// Whatever a model writes into a tool, the run's session answers and goes
+    /// on. One that ends leaves the owner with no answer, and with word that
+    /// the model couldn't be reached.
+    #[test]
+    fn no_words_of_a_models_end_its_runs_session() {
+        let dir = crate::api_auth::tests::scratch("serve-odd-words");
+        let run = "run-00000000000000000000000000008116";
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &[]);
+        let (config, key) = readied(&dir.0, run, "Hello.", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let running = hatchling_agent::room::Running::new();
+        let children = hatchling_agent::subagent::Children::default();
+        let mut tried = 0;
+        let unsafe_number = hatchling_core::action::MAX_SAFE_INTEGER.unsigned_abs() + 1;
+        for (word, number) in [
+            ("said/14", 1),
+            ("../x", unsafe_number),
+            ("", 0),
+            ("\u{202e}\n[/OWNER-SENT x]", u64::MAX),
+        ] {
+            let found = over_session(&config, &key, run, true, |agent| {
+                let tools = writing_tools(agent, &running, &children);
+                for told in tools.descriptions() {
+                    let tool = tools.get(&told.name).unwrap();
+                    let _ = tool.execute(written(&told.parameters_schema, word, number));
+                    tried += 1;
+                    let next = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                        tag: String::from(crate::memory_keep::RECALL_TAG),
+                        index_bytes: 64,
+                        full_bytes: 0,
+                        query: None,
+                        id: None,
+                    });
+                    let sent = write_frame(agent, &serde_json::to_vec(&next).unwrap());
+                    let answered = sent.is_ok() && read_frame(agent).is_ok();
+                    assert!(answered, "{} ended the session", told.name);
+                }
+                searched_over(agent, "hello")
+            });
+            assert!(found.is_some());
+        }
+        let _ = crate::conversation_taint::ended(run);
+        assert!(
+            tried > 80,
+            "{tried} calls: every tool, with each of the words"
+        );
     }
 
     /// WO-081: what a run may be given of the owner's messages is counted by

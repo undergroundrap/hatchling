@@ -221,7 +221,11 @@ pub fn recall_budgeted_noting(
         return Ok(MemoryResult::Denied);
     }
     let tag = parse_tag(tag)?;
-    let only = id.as_deref().map(parse_id).transpose()?;
+    // The model writes this id, not the agent: nothing is kept under one that
+    // no memory can have, and asking for it doesn't end the run's session.
+    let Ok(only) = id.as_deref().map(str::parse::<MemoryId>).transpose() else {
+        return reply_of(hatchling_memory::Recalled::default(), &[]);
+    };
     let words =
         hatchling_memory::recall_index::query_terms(query.as_deref().or(ask).unwrap_or_default());
     let store = crate::memory_sealed::open_published(&config.root)
@@ -1118,6 +1122,38 @@ mod paging_tests {
         let _ = std::fs::remove_dir_all(&config.root);
     }
 
+    /// An id is the model's to write: one that no memory can have, such as a
+    /// message's, finds nothing, and the session goes on.
+    #[test]
+    fn a_read_of_an_id_no_memory_can_have_finds_nothing() {
+        let config = config("read-odd-id");
+        let (p, s) = principal();
+        write(&config, "kept-1", "Their dentist is Dr Lee.");
+        let read = |id: &str| {
+            let ask = MemoryOp::RecallBudgeted {
+                tag: String::from("t"),
+                index_bytes: 512,
+                full_bytes: 2048,
+                query: None,
+                id: Some(id.to_owned()),
+            };
+            match handle_memory_op(&config, &ask, &p, &s) {
+                Ok(MemoryResult::Recalled {
+                    index_json,
+                    items_json,
+                    ..
+                }) => Some((index_json.len(), items_json.len())),
+                _ => None,
+            }
+        };
+        let long = "a".repeat(10_000);
+        for id in ["said/14", "", "../x", "kept 1", "id kept-1", &long, "é"] {
+            assert_eq!(read(id), Some((0, 0)), "{id:.20}");
+        }
+        assert_eq!(read("kept-1"), Some((1, 1)));
+        let _ = std::fs::remove_dir_all(&config.root);
+    }
+
     /// A search ranks by its words, a read gives the one item it names, and
     /// what the run is for ranks the rest (v39).
     #[test]
@@ -1211,8 +1247,6 @@ mod paging_tests {
             unreachable!("a recall's answer");
         };
         assert!(items_json.is_empty() && index_json.is_empty());
-        // A malformed id ends the session, as every op's does.
-        assert!(handle_memory_op(&config, &ask(None, Some("../x"), 2048), &p, &s).is_err());
         let _ = std::fs::remove_dir_all(&config.root);
     }
 }

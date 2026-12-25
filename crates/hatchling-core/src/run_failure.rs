@@ -3,7 +3,10 @@
 //!
 //! The status is the agent's word, read from the kernel: it picks one of
 //! these messages and nothing else. What the agent wrote stays in the
-//! broker's log.
+//! broker's log. Two are the broker's own, for a run whose agent got no
+//! answer from its model when the broker saw the server give one that said
+//! why ([`RunFailure::NoSuchModel`], [`RunFailure::ServerFault`]): no agent
+//! exits with them.
 
 /// A failure the person can do something about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +53,20 @@ pub enum RunFailure {
     /// The model's server has too many requests (HTTP 429), and still had
     /// when the run could wait no longer (#656).
     ModelBusy,
+    /// The model's server answered that it found nothing (HTTP 404), as the
+    /// broker saw it (#1276): most often it doesn't have the model, or not
+    /// for this account. The broker says so in place of
+    /// [`Self::ModelUnavailable`].
+    NoSuchModel,
+    /// The model's server answered with a fault of its own (HTTP 5xx), as
+    /// the broker saw it (#1276), said in place of
+    /// [`Self::ModelUnavailable`] too.
+    ServerFault,
 }
 
 impl RunFailure {
     /// Every failure, in order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::ModelUnavailable,
         Self::RequestRefused,
         Self::KeyRefused,
@@ -68,9 +80,11 @@ impl RunFailure {
         Self::OutOfTokens,
         Self::ModelDeclined,
         Self::ModelBusy,
+        Self::NoSuchModel,
+        Self::ServerFault,
     ];
 
-    /// The agent's exit status for it: `sysexits.h` codes that don't
+    /// The run's exit status for it: `sysexits.h` codes that don't
     /// collide with a usage error (64) or a plain failure (1).
     #[must_use]
     pub const fn code(self) -> u8 {
@@ -103,6 +117,9 @@ impl RunFailure {
             Self::ModelDeclined => 84,
             // Past them too: the model's server said not now.
             Self::ModelBusy => 86,
+            // The broker's own, past every status an agent exits with.
+            Self::NoSuchModel => 87,
+            Self::ServerFault => 88,
         }
     }
 
@@ -193,6 +210,14 @@ mod tests {
         for other in [-1, 0, 1, 64, 70, 85, 255] {
             assert_eq!(RunFailure::from_code(other), None, "{other}");
         }
+    }
+
+    /// The two the broker ends a run with are stored by their number, which a
+    /// later version reads back: neither ever changes (#1276).
+    #[test]
+    fn what_the_broker_ends_a_run_with_keeps_its_number() {
+        assert_eq!(RunFailure::NoSuchModel.code(), 87);
+        assert_eq!(RunFailure::ServerFault.code(), 88);
     }
 
     /// Answering as the steps ran out has a status of its own: no

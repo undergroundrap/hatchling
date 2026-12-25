@@ -52,7 +52,9 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use hatchling_artifact::SecretSet;
 use hatchling_core::{CellId, SecretName};
@@ -174,6 +176,9 @@ struct Tree {
     journal: Option<Shared>,
     /// What the broker saw of its work.
     seen: Seen,
+    /// Whether what its run was given isn't noted yet
+    /// ([`HeldHit::waits_for_marks`]).
+    unmarked: bool,
 }
 
 /// What a tree's model call was turned away for by its provider, when that
@@ -189,6 +194,29 @@ enum TurnedAway {
     },
 }
 
+/// What a model's server answered a call with that says why the run got no
+/// answer from it, by its status, or the error in place of the answer, as the
+/// broker's own proxy saw it (#1276).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerSaid {
+    /// That it found nothing there (404): most often it doesn't have the
+    /// model, or not for this account.
+    NoSuchModel,
+    /// That it failed (5xx), or an error that came with success.
+    Fault,
+}
+
+impl ServerSaid {
+    /// What `status` says, if it's one of these.
+    pub(crate) const fn of(status: u16) -> Option<Self> {
+        match status {
+            404 => Some(Self::NoSuchModel),
+            500..=599 => Some(Self::Fault),
+            _ => None,
+        }
+    }
+}
+
 /// What the broker saw a tree do, for one that's turned away by its model's
 /// provider (#1444).
 #[derive(Debug, Default)]
@@ -202,6 +230,9 @@ struct Seen {
     acted: bool,
     /// Whether it isn't put back once more ([`HeldHit::last_try`]).
     last_try: bool,
+    /// What its server said to its last model call, when that's why the call
+    /// had no answer.
+    said: Option<ServerSaid>,
 }
 
 impl Tree {
@@ -215,6 +246,9 @@ impl Tree {
             && cells.all(|cell| matches!(cell.has_ended(), Ok(true)))
     }
 }
+
+/// Between two looks at whether what a run was given is noted.
+const MARKS_POLL: Duration = Duration::from_millis(1);
 
 /// A session of a tree being served, until it's dropped.
 #[derive(Debug)]
@@ -328,6 +362,23 @@ impl HeldHit {
         self.tree().seen.turned_away = refused.then_some(TurnedAway::Key);
     }
 
+    /// Notes that the tree asks its model again: what its server said before
+    /// is no longer why the run has no answer.
+    pub(crate) fn asks_its_model(&self) {
+        self.tree().seen.said = None;
+    }
+
+    /// Notes what the server said to the call just asked.
+    pub(crate) fn server_told(&self, said: Option<ServerSaid>) {
+        self.tree().seen.said = said;
+    }
+
+    /// What its server said to its last model call, when it answered that one
+    /// with something that says why there's no answer (#1276).
+    pub(crate) fn server_said(&self) -> Option<ServerSaid> {
+        self.tree().seen.said
+    }
+
     /// Notes that the model call just noted ([`Self::key_told`]) was turned
     /// away as the model's calls are used up `until` then.
     pub(crate) fn used_up_told(&self, until: i64) {
@@ -340,6 +391,34 @@ impl HeldHit {
     /// what its provider said to it.
     pub(crate) fn last_try(&self) {
         self.tree().seen.last_try = true;
+    }
+
+    /// Notes, before its run starts, that what it's given is noted only once
+    /// it has: its session answers nothing until then
+    /// ([`Self::until_marked`]).
+    pub(crate) fn waits_for_marks(&self) {
+        self.tree().unmarked = true;
+    }
+
+    /// What its run was given is noted.
+    pub(crate) fn marked(&self) {
+        self.tree().unmarked = false;
+    }
+
+    /// Waits until what its run was given is noted, for as long as `within`:
+    /// whether it is. Not when the tree is over or `stop` is set first.
+    pub(crate) fn until_marked(&self, stop: &AtomicBool, within: Duration) -> bool {
+        let started = Instant::now();
+        while self.tree().unmarked {
+            if stop.load(Ordering::Acquire) || self.over() {
+                return false;
+            }
+            if started.elapsed() >= within {
+                return false;
+            }
+            std::thread::sleep(MARKS_POLL);
+        }
+        true
     }
 
     /// Whether it's its last try ([`Self::last_try`]).
@@ -616,6 +695,50 @@ mod tests {
             .collect()
     }
 
+    /// A run whose marks are to come waits for them, as long as it's told to:
+    /// not once they're there, it's over or its session is stopped. Any other
+    /// waits for nothing.
+    #[test]
+    fn a_session_waits_until_what_its_run_was_given_is_noted() {
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let (long, short) = (Duration::from_secs(60), Duration::from_millis(20));
+        assert!(HeldHit::default().until_marked(&on, Duration::ZERO));
+
+        let hit = HeldHit::default();
+        hit.waits_for_marks();
+        let began = Instant::now();
+        // One that never ends by itself is stopped here, so this fails and
+        // doesn't hang.
+        let last = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| hit.until_marked(&last, short));
+            let gave_up = (0..2000).any(|_| {
+                std::thread::sleep(short / 2);
+                session.is_finished()
+            });
+            last.store(true, Ordering::Release);
+            assert!(gave_up, "nobody noted anything, and its time was up");
+            assert!(!session.join().unwrap());
+        });
+        assert!(!hit.until_marked(&off, long), "its session is stopped");
+        assert!(began.elapsed() < long, "and that ended the wait");
+
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| hit.clone().until_marked(&on, long));
+            std::thread::sleep(short);
+            assert!(!session.is_finished(), "it goes on only once they're there");
+            hit.marked();
+            assert!(session.join().unwrap());
+        });
+        assert!(hit.until_marked(&on, Duration::ZERO), "and from then on");
+
+        let ended = HeldHit::default();
+        ended.waits_for_marks();
+        ended.stop();
+        assert!(!ended.until_marked(&on, long), "its owner stopped it");
+        assert!(began.elapsed() < long, "and that ended the wait");
+    }
+
     /// A hit stays, the first one, and every clone in a run's tree sees it.
     #[test]
     #[allow(
@@ -698,10 +821,10 @@ mod tests {
     fn a_pause_leaves_a_run_that_was_done() {
         let ended = || {
             let cell = helper("exit 0");
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             while !cell.has_ended().unwrap() {
-                assert!(started.elapsed() < std::time::Duration::from_secs(5));
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
             cell
         };
@@ -759,12 +882,12 @@ mod tests {
     /// Dead within five seconds, and reaped here. It can only die of a
     /// kill: nothing else ends it for a minute.
     fn dies(cell: &Process) -> bool {
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(5) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
             if cell.try_wait().unwrap().is_some() {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         false
     }
@@ -807,9 +930,7 @@ mod tests {
         hit.hold(&gone);
         drop(gone);
         let reaped = helper("exit 0");
-        reaped
-            .wait_deadline(std::time::Duration::from_secs(5))
-            .unwrap();
+        reaped.wait_deadline(Duration::from_secs(5)).unwrap();
         hit.hold(&reaped);
         let last = lingering();
         hit.hold(&last);
