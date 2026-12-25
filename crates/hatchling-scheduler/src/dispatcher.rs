@@ -364,7 +364,8 @@ pub trait Run {
         None
     }
 
-    /// The chat has noted what it was given: it's answered from now on.
+    /// The chat has noted what it was given: it needn't wait for that any
+    /// longer.
     fn begun(&self) {}
 
     /// The model server it calls, as a `host:port`: what it was told went

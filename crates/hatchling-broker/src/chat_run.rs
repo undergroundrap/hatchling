@@ -1341,6 +1341,13 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// was given: a conversation that read from outside `earlier`, `files`,
     /// and what the owner `said` (#794).
     fn marks(&self, cell: &str, sent_in: u64, said: &[String], earlier: bool, files: bool) {
+        // Held before it's registered: no run counts as clean that its pastes
+        // aren't held for.
+        for text in said {
+            if crate::conversation_taint::pasted(text) {
+                crate::conversation_taint::held(cell, text);
+            }
+        }
         crate::conversation_taint::began(cell, earlier, files);
         if sent_in == self.conversation && self.skills_told {
             crate::conversation_taint::told_earlier(cell);
@@ -1435,9 +1442,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
+                    if others {
+                        crate::conversation_taint::held(&cell, &message.text);
+                    }
                     self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
-                    run.begun();
                     // Noted before what it was given is kept, so whoever
                     // deletes that finds the run it was given to (WO-081).
                     if !self
@@ -1456,6 +1465,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             others,
                         },
                     );
+                    run.begun();
                 }
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
@@ -5212,6 +5222,65 @@ mod tests {
         let run = spent(None, "run-said-answered");
         run_through(&mut answering, &SpentSeen::default(), run, second, 0);
         assert!(owner.has_kept(&[first, second]));
+    }
+
+    /// What a run has of the chat's notes as it's told that they're there:
+    /// whether the message it answers is held for it, and whether it's the
+    /// one message it was sent.
+    struct NotedIn(&'static str, std::rc::Rc<RefCell<Vec<(bool, bool)>>>);
+
+    impl Run for NotedIn {
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            None
+        }
+
+        fn cell_id(&self) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+
+        fn begun(&self) {
+            let held = crate::conversation_taint::from_paste(self.0, NOTED);
+            let sent = crate::conversation_taint::said(self.0, |run| run.sent.len());
+            self.1.borrow_mut().push((held, sent == Some(1)));
+        }
+    }
+
+    /// The message a [`NotedIn`] answers.
+    const NOTED: &str = "The dentist is on Friday at nine.";
+
+    /// Launches one [`NotedIn`].
+    struct OneNotedIn(RefCell<Option<NotedIn>>);
+
+    impl Launcher for OneNotedIn {
+        type Run = NotedIn;
+
+        fn launch(&self, _: RunRequest) -> Result<NotedIn, String> {
+            self.0.borrow_mut().take().ok_or_else(String::new)
+        }
+    }
+
+    /// A run is told that what it was given is noted once, when all of it is.
+    #[test]
+    fn a_run_goes_on_once_all_it_was_given_is_noted() {
+        for (put, cell) in [(true, "run-noted-put"), (false, "run-noted-own")] {
+            let owner = crate::said::tests::Owner::new(cell);
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+            let mut chat =
+                Chat::<NotedIn, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .with_follow_ups(&owner.hub);
+            if put {
+                owner.hub.put_in_box();
+            }
+            let seen = std::rc::Rc::default();
+            let run = NotedIn(cell, std::rc::Rc::clone(&seen));
+            let launches = OneNotedIn(RefCell::new(Some(run)));
+            let (answers, now) = (Answers::default(), Timestamp::now());
+            let sent = || Some((message(NOTED), 0));
+            let step = chat.step(sent, 0, &launches, &answers, now);
+            assert_eq!(step, Step::Started);
+            assert_eq!(*seen.borrow(), [(put, true)]);
+        }
     }
 
     /// WO-081: of a run that was given a file, read a page and ran a tool, what

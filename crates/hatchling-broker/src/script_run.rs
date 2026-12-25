@@ -294,8 +294,9 @@ impl<R: Run> Run for ScriptRun<R> {
     }
 
     fn begun(&self) {
-        if let Self::Other(run) = self {
-            run.begun();
+        match self {
+            Self::Script(_) => (),
+            Self::Other(run) => run.begun(),
         }
     }
 

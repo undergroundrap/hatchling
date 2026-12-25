@@ -89,8 +89,9 @@ impl<R: Run> Run for FeedRun<R> {
     }
 
     fn begun(&self) {
-        if let Self::Other(run) = self {
-            run.begun();
+        match self {
+            Self::Ready(_) => (),
+            Self::Other(run) => run.begun(),
         }
     }
 
