@@ -598,11 +598,30 @@ impl<'a> Ops<'a> {
     /// The owner's `action` on the model: read it, choose it, choose how
     /// hard it thinks, or switch its server.
     fn model(&self, action: &UiAction) -> (UiActionResult, ApiOutcome) {
-        if let UiAction::SetModel { name } = action {
-            return self.set_model(name.as_deref());
+        use crate::model_choice::Shown;
+        if let UiAction::SetModel {
+            name,
+            server,
+            endpoint,
+        } = action
+        {
+            let shown = Shown {
+                server: server.as_deref(),
+                endpoint: endpoint.as_deref(),
+            };
+            return self.set_model(name.as_deref(), shown);
         }
-        if let UiAction::SetModelReasoning { reasoning } = action {
-            return self.set_model_reasoning(*reasoning);
+        if let UiAction::SetModelReasoning {
+            reasoning,
+            server,
+            endpoint,
+        } = action
+        {
+            let shown = Shown {
+                server: server.as_deref(),
+                endpoint: endpoint.as_deref(),
+            };
+            return self.set_model_reasoning(*reasoning, shown);
         }
         if let UiAction::SwitchModelServer {
             other,
@@ -622,12 +641,17 @@ impl<'a> Ops<'a> {
     }
 
     /// Chooses `name` as the model runs call, or the operator's again with
-    /// none, answered with the model as it then stands.
-    fn set_model(&self, name: Option<&str>) -> (UiActionResult, ApiOutcome) {
+    /// none, answered with the model as it then stands. Only while the
+    /// server the owner was `shown` is the one in use.
+    fn set_model(
+        &self,
+        name: Option<&str>,
+        shown: crate::model_choice::Shown<'_>,
+    ) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::NotSet;
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         let available = self.models_listed();
-        match crate::model_choice::set(&self.config.scheduler, name, available.as_deref()) {
+        match crate::model_choice::set(&self.config.scheduler, name, available.as_deref(), shown) {
             Ok(limited) => {
                 self.tell_limited(limited);
                 crate::model_hold::let_go(&self.config.scheduler);
@@ -653,14 +677,16 @@ impl<'a> Ops<'a> {
     }
 
     /// Chooses how hard the model in use thinks, or the operator's again
-    /// with none (WO-063), answered with the model as it then stands.
+    /// with none (WO-063), answered with the model as it then stands. Only
+    /// while the server the owner was `shown` is the one in use.
     fn set_model_reasoning(
         &self,
         reasoning: Option<hatchling_core::ModelReasoning>,
+        shown: crate::model_choice::Shown<'_>,
     ) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::NotSet;
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
-        match crate::model_choice::set_reasoning(&self.config.scheduler, reasoning) {
+        match crate::model_choice::set_reasoning(&self.config.scheduler, reasoning, shown) {
             Ok(()) => {
                 tracing::info!(
                     reasoning = reasoning.map(hatchling_core::ModelReasoning::as_setting),
@@ -4111,7 +4137,11 @@ mod tests {
         let owner = caller(&held);
         let partial = caller(held.get(..1).unwrap_or_default());
         let mut replies = Replies::default();
-        let choose = |reasoning| UiAction::SetModelReasoning { reasoning };
+        let choose = |reasoning| UiAction::SetModelReasoning {
+            reasoning,
+            server: None,
+            endpoint: Some(String::from("https://models.example/v1")),
+        };
         assert_eq!(
             ops.handle(&partial, &choose(Some(High)), &mut replies),
             (
@@ -4173,6 +4203,8 @@ mod tests {
         let mut replies = Replies::default();
         let choose = |name: Option<&str>| UiAction::SetModel {
             name: name.map(str::to_owned),
+            server: None,
+            endpoint: Some(String::from("https://models.example/v1")),
         };
         for action in [UiAction::ReadModel {}, choose(Some("gemma4:12b"))] {
             assert_eq!(
@@ -4304,6 +4336,8 @@ mod tests {
         };
         let choose = |name: &str| UiAction::SetModel {
             name: Some(String::from(name)),
+            server: Some(String::from("first")),
+            endpoint: Some(String::from("https://openrouter.ai/api/v1")),
         };
         let to_other = |other| UiAction::SwitchModelServer {
             other,
@@ -4455,6 +4489,80 @@ mod tests {
             "{result:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A choice of a model, or of how hard it thinks, is only for the server
+    /// and address it names: for another, or one that names none, as before
+    /// v50, it's refused as a switch to a server that moved is, and nothing
+    /// changes (#1441).
+    #[test]
+    fn a_choice_for_another_server_is_refused_and_changes_nothing() {
+        let dir = scratch("api-made-for");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("anthropic"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-5"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        crate::model_choice::switch(&config.scheduler, true, &|_| true).unwrap();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        // As they come in, so that what's left out is what's left out there.
+        let ask = |action: serde_json::Value| {
+            let action: UiAction = serde_json::from_value(action).unwrap();
+            ops.handle(&caller(&held), &action, &mut Replies::default())
+        };
+        let read = || ask(serde_json::json!({"action": "read_model"}));
+        let before = read();
+        let choices = [
+            serde_json::json!({"action": "set_model", "name": "small"}),
+            serde_json::json!({"action": "set_model"}),
+            serde_json::json!({"action": "set_model_reasoning", "reasoning": "high"}),
+            serde_json::json!({"action": "set_model_reasoning"}),
+        ];
+        let made_for = |choice: &serde_json::Value, shown: serde_json::Value| {
+            let mut action = choice.clone();
+            let named = shown.as_object().unwrap().clone();
+            action.as_object_mut().unwrap().extend(named);
+            ask(action)
+        };
+        for shown in [
+            serde_json::json!({}),
+            serde_json::json!({"server": "first", "endpoint": "https://models.example/v1"}),
+            serde_json::json!({"server": "anthropic", "endpoint": "https://models.example/v1"}),
+            serde_json::json!({"server": "first", "endpoint": "https://api.anthropic.com/v1"}),
+        ] {
+            for choice in &choices {
+                assert!(
+                    made_for(choice, shown.clone())
+                        == (
+                            UiActionResult::Refused {
+                                reason: ActionRefusal::BadRequest
+                            },
+                            ApiOutcome::Refused
+                        ),
+                    "a choice for another server wasn't refused as one"
+                );
+                assert!(read() == before, "a refused choice changed the model");
+            }
+        }
+        let there =
+            serde_json::json!({"server": "anthropic", "endpoint": "https://api.anthropic.com/v1"});
+        for choice in &choices {
+            let (result, outcome) = made_for(choice, there.clone());
+            assert_eq!(outcome, ApiOutcome::Served);
+            assert!(
+                matches!(&result, UiActionResult::Model { model } if model.server.as_deref() == Some("anthropic")),
+                "a choice for the server in use is taken"
+            );
+        }
     }
 
     /// A switch by name is checked as the other is: egress grants the

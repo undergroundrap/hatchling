@@ -257,8 +257,8 @@ STATES = {
     # A choice held on its way; and one that couldn't be sent, beside one left from another model.
     'connected, general, a choice on its way': GENERAL + "general.model = { kind: 'read', model: { ...served, chosen: 'qwen3.5:9b', reasoningChosen: 'high' } }; app.adapter.model.check = () => new Promise(resolve => { window.__answer = () => resolve(general.model); }); app.openSettings('general'); window.__before = (" + BUTTONS + ")(); choose('field-model', 'gemma4:12b'); return (async () => { for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); document.querySelector('#use-this-model').focus(); document.querySelector('#use-this-model').click(); for (let frame = 0; frame < 120 && !document.querySelector('.waiting-label'); frame++) await new Promise(requestAnimationFrame); })();",
     # The chat while a choice of a model is on its way, with a message that waits for it; and one that wasn't taken, its message back in the box.
-    'a message waiting for the model': GENERAL + "app.adapter.model.check = () => new Promise(resolve => { window.__answer = () => resolve(general.model); }); app.render(); document.querySelector('#model-menu-trigger').click(); [...document.querySelectorAll('#model-menu .menu-popover > button')].find(row => row.textContent === 'qwen3.5:9b').click(); return (async () => { const drawn = async test => { for (let frame = 0; frame < 120 && !test(); frame++) await new Promise(requestAnimationFrame); }; await drawn(() => document.querySelector('#model-menu-trigger').textContent.startsWith('Changing')); app.delivery.enqueue(app.ui.chatId, 'Plan the week with me.', []); await drawn(() => document.querySelector('.outbox-row')); })();",
-    'a message back from a model not taken': GENERAL + "app.adapter.model.check = async () => ({ kind: 'failed', detail: 'No.' }); app.render(); document.querySelector('#model-menu-trigger').click(); [...document.querySelectorAll('#model-menu .menu-popover > button')].find(row => row.textContent === 'qwen3.5:9b').click(); app.delivery.enqueue(app.ui.chatId, 'Plan the week with me.', []); return (async () => { for (let frame = 0; frame < 120 && !document.querySelector('#sent-back'); frame++) await new Promise(requestAnimationFrame); })();",
+    'a message waiting for the model': GENERAL + "app.adapter.model.choose = () => new Promise(resolve => { window.__answer = () => resolve({ ok: true, message: 'Done.' }); }); app.render(); document.querySelector('#model-menu-trigger').click(); [...document.querySelectorAll('#model-menu .menu-popover > button')].find(row => row.textContent === 'qwen3.5:9b').click(); return (async () => { const drawn = async test => { for (let frame = 0; frame < 120 && !test(); frame++) await new Promise(requestAnimationFrame); }; await drawn(() => document.querySelector('#model-menu-trigger').textContent.startsWith('Changing')); app.delivery.enqueue(app.ui.chatId, 'Plan the week with me.', []); await drawn(() => document.querySelector('.outbox-row')); })();",
+    'a message back from a model not taken': GENERAL + "app.adapter.model.choose = async () => ({ ok: false, message: 'No.' }); app.render(); document.querySelector('#model-menu-trigger').click(); [...document.querySelectorAll('#model-menu .menu-popover > button')].find(row => row.textContent === 'qwen3.5:9b').click(); app.delivery.enqueue(app.ui.chatId, 'Plan the week with me.', []); return (async () => { for (let frame = 0; frame < 120 && !document.querySelector('#sent-back'); frame++) await new Promise(requestAnimationFrame); })();",
     'connected, general, a choice not sent': GENERAL + "app.openSettings('general'); choose('field-reasoning', 'high'); general.model = { kind: 'read', model: { ...served, chosen: 'qwen3.5:9b' } }; app.adapter.model.check = async () => ({ kind: 'failed', detail: 'No.' }); void app.run({ type: 'settings.telemetry', value: false }, true); return (async () => { const drawn = async id => { for (let frame = 0; frame < 120 && !document.querySelector(id); frame++) await new Promise(requestAnimationFrame); }; await drawn('.choice-said'); choose('field-model', 'gemma4:12b'); document.querySelector('#use-this-model').click(); await drawn('#use-this-model-unsent'); })();",
     'connected, general, security keys, not read': GENERAL + "refuse('could-not'); app.openSettings('general'); document.querySelector('#open-vault-keys').click();",
     'connected, general, not connected any more': GENERAL + LOST + "app.openSettings('general');",
@@ -1608,19 +1608,20 @@ class AccessibilityTests(unittest.TestCase):
         self.page.mouse.click(heading['x'] + 10, heading['y'] + heading['height'] / 2)
         self.page.wait_for_function("() => document.querySelector('#model-address > summary').textContent.startsWith('OpenRouter')")
 
-    def test_a_choice_for_a_server_that_changed_is_not_sent(self):
+    def test_a_choice_for_a_server_that_changed_changes_nothing(self):
         self.open(1280, 900)
         self.reach('connected, general, chosen and not applied')
-        # The page hasn't been told: only the reading before it's sent says so.
+        # The page hasn't been told: Hatchling refuses it, and the reading after says why.
         self.page.evaluate("""() => {
             const general = window.__general;
+            window.__app.adapter.model.choose = async (chosen, { server, endpoint }) => { window.__asked.push([chosen, server, endpoint]); return { ok: false, message: 'No.', isRefusedAsAsked: true }; };
             window.__app.adapter.model.check = async () => general.model = { kind: 'read', model: { ...general.model.model, endpoint: 'https://openrouter.ai/api/v1', server: 'other' } };
             document.querySelector('#use-this-model').focus();
         }""")
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('#model-address > summary').textContent.startsWith('OpenRouter')")
-        self.assertIn('Nothing was sent: the model or its server was changed somewhere else.', self.page.locator('.toast').last.text_content())
-        self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => each === 'qwen3.5:9b')"), [])
+        self.assertIn('Nothing was changed: another server answers now than the one you were shown.', self.page.locator('.toast').last.text_content())
+        self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => Array.isArray(each))"), [['qwen3.5:9b', 'first', 'http://127.0.0.1:11434/v1']])
         self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'use-this-model')
 
     def test_one_change_to_the_model_at_a_time(self):

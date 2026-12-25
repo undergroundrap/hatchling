@@ -102,10 +102,12 @@ const press = (page, id) => formOf(page, id).listeners.get('submit')({ preventDe
 /** The page with ports that take a choice, or don't, and what they were sent. */
 function choosing(more = {}) {
     const ctx = context({ model: { kind: 'read', model: { ...MODEL, available: ['gemma4:12b', 'qwen3.5:9b'], ...more } }, setup: { kind: 'read', setup: { ...SETUP, away: 7 } } });
-    const sent = [], said = [], answer = { ok: true };
+    const sent = [], said = [], madeFor = [], answer = { ok: true };
     const model = () => ctx.state_.model.model;
-    const take = (what, change) => value => {
+    const take = (what, change) => (value, shown) => {
         sent.push([what, value]);
+        if (shown !== undefined)
+            madeFor.push([shown.server, shown.endpoint]);
         if (answer.ok)
             change(value);
         return Promise.resolve({ ok: answer.ok, message: answer.ok ? 'Done.' : 'It said no.' });
@@ -119,7 +121,7 @@ function choosing(more = {}) {
     ctx.dialogs.open = title => { said.push(title); };
     ctx.render = () => { };
     const unapplied = new Map();
-    return { ctx, sent, said, answer, unapplied, draw: () => generalTab(ctx, navigation('', unapplied)) };
+    return { ctx, sent, said, madeFor, answer, unapplied, draw: () => generalTab(ctx, navigation('', unapplied)) };
 }
 const CHOICES = [['model', 'field-model', 'use-this-model', 'gemma4:12b', 'qwen3.5:9b', 'qwen3.5:9b'], ['thinking', 'field-reasoning', 'think-this-way', 'provider-default', 'high', 'high'], ['away', 'field-away-after', 'save-away-after', '7', '30', 30]];
 test('a choice\'s button is quiet, and says so, until something else is chosen than what\'s set', async () => {
@@ -405,19 +407,15 @@ test('the page is drawn again when what it shows changes: the connection, how ea
 });
 test('a choice goes only to the server and model the page shows: changed somewhere else, nothing is sent, and that\'s said', async () => {
     const elsewhere = { endpoint: 'https://openrouter.ai/api/v1', server: 'openrouter' };
-    for (const [field, value, changed, sends] of [
-        ['field-model', 'qwen3.5:9b', elsewhere, false], ['field-model', 'qwen3.5:9b', { server: 'other' }, false], ['field-model', 'qwen3.5:9b', { endpoint: elsewhere.endpoint }, false], ['field-reasoning', 'high', elsewhere, false], ['field-reasoning', 'high', { chosen: 'qwen3.5:9b' }, false], ['field-reasoning', 'high', { reasoningConfigured: 'low' }, false],
-        // Its server is the same, so a model chosen for it still goes there.
-        ['field-model', 'qwen3.5:9b', { chosen: 'third' }, true],
-    ]) {
+    for (const changed of [elsewhere, { server: 'other' }, { endpoint: elsewhere.endpoint }, { chosen: 'qwen3.5:9b' }, { reasoningConfigured: 'low' }]) {
         const { ctx, sent, said, draw } = choosing(), page = draw();
-        choose(page, field, value);
+        choose(page, 'field-reasoning', 'high');
         // Only a fresh reading tells: the page was drawn before it.
         ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(ctx.state_.model); };
-        press(page, field);
+        press(page, 'field-reasoning');
         await settle();
-        assert.equal(sent.length, sends ? 1 : 0, JSON.stringify(changed));
-        assert.match(said[0], sends ? /^Done\.$/u : /^Nothing was sent: the model or its server was changed somewhere else/u);
+        assert.equal(sent.length, 0, JSON.stringify(changed));
+        assert.match(said[0], /^Nothing was sent: the model or its server was changed somewhere else/u);
     }
     for (const [back, shown, changed] of [['Back to gemma4:12b', { chosen: 'qwen3.5:9b' }, { configured: 'third' }], ['Back to Hatchling’s setting', { reasoningChosen: 'high' }, elsewhere]]) {
         const { ctx, sent, said, draw } = choosing(shown), page = draw();
@@ -427,11 +425,35 @@ test('a choice goes only to the server and model the page shows: changed somewhe
         assert.deepEqual([sent, said.length], [[], 1], back);
     }
 });
+test('a model chosen by its name goes with the server the page shows: refused as another answers, the card shows that one, and says so', async () => {
+    const SERVER = [null, MODEL.endpoint];
+    for (const [changed, says] of [[{ endpoint: 'https://openrouter.ai/api/v1', server: 'openrouter', configured: 'glm' }, /^Nothing was changed: another server answers now than the one you were shown\. It’s glm, hosted at openrouter\.ai\./u], [{ chosen: 'third' }, /^It said no\.$/u]]) {
+        const { ctx, sent, said, madeFor, draw } = choosing(), page = draw(), taken = ctx.model.choose;
+        // What Hatchling has by then, and the page doesn't know.
+        ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(ctx.state_.model); };
+        ctx.model.choose = (_, shown) => { madeFor.push([shown.server, shown.endpoint]); return Promise.resolve({ ok: false, message: 'It said no.', isRefusedAsAsked: true }); };
+        choose(page, 'field-model', 'qwen3.5:9b');
+        press(page, 'field-model');
+        await settle();
+        assert.deepEqual([madeFor, said.length], [[SERVER], 1]);
+        assert.match(said[0], says);
+        assert.match(text(draw()), changed.chosen === undefined ? /^.*glm.*OpenRouter/u : /third/u);
+        ctx.model.choose = taken;
+        assert.deepEqual(sent, []);
+    }
+    // For the one that answers, it's taken at once: nothing is read before it.
+    const { ctx, sent, madeFor, draw } = choosing(), page = draw();
+    ctx.model.check = () => { throw new Error('read'); };
+    choose(page, 'field-model', 'qwen3.5:9b');
+    press(page, 'field-model');
+    await settle();
+    assert.deepEqual([sent, madeFor], [[['model', 'qwen3.5:9b']], [SERVER]]);
+});
 test('a choice made when the model can\'t be read again isn\'t sent: the card and the choice stay, and why is said beside the button', async () => {
-    const cases = [['field-model', 'use-this-model', 'qwen3.5:9b'], ['field-reasoning', 'think-this-way', 'high'], [null, 'model-as-set-up'], [null, 'think-as-set-up']];
+    const cases = [['field-model', 'use-this-model', 'gemma4:12b'], ['field-reasoning', 'think-this-way', 'high'], [null, 'model-as-set-up'], [null, 'think-as-set-up']];
     for (const [failure, why] of [[failed('Not connected.'), /^Nothing was sent, as Hatchling didn’t say which model it uses now\. Try again once it answers\.$/u], [failed('This connection may not read the model.', 'may-not'), /^Nothing was sent\. This connection may not read the model\.$/u]])
         for (const [field, button, value] of cases) {
-            const { ctx, sent, said, draw, unapplied } = choosing(field === null ? { chosen: 'third', reasoningChosen: 'low' } : {}), page = draw(), was = text(page), check = ctx.model.check;
+            const { ctx, sent, said, draw, unapplied } = choosing(field === null ? { chosen: 'third', reasoningChosen: 'low' } : field === 'field-model' ? { chosen: 'third' } : {}), page = draw(), was = text(page), check = ctx.model.check;
             ctx.model.check = () => Promise.resolve(failure);
             if (field === null)
                 byId(page, button).listeners.get('click')();
@@ -472,7 +494,8 @@ test('while one change to the model is on its way none of the card\'s buttons ca
         ctx.dialogs.confirm = (title, description, confirmed) => { confirmed(); };
         const before = JSON.stringify(generalReads(ctx)), stop = watchAsked(() => { drawn.push(modelAsked(ctx.model)?.step ?? null); });
         const page = draw();
-        choose(page, 'field-model', 'qwen3.5:9b');
+        // The one set up, which is read again before it's gone back to.
+        choose(page, 'field-model', 'gemma4:12b');
         choose(page, 'field-reasoning', 'high');
         const ask = id => (asks[id] ?? (on => byId(on, id).listeners.get('click')()));
         ask(pressed)(page);
@@ -512,20 +535,19 @@ test('while one change to the model is on its way none of the card\'s buttons ca
     }
 });
 test('a model that changes between the reading and the sending, as far as the app knows, is sent nothing', async () => {
-    for (const changed of [{ server: 'other' }, { endpoint: 'https://openrouter.ai/api/v1' }, { chosen: 'third' }]) {
-        const { ctx, sent, said, draw } = choosing(), page = draw(), was = ctx.state_.model;
-        choose(page, 'field-model', 'qwen3.5:9b');
+    const level = page => { choose(page, 'field-reasoning', 'high'); press(page, 'field-reasoning'); }, back = page => byId(page, 'model-as-set-up').listeners.get('click')();
+    for (const [ask, changed] of [[level, { server: 'other' }], [level, { endpoint: 'https://openrouter.ai/api/v1' }], [level, { chosen: 'qwen3.5:9b' }], [back, { chosen: 'qwen3.5:9b' }]]) {
+        const { ctx, sent, said, draw } = choosing({ chosen: 'third' }), page = draw(), was = ctx.state_.model;
         ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...was.model, ...changed } }; return Promise.resolve(was); };
-        press(page, 'field-model');
+        ask(page);
         await settle();
         assert.deepEqual(sent, [], JSON.stringify(changed));
         assert.match(said[0], /^Nothing was sent: the model or its server was changed/u);
     }
     // Nor when what's known by then is that it couldn't be read.
     const { ctx, sent, draw } = choosing(), page = draw(), was = ctx.state_.model;
-    choose(page, 'field-model', 'qwen3.5:9b');
     ctx.model.check = () => { ctx.state_.model = failed('No.'); return Promise.resolve(was); };
-    press(page, 'field-model');
+    level(page);
     await settle();
     assert.deepEqual(sent, []);
 });

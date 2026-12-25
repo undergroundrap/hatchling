@@ -55,6 +55,13 @@ export interface ModelServerView {
     readonly endpoint: string | null;
     readonly name: string | null;
 }
+/** The server the owner was shown as they chose, by its name and address: a choice is for that one alone (#1441). */
+export type ShownServer = Pick<ModelView, 'server' | 'endpoint'>;
+/** What came of a choice sent for a `ShownServer`. */
+export type ChoiceResult = CommandResult & {
+    /** Set when Hatchling refused the choice as one it can't take: another server may answer now than the one shown, which it doesn't say itself, so the model is read again before the owner is told why. */
+    readonly isRefusedAsAsked?: boolean;
+};
 /** The model as last read: not yet, couldn't be, or what the broker said. */
 export type ModelState = {
     readonly kind: 'unread';
@@ -75,12 +82,12 @@ export interface ModelPort {
     check(): Promise<ModelState>;
     /** A choice sets out: what would start the agent waits until what this returns is called, with whether the choice was taken. */
     settling(): (isTaken: boolean) => void;
-    /** Use `name` from the next run on; null goes back to the installed model. */
-    choose(name: string | null): Promise<CommandResult>;
+    /** Use `name`, on the server that was `shown`, from the next run on; null goes back to the installed model. The broker changes nothing once another server answers. */
+    choose(name: string | null, shown: ShownServer): Promise<ChoiceResult>;
     /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */
     switchServer(server: string, endpoint: string | null): Promise<CommandResult>;
-    /** Ask the model in use to think as `reasoning` says from the next run on; null goes back to the operator's setting (WO-063). */
-    chooseReasoning(reasoning: Reasoning | null): Promise<CommandResult>;
+    /** Ask the model in use to think as `reasoning` says from the next run on; null goes back to the operator's setting (WO-063). For the server that was `shown`, as `choose`. */
+    chooseReasoning(reasoning: Reasoning | null, shown: ShownServer): Promise<ChoiceResult>;
 }
 /** Whether `endpoint` is a server on this machine: the owner's words stay here. */
 export function onThisMachine(endpoint: string | null): boolean {
