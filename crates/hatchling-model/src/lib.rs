@@ -33,6 +33,7 @@
 //!
 //! [loop_model]: hatchling_loop::Model
 
+pub mod come_back;
 pub mod endpoint;
 pub mod error;
 pub mod messages;
@@ -42,12 +43,13 @@ pub mod responses;
 pub mod stream;
 pub mod transport;
 
+pub use come_back::ComeBack;
 pub use endpoint::{Endpoint, LOCAL_HOST};
 pub use error::Error;
 pub use messages::{MESSAGES_MAX_TOKENS, MessagesProvider};
 pub use provider::{
-    ATTEMPTS, ChatCompletionsProvider, MAX_REQUEST_BYTES, MIN_CONTEXT_WINDOW, ProviderConfig,
-    check_context_window, refused_as_written, refused_key,
+    ATTEMPTS, ChatCompletionsProvider, LONGEST_WAIT, MAX_REQUEST_BYTES, MIN_CONTEXT_WINDOW,
+    ProviderConfig, check_context_window, refused_as_written, refused_key,
 };
 pub use redact::{REDACTED, Redactor};
 pub use responses::{RESPONSES_MAX_OUTPUT_TOKENS, ResponsesProvider};

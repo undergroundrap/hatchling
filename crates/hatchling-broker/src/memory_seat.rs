@@ -94,6 +94,11 @@ pub enum NothingCame {
     /// Its model's provider refused Hatchling's key, as the broker saw it
     /// (#1444).
     KeyRefused,
+    /// Its model's calls are used up for now, as the broker saw it (#1444).
+    CallsUsedUp {
+        /// Until when, in Unix seconds.
+        until: i64,
+    },
 }
 
 impl NothingCame {
@@ -108,11 +113,16 @@ impl NothingCame {
 
     /// Why its run came to nothing, once the broker's own sight of its model
     /// calls is counted in: `key_refused` when the last was turned away for
-    /// the key. A step whose output was judged came to that, all the same.
+    /// the key, `used_up` until when when it was as they're used up. A step
+    /// whose output was judged came to that, all the same.
     #[must_use]
-    pub const fn seen(self, key_refused: bool) -> Self {
-        if key_refused && matches!(self, Self::Unsaid | Self::Unfinished) {
+    pub const fn seen(self, key_refused: bool, used_up: Option<i64>) -> Self {
+        if !matches!(self, Self::Unsaid | Self::Unfinished) {
+            self
+        } else if key_refused {
             Self::KeyRefused
+        } else if let Some(until) = used_up {
+            Self::CallsUsedUp { until }
         } else {
             self
         }
@@ -120,12 +130,13 @@ impl NothingCame {
 
     /// How the clock takes it. A run whose words the owner deleted is as if
     /// it hadn't started: it runs again at once with what's left. One whose
-    /// key was refused is no try, and runs again once the key is taken. Any
-    /// other failed, and waits for its time.
+    /// model's provider turned it away is no try, and runs again once that's
+    /// over. Any other failed, and waits for its time.
     const fn outcome(self) -> Outcome {
         match self {
             Self::Deleted => Outcome::Stopped,
             Self::KeyRefused => Outcome::KeyRefused,
+            Self::CallsUsedUp { until } => Outcome::CallsUsedUp { until },
             Self::Untold
             | Self::Unsaid
             | Self::Refused(_)
@@ -151,6 +162,7 @@ impl std::fmt::Display for NothingCame {
                 f.write_str("whether the owner deleted any of what it was given can't be read")
             }
             Self::KeyRefused => f.write_str("the model's provider refused Hatchling's key"),
+            Self::CallsUsedUp { .. } => f.write_str("the model's calls are used up for now"),
         }
     }
 }
@@ -373,6 +385,24 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
     type Run = MemoryRun<'scope, 'env>;
 
     fn start(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        self.start_run(name, missed, HeldHit::default())
+    }
+
+    fn start_last(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        let hit = HeldHit::default();
+        hit.last_try();
+        self.start_run(name, missed, hit)
+    }
+}
+
+impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
+    /// Starts `name`'s run, ended by `hit`.
+    fn start_run(
+        &self,
+        name: &str,
+        missed: bool,
+        hit: HeldHit,
+    ) -> Result<MemoryRun<'scope, 'env>, String> {
         if name != LOOP {
             return Err(format!("no background loop named {name:?} can run"));
         }
@@ -385,7 +415,6 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             packet
                 .env()
                 .map_err(|error| format!("its packet can't be handed over: {error}"))?;
-            let hit = HeldHit::default();
             let cell = self
                 .cells
                 .launch_seat(LOOP, packet, missed, hit.clone(), model)?;
@@ -712,6 +741,7 @@ impl background::Run for MemoryRun<'_, '_> {
         };
         let ended = hatchling_scheduler::Run::poll(cell)?;
         let key_refused = hit.key_refused();
+        let used_up = hit.used_up();
         let run =
             hatchling_scheduler::Run::cell_id(cell).unwrap_or_else(|| format!("background-{LOOP}"));
         // Stopped as it ended: what it said, if anything, isn't applied.
@@ -721,7 +751,7 @@ impl background::Run for MemoryRun<'_, '_> {
         let ending = hatchling_scheduler::Run::ending(cell);
         Some(ended.map_or_else(
             |_| {
-                let reason = NothingCame::Unsaid.seen(key_refused);
+                let reason = NothingCame::Unsaid.seen(key_refused, used_up);
                 tracing::warn!(?ending, %reason, "the memory loop's seat failed");
                 reason.outcome()
             },
@@ -731,7 +761,7 @@ impl background::Run for MemoryRun<'_, '_> {
                     Outcome::Done
                 }
                 Err(reason) => {
-                    let reason = reason.seen(key_refused);
+                    let reason = reason.seen(key_refused, used_up);
                     tracing::warn!(%reason, "the memory loop's run came to nothing");
                     if reason.the_windows() {
                         self.refused_for_window();
@@ -751,6 +781,11 @@ impl background::Run for MemoryRun<'_, '_> {
 
     fn more(&self) -> bool {
         self.more
+    }
+
+    fn answered(&self) -> bool {
+        let hit = self.cell.as_ref().map(|(_, hit)| hit);
+        hit.is_some_and(HeldHit::had_answer)
     }
 }
 

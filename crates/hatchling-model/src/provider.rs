@@ -152,6 +152,13 @@ pub(crate) const fn refused(status: u16) -> bool {
 /// mid-stream has.
 const MID_STREAM_WAITS: u32 = 2;
 
+/// The longest a server may ask a request turned away as too many (429) to
+/// wait and still have it asked again.
+///
+/// Past this, as at a used-up day, the agent lets it fail, and the broker
+/// keeps what nobody waits for until the time given (#1066, #1444).
+pub const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// What `ask` answers, asked again while its provider has too many
 /// requests (429) and `transport` waits for it (#1066). These aren't among
 /// the [`ATTEMPTS`]: it hasn't failed.

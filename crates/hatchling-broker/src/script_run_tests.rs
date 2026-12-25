@@ -288,6 +288,8 @@ struct Agents(AtomicU32);
 
 /// Why [`Agents`] start none.
 const NO_AGENT: &str = "no agent in this test";
+/// What [`Agents`] says of a run on its last try.
+const LAST_TRY: &str = "no agent, for the last time";
 
 #[derive(Debug)]
 struct Never;
@@ -304,6 +306,10 @@ impl Launcher for &Agents {
     fn launch(&self, _: RunRequest) -> Result<Never, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(String::from(NO_AGENT))
+    }
+
+    fn launch_last(&self, _: RunRequest) -> Result<Never, String> {
+        Err(String::from(LAST_TRY))
     }
 }
 
@@ -657,6 +663,36 @@ fn a_scripts_run_has_no_part_in_a_refused_key() {
         let of = &world.config.scheduler;
         assert_eq!(hold(of, at(due + 2)), noted, "{hour}: noted otherwise");
         assert_eq!(hold_schedules(of, at(due + 2)), noted, "{hour}");
+    }
+}
+
+/// Nor has it a part in calls that are used up: it runs on its time while
+/// they are, and the owner isn't told of them for it (#1444).
+#[test]
+fn a_scripts_run_does_not_wait_for_used_up_calls() {
+    use crate::model_hold::{Connection, Notice, Why, hold, turned_away};
+    use hatchling_scheduler::ModelHold;
+    let mut world = World::new("used-up");
+    let of = &mut world.config.scheduler;
+    of.model_endpoint = Some(String::from("https://script.used.test/v1"));
+    of.model_name = Some(String::from("m"));
+    let server = Connection::of("https://script.used.test/v1", "m").unwrap();
+    let first = world.stored().next_due;
+    let until = first + 9 * 3_600;
+    turned_away(&server, Why::UsedUp { until }, first - 60, first - 60);
+    crate::own_lists::forty_servers_beside();
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::app_stream::stream(&world.config).attach(Arc::clone(&bus));
+    let mut notice = Notice::default();
+    for (hour, out) in (0_i64..).zip([DRY, FAILS]) {
+        let due = first + hour * 3_600;
+        let computer = Computer::with(&[out]);
+        let _ = world.due(&computer, &Agents::default(), due);
+        assert_eq!(computer.scripts().len(), 1, "{hour}: it waits");
+        let now = at(due + 2);
+        assert_eq!(hold(&world.config.scheduler, now), ModelHold::On);
+        notice.look(&world.config, now);
+        assert!(bus.after(None).is_empty(), "{hour}: its owner is told");
     }
 }
 
@@ -1503,6 +1539,20 @@ fn a_record_that_lost_its_script_starts_no_agent() {
     assert!(computer.scripts().is_empty());
 }
 
+/// Nor is it as the run's last try (#1444).
+#[test]
+fn a_record_that_lost_its_script_starts_no_agent_as_a_last_try() {
+    let world = World::new("older-last");
+    let request = world.turn(None, false).request;
+    world.store().forget_script(&world.id);
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, None, &computer, &agents);
+        let started = launcher.launch_last(request).map(|_| ());
+        assert_eq!(started, Err(String::from(LOST_SCRIPT)));
+    });
+}
+
 /// Only a schedule's own run is looked at for a script it lost: a chat's
 /// starts whatever its name is, and any does where nothing is scheduled.
 #[test]
@@ -1520,6 +1570,8 @@ fn a_run_that_is_no_schedules_starts_as_it_did() {
         let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
         std::thread::scope(|scope| {
             let launcher = world.launcher(scope, None, &computer, &agents);
+            let last = launcher.launch_last(request.clone()).map(|_| ());
+            assert_eq!(last, Err(String::from(LAST_TRY)), "{name}: as its last try");
             let started = launcher.launch(request).map(|_| ());
             assert_eq!(started, Err(String::from(NO_AGENT)), "{name}");
         });
@@ -1543,15 +1595,21 @@ impl Run for InACell {
     fn server(&self) -> Option<String> {
         Some(String::from("server-7"))
     }
+
+    fn answered(&self) -> bool {
+        true
+    }
 }
 
-/// Another run's cell and server are said as that run says them, and a
-/// script's run, which has the computer, has neither.
+/// Another run's cell and server are said as that run says them, and whether
+/// its model answered: a script's run, which has the computer, has none of
+/// them.
 #[test]
 fn a_runs_cell_and_server_are_its_own() {
     let other = ScriptRun::Other(InACell);
     assert_eq!(other.cell_id().as_deref(), Some("cell-7"));
     assert_eq!(other.server().as_deref(), Some("server-7"));
+    assert!(other.answered());
     let world = World::new("cell");
     let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
     std::thread::scope(|scope| {
@@ -1560,6 +1618,7 @@ fn a_runs_cell_and_server_are_its_own() {
         let run = launcher.launch_script(turn.request, &turn.approved);
         let run = run.unwrap();
         assert_eq!((run.cell_id(), run.server()), (None, None));
+        assert!(!run.answered());
     });
 }
 

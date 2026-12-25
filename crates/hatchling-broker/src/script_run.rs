@@ -168,13 +168,11 @@ fn answering(hub: Option<&LocalHub>) -> bool {
     hub.is_some_and(crate::follow_ups::in_flight_for)
 }
 
-impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
-    type Run = ScriptRun<L::Run>;
-
-    /// Any other run, unless a script is kept for its schedule: its record
-    /// lost it to an older Hatchling, and an agent is no stand-in for it.
+impl<L> ScriptLauncher<'_, '_, L> {
+    /// That `request`, for a run of an agent, isn't of a schedule whose record
+    /// lost its script to an older Hatchling: an agent is no stand-in for it.
     /// That's told once: the schedule goes with it, as it could only fail.
-    fn launch(&self, request: RunRequest) -> Result<Self::Run, String> {
+    fn has_its_script(&self, request: &RunRequest) -> Result<(), String> {
         let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
         if !request.chat && self.config.scheduler.enabled() {
             match store.lost_its_script(&request.schedule_id) {
@@ -188,7 +186,23 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
                 Err(error) => return Err(format!("the schedule store can't be read: {error}")),
             }
         }
+        Ok(())
+    }
+}
+
+impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
+    type Run = ScriptRun<L::Run>;
+
+    /// Any other run, unless a script is kept for its schedule
+    /// ([`ScriptLauncher::has_its_script`]).
+    fn launch(&self, request: RunRequest) -> Result<Self::Run, String> {
+        self.has_its_script(&request)?;
         self.inner.launch(request).map(ScriptRun::Other)
+    }
+
+    fn launch_last(&self, request: RunRequest) -> Result<Self::Run, String> {
+        self.has_its_script(&request)?;
+        self.inner.launch_last(request).map(ScriptRun::Other)
     }
 
     fn script_may_start(&self) -> bool {
@@ -283,6 +297,13 @@ impl<R: Run> Run for ScriptRun<R> {
         match self {
             Self::Script(_) => None,
             Self::Other(run) => run.server(),
+        }
+    }
+
+    fn answered(&self) -> bool {
+        match self {
+            Self::Script(_) => false,
+            Self::Other(run) => run.answered(),
         }
     }
 }

@@ -26,6 +26,8 @@ hatchling-loop.workspace = true
 hatchling-prompt.workspace = true
 thiserror = "2"
 serde_json = "1"
+# The times a provider says to come back at, dates among them.
+jiff = { version = "0.2.24", default-features = false, features = ["std"] }
 # Secrets registered for redaction are zeroized on drop.
 zeroize = "1"
 # NOTE: endpoint parsing is hand-rolled (see endpoint.rs) instead of the

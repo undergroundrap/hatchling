@@ -115,7 +115,8 @@ pub struct Trail {
     /// The session's model calls, as forwarded, when the broker keeps
     /// traces (WO-060), and when it started.
     trace: Option<(crate::run_trace::Recorder, i64)>,
-    /// The run it's a session of: told whether its key was refused, and that
+    /// The run it's a session of: told whether its key was refused, or its
+    /// model's calls were used up, and that
     /// it did something (#1444).
     run: Option<crate::held_check::HeldHit>,
 }
@@ -181,11 +182,16 @@ impl Trail {
     }
 
     /// Notes what `response`, to `request` sent at `sent` and answered at
-    /// `at`, says of Hatchling's key (#1444): for the run, and for what waits
-    /// on its model ([`crate::model_hold`]). Only a run's call to its own
-    /// model says any of it: its status is the server's, through the
-    /// broker's own proxy. And only until one is answered: a refusal after
-    /// that may be of that call alone.
+    /// `at`, says of Hatchling's key, and of its model's calls (#1444): for
+    /// the run, and for what waits on its model ([`crate::model_hold`]). Only
+    /// a run's call to its own model says any of it: its status is the
+    /// server's, through the broker's own proxy. Of the key, only until one
+    /// is answered: a refusal after that may be of that call alone. That the
+    /// calls are used up any of them says, and only a run that had no answer
+    /// is told. On its last try such a run holds nothing: once it had one,
+    /// it's the limit that's met, and not a call too large for it. An error in
+    /// place of the answer is none, whatever its status
+    /// ([`crate::no_answer`]).
     pub(crate) fn key_told(
         &self,
         request: &hatchling_egress::EgressRequest,
@@ -204,16 +210,44 @@ impl Trail {
         }) else {
             return;
         };
-        let answered = (200..300).contains(&response.status);
-        let refused = self.run.as_ref().is_none_or(|run| !run.had_answer())
-            && crate::model_hold::refuses_key(response.status, &response.body);
+        let answered = (200..300).contains(&response.status)
+            && !crate::no_answer::failed_unsaid(&response.body);
+        let had_answer = self
+            .run
+            .as_ref()
+            .is_some_and(crate::held_check::HeldHit::had_answer);
+        let alone = !had_answer
+            && self
+                .run
+                .as_ref()
+                .is_some_and(crate::held_check::HeldHit::is_last_try);
+        let refused =
+            !had_answer && crate::model_hold::refuses_key(response.status, &response.body);
+        let too_many = crate::used_up::too_many(response, at);
+        let until = crate::used_up::until(response, at).filter(|_| !alone);
         if refused {
             crate::model_hold::turned_away(&own, crate::model_hold::Why::Key, sent, at);
+        } else if let Some(until) = until {
+            let why = crate::model_hold::Why::UsedUp { until };
+            crate::model_hold::turned_away(&own, why, sent, at);
         } else if answered {
             crate::model_hold::answered(&own, sent, at);
+        } else if too_many && alone {
+            crate::used_up::turned_away_alone(&own, at);
+        } else if crate::used_up::out_of_credit(response) {
+            crate::used_up::credit_is_out(&own);
         }
         if let Some(run) = &self.run {
             run.key_told(refused);
+            // Close to that time no answer says it's worth waiting for, and
+            // the agent has asked for minutes by then. On its last try it's
+            // turned away for any 429.
+            if too_many && !had_answer {
+                let held = crate::used_up::held_until(&own, None, at);
+                if let Some(until) = held.or_else(|| alone.then_some(at)) {
+                    run.used_up_told(until);
+                }
+            }
             if answered {
                 run.model_answered();
             }
@@ -1834,6 +1868,219 @@ mod tests {
             now + 13,
         );
         assert!(held(now + 13) && next.key_refused());
+    }
+
+    /// Any of a run's calls says that its model's calls are used up, a
+    /// chat's as any, and nothing else it asks for does. The run is known as
+    /// turned away for that only when none was answered: until then the last
+    /// call counts, a 429 with no time to come back too, while it holds.
+    #[test]
+    fn any_of_a_runs_own_calls_says_its_calls_are_used_up() {
+        use hatchling_scheduler::ModelHold;
+        const SERVER: &str = "trail.used.test:443";
+        let mut scheduler = crate::SchedulerConfig::disabled();
+        scheduler.model_endpoint = Some(s("https://trail.used.test/v1"));
+        scheduler.model_name = Some(s("mine"));
+        let now = 1_798_034_700;
+        let held = |second| {
+            let at = hatchling_scheduler::Timestamp::from_second(second).unwrap();
+            crate::model_hold::hold(&scheduler, at) == ModelHold::On
+        };
+        let trail = |own, hit: &crate::held_check::HeldHit| {
+            Trail::new(None, "run", "cell")
+                .asking(
+                    scheduler.model_endpoint.as_deref(),
+                    scheduler.model_name.as_deref(),
+                )
+                .own_model(own)
+                .in_run(hit.clone())
+        };
+        let turned = |after: &str| hatchling_egress::EgressResponse {
+            headers: vec![(s("Retry-After"), s(after))],
+            ..reply(429, b"{}")
+        };
+        let hit = crate::held_check::HeldHit::default();
+        let mine = trail(true, &hit);
+        let own = model_call(SERVER, "mine");
+        let mut models = model_call(SERVER, "mine");
+        models.path = s("/v1/models");
+        for (trail, request, after) in [
+            (&mine, model_call("elsewhere.used.test:443", "mine"), "3600"),
+            (&mine, model_call(SERVER, "other"), "3600"),
+            (&mine, models, "3600"),
+            (&mine, own.clone(), "60"),
+            (&trail(false, &hit), own.clone(), "3600"),
+        ] {
+            trail.key_told(&request, &turned(after), now, now);
+            assert!(
+                !held(now) && hit.used_up().is_none(),
+                "{after} {}",
+                request.path
+            );
+        }
+        mine.key_told(&own, &turned("3600"), now, now + 1);
+        assert!(held(now + 1) && !hit.key_refused());
+        assert_eq!(hit.used_up(), Some(now + 3_601));
+        // Near the time, or with none said, it's turned away for the same.
+        mine.key_told(&own, &turned("60"), now + 2, now + 3_541);
+        assert_eq!(hit.used_up(), Some(now + 3_601), "of two, the later");
+        mine.key_told(&own, &reply(429, b"{}"), now + 2, now + 3_600);
+        assert_eq!(hit.used_up(), Some(now + 3_601));
+        mine.key_told(&own, &reply(429, b"{}"), now + 2, now + 3_601);
+        assert_eq!(hit.used_up(), None, "over by then");
+        // A chat's answered call lets it go; another run's later call,
+        // though it had an answer, says it's used up again.
+        let chat = trail(true, &crate::held_check::HeldHit::default()).of_chat(true);
+        chat.key_told(&own, &reply(200, b"{}"), now + 3_542, now + 3_550);
+        assert!(!held(now + 3_551));
+        let hit = crate::held_check::HeldHit::default();
+        let later = trail(true, &hit);
+        later.key_told(&own, &reply(200, b"{}"), now + 4_000, now + 4_001);
+        later.key_told(&own, &turned("3600"), now + 4_002, now + 4_003);
+        assert!(held(now + 4_004), "a limit is over for every call");
+        assert_eq!(hit.used_up(), None, "it had an answer: it ends as any");
+    }
+
+    /// An error that comes with success, before anything the model said, is no
+    /// answer: it lets neither a refused key nor used-up calls go, and the
+    /// run's next refusal is still its first. An answer that broke off is one
+    /// (#1444).
+    #[test]
+    fn an_error_in_a_reply_that_came_with_success_lets_nothing_go() {
+        use hatchling_scheduler::ModelHold;
+        const SERVER: &str = "trail.stream.test:443";
+        let mut scheduler = crate::SchedulerConfig::disabled();
+        scheduler.model_endpoint = Some(s("https://trail.stream.test/v1"));
+        scheduler.model_name = Some(s("mine"));
+        let now = 1_798_034_700;
+        let held = |second| {
+            let at = hatchling_scheduler::Timestamp::from_second(second).unwrap();
+            crate::model_hold::hold(&scheduler, at) == ModelHold::On
+        };
+        let hit = crate::held_check::HeldHit::default();
+        let trail = Trail::new(None, "run", "cell")
+            .asking(
+                scheduler.model_endpoint.as_deref(),
+                scheduler.model_name.as_deref(),
+            )
+            .own_model(true)
+            .in_run(hit.clone());
+        let own = model_call(SERVER, "mine");
+        let failed = reply(200, b"data: {\"error\":{\"code\":429}}\n\n");
+        let said = &b"data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\ndata: {\"error\":{\"code\":429}}\n\n"[..];
+        let why = crate::model_hold::Why::UsedUp { until: now + 3_600 };
+        let server = crate::model_hold::Connection::of("https://trail.stream.test/v1", "mine");
+        let server = server.unwrap();
+        crate::model_hold::turned_away(&server, why, now, now);
+        trail.key_told(&own, &failed, now + 1, now + 2);
+        assert!(held(now + 3) && !hit.had_answer());
+        crate::model_hold::turned_away(&server, crate::model_hold::Why::Key, now + 3, now + 3);
+        trail.key_told(&own, &failed, now + 4, now + 5);
+        assert!(held(now + 5) && !hit.had_answer());
+        trail.key_told(&own, &reply(401, b"{}"), now + 6, now + 7);
+        assert!(hit.key_refused(), "its first call that tells");
+        trail.key_told(&own, &reply(200, said), now + 8, now + 9);
+        assert!(!held(now + 9) && hit.had_answer());
+    }
+
+    /// An account out of credit isn't a limit that starts over: its run isn't
+    /// put back for it, while used-up calls hold the rest too, and the chat no
+    /// longer says that it's over then. A run on its last try holds nothing for
+    /// the time it's given, and is known as turned away for any 429 but that.
+    /// Once it had an answer, it holds the rest as any (#1444).
+    #[test]
+    fn out_of_credit_and_a_last_try_put_no_run_back() {
+        use hatchling_scheduler::ModelHold;
+        const SERVER: &str = "trail.last.test:443";
+        let mut scheduler = crate::SchedulerConfig::disabled();
+        scheduler.model_endpoint = Some(s("https://trail.last.test/v1"));
+        scheduler.model_name = Some(s("mine"));
+        let now = 1_798_034_700;
+        let held = |second| {
+            let at = hatchling_scheduler::Timestamp::from_second(second).unwrap();
+            crate::model_hold::hold(&scheduler, at) == ModelHold::On
+        };
+        let told = |hit: &crate::held_check::HeldHit, body: &[u8], at: i64| {
+            let mut response = reply(429, body);
+            response.headers = vec![(s("Retry-After"), s("3600"))];
+            Trail::new(None, "run", "cell")
+                .asking(
+                    scheduler.model_endpoint.as_deref(),
+                    scheduler.model_name.as_deref(),
+                )
+                .own_model(true)
+                .in_run(hit.clone())
+                .key_told(&model_call(SERVER, "mine"), &response, at, at);
+        };
+        let last = crate::held_check::HeldHit::default();
+        last.last_try();
+        told(&last, b"{}", now);
+        assert!(!held(now), "its last try");
+        assert_eq!(last.used_up(), Some(now));
+        let spent = br#"{"error":{"code":"insufficient_quota"}}"#;
+        told(&last, spent, now);
+        assert_eq!(last.used_up(), None);
+        let hit = crate::held_check::HeldHit::default();
+        told(&hit, b"{}", now + 1);
+        assert!(held(now + 1) && hit.used_up().is_some());
+        let own = crate::model_hold::Connection::of("https://trail.last.test/v1", "mine");
+        let own = own.unwrap();
+        let chat = |second| {
+            let at = hatchling_scheduler::Timestamp::from_second(second).unwrap();
+            crate::used_up::chat_told(&own, at).is_some()
+        };
+        told(&last, b"{}", now + 2);
+        assert_eq!(crate::used_up::alone_at(&own), Some(now + 2));
+        assert!(chat(now + 2));
+        told(&hit, spent, now + 3);
+        assert!(held(now + 3), "out of credit");
+        assert_eq!(hit.used_up(), None);
+        assert!(!chat(now + 3), "nobody knows until when");
+        told(&hit, b"{}", now + 4);
+        assert!(!chat(now + 4), "nor by one that met the limit as well");
+        crate::model_hold::answered(&own, now + 5, now + 6);
+        assert!(!held(now + 6));
+        last.model_answered();
+        told(&last, b"{}", now + 7);
+        assert!(held(now + 7) && chat(now + 7), "it's the limit");
+        assert_eq!(last.used_up(), None, "it had an answer: it ends as any");
+    }
+
+    /// Only a 429 on a run's last try counts as turned away on it, and only a
+    /// refusal that names the credit says that it's out: a server's error, or a
+    /// limit on a minute's calls, changes nothing of what's known (#1444).
+    #[test]
+    fn another_failure_says_nothing_of_used_up_calls() {
+        let endpoint = "https://trail.other.test/v1";
+        let own = crate::model_hold::Connection::of(endpoint, "mine").unwrap();
+        let now = 1_798_034_700;
+        let why = crate::model_hold::Why::UsedUp { until: now + 3_600 };
+        crate::model_hold::turned_away(&own, why, now, now);
+        for (last, status, alone) in [
+            (false, 500, None),
+            (false, 429, None),
+            (true, 500, None),
+            (true, 429, Some(now + 1)),
+        ] {
+            let hit = crate::held_check::HeldHit::default();
+            if last {
+                hit.last_try();
+            }
+            Trail::new(None, "run", "cell")
+                .asking(Some(endpoint), Some("mine"))
+                .own_model(true)
+                .in_run(hit)
+                .key_told(
+                    &model_call("trail.other.test:443", "mine"),
+                    &reply(status, b"{}"),
+                    now + 1,
+                    now + 1,
+                );
+            assert_eq!(crate::used_up::alone_at(&own), alone, "{last} {status}");
+            let at = hatchling_scheduler::Timestamp::from_second(now + 2).unwrap();
+            let chat = crate::used_up::chat_told(&own, at);
+            assert!(chat.is_some(), "{last} {status}: until when is known");
+        }
     }
 
     /// A run that only read can be started over once its key is taken; one
