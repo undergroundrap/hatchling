@@ -1030,6 +1030,60 @@ fn a_loop_turned_away_on_its_last_try_has_last_tries_until_an_answer() {
     }
 }
 
+/// A run that doesn't say whether its model answered it.
+struct Unsaid(Fake);
+
+impl Run for Unsaid {
+    fn poll(&mut self) -> Option<Outcome> {
+        self.0.poll()
+    }
+
+    fn stop(&mut self) {
+        self.0.stop();
+    }
+}
+
+struct StartsUnsaid<'a>(&'a Starts);
+
+impl Launcher for StartsUnsaid<'_> {
+    type Run = Unsaid;
+
+    fn start(&self, name: &str, missed: bool) -> Result<Unsaid, String> {
+        self.0.start(name, missed).map(Unsaid)
+    }
+
+    fn start_last(&self, name: &str, missed: bool) -> Result<Unsaid, String> {
+        self.0.start_last(name, missed).map(Unsaid)
+    }
+}
+
+/// One that failed and doesn't say isn't taken for one that was answered: the
+/// next is a last try still (#1444).
+#[test]
+fn a_run_that_does_not_say_leaves_a_loop_its_last_tries() {
+    let store = Rc::new(Mem::default());
+    let starts = Starts::new(&store);
+    let mut clock = Clock::new(vec![hourly("memory")]);
+    let mut tick = |minute: i64| {
+        let now = at(T0 + minute * 60);
+        let report = clock.tick(now, open(), &*store, &StartsUnsaid(&starts));
+        report.unwrap().started.is_some()
+    };
+    assert!(!tick(0));
+    for (minute, outcome) in [
+        (61, USED_UP),
+        (62, USED_UP),
+        (63, USED_UP),
+        (123, USED_UP),
+        (183, Outcome::Failed),
+        (243, USED_UP),
+    ] {
+        assert!(tick(minute), "{minute}");
+        starts.last().outcome.set(Some(outcome));
+    }
+    assert_eq!(*starts.last_tries.borrow(), [3, 4, 5]);
+}
+
 /// Nor once runs call another model, server or key (#1444).
 #[test]
 fn another_model_ends_a_loops_last_tries() {
@@ -1159,6 +1213,33 @@ fn only_a_loop_with_something_to_do_waits() {
     assert!(due(&state).contains(&String::from("other")));
     state.off_loops.insert(String::from("other"));
     assert!(!due(&state).contains(&String::from("other")));
+}
+
+/// What was seen in the very second a loop started is what it ran on, not
+/// something it waits for the model with (#1444).
+#[test]
+fn a_loop_does_not_wait_with_what_it_ran_on() {
+    let mut rig = Rig::new(vec![Loop {
+        name: "memory",
+        cadence: Cadence::Every { secs: HOUR },
+        needs_activity: true,
+    }]);
+    let _ = rig.tick(T0, open());
+    rig.clock.activity(at(T0 + HOUR), &*rig.store).unwrap();
+    assert!(rig.tick(T0 + HOUR, open()).started.is_some());
+    rig.finish(Outcome::Done);
+    let held = Gate {
+        model: ModelHold::On,
+        ..Gate::default()
+    };
+    let _ = rig.tick(T0 + HOUR + 60, held);
+    assert_eq!(rig.tick(T0 + 2 * HOUR, held).waiting, Vec::<String>::new());
+    let mut state = rig.state();
+    let due = |state: &State| rig.clock.due_with_work(state, T0 + 9 * HOUR);
+    assert_eq!(due(&state), Vec::<String>::new());
+    let kept = state.loops.get_mut("memory").unwrap();
+    kept.activity = Some(T0 + HOUR + 1);
+    assert_eq!(due(&state), ["memory"], "a second later");
 }
 
 fn a_run_turned_away_runs_again_after(outcome: Outcome) {

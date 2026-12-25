@@ -1057,7 +1057,7 @@ impl<R: Run> Dispatcher<R> {
     /// Forgets how often each schedule's run was put back whose fire isn't
     /// waited for any more: it was cancelled, or moved on by a pause. And
     /// forgets that the last try of one was turned away, once it's gone or
-    /// changed.
+    /// changed. A hook's put-backs have no fire, as it has none here.
     fn forget_used_up(&mut self, schedules: &[Schedule]) {
         let Self {
             active,
@@ -1077,7 +1077,7 @@ impl<R: Run> Dispatcher<R> {
                 .iter()
                 .find(|schedule| schedule.id == *id)
                 .and_then(|schedule| Some(schedule.due()?.as_second()));
-            active.contains_key(id) || fire.is_none() || *fire == due
+            active.contains_key(id) || *fire == due
         });
     }
 

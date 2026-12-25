@@ -51,7 +51,7 @@ impl PutBack {
     /// Put back once more, at `now`. That counts once the time of the last
     /// that did has passed, or a shorter one given since. By a clock put back
     /// to before the first, this is the first.
-    pub(crate) const fn again(self, until: i64, now: i64) -> Self {
+    pub(crate) fn again(self, until: i64, now: i64) -> Self {
         if now < self.first {
             return Self::first(until, now);
         }
@@ -59,11 +59,7 @@ impl PutBack {
         if now < self.until {
             // The time given may be shorter now: a limit that was raised, or
             // one by a clock that was ahead then and is right by now.
-            let until = if until < self.until {
-                until
-            } else {
-                self.until
-            };
+            let until = until.min(self.until);
             return Self { all, until, ..self };
         }
         Self {
