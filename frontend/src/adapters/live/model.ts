@@ -4,9 +4,8 @@
 import { refusalOf } from '../../session/refusal.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
-import type { CommandResult } from '../../protocol/models.js';
 import type { ChoiceResult, ModelPort, ModelServerView, ModelState, ModelView, Reasoning, ShownServer } from '../../session/model.js';
-import { THINKING, whereShort } from '../../session/model.js';
+import { isSameServer, THINKING, whatAnswers, whereShort } from '../../session/model.js';
 const REFUSED = 'This connection may not read the model.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a choice wasn't kept, by the broker's refusal. */
@@ -15,6 +14,11 @@ const NOT_SET: Readonly<Record<Refusal, string>> = {
     unavailable: 'Hatchling couldn’t keep your choice. If that was about a spending limit, the chat says so. If not, scheduling may be off, or a write failed: its log says.',
     not_granted: 'This connection may not choose the model.',
     not_connected: 'Not connected.',
+};
+/** The same for going back to the model set up, which names none to be missing on the server. */
+const NOT_BACK: Readonly<Record<Refusal, string>> = {
+    ...NOT_SET,
+    bad_request: 'Hatchling didn’t take your choice to go back to the model set up. Look again before you choose.',
 };
 /** Why a switch didn't happen, by the broker's refusal. */
 const NOT_SWITCHED: Readonly<Record<Refusal, string>> = {
@@ -32,7 +36,7 @@ const NOT_THOUGHT: Readonly<Record<Refusal, string>> = {
 };
 /** A choice not kept, as the broker refused it, in the words `said` has for each: with `bad_request`, another server may answer than the one it was for. */
 function notKept(reason: Refusal, said: Readonly<Record<Refusal, string>>): ChoiceResult {
-    return { ok: false, message: said[reason], isRefusedAsAsked: reason === 'bad_request' };
+    return { ok: false, message: said[reason], refused: reason === 'bad_request' ? 'as-asked' : 'otherwise' };
 }
 /** The server a choice is for, as its action names it: each part left out only where the broker said none. */
 function madeFor({ server, endpoint }: ShownServer): {
@@ -106,26 +110,22 @@ export class LiveModel implements ModelPort {
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
         if (reply.result.result === 'refused')
-            return notKept(reply.result.reason, NOT_SET);
+            return notKept(reply.result.reason, name === null ? NOT_BACK : NOT_SET);
         if (reply.result.result !== 'model')
             return { ok: false, message: UNEXPECTED };
         const model = modelOf(reply.result.model);
-        this.#state = { kind: 'read', model };
-        this.#changed();
-        return { ok: true, message: name === null ? `Back to ${model.configured ?? 'the installed model'}, from your next message.` : `Hatchling uses ${name} from your next message.` };
+        return this.#taken(model, shown, name === null ? `Back to ${model.configured ?? 'the installed model'}, from your next message.` : `Hatchling uses ${name} from your next message.`);
     }
-    async switchServer(server: string, endpoint: string | null): Promise<CommandResult> {
+    async switchServer(server: string, endpoint: string | null): Promise<ChoiceResult> {
         const reply = await this.#client.request(this.#nextId(), { action: 'switch_model_server', other: server !== 'first', server, ...(endpoint === null ? {} : { endpoint }) });
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
         if (reply.result.result === 'refused')
-            return { ok: false, message: NOT_SWITCHED[reply.result.reason] };
+            return notKept(reply.result.reason, NOT_SWITCHED);
         if (reply.result.result !== 'model')
             return { ok: false, message: UNEXPECTED };
         const model = modelOf(reply.result.model);
-        this.#state = { kind: 'read', model };
-        this.#changed();
-        return { ok: true, message: `Hatchling uses ${model.configured ?? 'the other model'}, ${whereShort(model.endpoint)}, from your next message.` };
+        return this.#taken(model, { server, endpoint }, `Hatchling uses ${model.configured ?? 'the other model'}, ${whereShort(model.endpoint)}, from your next message.`);
     }
     async chooseReasoning(reasoning: Reasoning | null, shown: ShownServer): Promise<ChoiceResult> {
         const reply = await this.#client.request(this.#nextId(), { action: 'set_model_reasoning', ...(reasoning === null ? {} : { reasoning }), ...madeFor(shown) });
@@ -136,10 +136,14 @@ export class LiveModel implements ModelPort {
         if (reply.result.result !== 'model')
             return { ok: false, message: UNEXPECTED };
         const model = modelOf(reply.result.model);
+        const name = model.chosen ?? model.configured ?? 'The model';
+        return this.#taken(model, shown, reasoning === null ? `Back to Hatchling’s setting, ${THINKING[model.reasoningConfigured]}, from your next message.` : `${name} thinks at ${THINKING[reasoning]} from your next message.`);
+    }
+    /** What came of a choice Hatchling took for the server that was `shown`: `said`, once `model`, as it answers, is on that one. When the server was switched since, the choice isn't what answers, and no message goes there by itself. */
+    #taken(model: ModelView, shown: ShownServer, said: string): ChoiceResult {
         this.#state = { kind: 'read', model };
         this.#changed();
-        const name = model.chosen ?? model.configured ?? 'The model';
-        return { ok: true, message: reasoning === null ? `Back to Hatchling’s setting, ${THINKING[model.reasoningConfigured]}, from your next message.` : `${name} thinks at ${THINKING[reasoning]} from your next message.` };
+        return isSameServer(model, shown) ? { ok: true, message: said } : { ok: false, message: `Hatchling took your choice for the server you were shown, but another server answers now. ${whatAnswers(model)}` };
     }
     /** Read it each time the connection opens. */
     #watch(): void {

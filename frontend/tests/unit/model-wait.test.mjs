@@ -84,7 +84,7 @@ test('a message sent while a choice is on its way waits for it, then goes by its
     assert.deepEqual(said.spoken, ['Changing to qwen3.5:9b… What you send meanwhile waits for it.', ''], 'said once');
 });
 test('two messages sent meanwhile go in order, once each, for a level and a switch too', async (t) => {
-    for (const [label, asks, taken, words] of [['High', ['read_model', 'set_model_reasoning'], { reasoning_chosen: 'high' }, 'gemma4:12b · high'], ['glm, hosted at openrouter.ai', ['switch_model_server'], { server: 'router' }, 'glm']]) {
+    for (const [label, asks, taken, words] of [['High', ['read_model', 'set_model_reasoning'], { reasoning_chosen: 'high' }, 'gemma4:12b · high'], ['glm, hosted at openrouter.ai', ['switch_model_server'], { server: 'router', endpoint: 'https://openrouter.ai/api/v1' }, 'glm']]) {
         const { pick, send, sent, answer, accept, adapter } = await connected(t);
         pick(label);
         assert.equal(changingTo(modelAsked(adapter.model)), `Changing to ${words}…`);
@@ -107,6 +107,7 @@ test('a choice that isn\'t taken sends nothing: the words are back in the box, i
         ['qwen3.5:9b', [['set_model', REFUSED], ['read_model', elsewhere]], /Nothing was changed: another server answers now/u],
         ['qwen3.5:9b', [['set_model', REFUSED], ['read_model', REFUSED]], /Hatchling refused your choice, and nothing was changed/u],
         ['qwen3.5:9b', [['set_model', NOT_KEPT]], /couldn’t keep your choice/u],
+        ['qwen3.5:9b', [['set_model', elsewhere]], /took your choice for the server you were shown, but another server answers now/u],
         ['High', [['read_model', elsewhere]], /Nothing was sent: the model or its server was changed somewhere else/u],
         ['High', [['read_model', REFUSED]], /Nothing was sent\. This connection may not/u],
     ]) {

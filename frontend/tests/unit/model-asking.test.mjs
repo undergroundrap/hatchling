@@ -121,7 +121,7 @@ test('refused while the same server still answers, the usual reason is said, and
         // Another model on it isn't another server.
         await one.next(answer({ ...LOCAL, chosen: 'third' }));
         assert.equal(await one.ended, false, what);
-        assert.match(one.toasts[0][0], action.action === 'set_model' ? /^Hatchling didn’t take that model: its server has none by that name\.$/u : /^Hatchling couldn’t keep a choice for this model/u);
+        assert.match(one.toasts[0][0], action.action !== 'set_model' ? /^Hatchling couldn’t keep a choice for this model/u : action.name === undefined ? /^Hatchling didn’t take your choice to go back to the model set up\. Look again before you choose\.$/u : /^Hatchling didn’t take that model: its server has none by that name\.$/u);
     }
     // Refused for another reason, it's said at once: nothing is read for it.
     const one = await sentOne(...CHOICES[0].slice(1));
@@ -155,6 +155,97 @@ test('a choice whose answer is lost may have been taken: it isn\'t said that not
     t.mock.timers.tick(SETTLED_MS);
     assert.equal(await one.ended, false);
     assert.match(one.toasts[0][0], /^Hatchling hasn’t said whether it took your choice/u);
+});
+test('taken, and another server answers by then: it\'s no choice of what answers, and the page shows that one', async () => {
+    const SWITCH = ['a switch', one => askToSwitch(one.ctx, one.port, { ...LOCAL.servers[0], label: 'first' }, from), { action: 'switch_model_server', other: false }, false];
+    for (const [what, choose, action, isReadFirst] of [...CHOICES, SWITCH]) {
+        const one = await sentOne(choose, action, isReadFirst);
+        await one.next(answer(ROUTER));
+        assert.equal(await one.ended, false, what);
+        assert.deepEqual(one.toasts, [['Hatchling took your choice for the server you were shown, but another server answers now. It’s glm, hosted at openrouter.ai.', true]], what);
+        assert.deepEqual([one.port.current().model.server, one.actions()], ['router', []], 'and nothing is read for it');
+    }
+});
+/** The same server as `LOCAL`, as the broker says it once it was written by its name, and was alone before. */
+const BY_NAME = { ...LOCAL, endpoint: 'http://localhost:11434/v1', server: undefined, servers: undefined };
+test('the same server spelled another way is the same: a choice is sent as it was shown, and refused, the usual reason is said', async () => {
+    for (const [what, choose, action, isReadFirst] of CHOICES) {
+        const one = await live(), ended = choose(one, one.shown);
+        if (isReadFirst)
+            await one.next(answer(BY_NAME));
+        assert.deepEqual(one.actions(), [{ ...action, ...FIRST }], `${what}: for the server shown, not the one read since`);
+        await one.next(REFUSED);
+        await one.next(answer(BY_NAME));
+        assert.equal(await ended, false);
+        assert.doesNotMatch(one.toasts[0][0], /another server/iu, what);
+        const taken = await sentOne(choose, action, isReadFirst);
+        await taken.next(answer(BY_NAME));
+        assert.equal(await taken.ended, true, what);
+    }
+});
+test('a choice is for the server on the page the owner pressed, whatever was read since', async () => {
+    const one = await live();
+    void one.port.refresh();
+    await one.next(answer(ROUTER));
+    void askForModel(one.ctx, one.port, one.shown, 'qwen3.5:9b', from);
+    assert.deepEqual(one.actions(), [{ action: 'set_model', name: 'qwen3.5:9b', ...FIRST }]);
+});
+test('going back isn\'t sent once another model was chosen on the same server', async () => {
+    const one = await live(), ended = askForModel(one.ctx, one.port, one.shown, null, from);
+    await one.next(answer({ ...LOCAL, chosen: 'third' }));
+    assert.deepEqual([await ended, one.actions()], [false, []]);
+    assert.match(one.toasts[0][0], /^Nothing was sent: the model or its server was changed/u);
+});
+test('refused after its time was over: the model is read again, so the page shows what is, and a toast says why', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const lateOne = async (choose, action, isReadFirst) => {
+        const one = await sentOne(choose, action, isReadFirst);
+        t.mock.timers.tick(SETTLED_MS);
+        assert.equal(await one.ended, false);
+        assert.match(one.toasts.shift()[0], /^Hatchling hasn’t said whether it took your choice/u);
+        return one;
+    };
+    const REFUSED_OTHERWISE = { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } };
+    const lateSwitch = async () => {
+        const one = await live(), ended = askToSwitch(one.ctx, one.port, ROUTER_SERVER, from);
+        t.mock.timers.tick(SETTLED_MS);
+        await ended;
+        one.toasts.length = 0;
+        return one;
+    };
+    for (const [what, ...how] of CHOICES) {
+        const one = await lateOne(...how);
+        await one.next(REFUSED);
+        assert.deepEqual([one.actions(), one.toasts], [[{ action: 'read_model' }], []], what);
+        await one.next(answer(ROUTER));
+        assert.deepEqual([one.toasts, one.port.current().model.server], [[[`About your earlier choice. ${ELSEWHERE}`, true]], 'router'], what);
+    }
+    // For another reason, and of a switch: what's on the page is read again all the same.
+    for (const [one, how, words] of [
+        [await lateOne(...CHOICES[0].slice(1)), REFUSED_OTHERWISE, /^About your earlier choice\. Hatchling couldn’t keep your choice\./u],
+        [await lateSwitch(), REFUSED, /^About your earlier choice\. That server isn’t set up to switch to/u],
+    ]) {
+        await one.next(how);
+        assert.deepEqual([one.actions(), one.toasts], [[{ action: 'read_model' }], []]);
+        await one.next(answer({ ...LOCAL, chosen: 'third' }));
+        assert.equal(one.port.current().model.chosen, 'third');
+        assert.deepEqual([one.toasts.length, one.toasts[0][1]], [1, true]);
+        assert.match(one.toasts[0][0], words);
+    }
+    // The reading has an end too: what's known is said.
+    for (const [how, words] of [[REFUSED, /^About your earlier choice\. Hatchling refused your choice, and nothing was changed\./u], [REFUSED_OTHERWISE, /^About your earlier choice\. Hatchling couldn’t keep/u]]) {
+        const one = await lateOne(...CHOICES[0].slice(1));
+        await one.next(how);
+        t.mock.timers.tick(SETTLED_MS);
+        await settle();
+        assert.match(one.toasts[0][0], words);
+    }
+    // Taken, or its answer lost, nothing more is said: the page shows a model that was chosen by itself.
+    for (const how of [answer({ ...LOCAL, chosen: 'qwen3.5:9b' }), { kind: 'failed', detail: 'The connection was lost before Hatchling answered.' }]) {
+        const one = await lateOne(...CHOICES[0].slice(1));
+        await one.next(how);
+        assert.deepEqual([one.toasts, one.actions()], [[], []]);
+    }
 });
 test('why nothing was sent is said until the model is read again, the next press, or Settings closes', async () => {
     for (const over of ['read', 'pressed', 'closed']) {

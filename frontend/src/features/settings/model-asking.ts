@@ -7,7 +7,7 @@
 // What the owner sends meanwhile waits for it (`model-wait.ts`), so it's settled
 // in `SETTLED_MS`, whatever Hatchling says.
 import type { AppContext } from '../../app/context.js';
-import { whereShort } from '../../session/model.js';
+import { isSameServer, whatAnswers } from '../../session/model.js';
 import type { ChoiceResult, ModelPort, ModelServerView, ModelState, ModelView, Reasoning, ShownServer } from '../../session/model.js';
 /** What's on its way: the button that sent it, what it asks for, and how far it is. */
 export interface ModelAsked {
@@ -80,6 +80,15 @@ const NOT_READ = 'Nothing was sent, as Hatchling didn’t say which model it use
 const NOT_SEEN = 'Hatchling refused your choice, and nothing was changed. Another server may answer now than the one you were shown: look again before you choose.';
 const NOT_SAID = 'Hatchling hasn’t said whether it took your choice. The model shows here once it does.';
 const LET_GO = 'That wasn’t sent: another change to your model is still on its way. Choose again once it’s done.';
+/** Says `late` once a choice's time is over, unless `over` is called first. */
+function inTime(): {
+    readonly late: Promise<'late'>;
+    readonly over: () => void;
+} {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>(resolve => { timer = setTimeout(() => { resolve('late'); }, SETTLED_MS); });
+    return { late, over: () => { clearTimeout(timer); } };
+}
 /** Sends `choice`, and says what came of it. Whether it was taken. */
 async function ask(ctx: AppContext, port: ModelPort, shown: ModelView | null, choice: Choosing): Promise<boolean> {
     const { button, value, to, thinks, standing } = choice;
@@ -93,26 +102,41 @@ async function ask(ctx: AppContext, port: ModelPort, shown: ModelView | null, ch
     forgetUnsent(port);
     const settled = port.settling();
     now(port, { button, value, to, thinks, step: standing === null ? 'sending' : 'checking' });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<'late'>(resolve => { timer = setTimeout(() => { resolve('late'); }, SETTLED_MS); });
+    const { late, over } = inTime();
     let ended: ModelEnded = { isTaken: false, said: NOT_SAID };
     try {
         ended = await settle(ctx, port, shown, choice, late);
         return ended.isTaken;
     }
     finally {
-        clearTimeout(timer);
+        over();
         settled(ended.isTaken);
         now(port, null, ended);
     }
 }
-/** Why Hatchling refused a choice made for the server that was `shown`: that another answers now, when it does, and the app shows that one from then on; else what it `usually` means. */
+/** Why Hatchling refused a choice made for the server that was `shown`: that another answers now, when it does; else what it `usually` means. The app shows the model as it's read for this from then on. */
 async function whyRefused(port: ModelPort, shown: ShownServer, usually: string, late: Promise<'late'>): Promise<string> {
     const read = await Promise.race([port.check(), late]);
     if (read === 'late' || read.kind !== 'read')
         return NOT_SEEN;
-    const { model } = read;
-    return same([model.server, model.endpoint], [shown.server, shown.endpoint]) ? usually : `Nothing was changed: another server answers now than the one you were shown. It’s ${inUse(model) ?? 'the model set up there'}, ${whereShort(model.endpoint)}. Choose again if you still want to.`;
+    return isSameServer(read.model, shown) ? usually : `Nothing was changed: another server answers now than the one you were shown. ${whatAnswers(read.model)} Choose again if you still want to.`;
+}
+/** A choice Hatchling answered only after the owner was told that it hadn't said: once refused, the page shows the model as it is by then, and a toast says why. A choice that was taken shows by itself. */
+async function answeredLate(ctx: AppContext, port: ModelPort, shown: ShownServer | null, result: ChoiceResult): Promise<void> {
+    if (result.ok || result.refused === undefined)
+        return;
+    const { late, over } = inTime();
+    try {
+        let why = result.message;
+        if (shown !== null && result.refused === 'as-asked')
+            why = await whyRefused(port, shown, why, late);
+        else
+            await Promise.race([port.check(), late]);
+        ctx.toast(`About your earlier choice. ${why}`, true);
+    }
+    finally {
+        over();
+    }
 }
 /** Reads the model where `choice` rests on it, sends `choice` if it's still for what was shown, and says what came of it. Once it's `late`, nothing more is sent. */
 async function settle(ctx: AppContext, port: ModelPort, shown: ModelView | null, choice: Choosing, late: Promise<'late'>): Promise<ModelEnded> {
@@ -133,22 +157,24 @@ async function settle(ctx: AppContext, port: ModelPort, shown: ModelView | null,
         }
         // Another reading may have come since that one.
         const latest = port.current();
-        const about = (model: ModelView): readonly (string | null)[] => [model.server, model.endpoint, ...standing(model)];
-        const answers = (model: ModelView): readonly (string | null)[] => [model.server, model.endpoint, inUse(model)];
-        if (latest.kind !== 'read' || !same(about(latest.model), about(shown)) || !same(answers(latest.model), answers(read.model)))
+        const isAsShown = (model: ModelView): boolean => isSameServer(model, shown) && same(standing(model), standing(shown));
+        if (latest.kind !== 'read' || !isAsShown(latest.model))
             return over(CHANGED);
         const asked = modelAsked(port);
         now(port, asked === null ? null : { ...asked, step: 'sending' });
     }
-    const result = await Promise.race([choice.send(), late]);
-    if (result === 'late')
+    const sent = choice.send();
+    const result = await Promise.race([sent, late]);
+    if (result === 'late') {
+        void sent.then(answer => answeredLate(ctx, port, shown, answer));
         return over(NOT_SAID);
-    return over(shown !== null && result.isRefusedAsAsked === true ? await whyRefused(port, shown, result.message, late) : result.message, result.ok);
+    }
+    return over(shown !== null && result.refused === 'as-asked' ? await whyRefused(port, shown, result.message, late) : result.message, result.ok);
 }
 /** Uses the model `name` on the server `shown` is on; null goes back to the one set up there. */
 export function askForModel(ctx: AppContext, port: ModelPort, shown: ModelView, name: string | null, from: ModelFrom): Promise<boolean> {
     const to = name === shown.configured ? null : name;
-    return ask(ctx, port, shown, { ...from, value: name ?? '', to: name ?? shown.configured ?? 'the model set up', thinks: null, standing: to === null ? model => [model.configured] : null, send: () => port.choose(to, shown) });
+    return ask(ctx, port, shown, { ...from, value: name ?? '', to: name ?? shown.configured ?? 'the model set up', thinks: null, standing: to === null ? model => [model.configured, model.chosen] : null, send: () => port.choose(to, shown) });
 }
 /** Has the model `shown` think as `reasoning` says; null goes back to how it's set up. */
 export function askToThink(ctx: AppContext, port: ModelPort, shown: ModelView, reasoning: Reasoning | null, from: ModelFrom): Promise<boolean> {

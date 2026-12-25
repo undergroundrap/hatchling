@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveModel, modelOf } from '../../dist/app/adapters/live/model.js';
 import { fitLine, inUse, sourceLine, switchAsk, whereLine } from '../../dist/app/features/settings/model.js';
-import { hostOf, onThisMachine, whereShort } from '../../dist/app/session/model.js';
+import { hostOf, isSameServer, onThisMachine, whereShort } from '../../dist/app/session/model.js';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
     sent = [];
@@ -85,7 +85,7 @@ test('checked before a choice is sent, the model is as it\'s answered, and what 
     assert.equal(changes(), 2);
 });
 test('a choice is answered with the model as it stands, and none goes back to the installed one', async () => {
-    const { client, live, changes } = surface([model({ ...WIRE, chosen: 'gemma4:12b' }), model(WIRE), model({ available: [] })]);
+    const { client, live, changes } = surface([model({ ...WIRE, ...SHOWN, chosen: 'gemma4:12b' }), model(WIRE), model({ available: [] })]);
     assert.deepEqual(await live.choose('gemma4:12b', SHOWN), { ok: true, message: 'Hatchling uses gemma4:12b from your next message.' });
     assert.equal(live.current().model.chosen, 'gemma4:12b');
     assert.deepEqual(await live.choose(null, ALONE), { ok: true, message: 'Back to qwen3.5:9b, from your next message.' });
@@ -95,16 +95,58 @@ test('a choice is answered with the model as it stands, and none goes back to th
 });
 test('a choice not kept says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
-    assert.deepEqual(await live.choose('mistral', SHOWN), { ok: false, message: 'Hatchling didn’t take that model: its server has none by that name.', isRefusedAsAsked: true });
+    assert.deepEqual(await live.choose('mistral', SHOWN), { ok: false, message: 'Hatchling didn’t take that model: its server has none by that name.', refused: 'as-asked' });
     const unavailable = await live.choose('m', SHOWN);
     assert.match(unavailable.message, /spending limit, the chat says so\. If not, scheduling may be off/);
-    assert.equal(unavailable.isRefusedAsAsked, false, 'only a choice it can\'t take may be for another server');
+    assert.equal(unavailable.refused, 'otherwise', 'only a choice it can\'t take may be for another server');
     assert.equal((await live.choose('m', SHOWN)).message, 'This connection may not choose the model.');
     assert.equal((await live.choose('m', SHOWN)).message, 'Not connected.');
     assert.deepEqual(await live.choose('m', SHOWN), { ok: false, message: 'Not connected.' });
     assert.deepEqual(await live.choose('m', SHOWN), { ok: false, message: 'Hatchling answered with something else.' });
     assert.deepEqual(live.current(), { kind: 'unread' });
     assert.equal(changes(), 0);
+});
+test('going back refused says that, and nothing of a name the server doesn\'t have', async () => {
+    const { live } = surface([refused('bad_request'), refused('not_granted')]);
+    assert.deepEqual(await live.choose(null, SHOWN), { ok: false, message: 'Hatchling didn’t take your choice to go back to the model set up. Look again before you choose.', refused: 'as-asked' });
+    assert.equal((await live.choose(null, SHOWN)).message, 'This connection may not choose the model.');
+});
+test('a choice taken for the server that was shown, as another answers by the time it\'s answered: it says which, and that it isn\'t what was chosen', async () => {
+    const there = { ...WIRE, ...SHOWN, configured: 'claude-opus-5-5' };
+    const choices = [
+        live => live.choose('gemma4:12b', SHOWN), live => live.choose(null, SHOWN), live => live.chooseReasoning('high', SHOWN), live => live.chooseReasoning(null, SHOWN),
+        live => live.switchServer(SHOWN.server, SHOWN.endpoint),
+    ];
+    for (const choose of choices) {
+        assert.equal((await choose(surface([model(there)]).live)).ok, true, 'the one shown answers');
+        // By its name, or by its address alone.
+        for (const now of [{ ...there, server: 'router' }, { ...there, endpoint: 'https://openrouter.ai/api/v1' }]) {
+            const { live, changes } = surface([model(now)]);
+            const { ok, message, refused: why } = await choose(live);
+            assert.deepEqual([ok, why, changes(), live.current().model.server, live.current().model.endpoint], [false, undefined, 1, now.server, now.endpoint]);
+            assert.match(message, /^Hatchling took your choice for the server you were shown, but another server answers now\. It’s claude-opus-5-5, hosted at /u);
+        }
+    }
+    const { live } = surface([model({ ...WIRE, server: 'local', chosen: 'gemma4:12b' })]);
+    assert.equal((await live.choose('m', SHOWN)).message, 'Hatchling took your choice for the server you were shown, but another server answers now. It’s gemma4:12b, on this machine.');
+});
+test('one server is told from another as the broker tells them', () => {
+    const at = (server, endpoint) => ({ server, endpoint });
+    const here = 'http://localhost:11434/v1';
+    for (const [one, other] of [
+        [at('a', here), at('a', here)], [at(null, null), at(null, null)],
+        // One that was alone had no name: it's the first, once there's a second.
+        [at(null, here), at('first', here)],
+        // This machine, by its number and by its name.
+        [at('a', 'http://127.0.0.1:11434/v1'), at('a', here)], [at('a', 'http://127.0.0.1'), at('a', 'http://localhost')], [at('a', 'http://127.0.0.1/v1'), at('a', 'http://localhost/v1')],
+    ])
+        assert.deepEqual([isSameServer(one, other), isSameServer(other, one)], [true, true], JSON.stringify([one, other]));
+    for (const [one, other] of [
+        [at('a', here), at('b', here)], [at(null, here), at('other', here)], [at('a', here), at('a', null)],
+        [at('a', here), at('a', 'http://localhost:11435/v1')], [at('a', 'https://127.0.0.1:11434/v1'), at('a', 'https://localhost:11434/v1')],
+        [at('a', 'http://127.0.0.1.example/v1'), at('a', 'http://localhost.example/v1')],
+    ])
+        assert.deepEqual([isSameServer(one, other), isSameServer(other, one)], [false, false], JSON.stringify([one, other]));
 });
 test('the section says the model in use, where it came from, and how it fits', () => {
     const view = { endpoint: 'http://localhost:11434/v1', configured: 'qwen3.5:9b', chosen: null, available: ['qwen3.5:9b'], window: 32768, size: 6600000000, onCpu: 0 };
@@ -119,7 +161,7 @@ test('the section says the model in use, where it came from, and how it fits', (
     assert.equal(fitLine({ ...view, onCpu: null }), 'A 32,768-token window.');
 });
 test('a switch is answered with the model as it stands, and says where it answers', async () => {
-    const hosted = { endpoint: 'https://openrouter.ai/api/v1', configured: 'nemotron', other: { endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' }, switched: true };
+    const hosted = { endpoint: 'https://openrouter.ai/api/v1', configured: 'nemotron', other: { endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' }, switched: true, server: 'other' };
     const { client, live, changes } = surface([model(hosted), model(WIRE), model({})]);
     assert.deepEqual(await live.switchServer('other', 'https://openrouter.ai/api/v1'), { ok: true, message: 'Hatchling uses nemotron, hosted at openrouter.ai, from your next message.' });
     assert.equal(live.current().model.switched, true);
@@ -179,7 +221,7 @@ test("a server on this machine is localhost's, in plain HTTP", () => {
 });
 test('how hard the model thinks is chosen for it, answered with the model as it stands; none goes back to the setting (WO-063)', async () => {
     const { client, live, changes } = surface([
-        model({ ...WIRE, chosen: 'gemma4:12b', reasoning_chosen: 'high' }),
+        model({ ...WIRE, ...SHOWN, chosen: 'gemma4:12b', reasoning_chosen: 'high' }),
         model({ ...WIRE, reasoning_configured: 'disabled' }),
         model({ reasoning_chosen: 'low' }),
     ]);
@@ -192,7 +234,7 @@ test('how hard the model thinks is chosen for it, answered with the model as it 
 });
 test('a thinking choice not kept says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
-    assert.deepEqual(await live.chooseReasoning('max', SHOWN), { ok: false, message: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.', isRefusedAsAsked: true });
+    assert.deepEqual(await live.chooseReasoning('max', SHOWN), { ok: false, message: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.', refused: 'as-asked' });
     assert.match((await live.chooseReasoning('max', SHOWN)).message, /scheduling is on and a model is set/);
     assert.equal((await live.chooseReasoning('max', SHOWN)).message, 'This connection may not choose how hard the model thinks.');
     assert.equal((await live.chooseReasoning('max', SHOWN)).message, 'Not connected.');

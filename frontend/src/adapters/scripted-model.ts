@@ -40,7 +40,7 @@ export class ScriptedModel implements ModelPort {
         // How hard to think is chosen for one model alone.
         return this.#now({ chosen: name, reasoningChosen: null });
     }
-    switchServer(server: string, _endpoint: string | null): Promise<CommandResult> {
+    switchServer(server: string, _endpoint: string | null): Promise<ChoiceResult> {
         const hosted = server === HOSTED.label;
         const to = hosted ? HOSTED : LOCAL;
         return this.#now({ endpoint: to.endpoint, configured: to.name, chosen: null, available: hosted ? null : SAMPLE_MODEL.available, other: hosted ? LOCAL : HOSTED, switched: hosted, server: to.label, reasoningChosen: null });

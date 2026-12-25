@@ -1614,7 +1614,7 @@ class AccessibilityTests(unittest.TestCase):
         # The page hasn't been told: Hatchling refuses it, and the reading after says why.
         self.page.evaluate("""() => {
             const general = window.__general;
-            window.__app.adapter.model.choose = async (chosen, { server, endpoint }) => { window.__asked.push([chosen, server, endpoint]); return { ok: false, message: 'No.', isRefusedAsAsked: true }; };
+            window.__app.adapter.model.choose = async (chosen, { server, endpoint }) => { window.__asked.push([chosen, server, endpoint]); return { ok: false, message: 'No.', refused: 'as-asked' }; };
             window.__app.adapter.model.check = async () => general.model = { kind: 'read', model: { ...general.model.model, endpoint: 'https://openrouter.ai/api/v1', server: 'other' } };
             document.querySelector('#use-this-model').focus();
         }""")

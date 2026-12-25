@@ -30,7 +30,9 @@
 //! go. A model chosen on one server is one of its own, so a switch
 //! forgets it. Nor is a choice made for one server ever kept for another:
 //! it says which server the owner was [`Shown`], and is refused once
-//! another answers, however late it comes (#1441).
+//! another answers, however late it comes (#1441). The server is kept with
+//! the choice too ([`MODEL_FOR_FILE`]): one kept as the operator's settings
+//! change under it isn't used on whatever server they name next.
 //!
 //! **A model that's charged for has a spend limit** (#1465). Going to one
 //! from a model that costs nothing sets the limit `use-hosted` sets, when
@@ -50,6 +52,18 @@ use crate::config::{OtherModel, SchedulerConfig};
 
 /// The file in the owner directory that holds the choice.
 pub const MODEL_FILE: &str = "model.json";
+
+/// The file in the owner directory that says which server the choice in
+/// [`MODEL_FILE`] is for (#1441).
+///
+/// A file of its own, as 0.13.0 reads [`MODEL_FILE`] and refuses it whole
+/// with a field it doesn't know: going back to it must not lose the choice.
+/// It's written before the choice, and names the models it's said of, so
+/// that one 0.13.0 chose since isn't taken for one of them.
+pub const MODEL_FOR_FILE: &str = "model-for.json";
+
+/// The largest [`MODEL_FOR_FILE`] read: a server and two models' names.
+const MAX_FOR_BYTES: u64 = 16 * 1024;
 
 /// Where a switch sets the choice aside until it's done.
 const MODEL_ASIDE: &str = "model.json.aside";
@@ -99,6 +113,22 @@ fn writing() -> MutexGuard<'static, ()> {
 #[serde(deny_unknown_fields)]
 struct Kept {
     name: String,
+}
+
+/// Which server the choice of a model is for, as it's kept.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptFor {
+    /// Where it answers: none when none was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    /// Its name, when there was more than one. Two at one address are one
+    /// server to a model's name, so a choice is held to the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// The models it's said of: the one chosen, and before it the one that
+    /// was in use, which stays so until this one is in place.
+    names: Vec<String>,
 }
 
 /// How hard the owner chose models to think, as it's kept: the latest
@@ -187,22 +217,36 @@ fn kept_within<T: serde::de::DeserializeOwned>(
     what: &str,
     max: u64,
 ) -> Option<T> {
+    kept_or_unread(owner_dir, file, what, max).ok().flatten()
+}
+
+/// A file that's there and doesn't read.
+struct Unread;
+
+/// [`kept_within`], telling a file that isn't there from one that doesn't
+/// read.
+fn kept_or_unread<T: serde::de::DeserializeOwned>(
+    owner_dir: &Path,
+    file: &str,
+    what: &str,
+    max: u64,
+) -> Result<Option<T>, Unread> {
     let file = match std::fs::File::open(owner_dir.join(file)) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             tracing::error!(error = %error, "{what} can't be read: the configured one is used");
-            return None;
+            return Err(Unread);
         }
     };
     let mut text = Vec::new();
     let read = file.take(max + 1).read_to_end(&mut text);
     let whole = u64::try_from(text.len()).is_ok_and(|len| len <= max);
     match serde_json::from_slice::<T>(&text) {
-        Ok(kept) if read.is_ok() && whole => Some(kept),
+        Ok(kept) if read.is_ok() && whole => Ok(Some(kept)),
         _ => {
             tracing::error!("{what} doesn't read: the configured one is used");
-            None
+            Err(Unread)
         }
     }
 }
@@ -214,8 +258,38 @@ fn chosen_at(kept: &str, endpoint: &str) -> bool {
     kept == endpoint || crate::model_mend::usable(kept).as_deref() == Some(endpoint)
 }
 
-/// The model the owner chose, kept in `owner_dir`: none when they
-/// haven't, or it doesn't read (logged).
+/// [`chosen_at`], where either may have no address: with none, only none
+/// is the same.
+fn same_address(kept: Option<&str>, endpoint: Option<&str>) -> bool {
+    match (kept, endpoint) {
+        (Some(kept), Some(endpoint)) => chosen_at(kept, endpoint),
+        (kept, endpoint) => kept == endpoint,
+    }
+}
+
+/// Whether the choice of `name`, kept in `owner_dir`, is for the server at
+/// `endpoint`, as [`MODEL_FOR_FILE`] says.
+///
+/// A choice it says nothing of was made with 0.13.0, or before, and counts
+/// as it did there: for the server in use. With one that doesn't read it
+/// isn't known, so the choice isn't used.
+fn is_for(owner_dir: &Path, name: &str, endpoint: Option<&str>) -> bool {
+    kept_or_unread::<KeptFor>(
+        owner_dir,
+        MODEL_FOR_FILE,
+        "the server the chosen model is for",
+        MAX_FOR_BYTES,
+    )
+    .is_ok_and(|kept| {
+        kept.is_none_or(|kept| {
+            !kept.names.iter().any(|named| named == name)
+                || same_address(kept.endpoint.as_deref(), endpoint)
+        })
+    })
+}
+
+/// The model the owner chose, kept in `owner_dir`, for whichever server:
+/// none when they haven't, or it doesn't read (logged).
 #[must_use]
 pub fn chosen(owner_dir: &Path) -> Option<String> {
     let kept = kept::<Kept>(owner_dir, MODEL_FILE, "the chosen model")?;
@@ -235,10 +309,11 @@ pub fn elsewhere(endpoint: Option<&str>, name: &str) -> bool {
         && hatchling_egress::policy::cloud_model(name)
 }
 
-/// The model the owner chose ([`chosen`]), unless it's one the server in
-/// use, at `endpoint`, runs [`elsewhere`]: the configured one is used.
+/// The model the owner chose ([`chosen`]) for the server in use, at
+/// `endpoint`. For one they chose for another server ([`is_for`]), or that
+/// this one runs [`elsewhere`], none: the configured one is used.
 fn chosen_on(owner_dir: &Path, endpoint: Option<&str>) -> Option<String> {
-    chosen(owner_dir).filter(|name| !elsewhere(endpoint, name))
+    chosen(owner_dir).filter(|name| !elsewhere(endpoint, name) && is_for(owner_dir, name, endpoint))
 }
 
 /// How hard the owner chose the model `model` on the server at `endpoint`
@@ -455,7 +530,8 @@ pub fn window(
 /// can't be checked.
 #[derive(Debug, Clone, Copy)]
 pub struct Shown<'a> {
-    /// Its name ([`ModelState::server`]): none when no other is set up.
+    /// Its name ([`ModelState::server`]): none when no other is set up, so
+    /// it's the first.
     pub server: Option<&'a str>,
     /// Where it answers ([`ModelState::endpoint`]).
     pub endpoint: Option<&'a str>,
@@ -476,6 +552,10 @@ fn label_in_use(scheduler: &SchedulerConfig, current: Option<&OtherModel>) -> Op
 /// Refuses a choice made for a server that isn't the one in use. Asked
 /// while [`writing`], so that no switch lands between this and the choice.
 ///
+/// One shown with no name was alone, so it's the first, and still is once
+/// the operator sets up a second. Its address may have been written by
+/// number then ([`chosen_at`]).
+///
 /// # Errors
 ///
 /// [`NotSet::Moved`]: another answers now. The log says which, by its name.
@@ -485,7 +565,10 @@ fn still_in_use(scheduler: &SchedulerConfig, shown: Shown<'_>) -> Result<(), Not
     let endpoint = current.map_or(scheduler.model_endpoint.as_deref(), |other| {
         Some(other.endpoint.as_str())
     });
-    if label.as_deref() == shown.server && endpoint == shown.endpoint {
+    let first = crate::model_servers::FIRST;
+    if label.as_deref().unwrap_or(first) == shown.server.unwrap_or(first)
+        && same_address(shown.endpoint, endpoint)
+    {
         return Ok(());
     }
     tracing::warn!(
@@ -557,6 +640,51 @@ fn unless_missing(done: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
+/// Writes beside [`MODEL_FOR_FILE`], in `dir`, that `name` is for the
+/// server at `endpoint`, the one in use: of the model in use before it too,
+/// when that's a choice, which `name` may yet fail to take the place of.
+///
+/// # Errors
+///
+/// [`NotSet::Invalid`]: it's too long to be read back.
+fn beside_for(
+    scheduler: &SchedulerConfig,
+    dir: &Path,
+    endpoint: Option<&str>,
+    name: &str,
+) -> Result<(), NotSet> {
+    let kept = KeptFor {
+        endpoint: endpoint.map(str::to_owned),
+        label: label_in_use(scheduler, switched(dir, &scheduler.other_models)),
+        names: chosen_on(dir, endpoint)
+            .into_iter()
+            .chain([name.to_owned()])
+            .collect(),
+    };
+    let bytes = serde_json::to_vec(&kept).map_err(|error| NotSet::Io(error.into()))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FOR_BYTES) {
+        return Err(NotSet::Invalid);
+    }
+    beside(dir, MODEL_FOR_FILE, &kept).map_err(NotSet::Io)
+}
+
+/// Puts what [`beside_for`] wrote in `dir` in its place, for a choice on
+/// the server at `endpoint`. A choice that isn't in use there goes first:
+/// it's for another server, and what says so is written over.
+fn for_in_place(dir: &Path, endpoint: Option<&str>) -> std::io::Result<()> {
+    if chosen_on(dir, endpoint).is_none() {
+        unless_missing(std::fs::remove_file(dir.join(MODEL_FILE)))?;
+    }
+    in_place(dir, MODEL_FOR_FILE)
+}
+
+/// Puts what's written beside `file` in `dir` in its place.
+fn in_place(dir: &Path, file: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::before_each_step();
+    std::fs::rename(dir.join(format!("{file}.next")), dir.join(file))
+}
+
 /// Keeps `name` as the owner's choice, or forgets it with `None`.
 ///
 /// With none, the operator's model is used again. A choice is written
@@ -587,9 +715,11 @@ pub fn set(
                 Some(other.name.as_str())
             });
         let limited = limited(scheduler, endpoint.as_deref(), operators)?;
-        return unless_missing(std::fs::remove_file(dir.join(MODEL_FILE)))
-            .map(|()| limited)
-            .map_err(|error| unkept(error, limited));
+        unless_missing(std::fs::remove_file(dir.join(MODEL_FILE)))
+            .map_err(|error| unkept(error, limited))?;
+        // Said of no choice any more: left behind, it changes nothing here.
+        let _ = std::fs::remove_file(dir.join(MODEL_FOR_FILE));
+        return Ok(limited);
     };
     if !valid_name(name) {
         return Err(NotSet::Invalid);
@@ -608,8 +738,10 @@ pub fn set(
         name: name.to_owned(),
     };
     beside(&dir, MODEL_FILE, &kept).map_err(NotSet::Io)?;
+    beside_for(scheduler, &dir, endpoint.as_deref(), name)?;
     let limited = limited(scheduler, endpoint.as_deref(), Some(name))?;
-    std::fs::rename(dir.join(format!("{MODEL_FILE}.next")), dir.join(MODEL_FILE))
+    for_in_place(&dir, endpoint.as_deref())
+        .and_then(|()| in_place(&dir, MODEL_FILE))
         .map(|()| limited)
         .map_err(|error| unkept(error, limited))
 }
@@ -792,10 +924,7 @@ pub fn switch_to(
         .and_then(|()| unless_missing(std::fs::rename(&choice, &aside)))
         .map_err(|error| unkept(error, limited))?;
     let switched = if target.is_some() {
-        std::fs::rename(
-            dir.join(format!("{SERVER_FILE}.next")),
-            dir.join(SERVER_FILE),
-        )
+        in_place(&dir, SERVER_FILE)
     } else {
         unless_missing(std::fs::remove_file(dir.join(SERVER_FILE)))
     };
@@ -807,6 +936,7 @@ pub fn switch_to(
     }
     // One left behind is read by nothing, and the next switch removes it.
     let _ = std::fs::remove_file(&aside);
+    let _ = std::fs::remove_file(dir.join(MODEL_FOR_FILE));
     Ok(limited)
 }
 
@@ -832,16 +962,61 @@ pub fn available(endpoint: &str) -> Option<Vec<String>> {
     Some(ids)
 }
 
-/// The model as it stands, with `available`, the server's list, when it
-/// has one: what the app shows the owner.
+/// The models a server lists ([`available`]), and where it answers: a list
+/// is one server's, and asking for it takes a while.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    endpoint: String,
+    models: Vec<String>,
+}
+
+impl Listed {
+    /// The models it lists, by id.
+    #[must_use]
+    pub fn models(&self) -> &[String] {
+        &self.models
+    }
+}
+
+/// What the server in use lists, when it does.
 #[must_use]
-pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> ModelState {
-    let server = server(scheduler);
-    let loaded = server
+pub fn listed(scheduler: &SchedulerConfig) -> Option<Listed> {
+    let endpoint = server(scheduler).endpoint?;
+    let models = available(&endpoint)?;
+    Some(Listed { endpoint, models })
+}
+
+/// What the server the owner was `shown` lists, when it does: only while
+/// it's the one in use, so nothing is asked of an address a caller made up.
+///
+/// # Errors
+///
+/// [`NotSet::Moved`]: another answers now. [`NotSet::Off`]: scheduling is off.
+pub fn listed_for(scheduler: &SchedulerConfig, shown: Shown<'_>) -> Result<Option<Listed>, NotSet> {
+    if !scheduler.enabled() {
+        return Err(NotSet::Off);
+    }
+    still_in_use(scheduler, shown)?;
+    Ok(listed(scheduler))
+}
+
+/// The model as it stands, with what its server `listed`, when it does:
+/// what the app shows the owner.
+///
+/// The list of a server that isn't the one in use any more is left out, and
+/// so is what one said of its model.
+#[must_use]
+pub fn state(scheduler: &SchedulerConfig, listed: Option<Listed>) -> ModelState {
+    let asked = server(scheduler);
+    let loaded = asked
         .endpoint
         .as_deref()
-        .zip(server.name.as_deref())
+        .zip(asked.name.as_deref())
         .and_then(|(endpoint, name)| crate::model_window::learned(endpoint, name));
+    // It takes a while to answer: what's in use is read after that.
+    let server = server(scheduler);
+    let loaded =
+        loaded.filter(|_| (&server.endpoint, &server.name) == (&asked.endpoint, &asked.name));
     let first = ModelServer {
         label: Some(String::from(crate::model_servers::FIRST)),
         endpoint: scheduler.model_endpoint.clone(),
@@ -876,6 +1051,9 @@ pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> Mod
         .enabled()
         .then(|| chosen_on(&scheduler.owner_dir(), in_use.endpoint.as_deref()))
         .flatten();
+    let available = listed
+        .filter(|listed| in_use.endpoint.as_ref() == Some(&listed.endpoint))
+        .map(|listed| listed.models);
     ModelState {
         endpoint: in_use.endpoint,
         configured: in_use.name,
@@ -919,6 +1097,20 @@ mod tests {
     pub(super) fn meanwhile() {
         if let Some(happens) = MEANWHILE.take() {
             happens();
+        }
+    }
+
+    thread_local! {
+        /// What looks on this thread each time a file is about to be put in
+        /// its place, as if the broker stopped there.
+        static STOPPED: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    /// What [`in_place`] does first.
+    pub(super) fn before_each_step() {
+        let looks = STOPPED.with_borrow(Clone::clone);
+        if let Some(looks) = looks {
+            looks();
         }
     }
 
@@ -1193,6 +1385,353 @@ mod tests {
             assert_eq!(now.chosen.as_deref(), Some("theirs"), "and keeps its own");
             assert_eq!(now.reasoning_chosen, None);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One server alone has no name. Shown so, it's the first: once the
+    /// operator sets up a second, a choice made before is still for it, and
+    /// not for the second. So is one shown the address by number, which the
+    /// settings name since. With one alone, the log has no name to say.
+    #[test]
+    fn a_choice_for_the_server_that_was_alone_is_for_the_first() {
+        use hatchling_core::ModelReasoning::High;
+        let dir = scratch("was-alone");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        let by_number = Shown {
+            server: None,
+            endpoint: Some("http://127.0.0.1:11434/v1"),
+        };
+        let by_name = Shown {
+            server: None,
+            endpoint: Some("http://localhost:11434/v1"),
+        };
+        super::set(&config, Some("alone"), None, by_number).unwrap();
+        assert_eq!(state(&config, None).chosen.as_deref(), Some("alone"));
+        let elsewhere = Shown {
+            server: None,
+            endpoint: Some("http://localhost:11435/v1"),
+        };
+        let logged = crate::test_log::captured(|| {
+            assert!(
+                matches!(
+                    super::set(&config, None, None, elsewhere),
+                    Err(NotSet::Moved)
+                ),
+                "a choice for another address was let through"
+            );
+        });
+        assert!(
+            logged.contains("was refused")
+                && !logged.contains("in_use")
+                && !logged.contains("localhost"),
+            "with one server alone the log names none"
+        );
+        // A second is set up, and shares the address.
+        config.other_models = vec![local()];
+        super::set(&config, Some("small"), None, by_name).unwrap();
+        super::set_reasoning(&config, Some(High), by_number).unwrap();
+        let now = state(&config, None);
+        assert_eq!(now.server.as_deref(), Some("first"));
+        assert_eq!(now.chosen.as_deref(), Some("small"));
+        assert_eq!(now.reasoning_chosen, Some(High));
+        switch(&config, true, &|_| true).unwrap();
+        assert!(
+            matches!(
+                super::set(&config, Some("small"), None, by_name),
+                Err(NotSet::Moved)
+            ),
+            "the server that was alone isn't the second"
+        );
+        // And the other way round: the second is gone, the first alone again.
+        switch(&config, false, &|_| true).unwrap();
+        config.other_models.clear();
+        let first = Shown {
+            server: Some("first"),
+            ..by_name
+        };
+        super::set(&config, Some("again"), None, first).unwrap();
+        assert_eq!(state(&config, None).chosen.as_deref(), Some("again"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the app, a run and the chat each say `config`'s model is, when
+    /// they agree.
+    fn told(config: &SchedulerConfig) -> Option<String> {
+        let name = server(config).name;
+        let state = state(config, None);
+        assert_eq!(state.chosen.or(state.configured), name);
+        assert_eq!(
+            named(
+                Some(&config.owner_dir()),
+                config.model_endpoint.as_deref(),
+                config.model_name.as_deref(),
+                &config.other_models,
+            ),
+            name
+        );
+        name
+    }
+
+    /// A choice kept for one server isn't used on another, whichever way it
+    /// comes to be in use: the broker that kept it was about to restart with
+    /// other settings, the first server's address was edited, or the server
+    /// it was made on was taken out. Back on its own, it's used again
+    /// (#1441).
+    #[test]
+    fn a_kept_choice_counts_on_its_own_server_alone() {
+        let dir = scratch("kept-for");
+        let before = scheduler(&dir);
+        let operators = Some(String::from("qwen3.5:9b"));
+        set(&before, Some("big"), None).unwrap();
+        assert_eq!(told(&before).as_deref(), Some("big"));
+        let at = |endpoint: Option<&str>| SchedulerConfig {
+            model_endpoint: endpoint.map(str::to_owned),
+            ..before.clone()
+        };
+        let after = at(Some("https://other.example/v1"));
+        assert_eq!(told(&after), operators, "another server took the choice");
+        assert_eq!(told(&at(None)), operators);
+        assert_eq!(told(&before).as_deref(), Some("big"));
+        // One chosen there is that one's, and the other's is gone.
+        set(&after, Some("small"), None).unwrap();
+        assert_eq!(told(&after).as_deref(), Some("small"));
+        assert_eq!(told(&before), operators);
+        // The server in use is taken out: the first doesn't take its choice.
+        let two = SchedulerConfig {
+            other_models: vec![local()],
+            ..before.clone()
+        };
+        switch(&two, true, &|_| true).unwrap();
+        assert!(
+            !before.owner_dir().join(MODEL_FOR_FILE).exists(),
+            "a switch leaves nothing said of a choice it forgot"
+        );
+        set(&two, Some("theirs"), None).unwrap();
+        assert_eq!(told(&two).as_deref(), Some("theirs"));
+        assert_eq!(told(&before), operators, "the first took the other's");
+        // Chosen while the settings named this machine by number.
+        set(&at(Some("http://127.0.0.1:11434/v1")), Some("here"), None).unwrap();
+        let here = at(Some("http://localhost:11434/v1"));
+        assert_eq!(told(&here).as_deref(), Some("here"));
+        assert_eq!(told(&at(Some("http://localhost:11435/v1"))), operators);
+        // Going back leaves nothing.
+        set(&here, None, None).unwrap();
+        assert_eq!(told(&here), operators);
+        assert!(!here.owner_dir().join(MODEL_FOR_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.13.0 opens the choice this version keeps, and one it kept counts as
+    /// it did there, also once this version had kept another. When what says
+    /// which server a choice is for doesn't read, the choice isn't used.
+    #[test]
+    fn the_choice_is_0_13_0s_to_read_and_its_own_counts_as_before() {
+        /// 0.13.0's `Kept`, which refuses a field it doesn't know.
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Released {
+            name: String,
+        }
+        let dir = scratch("released");
+        let config = scheduler(&dir);
+        let after = SchedulerConfig {
+            model_endpoint: Some(String::from("https://other.example/v1")),
+            ..config.clone()
+        };
+        let owner = config.owner_dir();
+        set(&config, Some("big"), None).unwrap();
+        let text = std::fs::read(owner.join(MODEL_FILE)).unwrap();
+        assert!(text.len() < 1024, "0.13.0 reads no more");
+        let released: Released = serde_json::from_slice(&text).unwrap();
+        assert_eq!(released.name, "big");
+        // 0.13.0 chose one since, and leaves the file it doesn't know.
+        std::fs::write(owner.join(MODEL_FILE), r#"{"name":"since"}"#).unwrap();
+        assert_eq!(told(&config).as_deref(), Some("since"));
+        assert_eq!(told(&after).as_deref(), Some("since"));
+        std::fs::remove_file(owner.join(MODEL_FOR_FILE)).unwrap();
+        assert_eq!(told(&after).as_deref(), Some("since"));
+        for text in ["", "not json", r#"{"names":["since"],"extra":1}"#] {
+            std::fs::write(owner.join(MODEL_FOR_FILE), text).unwrap();
+            assert_eq!(told(&config), config.model_name, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever stops a choice halfway, no choice comes to count on a
+    /// server it wasn't made for: the one in use stays in use, and one that
+    /// was another server's is gone.
+    #[test]
+    fn a_choice_stopped_halfway_leaves_none_on_another_server() {
+        let dir = scratch("halfway");
+        let config = scheduler(&dir);
+        let operators = config.model_name.clone();
+        let after = SchedulerConfig {
+            model_endpoint: Some(String::from("https://other.example/v1")),
+            ..config.clone()
+        };
+        let owner = config.owner_dir();
+        // As `set` does, as far as the last step.
+        let halfway = |config: &SchedulerConfig, name: &str| {
+            let endpoint = config.model_endpoint.as_deref();
+            beside_for(config, &owner, endpoint, name).unwrap();
+            for_in_place(&owner, endpoint).unwrap();
+        };
+        set(&config, Some("big"), None).unwrap();
+        halfway(&config, "small");
+        assert_eq!(told(&config).as_deref(), Some("big"));
+        assert_eq!(told(&after), operators);
+        halfway(&after, "small");
+        assert_eq!(told(&after), operators, "another server's choice counts");
+        assert_eq!(told(&config), operators);
+        // Something stands where it's written: what's in use stays.
+        set(&config, Some("big"), None).unwrap();
+        let next = owner.join(format!("{MODEL_FOR_FILE}.next"));
+        std::fs::create_dir_all(&next).unwrap();
+        assert!(matches!(
+            set(&config, Some("small"), None),
+            Err(NotSet::Io(_))
+        ));
+        std::fs::remove_dir(&next).unwrap();
+        assert_eq!(told(&config).as_deref(), Some("big"));
+        // Stopped right before either file is put in its place, the choice
+        // made for the new server isn't the old one's.
+        let steps = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (counted, old, new) = (std::rc::Rc::clone(&steps), config.clone(), after.clone());
+        STOPPED.set(Some(std::rc::Rc::new(move || {
+            counted.set(counted.get() + 1);
+            assert_ne!(
+                told(&old).as_deref(),
+                Some("small"),
+                "a choice counts on a server it wasn't made for"
+            );
+            assert_ne!(told(&new).as_deref(), Some("big"));
+        })));
+        set(&after, Some("small"), None).unwrap();
+        STOPPED.set(None);
+        assert_eq!(steps.get(), 2, "both files are put in their place");
+        assert_eq!(told(&after).as_deref(), Some("small"));
+        assert_eq!(told(&config), operators);
+        // What it's for can't be put in place: the choice isn't kept.
+        set(&config, Some("big"), None).unwrap();
+        let at = owner.join(MODEL_FOR_FILE);
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir_all(at.join("in the way")).unwrap();
+        assert!(set(&config, Some("small"), None).is_err());
+        assert_ne!(chosen(&owner).as_deref(), Some("small"));
+        std::fs::remove_dir_all(&at).unwrap();
+        set(&config, Some("big"), None).unwrap();
+        // An address too long to be read back is refused, and changes nothing.
+        let long = SchedulerConfig {
+            model_endpoint: Some(format!("https://{}.example/v1", "m".repeat(16 * 1024))),
+            ..config
+        };
+        assert!(matches!(
+            set(&long, Some("small"), None),
+            Err(NotSet::Invalid)
+        ));
+        assert_eq!(told(&scheduler(&dir)).as_deref(), Some("big"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list is one server's: asked for as the owner switches away, it
+    /// isn't shown as the new server's. And no list is asked for at an
+    /// address that isn't the server in use's, whatever a choice says.
+    #[test]
+    fn a_list_is_only_ever_its_own_servers() {
+        let dir = scratch("listed-for");
+        let config = std::sync::Arc::new(std::sync::OnceLock::<SchedulerConfig>::new());
+        let switching = std::sync::Arc::clone(&config);
+        let list = || String::from("HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"big\"}]}");
+        let none = || String::from("HTTP/1.0 404 Not Found\r\n\r\n");
+        // The list, twice, and what the model takes once: before the second
+        // list is answered, the owner switches.
+        let (address, served) = crate::model_window::answering_and(
+            vec![list(), none(), none(), list(), none()],
+            move |answered| {
+                if answered == 3 {
+                    switch(switching.get().unwrap(), true, &|_| true).unwrap();
+                }
+            },
+        );
+        let config = config.get_or_init(|| SchedulerConfig {
+            model_endpoint: Some(format!("http://{address}/v1")),
+            other_models: vec![OtherModel {
+                endpoint: String::from("https://other.example/v1"),
+                ..local()
+            }],
+            ..scheduler(&dir)
+        });
+        let first = Shown {
+            server: Some("first"),
+            endpoint: config.model_endpoint.as_deref(),
+        };
+        let list = listed_for(config, first).unwrap();
+        assert_eq!(
+            state(config, list).available,
+            Some(vec![String::from("big")])
+        );
+        let late = listed(config);
+        assert_eq!(served.join().unwrap().len(), 5);
+        assert_eq!(late.as_ref().map(|late| late.models().len()), Some(1));
+        let now = state(config, late);
+        assert_eq!(now.server.as_deref(), Some("other"));
+        assert_eq!(now.available, None, "it's the old server's list");
+        // Nothing is asked where the choice says it was shown.
+        let stranger = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        stranger.set_nonblocking(true).unwrap();
+        let there = format!("http://{}/v1", stranger.local_addr().unwrap());
+        let elsewhere = Shown {
+            server: Some("other"),
+            endpoint: Some(&there),
+        };
+        assert!(matches!(listed_for(config, elsewhere), Err(NotSet::Moved)));
+        assert!(stranger.accept().is_err(), "an address made up was asked");
+        assert!(matches!(
+            listed_for(&SchedulerConfig::disabled(), elsewhere),
+            Err(NotSet::Off)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a server says of its model is only ever said of that one: asked
+    /// as the owner switches away, it isn't the new server's window or size.
+    #[test]
+    fn what_a_model_takes_is_only_ever_its_own() {
+        let dir = scratch("window-for");
+        let config = std::sync::Arc::new(std::sync::OnceLock::<SchedulerConfig>::new());
+        let switching = std::sync::Arc::clone(&config);
+        let takes = || {
+            crate::model_window::loaded(
+                r#"{"name":"qwen3.5:9b","context_length":4096,"size":5,"size_vram":5}"#,
+            )
+        };
+        let (address, served) =
+            crate::model_window::answering_and(vec![takes(), takes()], move |answered| {
+                if answered == 1 {
+                    switch(switching.get().unwrap(), true, &|_| true).unwrap();
+                }
+            });
+        let config = config.get_or_init(|| SchedulerConfig {
+            model_endpoint: Some(format!("http://{address}/v1")),
+            other_models: vec![OtherModel {
+                endpoint: String::from("https://other.example/v1"),
+                ..local()
+            }],
+            ..scheduler(&dir)
+        });
+        let was = state(config, None);
+        assert_eq!(
+            (was.window, was.size, was.switched),
+            (Some(4096), Some(5), false)
+        );
+        let now = state(config, None);
+        assert_eq!(served.join().unwrap().len(), 2);
+        assert_eq!(now.server.as_deref(), Some("other"));
+        assert_eq!(
+            (now.window, now.size, now.switched),
+            (Some(65536), None, true)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2095,7 +2634,8 @@ mod tests {
             model_endpoint: Some(String::from("http://localhost:11434/v1")),
             ..scheduler(&dir)
         };
-        // Kept from when it was let be chosen.
+        // Kept from when it was let be chosen, by 0.13.0 or before.
+        std::fs::remove_file(hosted.owner_dir().join(MODEL_FOR_FILE)).unwrap();
         assert_eq!(server(&local).name.as_deref(), Some("qwen3.5:9b"));
         assert_eq!(state(&local, None).chosen, None);
         assert_eq!(told(&local).as_deref(), Some("qwen3.5:9b"));
@@ -2162,7 +2702,11 @@ mod tests {
         let dir = scratch("state");
         let config = scheduler(&dir);
         set(&config, Some("gemma4:12b"), None).unwrap();
-        let state = state(&config, Some(vec![String::from("gemma4:12b")]));
+        let listed = Listed {
+            endpoint: String::from("https://models.example/v1"),
+            models: vec![String::from("gemma4:12b")],
+        };
+        let state = state(&config, Some(listed));
         assert_eq!(
             state,
             ModelState {

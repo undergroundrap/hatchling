@@ -759,6 +759,9 @@ pub(crate) fn switch_with(
                 "The model chosen in the app was one on the old server: it's forgotten."
             );
         }
+        // The broker may still keep one until it restarts. What says which
+        // server that's for (`MODEL_FOR_FILE`) stays, or a choice kept right
+        // now would come to count for the new server (#1441).
         // A switch the owner made in the app was between the old servers:
         // kept, it could come back to life on a later switch.
         if forget(&owner, crate::model_choice::SERVER_FILE, &owners) {

@@ -59,9 +59,21 @@ export interface ModelServerView {
 export type ShownServer = Pick<ModelView, 'server' | 'endpoint'>;
 /** What came of a choice sent for a `ShownServer`. */
 export type ChoiceResult = CommandResult & {
-    /** Set when Hatchling refused the choice as one it can't take: another server may answer now than the one shown, which it doesn't say itself, so the model is read again before the owner is told why. */
-    readonly isRefusedAsAsked?: boolean;
+    /** Set when Hatchling refused the choice. `as-asked`, as one it can't take: another server may answer now than the one shown, which it doesn't say itself, so the model is read again before the owner is told why. */
+    readonly refused?: 'as-asked' | 'otherwise';
 };
+/** The address a server is told by: this machine's by its name, also where it was written by number, as the broker counts it. */
+function addressOf(endpoint: string | null): string | null {
+    return endpoint?.replace(/^http:\/\/127\.0\.0\.1(?=[:/]|$)/u, 'http://localhost') ?? null;
+}
+/** Whether both are one server, as the broker tells them apart: by name and address, and one that was alone, so shown with no name, is the first. */
+export function isSameServer(one: ShownServer, other: ShownServer): boolean {
+    return (one.server ?? 'first') === (other.server ?? 'first') && addressOf(one.endpoint) === addressOf(other.endpoint);
+}
+/** What answers now, in a sentence, for an owner who was shown another server. */
+export function whatAnswers(model: ModelView): string {
+    return `It’s ${model.chosen ?? model.configured ?? 'the model set up there'}, ${whereShort(model.endpoint)}.`;
+}
 /** The model as last read: not yet, couldn't be, or what the broker said. */
 export type ModelState = {
     readonly kind: 'unread';
@@ -85,7 +97,7 @@ export interface ModelPort {
     /** Use `name`, on the server that was `shown`, from the next run on; null goes back to the installed model. The broker changes nothing once another server answers. */
     choose(name: string | null, shown: ShownServer): Promise<ChoiceResult>;
     /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */
-    switchServer(server: string, endpoint: string | null): Promise<CommandResult>;
+    switchServer(server: string, endpoint: string | null): Promise<ChoiceResult>;
     /** Ask the model in use to think as `reasoning` says from the next run on; null goes back to the operator's setting (WO-063). For the server that was `shown`, as `choose`. */
     chooseReasoning(reasoning: Reasoning | null, shown: ShownServer): Promise<ChoiceResult>;
 }

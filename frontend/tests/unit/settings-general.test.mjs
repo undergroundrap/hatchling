@@ -431,7 +431,7 @@ test('a model chosen by its name goes with the server the page shows: refused as
         const { ctx, sent, said, madeFor, draw } = choosing(), page = draw(), taken = ctx.model.choose;
         // What Hatchling has by then, and the page doesn't know.
         ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(ctx.state_.model); };
-        ctx.model.choose = (_, shown) => { madeFor.push([shown.server, shown.endpoint]); return Promise.resolve({ ok: false, message: 'It said no.', isRefusedAsAsked: true }); };
+        ctx.model.choose = (_, shown) => { madeFor.push([shown.server, shown.endpoint]); return Promise.resolve({ ok: false, message: 'It said no.', refused: 'as-asked' }); };
         choose(page, 'field-model', 'qwen3.5:9b');
         press(page, 'field-model');
         await settle();
