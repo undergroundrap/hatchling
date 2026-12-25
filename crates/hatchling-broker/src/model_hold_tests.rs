@@ -235,13 +235,16 @@ fn a_refusal_of_what_was_asked_is_not_of_the_key() {
     }
 }
 
-/// What's kept is bounded: the connection refused longest ago goes first.
+/// What's kept is bounded: the connection refused longest ago goes first. What
+/// a test beside this one notes takes no place.
 #[test]
 fn the_notes_are_bounded() {
-    // Long ago, so another test's never goes for these.
     for n in 0..100_i64 {
         let newest = of(&format!("bounded-{n}.test"));
         turned_away(&newest, Why::Key, n, n);
+        if n == 50 {
+            crate::own_lists::forty_servers_beside();
+        }
         let notes = notes();
         assert!(notes.len() <= MAX_NOTES);
         assert!(notes.contains_key(&newest));
@@ -255,6 +258,9 @@ fn the_notes_are_bounded() {
         let newest = of(&format!("bounded-{n}.test"));
         turned_away(&newest, Why::Key, n, n);
         answered(&newest, n + 1, n + 1);
+        if n == 50 {
+            crate::own_lists::forty_servers_beside();
+        }
         let kept = answers().get(&newest).map(|answer| answer.at);
         assert_eq!(kept, Some(n + 1));
         assert!(answers().len() <= MAX_NOTES);

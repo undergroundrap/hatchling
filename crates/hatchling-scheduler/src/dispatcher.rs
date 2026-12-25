@@ -72,7 +72,8 @@
 //!      later fire of the same schedule or hook is a last try from the
 //!      start, until a run of it gets an answer from its model: its own
 //!      request may be too large, and the rest would wait for it at every
-//!      fire. Its owner is told of it once a day at most.
+//!      fire. Its owner is told of it once a day at most, and only one
+//!      they're told of is kept, in the place of the one kept before.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held
@@ -188,6 +189,18 @@ pub struct Parked {
     pub reason: String,
 }
 
+impl Parked {
+    /// Whether it's kept in `earlier`'s place: both are runs of the same
+    /// schedule or hook, turned away on their last try (#1444). One that's too
+    /// large fails so at each fire, and would fill the place there is for
+    /// what's kept.
+    #[must_use]
+    pub fn replaces(&self, earlier: &Self) -> bool {
+        let turned_away = |one: &Self| one.reason == RUN_FAILED && tried(&one.text).is_some();
+        self.schedule_id == earlier.schedule_id && turned_away(self) && turned_away(earlier)
+    }
+}
+
 /// What a claim on a due fire came to (WO-025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Claim {
@@ -262,9 +275,10 @@ pub trait Store {
     fn record(&self, id: &str, due: i64, state: OccurrenceState) -> Result<bool, Self::Error>;
 
     /// Resolves the claimed fire of `id` due at `due`: delivered, or,
-    /// with `parked`, kept for the user first. An exhausted one-shot goes
-    /// with its fire. Returns whether that fire was still the schedule's.
-    /// Tried again after it failed, it keeps `parked` once ([`Self::park`]).
+    /// with `parked`, kept for the user first, as [`Self::park`] keeps it. An
+    /// exhausted one-shot goes with its fire. Returns whether that fire was
+    /// still the schedule's. Tried again after it failed, it keeps `parked`
+    /// once.
     ///
     /// # Errors
     ///
@@ -319,7 +333,9 @@ pub trait Store {
 
     /// Keeps an undeliverable hook result for the user. The same one (its
     /// schedule, fire and text) kept already isn't kept again: a store whose
-    /// later write failed is asked again.
+    /// later write failed is asked again. What it takes the place of
+    /// ([`Parked::replaces`]) goes as it's kept, in the same write, and is no
+    /// reason for the place to be full.
     ///
     /// # Errors
     ///
@@ -596,6 +612,7 @@ pub struct FailureNotice {
     pub lost_script: bool,
     /// How many times it was tried, when each time its model's calls were
     /// used up before one was answered (#1444), and it isn't put back again.
+    /// Once is a later fire, turned away as the last try before it was.
     pub tries: Option<u32>,
     /// Whether it was to run once, and was a script or has its
     /// [`Self::tries`] behind it: its schedule goes with this run, so it
@@ -614,6 +631,10 @@ pub struct TickReport {
     pub delivered: Vec<String>,
     /// Results parked, by schedule id.
     pub parked: Vec<String>,
+    /// Those whose run was turned away on its last try once more, less than a
+    /// day after their owner was told of that (#1444): it failed, and is
+    /// neither told of nor kept.
+    pub failed_again: Vec<String>,
     /// Grants withheld from a run because they were revoked.
     pub revoked: Vec<(String, ScheduleGrant)>,
     /// Schedules removed: one-shots done, or no longer evaluable.
@@ -1710,13 +1731,8 @@ impl<R: Run> Dispatcher<R> {
         let schedules = services.store.load()?;
         // Only what still waits, as that same fire.
         told.retain(|id, due| {
-            schedules.iter().any(|schedule| {
-                let fire = schedule.ledger.occurrence.as_ref();
-                schedule.id == *id
-                    && fire.is_some_and(|fire| {
-                        fire.due == *due && matches!(fire.state, OccurrenceState::Finished { .. })
-                    })
-            })
+            let mut all = schedules.iter();
+            all.any(|schedule| schedule.id == *id && waits_to_be_told(schedule, *due))
         });
         for schedule in schedules {
             let Some(Occurrence {
@@ -1748,6 +1764,7 @@ impl<R: Run> Dispatcher<R> {
             let told_of = schedule.script.is_some() || tries(outcome).is_some();
             let last = told_of && schedule.ledger.exhausted;
             let channel = &schedule.channel;
+            let mut known = false;
             if !told.contains_key(id) {
                 let notice = Notice {
                     id,
@@ -1756,11 +1773,15 @@ impl<R: Run> Dispatcher<R> {
                     task,
                     last,
                 };
-                if tell_failed_daily(&notice, too_large.get_mut(id), now, services) {
-                    told.insert(id.clone(), *due);
+                match tell_failed_daily(&notice, too_large.get_mut(id), now, services) {
+                    Telling::Told => {
+                        told.insert(id.clone(), *due);
+                    }
+                    Telling::Known => known = true,
+                    Telling::NotOut => {}
                 }
             }
-            let undelivered = if nothing_said(outcome, schedule.script.is_some()) {
+            let undelivered = if known || nothing_said(outcome, schedule.script.is_some()) {
                 None
             } else {
                 undelivered(outcome, &schedule.channel, services, &parked)
@@ -1782,6 +1803,7 @@ impl<R: Run> Dispatcher<R> {
             match services.store.resolve(id, *due, undelivered.as_ref()) {
                 Ok(true) => {
                     match undelivered {
+                        None if known => report.failed_again.push(id.clone()),
                         None => report.delivered.push(id.clone()),
                         Some(parked) => {
                             tracing::warn!(schedule = %id, reason = %parked.reason, "scheduled result parked");
@@ -2268,12 +2290,20 @@ fn tries(outcome: &Outcome) -> Option<u32> {
     let Outcome::Failed { reason, .. } = outcome else {
         return None;
     };
+    tried(reason)
+}
+
+/// The same, of the `reason` it failed for.
+fn tried(reason: &str) -> Option<u32> {
     if reason == TURNED_AWAY_AGAIN {
         return Some(1);
     }
     let tried = reason.strip_prefix(TRIED)?.strip_suffix(TURNED_AWAY)?;
     tried.parse().ok()
 }
+
+/// Why the result of a run that failed is parked.
+const RUN_FAILED: &str = "the run failed";
 
 /// Keeps a stopped run's result, `parked`, for the owner, then holds its
 /// fire of `id` due at `due` ([`OccurrenceState::Stopped`]): only the owner
@@ -2307,33 +2337,46 @@ struct Notice<'a> {
     last: bool,
 }
 
+/// What came of telling the person that a run failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    /// The notice went out.
+    Told,
+    /// It didn't, or there was none to give: what's kept is all there is.
+    NotOut,
+    /// They know: they were told of one like it less than a day ago, so it
+    /// isn't kept either.
+    Known,
+}
+
 /// [`tell_failed`], but for a run turned away on its last try as the one
 /// before it was: its owner heard of that `known` one a day ago at the least,
-/// or isn't told at `now`. It's kept for them all the same.
+/// or isn't told at `now`.
 fn tell_failed_daily<S, L, D: Delivery>(
     notice: &Notice<'_>,
     known: Option<&mut TooLarge>,
     now: Timestamp,
     services: &Services<'_, S, L, D>,
-) -> bool {
+) -> Telling {
     let now = now.as_second();
-    let Some(known) = known.filter(|_| tries(notice.outcome).is_some()) else {
-        return tell_failed(notice, services);
-    };
-    if known.heard.lately(now) {
-        tracing::info!(id = %notice.id, "turned away again: its owner was told of it less than a day ago");
-        return false;
+    let known = known.filter(|_| tries(notice.outcome).is_some());
+    if known.as_ref().is_some_and(|known| known.heard.lately(now)) {
+        tracing::info!(id = %notice.id, "turned away again: its owner was told of it less than a day ago, so it isn't kept");
+        return Telling::Known;
     }
-    let told = tell_failed(notice, services);
-    if told {
+    if !tell_failed(notice, services) {
+        return Telling::NotOut;
+    }
+    if let Some(known) = known {
         known.heard.told(now);
     }
-    told
+    Telling::Told
 }
 
 /// Tells the person that a run failed, or didn't start, as `notice` says: no
-/// scheduled run fails silently. An output isn't told of: it's delivered.
-/// Returns whether the notice went out.
+/// scheduled run fails silently, but for one turned away again less than a day
+/// after they were told of that ([`tell_failed_daily`]). An output isn't told
+/// of: it's delivered. Returns whether the notice went out.
 fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S, L, D>) -> bool {
     let Notice {
         id,
@@ -2372,6 +2415,14 @@ fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S
     told.is_ok()
 }
 
+/// Whether what `schedule`'s fire of `due` came to still waits to be told.
+fn waits_to_be_told(schedule: &Schedule, due: i64) -> bool {
+    let fire = schedule.ledger.occurrence.as_ref();
+    fire.is_some_and(|fire| {
+        fire.due == due && matches!(fire.state, OccurrenceState::Finished { .. })
+    })
+}
+
 /// Whether `outcome` is that of a `script` which printed nothing and ended
 /// well (WO-079): then there's nothing to say, and nothing is posted.
 fn nothing_said(outcome: &Outcome, script: bool) -> bool {
@@ -2379,8 +2430,9 @@ fn nothing_said(outcome: &Outcome, script: bool) -> bool {
 }
 
 /// What becomes of `outcome`: `None` once delivered on `channel`, or the
-/// record to park it under. A failure is always kept: [`tell_failed`] tells
-/// the person of it.
+/// record to park it under. A failure is always kept, and [`tell_failed`]
+/// tells the person of it: one that isn't told of, as they know of it already
+/// ([`Telling::Known`]), isn't kept either, and never comes here.
 fn undelivered<S, L, D: Delivery>(
     outcome: &Outcome,
     channel: &str,
@@ -2389,7 +2441,7 @@ fn undelivered<S, L, D: Delivery>(
 ) -> Option<Parked> {
     match outcome {
         Outcome::Failed { reason, .. } if reason != PAUSED_BEFORE_START => {
-            Some(parked(reason, String::from("the run failed")))
+            Some(parked(reason, String::from(RUN_FAILED)))
         }
         Outcome::Failed { reason, .. } | Outcome::NotStarted { reason } => {
             Some(parked(reason, String::from("the run did not start")))
@@ -2440,7 +2492,10 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         task: None,
         last: false,
     };
-    let _ = tell_failed_daily(&notice, known, now, services);
+    if tell_failed_daily(&notice, known, now, services) == Telling::Known {
+        report.failed_again.push(id.to_owned());
+        return;
+    }
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {

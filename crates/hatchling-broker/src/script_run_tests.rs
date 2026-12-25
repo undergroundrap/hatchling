@@ -673,6 +673,7 @@ fn a_scripts_run_does_not_wait_for_used_up_calls() {
     let first = world.stored().next_due;
     let until = first + 9 * 3_600;
     turned_away(&server, Why::UsedUp { until }, first - 60, first - 60);
+    crate::own_lists::forty_servers_beside();
     let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
     crate::app_stream::stream(&world.config).attach(Arc::clone(&bus));
     let mut notice = Notice::default();

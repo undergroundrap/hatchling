@@ -42,7 +42,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use hatchling_scheduler::{ModelHold, Timestamp};
 
@@ -170,8 +170,18 @@ impl Note {
 static NOTES: Mutex<BTreeMap<Connection, Note>> = Mutex::new(BTreeMap::new());
 
 fn notes() -> MutexGuard<'static, BTreeMap<Connection, Note>> {
-    NOTES.lock().unwrap_or_else(PoisonError::into_inner)
+    locked(&NOTES)
 }
+
+/// `list`, kept for the whole process, locked.
+#[cfg(not(test))]
+pub(crate) fn locked<T>(list: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    list.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) use crate::own_lists::locked;
 
 /// The call that let a connection go, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +198,7 @@ struct Answer {
 static ANSWERED: Mutex<BTreeMap<Connection, Answer>> = Mutex::new(BTreeMap::new());
 
 fn answers() -> MutexGuard<'static, BTreeMap<Connection, Answer>> {
-    ANSWERED.lock().unwrap_or_else(PoisonError::into_inner)
+    locked(&ANSWERED)
 }
 
 /// Takes the note of `connection` out of `notes`, and keeps why: a call

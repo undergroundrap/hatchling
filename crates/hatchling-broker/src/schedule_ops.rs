@@ -793,6 +793,8 @@ impl SealedScheduleStore<'_> {
     /// Keeps `parked` for the user, unless the store is full: nothing
     /// kept is dropped to make room. One that's kept already isn't kept
     /// again: the write after it failed, and it's being tried again (#1350).
+    /// What it takes the place of goes in the write that keeps it
+    /// ([`Parked::replaces`]).
     fn keep_parked(vault: &SealedVault<'_>, parked: &Parked) -> Result<(), Error> {
         let mut index: Vec<String> = read_json(vault, PARKED_INDEX)?.unwrap_or_default();
         let mut kept = parked.clone();
@@ -812,11 +814,20 @@ impl SealedScheduleStore<'_> {
             // again, so it's on the disk before its sender lets it go.
             return write_json(vault, PARKED_INDEX, &index);
         }
-        if index.len() >= MAX_PARKED {
+        let gone: Vec<String> = index
+            .iter()
+            .filter(|name| {
+                let earlier = read_json::<Parked>(vault, name);
+                earlier.is_ok_and(|old| old.is_some_and(|old| kept.replaces(&old)))
+            })
+            .cloned()
+            .collect();
+        if index.len().saturating_sub(gone.len()) >= MAX_PARKED {
             return Err(Error::ScheduleStore {
                 reason: format!("{MAX_PARKED} parked results are kept already: none is dropped"),
             });
         }
+        // Past those that go, too: the new one's name is none of theirs.
         let next = index
             .iter()
             .filter_map(|name| name.strip_prefix("parked-")?.parse::<u64>().ok())
@@ -824,8 +835,13 @@ impl SealedScheduleStore<'_> {
             .map_or(0, |last| last.saturating_add(1));
         let name = format!("parked-{next}");
         write_json(vault, &name, &kept)?;
+        index.retain(|name| !gone.contains(name));
         index.push(name);
-        write_json(vault, PARKED_INDEX, &index)
+        write_json(vault, PARKED_INDEX, &index)?;
+        for name in gone {
+            let _ = vault.remove(&secret_name(&name)?);
+        }
+        Ok(())
     }
 
     /// Removes `id` from the index, then its record.
@@ -2032,14 +2048,18 @@ pub(crate) const RAN_ONCE: &str = "It was set to run once, so it won't run again
 /// fire of one that was told of before: that's told of once a day at most.
 fn turned_away_each_time(tried: u32) -> String {
     if tried == 1 {
-        return String::from(
-            "The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most.",
+        return format!(
+            "The model's server turned its calls away again because a limit on them was used up. {WHAT_CAN_HELP} While this goes on, you're told of it once a day at most."
         );
     }
     format!(
-        "Hatchling tried it {tried} times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings."
+        "Hatchling tried it {tried} times. Each time, the model's server turned its calls away because a limit on them was used up. {WHAT_CAN_HELP}"
     )
 }
+
+/// What can help a run whose model's calls were used up each time: which of
+/// the two it is isn't known.
+const WHAT_CAN_HELP: &str = "The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings.";
 
 /// What a notice calls a scheduled run: by the start of `task`, the owner's
 /// own words for it, when there are any.
@@ -2630,9 +2650,9 @@ mod tests {
         let told = |last| told_of(4, last);
         assert_eq!(
             told_of(1, false),
-            "Your scheduled work “Rain check” didn't finish. The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most. It's kept for you to review."
+            "Your scheduled work “Rain check” didn't finish. The model's server turned its calls away again because a limit on them was used up. The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings. While this goes on, you're told of it once a day at most. It's kept for you to review."
         );
-        let why = "Your scheduled work “Rain check” didn't finish. Hatchling tried it 4 times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit: a smaller one can help, or another model, which you can choose in Settings.";
+        let why = "Your scheduled work “Rain check” didn't finish. Hatchling tried it 4 times. Each time, the model's server turned its calls away because a limit on them was used up. The task may be too large for that limit, or something else may use it up first. A smaller task can help, or another time of day, or another model, which you can choose in Settings.";
         assert_eq!(told(false), format!("{why} It's kept for you to review."));
         assert_eq!(
             told(true),
@@ -4415,6 +4435,130 @@ mod tests {
                 "It was tried 4 times, and its calls were turned away each time: a limit on them was used up."
             ]
         );
+    }
+
+    /// Starts runs whose model's calls are used up each time, and one that
+    /// fails otherwise: `sch-once`'s.
+    struct OneTooLarge;
+    impl Launcher for OneTooLarge {
+        type Run = Refusable;
+        fn launch(&self, run: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            let until = run.due.as_second() + 60;
+            let is_large = run.schedule_id != "sch-once";
+            Ok(Refusable {
+                ended: is_large.then_some(Ending::CallsUsedUp { until }),
+            })
+        }
+    }
+
+    /// A schedule too large for the limit, whose every fire is turned away,
+    /// doesn't fill the place there is for what's kept: past as many fires as
+    /// that holds it still starts, and another that fails beside it is kept
+    /// and told of (#1444).
+    #[test]
+    fn a_schedule_turned_away_at_each_fire_leaves_room_for_what_is_kept() {
+        const TIMES: i64 = 80;
+        let (config, _dir) = calling("used-up-room", "https://room.used.test/v1");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = once(&store);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let large = validate(
+            String::from("sch-large"),
+            ScheduleSpec::Cron {
+                expr: String::from("*/10 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("read it all"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            Timestamp::from_second(due - TIMES * 600 - 60).unwrap(),
+        )
+        .unwrap();
+        assert!(store.insert(&large).unwrap());
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&told);
+        let _ = hub.attach(Box::new(move |said: &hatchling_channel::Cleared| {
+            sink.lock().unwrap().push(said.message().text.clone());
+            Ok(())
+        }));
+        let mut dispatcher = Dispatcher::default();
+        let mut failed_again = 0;
+        for time in 0..=TIMES {
+            let now = Timestamp::from_second(due - (TIMES - time) * 600).unwrap();
+            let (hub, launcher) = (Some(&hub), &OneTooLarge);
+            let started =
+                dispatch_once(&mut dispatcher, &config, &master, hub, launcher, now).unwrap();
+            let large = |(id, _): &(String, bool)| id == "sch-large";
+            assert!(started.launched.iter().any(large), "{time}: {started:?}");
+            let ended = gather_once(&mut dispatcher, &config, &master, hub, launcher, now).unwrap();
+            failed_again += ended.failed_again.len();
+        }
+        assert!(failed_again > MAX_PARKED, "{failed_again}");
+        let kept: Vec<_> = (store.parked().unwrap().into_iter())
+            .map(|parked| (parked.schedule_id, parked.due))
+            .collect();
+        let first = due - TIMES * 600;
+        assert_eq!(
+            kept,
+            [
+                (String::from("sch-large"), first),
+                (String::from("sch-once"), due)
+            ],
+            "the one told of: the first, put back until its last try"
+        );
+        let told = told.lock().unwrap().clone();
+        assert_eq!(told.len(), 2, "{told:?}");
+        // Put back for an hour before its last try.
+        let first = told.first().unwrap();
+        assert!(first.contains("7 times"), "{first}");
+    }
+
+    /// In a place that's full, a run turned away again is kept in the place of
+    /// the one before it, under a name none had, and only that one goes: it
+    /// can't be read or dismissed any more. Another's has no room (#1444).
+    #[test]
+    fn a_full_place_takes_one_turned_away_again_for_the_one_before() {
+        let dir = crate::api_auth::tests::scratch("parked-replaced");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&dir.0, &master);
+        let turned = |id: &str, tried: &str, due: i64| Parked {
+            schedule_id: String::from(id),
+            channel: String::from("local"),
+            text: format!("It was tried {tried}: a limit on them was used up."),
+            due,
+            reason: String::from("the run failed"),
+        };
+        let first = "4 times, and its calls were turned away each time";
+        let again = "again, and its calls were turned away again";
+        for n in 1..MAX_PARKED {
+            store.park(&turned(&format!("sch-{n}"), first, 0)).unwrap();
+        }
+        store.park(&turned("sch-0", first, 0)).unwrap();
+        let before = store.parked_with_ids().unwrap();
+        assert_eq!(before.len(), MAX_PARKED);
+        assert!(store.park(&turned("sch-other", again, 1)).is_err(), "full");
+        // Twice, as after a write that failed.
+        for _ in 0..2 {
+            store.park(&turned("sch-0", again, 1)).unwrap();
+        }
+        let after = store.parked_with_ids().unwrap();
+        let (gone, stay) = before.split_last().unwrap();
+        let (new, stayed) = after.split_last().unwrap();
+        assert_eq!(stayed, stay);
+        assert_eq!(new.1, turned("sch-0", again, 1));
+        assert_eq!(
+            (gone.0.as_str(), new.0.as_str()),
+            ("parked-63", "parked-64")
+        );
+        let vault =
+            SealedVault::open_in(&dir.0, &master, hatchling_vault::Store::SCHEDULES).unwrap();
+        assert_eq!(read_json::<Parked>(&vault, &gone.0).unwrap(), None);
+        assert!(!store.dismiss(&gone.0).unwrap(), "it's gone");
     }
 
     /// The run a message starts, turned away as its model's calls are used up,

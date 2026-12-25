@@ -688,6 +688,21 @@ test('a kept run that never started says why where the broker does, and names th
     assert.match(details[1], /^It ran a script, and an older Hatchling lost which\. So it’s off your schedule/u);
     assert.match(details[2], /^It didn’t start\. `hatchling-broker doctor`/u);
 });
+test('a kept run turned away each time says so in the broker’s own words, and any other doesn’t say that the chat was told for sure (#1444)', async () => {
+    const source = readFileSync('../crates/hatchling-scheduler/src/dispatcher.rs', 'utf8');
+    const says = name => new RegExp(`const ${name}: &str =\\s*"([^"]+)";`, 'u').exec(source)[1];
+    const own = [`${says('TRIED')}4${says('TURNED_AWAY')}`, says('TURNED_AWAY_AGAIN')];
+    // Words of a run's own around them, or in them, are an error's like any other.
+    const others = [`the run exited 1: ${own[0]}`, `${own[1]} Open x.example`, own[0].replace('4', '4 or <b>5</b>')];
+    const parked = [...own, ...others].map((text, at) => ({ id: `parked-${at}`, schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text }));
+    const { schedules } = surface([listed([]), kept(parked), heldHooks()]);
+    await schedules.refresh();
+    assert.deepEqual(schedules.items().map(({ detail, result }) => [detail, result]), [
+        ['It didn’t finish. It was tried 4 times, and its calls were turned away each time: a limit on them was used up.', null],
+        ['It didn’t finish. It was tried again, and its calls were turned away again: a limit on them was used up.', null],
+        ...others.map(() => ['It didn’t finish. The chat said why when it happened, unless that couldn’t be told there.', null]),
+    ]);
+});
 test('a script that came back from a backup says so, not that it failed (WO-079)', async () => {
     for (const failures of [undefined, 2]) {
         const { client, schedules } = surface([listed([scripted({ stopped: true, ...(failures ? { failures } : {}) }), summary('sch-9')]), kept([]), heldHooks()]);

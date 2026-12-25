@@ -304,13 +304,15 @@ const NOT_STARTED: ReadonlyMap<string, string> = new Map([
     ['Hatchling was paused before this run started.', 'It didn’t start: Hatchling was paused.'],
     ["It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.", 'It ran a script, and an older Hatchling lost which. So it’s off your schedule: to have it run again, ask the agent to put the script on the schedule.'],
 ]);
-/** What a kept result's reason means, in words; the record's own words otherwise. */
+/** What the broker keeps of a run whose calls to its model were turned away each time: its own words, whole. Any other reason a run failed for may have an error's words in it. */
+const TURNED_AWAY = /^It was tried (?:again, and its calls were turned away again|\d{1,10} times, and its calls were turned away each time): a limit on them was used up\.$/u;
+/** What a kept result's reason means, in words; the record's own words otherwise. A failure is kept whether the chat could be told of it or not, and which it was isn't said. */
 function parkedDetail(parked: ParkedSummary): {
     detail: string;
     result: string | null;
 } {
     if (parked.reason === 'the run failed')
-        return { detail: 'It didn’t finish. The chat said why when it happened.', result: null };
+        return { detail: `It didn’t finish. ${TURNED_AWAY.test(parked.text) ? parked.text : 'The chat said why when it happened, unless that couldn’t be told there.'}`, result: null };
     if (parked.reason === 'the run did not start')
         return { detail: NOT_STARTED.get(parked.text) ?? 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
     if (parked.reason.startsWith('delivery failed'))

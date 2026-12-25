@@ -37,6 +37,9 @@ struct MemStore {
     /// Whether the place for parked results is full: every park fails
     /// while it is.
     full: RefCell<bool>,
+    /// Whether every write that lets a fire go fails, until it's unset: a
+    /// tick may try more than once.
+    stuck: RefCell<bool>,
 }
 
 impl MemStore {
@@ -166,6 +169,9 @@ impl Store for MemStore {
     }
 
     fn resolve(&self, id: &str, due: i64, parked: Option<&Parked>) -> Result<bool, String> {
+        if *self.stuck.borrow() {
+            return Err(String::from("the disk is full"));
+        }
         let holds = self
             .schedules
             .borrow()
@@ -253,7 +259,15 @@ impl Store for MemStore {
         if self.fails("park") || *self.full.borrow() {
             return Err(String::from("the disk is full"));
         }
-        self.parked.borrow_mut().push(parked.clone());
+        let mut kept = self.parked.borrow_mut();
+        let same = |old: &Parked| {
+            (&old.schedule_id, old.due, &old.text)
+                == (&parked.schedule_id, parked.due, &parked.text)
+        };
+        if !kept.iter().any(same) {
+            kept.retain(|earlier| !parked.replaces(earlier));
+            kept.push(parked.clone());
+        }
         Ok(())
     }
 }
@@ -3017,10 +3031,10 @@ fn turned_away_on_its_last_try(world: &mut World) {
 }
 
 /// Once a schedule's last try was turned away, each of its next fires is a
-/// last try as well, which holds nothing back: turned away it failed, and it's
-/// kept, though its owner heard of it already. A run that fails with no answer
-/// says nothing of that, and one that gets an answer ends it, whether it
-/// failed after or not (#1444).
+/// last try as well, which holds nothing back: turned away it failed, and it
+/// isn't kept, as its owner heard of it already. A run that fails with no
+/// answer says nothing of that, and one that gets an answer ends it, whether
+/// it failed after or not (#1444).
 #[test]
 fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered() {
     for failed in [false, true] {
@@ -3029,16 +3043,11 @@ fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered()
         assert_eq!(world.ticks(240, 241).len(), 1, "noon");
         assert_eq!(world.last_tries(), [3, 4]);
         let report = world.used_up(4, 241);
-        assert_eq!(
-            (report.put_back.len(), report.parked),
-            (0, vec![String::from("s")])
-        );
+        assert_eq!(report.failed_again, ["s"], "{report:?}");
+        let other = (report.put_back, report.parked, report.delivered);
+        assert_eq!(other, Default::default(), "nothing else");
         assert_eq!(world.told_tries().len(), 1, "less than a day ago");
-        let kept = world.store.parked.borrow().last().unwrap().text.clone();
-        assert_eq!(
-            kept,
-            "It was tried again, and its calls were turned away again: a limit on them was used up."
-        );
+        assert_eq!(world.store.parked.borrow().len(), 1, "the one told of");
         assert_eq!(world.ticks(420, 421).len(), 1, "15:00");
         world.launcher.run(5).finish(Err("no room"));
         assert_eq!(world.tick(&minute(421)).parked, ["s"]);
@@ -3056,7 +3065,8 @@ fn the_fires_after_a_last_try_turned_away_are_last_tries_until_one_is_answered()
 }
 
 /// Its owner hears of it once a day at most: at the first, and at the first
-/// fire a day later. Any other failure is told of meanwhile (#1444).
+/// fire a day later. What's kept is the last they were told of, and that alone
+/// (#1444).
 #[test]
 fn one_turned_away_at_each_fire_is_told_of_once_a_day() {
     let mut world = World::new();
@@ -3071,14 +3081,123 @@ fn one_turned_away_at_each_fire_is_told_of_once_a_day() {
         assert_eq!(world.tick(&time(0)).launched.len(), 1, "{day} {hour}");
         let before = world.told_tries().len();
         world.launcher.run(place).use_up(&time(2));
-        assert_eq!(world.tick(&time(1)).parked, ["s"]);
-        if world.told_tries().len() > before {
+        let report = world.tick(&time(1));
+        let is_told = world.told_tries().len() > before;
+        if is_told {
             told.push((day, hour));
         }
+        let ended = (report.parked.len(), report.failed_again.len());
+        assert_eq!(ended, if is_told { (1, 0) } else { (0, 1) }, "{day} {hour}");
+        assert_eq!(world.store.parked.borrow().len(), 1, "{day} {hour}");
     }
     assert_eq!(told, [(6, 12), (7, 12)]);
     assert_eq!(world.told_tries().last(), Some(&(Some(1), false)));
-    assert_eq!(world.store.parked.borrow().len(), 19, "each is kept");
+    let parked = world.store.parked.borrow().clone();
+    let kept: Vec<_> = parked
+        .iter()
+        .map(|parked| (parked.text.as_str(), parked.due))
+        .collect();
+    let last = "2026-09-07T12:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(
+        kept,
+        [(
+            "It was tried again, and its calls were turned away again: a limit on them was used up.",
+            last.as_second()
+        )]
+    );
+}
+
+/// One its owner isn't told of, which can't be let go in the store yet, isn't
+/// told of or kept on the next tick either: it goes then (#1444).
+#[test]
+fn one_turned_away_again_that_cannot_be_let_go_yet_stays_untold() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    let kept = world.store.parked.borrow().clone();
+    assert_eq!(world.ticks(240, 241).len(), 1, "noon");
+    *world.store.stuck.borrow_mut() = true;
+    assert_eq!(world.used_up(4, 241).failed_again, [""; 0]);
+    let waits = fire_of(&world, "s").unwrap().state;
+    assert!(
+        matches!(waits, OccurrenceState::Finished { .. }),
+        "{waits:?}"
+    );
+    *world.store.stuck.borrow_mut() = false;
+    let report = world.tick(&minute(242));
+    assert_eq!(report.failed_again, ["s"], "{report:?}");
+    assert_eq!(fire_of(&world, "s"), None);
+    assert_eq!(world.told_tries().len(), 1, "the first");
+    assert_eq!(*world.store.parked.borrow(), kept);
+}
+
+/// One its owner couldn't be told of is kept all the same, in the place of the
+/// one before, and they're told at the next. One they were told of that can't
+/// be kept yet is kept once it can be, and isn't told of again (#1444).
+#[test]
+fn one_turned_away_again_that_nobody_was_told_of_is_kept() {
+    let mut world = World::new();
+    world.delivery.unheard = true;
+    let often = cron("0 */3 * * *", "UTC");
+    schedule(&world.store, "s", often, "2026-09-05T08:59:00Z");
+    for (time, at) in [(0, 60), (1, 70), (2, 80)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(time, at + 1).put_back, ["s"]);
+    }
+    for (place, at) in [(3, 130), (4, 240), (5, 420)] {
+        assert_eq!(world.ticks(at, at + 1).len(), 1, "{at}");
+        assert_eq!(world.used_up(place, at + 1).parked, ["s"], "{at}");
+        assert_eq!(world.store.parked.borrow().len(), 1, "{at}");
+    }
+    assert_eq!(world.told_tries(), []);
+    world.delivery.unheard = false;
+    *world.store.full.borrow_mut() = true;
+    assert_eq!(world.ticks(600, 601).len(), 1, "18:00");
+    let report = world.used_up(6, 601);
+    assert_eq!((report.parked.len(), report.failed_again.len()), (0, 0));
+    assert_eq!(world.told_tries(), [(Some(1), false)]);
+    *world.store.full.borrow_mut() = false;
+    assert_eq!(world.tick(&minute(602)).parked, ["s"], "kept now");
+    assert_eq!(world.told_tries().len(), 1);
+    let kept: Vec<i64> = (world.store.parked.borrow().iter())
+        .map(|parked| parked.due)
+        .collect();
+    let last = "2026-09-05T18:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(kept, [last.as_second()]);
+}
+
+/// What's kept of a run turned away on its last try takes the place of the
+/// same schedule's before it, and of nothing else (#1444).
+#[test]
+fn only_a_schedules_own_turned_away_one_is_replaced() {
+    let mut world = World::new();
+    turned_away_on_its_last_try(&mut world);
+    let first = world.store.parked.borrow().first().unwrap().clone();
+    let again = Parked {
+        text: String::from(
+            "It was tried again, and its calls were turned away again: a limit on them was used up.",
+        ),
+        due: first.due + 1,
+        ..first.clone()
+    };
+    assert!(again.replaces(&first) && first.replaces(&again));
+    for other in [
+        Parked {
+            schedule_id: String::from("other"),
+            ..first.clone()
+        },
+        Parked {
+            text: String::from("the run exited 1"),
+            ..first.clone()
+        },
+        // An answer that says the same words.
+        Parked {
+            reason: String::from("delivery failed twice: no client"),
+            ..first
+        },
+    ] {
+        assert!(!again.replaces(&other), "{other:?}");
+        assert!(!other.replaces(&again), "{other:?}");
+    }
 }
 
 /// A schedule its owner changed is another, and so is one that was removed: its
@@ -3123,7 +3242,7 @@ fn another_model_or_a_restart_ends_the_last_tries() {
         world.dispatcher.runs_call("one");
         assert_eq!(world.ticks(240, 241).len(), 1);
         assert_eq!(world.last_tries(), [3, 4], "the same one");
-        assert_eq!(world.used_up(4, 241).parked, ["s"]);
+        assert_eq!(world.used_up(4, 241).failed_again, ["s"]);
         if change == "model" {
             world.dispatcher.runs_call("other");
         } else {
@@ -3211,8 +3330,11 @@ fn the_events_after_a_hooks_last_try_turned_away_are_last_tries() {
             continue;
         }
         assert_eq!(world.last_tries(), [3, 4]);
-        assert_eq!(world.used_up(4, 131).parked, ["hook-1"], "not put back");
+        let report = world.used_up(4, 131);
+        assert_eq!(report.failed_again, ["hook-1"], "not put back");
+        assert_eq!(report.parked, Vec::<String>::new());
         assert_eq!(world.told_tries().len(), 1, "they know");
+        assert_eq!(world.store.parked.borrow().len(), 1);
         let _ = world.tick_with(&minute(140), &[local()]);
         world.launcher.run(5).finish(Ok("done"));
         assert_eq!(world.tick(&minute(141)).delivered, ["hook-1"]);

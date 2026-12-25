@@ -731,25 +731,24 @@ fn a_chat_message_is_told_until_when_in_the_same_words() {
 }
 
 /// What's kept is bounded: the connection turned away longest ago goes
-/// first, and one that's known takes no other's place.
+/// first, and one that's known takes no other's place. What a test beside this
+/// one notes takes none either.
 #[test]
 fn the_notes_of_used_up_calls_are_bounded() {
-    // Long ago, so another test's never goes for these.
     let name = |n: i64| of(&format!("bounded-{n}.used.test"));
     for n in 0..100_i64 {
         use_up(&name(n), n + HOUR, n);
+        if n == 50 {
+            crate::own_lists::forty_servers_beside();
+        }
         let noted = days().contains_key(&name(n));
         assert!(noted && days().len() <= 32, "{n}");
     }
-    let mut held = days();
-    assert!(!held.contains_key(&name(0)));
-    let before = held.len();
-    drop(held);
+    let kept = (0..100).filter(|n| days().contains_key(&name(*n)));
+    assert_eq!(kept.collect::<Vec<_>>(), (68..100).collect::<Vec<_>>());
     // Known, and over: noted anew in its own place.
     use_up(&name(99), 3 * HOUR, 2 * HOUR);
-    held = days();
-    assert_eq!(held.len(), before);
-    held.retain(|connection, _| !connection.destination().starts_with("bounded-"));
+    assert_eq!(days().len(), 32);
 }
 
 /// It's logged once, by the server and the model.

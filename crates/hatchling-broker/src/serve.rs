@@ -3262,8 +3262,10 @@ mod gate_scope_tests {
             write_frame(&agent, &serde_json::to_vec(&request).unwrap()).unwrap();
             serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
         };
+        let noted_here = crate::own_lists::mine();
         let status = std::thread::scope(|scope| {
             let served = scope.spawn(|| {
+                noted_here.use_here();
                 serve_session(
                     &broker,
                     &config,

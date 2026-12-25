@@ -44,14 +44,14 @@
 //!   again. How often a run was put back is counted anew too.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use hatchling_egress::EgressResponse;
 use hatchling_model::{ComeBack, LONGEST_WAIT};
 use hatchling_scheduler::Timestamp;
 
 use crate::Config;
-use crate::model_hold::{Connection, MAX_NOTES, OVER_SECS, PUT_BACK_SECS, clock};
+use crate::model_hold::{Connection, MAX_NOTES, OVER_SECS, PUT_BACK_SECS, clock, locked};
 
 /// The furthest away a time to come back is believed, in seconds: a day, and
 /// ten minutes for a clock that's behind the provider's. At its midnight, the
@@ -138,7 +138,7 @@ impl Day {
 static DAYS: Mutex<BTreeMap<Connection, Day>> = Mutex::new(BTreeMap::new());
 
 fn days() -> MutexGuard<'static, BTreeMap<Connection, Day>> {
-    DAYS.lock().unwrap_or_else(PoisonError::into_inner)
+    locked(&DAYS)
 }
 
 /// Notes that `connection`'s provider turned a call sent at `sent` away at

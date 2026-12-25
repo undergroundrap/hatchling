@@ -271,6 +271,8 @@ pub mod sweep;
 pub mod trace_store;
 pub use space_ops::{EndAdmissions, MediaMeta, SealedSpaceStore, SpaceSession, handle_space_op};
 #[cfg(test)]
+mod own_lists;
+#[cfg(test)]
 mod test_log;
 #[cfg(test)]
 mod test_port;
