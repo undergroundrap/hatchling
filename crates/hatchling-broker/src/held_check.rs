@@ -410,7 +410,11 @@ impl HeldHit {
     pub(crate) fn until_marked(&self, stop: &AtomicBool, within: Duration) -> bool {
         let started = Instant::now();
         while self.tree().unmarked {
-            if stop.load(Ordering::Acquire) || self.over() || started.elapsed() >= within {
+            if stop.load(Ordering::Acquire) || self.over() {
+                return false;
+            }
+            if started.elapsed() >= within {
+                tracing::debug!("a run's session begins before what it was given is noted");
                 return false;
             }
             std::thread::sleep(MARKS_POLL);

@@ -1696,9 +1696,7 @@ fn serve_run_session(
         }
     };
     // Past this it counts as one that read from outside.
-    if !hit.until_marked(stop, MARKED_WITHIN) {
-        tracing::debug!("a run's session began before what it was given was noted");
-    }
+    let _ = hit.until_marked(stop, MARKED_WITHIN);
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,
@@ -3080,6 +3078,18 @@ pub(crate) mod tests {
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         helper_run(&script, &dir, Duration::from_secs(30))
+    }
+
+    /// A cell's run told that its chat noted what it was given lets its
+    /// session go on.
+    #[test]
+    fn a_cells_run_goes_on_once_its_told_that_its_noted() {
+        let run = run_that_says("noted", "done");
+        run.hit.waits_for_marks();
+        let waits = |run: &CellRun<'_>| !run.hit.until_marked(&run.stop, Duration::ZERO);
+        assert!(waits(&run), "until it's told");
+        run.begun();
+        assert!(!waits(&run), "and no longer");
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the
