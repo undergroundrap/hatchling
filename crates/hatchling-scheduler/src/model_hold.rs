@@ -7,6 +7,11 @@
 //! is the broker's to know: here a refused key and a used-up day would hold
 //! the same.
 
+/// How many times in a row a run is put back as its model's calls are used
+/// up. A run whose own call is larger than all its provider allows would be
+/// turned away each time, and hold the rest each time: the next is its last.
+pub(crate) const MOST_PUT_BACK: u32 = 3;
+
 /// Whether what runs on its own may start on its model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ModelHold {

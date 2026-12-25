@@ -4130,45 +4130,102 @@ mod tests {
         assert_eq!((started.launched.len(), launcher.0.borrow().len()), (1, 2));
     }
 
-    /// A one-off whose model's calls are used up is put back, still due, and
-    /// waits until the time its provider gave: it isn't tried before that,
-    /// isn't a failure, and its owner hears of it as it waits (#1444).
-    #[test]
-    fn used_up_calls_hold_a_one_off_until_the_time_given() {
-        use crate::model_hold::{Connection, Notice, Why, turned_away};
-        /// Its first run is turned away: the calls are used up for nine hours
-        /// from then. Those after it end well.
-        struct Starts(std::cell::Cell<u32>, i64);
-        impl Launcher for Starts {
-            type Run = Refusable;
-            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
-                self.0.set(self.0.get() + 1);
-                let at = self.1;
-                let server = Connection::of("https://tick.used.test/v1", "m").unwrap();
-                let until = at + 9 * 3_600;
-                turned_away(&server, Why::UsedUp { until }, at, at);
-                Ok(Refusable {
-                    ended: Some(Ending::CallsUsedUp),
-                })
+    /// Starts runs that are turned away: the calls of the model at `server` are
+    /// used up for nine hours from when each starts, which is `now`.
+    struct TurnedAway {
+        server: &'static str,
+        started: std::cell::Cell<u32>,
+        now: std::cell::Cell<i64>,
+    }
+    impl Launcher for TurnedAway {
+        type Run = Refusable;
+        fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+            use crate::model_hold::{Connection, Why, turned_away};
+            self.started.set(self.started.get() + 1);
+            let at = self.now.get();
+            let until = at + 9 * 3_600;
+            let server = Connection::of(self.server, "m").unwrap();
+            turned_away(&server, Why::UsedUp { until }, at, at);
+            Ok(Refusable {
+                ended: Some(Ending::CallsUsedUp),
+            })
+        }
+    }
+
+    /// One broker, from its start: what it keeps, and its owner's open app.
+    struct Broker<'a> {
+        config: &'a Config,
+        key: &'a MasterKey,
+        hub: LocalHub,
+        launcher: &'a TurnedAway,
+        dispatcher: Dispatcher<Refusable>,
+        notice: crate::model_hold::Notice,
+        bus: std::sync::Arc<crate::api_stream::Bus>,
+    }
+    impl<'a> Broker<'a> {
+        fn starting(config: &'a Config, key: &'a MasterKey, launcher: &'a TurnedAway) -> Self {
+            let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+            crate::app_stream::stream(config).attach(std::sync::Arc::clone(&bus));
+            Self {
+                config,
+                key,
+                hub: LocalHub::new(hatchling_channel::OutputGate::disabled()),
+                launcher,
+                dispatcher: Dispatcher::default(),
+                notice: crate::model_hold::Notice::default(),
+                bus,
             }
         }
+
+        /// A tick at `second`, and what ended by it: what was put back, how
+        /// many runs have started, and how much the owner was told.
+        fn tick(&mut self, second: i64) -> (Vec<String>, u32, usize) {
+            let now = Timestamp::from_second(second).unwrap();
+            self.launcher.now.set(second);
+            let (config, hub, launcher) = (self.config, Some(&self.hub), self.launcher);
+            let dispatcher = &mut self.dispatcher;
+            let _ = dispatch_once(dispatcher, config, self.key, hub, launcher, now).unwrap();
+            let after = gather_once(dispatcher, config, self.key, hub, launcher, now).unwrap();
+            self.notice.look(config, now);
+            (
+                after.put_back,
+                launcher.started.get(),
+                self.bus.after(None).len(),
+            )
+        }
+    }
+
+    /// The settings of a broker whose runs call `server`.
+    fn calling(name: &str, server: &str) -> (Config, crate::api_auth::tests::Scratch) {
         let mut config = crate::api_auth::tests::owner_config(None);
-        let dir = crate::api_auth::tests::scratch("used-up-tick");
+        let dir = crate::api_auth::tests::scratch(name);
         config.vault.root = dir.0.join("vault");
+        config.channels = vec![String::from("local")];
+        // What vouches for a message on it; nothing listens there.
+        config.channel_ingress = Some("/nowhere/ingress.sock".parse().unwrap());
         config.scheduler = crate::SchedulerConfig {
             root: dir.0.join("schedules"),
-            model_endpoint: Some(String::from("https://tick.used.test/v1")),
+            model_endpoint: Some(server.to_owned()),
             model_name: Some(String::from("m")),
             ..crate::SchedulerConfig::disabled()
         };
-        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
-        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        (config, dir)
+    }
+
+    /// A one-off whose model's calls are used up is put back, still due, and
+    /// waits until the time its provider gave: it isn't tried before that,
+    /// isn't a failure, and its owner hears of it as it waits. Turned away
+    /// again as that passes, it waits again, and they aren't told anew. After
+    /// a restart nothing is known: it starts, and they're told again (#1444).
+    #[test]
+    fn used_up_calls_hold_a_one_off_until_the_time_given() {
+        const SERVER: &str = "https://tick.used.test/v1";
+        let (config, _dir) = calling("used-up-tick", SERVER);
         let master = MasterKey::generate().unwrap();
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
         let send = ScheduleGrant::ChannelSend {
             channel: String::from("local"),
         };
-        let at = |second: i64| Timestamp::from_second(second).unwrap();
         let once = validate(
             String::from("sch-once"),
             ScheduleSpec::Once {
@@ -4179,24 +4236,19 @@ mod tests {
             vec![send.clone()],
             String::from("local"),
             &BTreeSet::from([send]),
-            at(1_790_000_000),
+            Timestamp::from_second(1_790_000_000).unwrap(),
         )
         .unwrap();
         let due = once.next_due;
         assert!(store.insert(&once).unwrap());
-        let launcher = Starts(std::cell::Cell::new(0), due);
-        let mut dispatcher = Dispatcher::default();
-        let mut notice = Notice::default();
-        let mut tick = |second: i64| {
-            let now = at(second);
-            let _ = dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
-            let after =
-                gather_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
-            notice.look(&config, now);
-            (after.put_back.len(), launcher.0.get())
+        let launcher = TurnedAway {
+            server: SERVER,
+            started: std::cell::Cell::default(),
+            now: std::cell::Cell::default(),
         };
-        let told = || bus.after(None).len();
-        assert_eq!((tick(due), told()), ((1, 1), 1), "put back, and told");
+        let mut broker = Broker::starting(&config, &master, &launcher);
+        let put_back = vec![String::from("sch-once")];
+        assert_eq!(broker.tick(due), (put_back.clone(), 1, 1), "and told");
         let stored = store.load().unwrap().into_iter().next().unwrap();
         assert_eq!(
             (stored.next_due, stored.ledger.exhausted),
@@ -4204,10 +4256,61 @@ mod tests {
             "due as it was"
         );
         for hour in 1..9 {
-            assert_eq!(tick(due + hour * 3_600), (0, 1), "{hour}: no try");
+            let looked = broker.tick(due + hour * 3_600);
+            assert_eq!(looked, (Vec::new(), 1, 1), "{hour}: no try");
         }
-        assert_eq!((store.parked().unwrap().len(), told()), (0, 1));
-        assert_eq!(tick(due + 9 * 3_600).1, 2, "its time has come");
+        assert_eq!(store.parked().unwrap().len(), 0);
+        let passed = due + 9 * 3_600;
+        assert_eq!(broker.tick(passed), (put_back.clone(), 2, 1));
+        assert_eq!(broker.tick(passed + 60), (Vec::new(), 2, 1));
+        // A broker that starts has none of it.
+        crate::model_hold::let_go(&config.scheduler);
+        let mut next = Broker::starting(&config, &master, &launcher);
+        assert_eq!(next.tick(passed + 120), (put_back, 3, 1), "told by it");
+        assert_eq!(next.tick(passed + 180), (Vec::new(), 3, 1));
+    }
+
+    /// The run a message starts, turned away as its model's calls are used up,
+    /// is put back with its message: it starts again once the time its
+    /// provider gave has come, with no message since (#1444).
+    #[test]
+    fn used_up_calls_hold_the_run_of_a_message_until_the_time_given() {
+        const SERVER: &str = "https://event.used.test/v1";
+        let (config, _dir) = calling("used-up-event", SERVER);
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let hook = Hook {
+            id: String::from("hk-a"),
+            source: HookSource::ChannelMessage {
+                channel: String::from("local"),
+            },
+            task: String::from("the task text"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            held: false,
+        };
+        assert!(store.insert_hook(&hook).unwrap());
+        let launcher = TurnedAway {
+            server: SERVER,
+            started: std::cell::Cell::default(),
+            now: std::cell::Cell::default(),
+        };
+        let mut broker = Broker::starting(&config, &master, &launcher);
+        let first = 1_790_010_000;
+        assert_eq!(broker.tick(first - 60), (Vec::new(), 0, 0));
+        let _ = broker.hub.inject(Message {
+            sender: SenderId(String::from("someone")),
+            channel: ChannelId::local(),
+            text: String::from("hello"),
+        });
+        let put_back = vec![String::from("hk-a")];
+        assert_eq!(broker.tick(first), (put_back.clone(), 1, 1));
+        for hour in 1..9 {
+            let looked = broker.tick(first + hour * 3_600);
+            assert_eq!(looked, (Vec::new(), 1, 1), "{hour}");
+        }
+        assert_eq!(broker.tick(first + 9 * 3_600), (put_back, 2, 1));
+        assert_eq!(store.parked().unwrap().len(), 0, "no failure is kept");
     }
 
     /// What's due waits for used-up calls, which its owner then hears of:

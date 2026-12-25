@@ -847,6 +847,11 @@ A run checks its model calls tools before a task. The broker remembers a model t
   the operator's account. The request policy stops the vendor
   fetching on the cell's behalf; it doesn't filter what the cell
   says to the vendor.
+- **How long a run's own model is held back.** A call that a
+  compromised cell shaped to be turned away can make what runs on
+  its own wait for that one model on that one server (#1444): that's
+  accepted, as each time lasts a day at most and one answered chat message
+  lifts it.
 - **The model's judgment.** The trust boundary constrains what
   the agent *can* do. What it *should* do is governed by grants
   and confirmation rails, not by the sandbox.

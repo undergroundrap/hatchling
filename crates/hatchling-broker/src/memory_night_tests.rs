@@ -370,6 +370,47 @@ fn a_night_of_pastes_alone_starts_no_cell() {
     assert_eq!(owner.state().read_to, Some(0), "still to read");
 }
 
+/// A run started as the last try of a loop whose runs were turned away time
+/// after time is known as that, and any other isn't (#1444).
+#[test]
+fn a_run_on_its_last_try_is_known_as_one() {
+    use hatchling_isolation::IsolationBackend as _;
+    let mut owner = Owner::new("last-try");
+    owner.config.agent_uid = hatchling_core::PeerUid::from_kernel(
+        hatchling_isolation::platform()
+            .identity(None, 1)
+            .unwrap()
+            .principal,
+    );
+    owner.says("My dog is called Rook.");
+    owner.new_conversation();
+    let run_root = owner.config.scheduler.root.with_file_name("runs");
+    std::fs::create_dir_all(&run_root).unwrap();
+    std::thread::scope(|scope| {
+        let env = crate::run_launcher::RunEnv {
+            spawner: std::path::PathBuf::from("/bin/sh"),
+            agent_bin: std::path::PathBuf::from("/bin/true"),
+            run_root,
+            timeout: std::time::Duration::from_secs(5),
+            chat_timeout: std::time::Duration::from_secs(5),
+        };
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &owner.config, &owner.key, env),
+            &owner.config,
+            &owner.key,
+        );
+        for last in [false, true] {
+            let run = if last {
+                launcher.start_last(LOOP, false)
+            } else {
+                launcher.start(LOOP, false)
+            };
+            let hit = run.unwrap().cell.as_ref().map(|(_, hit)| hit.clone());
+            assert_eq!(hit.map(|hit| hit.is_last_try()), Some(last));
+        }
+    });
+}
+
 /// Runs the loop until nothing's left, on `window`, ending each run with
 /// `end`: how often each of the owner's messages was given to a run that
 /// ended well, and how many runs it took.

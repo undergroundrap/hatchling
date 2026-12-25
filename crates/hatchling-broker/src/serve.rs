@@ -3180,24 +3180,45 @@ mod gate_scope_tests {
     fn a_refused_key_is_seen_by_the_proxy() {
         let (status, hit, hold) = turned_away_by_its_server(
             "serve-key-refused",
-            b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
         );
         assert_eq!(status, 401);
         assert!(hit.key_refused());
         assert_eq!(hold, hatchling_scheduler::ModelHold::On);
     }
 
-    /// The same for a run whose model's calls are used up, by the header its
-    /// server sent (#1444).
+    /// The same for a run whose model's calls are used up, by the headers its
+    /// server sent, as each provider names them (#1444).
     #[test]
     fn used_up_calls_are_seen_by_the_proxy() {
-        let (status, hit, hold) = turned_away_by_its_server(
-            "serve-used-up",
-            b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 7200\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
-        );
-        assert_eq!(status, 429);
-        assert!(hit.used_up() && !hit.key_refused());
-        assert_eq!(hold, hatchling_scheduler::ModelHold::On);
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let reset = (now + 7_200) * 1000;
+        let date = hatchling_scheduler::Timestamp::from_second(now + 7_200).unwrap();
+        for (name, headers) in [
+            ("serve-used-up", String::from("retry-after: 7200")),
+            (
+                "serve-used-up-or",
+                format!(
+                    "X-RateLimit-Limit: 50\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}"
+                ),
+            ),
+            (
+                "serve-used-up-an",
+                format!(
+                    "anthropic-ratelimit-requests-remaining: 0\r\nanthropic-ratelimit-requests-reset: {date}"
+                ),
+            ),
+        ] {
+            let (status, hit, hold) = turned_away_by_its_server(
+                name,
+                &format!(
+                    "HTTP/1.1 429 Too Many Requests\r\n{headers}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                ),
+            );
+            assert_eq!(status, 429);
+            assert!(hit.used_up() && !hit.key_refused(), "{name}");
+            assert_eq!(hold, hatchling_scheduler::ModelHold::On, "{name}");
+        }
     }
 
     /// A run's model call through the broker's own proxy to a server that
@@ -3205,16 +3226,17 @@ mod gate_scope_tests {
     /// what holds after.
     fn turned_away_by_its_server(
         name: &str,
-        reply: &'static [u8],
+        reply: &str,
     ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
+        let reply = reply.to_owned();
         std::thread::spawn(move || {
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
                 let _ = connection.read(&mut [0; 4096]).unwrap();
-                let _ = connection.write_all(reply);
+                let _ = connection.write_all(reply.as_bytes());
             }
         });
         let destination = format!("localhost:{port}");

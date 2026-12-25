@@ -607,6 +607,7 @@ dependencies = [
  "hatchling-core",
  "hatchling-loop",
  "hatchling-prompt",
+ "jiff",
  "serde_json",
  "thiserror",
  "zeroize",

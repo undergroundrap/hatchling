@@ -62,6 +62,8 @@ struct Starts {
     claimed_first: RefCell<Vec<bool>>,
     controls: RefCell<Vec<Rc<Controls>>>,
     refuse: Cell<bool>,
+    /// Those started for the last time in a row, by how many had been.
+    last_tries: RefCell<Vec<usize>>,
 }
 
 impl Starts {
@@ -72,6 +74,7 @@ impl Starts {
             claimed_first: RefCell::new(Vec::new()),
             controls: RefCell::new(Vec::new()),
             refuse: Cell::new(false),
+            last_tries: RefCell::default(),
         }
     }
 
@@ -103,6 +106,11 @@ impl Launcher for Starts {
         let controls = Rc::new(Controls::default());
         self.controls.borrow_mut().push(Rc::clone(&controls));
         Ok(Fake(controls))
+    }
+
+    fn start_last(&self, name: &str, missed: bool) -> Result<Fake, String> {
+        self.last_tries.borrow_mut().push(self.count());
+        self.start(name, missed)
     }
 }
 
@@ -877,6 +885,51 @@ fn a_run_whose_key_was_refused_runs_again_after() {
 #[test]
 fn a_run_whose_calls_were_used_up_runs_again_after() {
     a_run_turned_away_runs_again_after(Outcome::CallsUsedUp);
+}
+
+/// A loop's run is put back three times in a row at most as its model's calls
+/// are used up: the next is told that it's the last, and as it fails the loop
+/// moves on (#1444). One that did its work, or whose key was refused, begins
+/// the count anew, and one that was stopped doesn't.
+#[test]
+fn a_run_used_up_three_times_in_a_row_has_one_last_try() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let mut minute = 60;
+    let mut ends = |rig: &mut Rig, outcome: Outcome| {
+        minute += 1;
+        let begun = rig.tick(T0 + minute * 60, open());
+        assert!(begun.started.is_some(), "{minute}: {begun:?}");
+        rig.finish(outcome);
+        minute += 1;
+        let held = Gate {
+            model: ModelHold::On,
+            ..Gate::default()
+        };
+        let _ = rig.tick(T0 + minute * 60, held);
+        if matches!(outcome, Outcome::Done | Outcome::Failed) {
+            minute += 60;
+        }
+    };
+    for (outcome, last_tries) in [
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::Done, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::KeyRefused, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::Stopped, 0),
+        (Outcome::CallsUsedUp, 0),
+        (Outcome::Failed, 1),
+        (Outcome::CallsUsedUp, 1),
+    ] {
+        ends(&mut rig, outcome);
+        let count = rig.starts.last_tries.borrow().len();
+        assert_eq!(count, last_tries, "{outcome:?}, {}", rig.starts.count());
+    }
+    assert_eq!(*rig.starts.last_tries.borrow(), [10], "the eleventh");
 }
 
 /// A loop waits for the model only when it's due and has something to do,

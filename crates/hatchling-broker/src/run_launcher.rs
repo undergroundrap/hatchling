@@ -868,18 +868,30 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
     type Run = CellRun<'scope>;
 
     fn launch(&self, request: RunRequest) -> Result<CellRun<'scope>, String> {
-        let (run, scoped) = launch_parts(self.config, &request);
+        self.launch_run(&request, &HeldHit::default())
+    }
+
+    fn launch_last(&self, request: RunRequest) -> Result<CellRun<'scope>, String> {
         let hit = HeldHit::default();
+        hit.last_try();
+        self.launch_run(&request, &hit)
+    }
+}
+
+impl<'scope> CellLauncher<'scope, '_> {
+    /// Starts the run `request` asks for, ended by `hit`.
+    fn launch_run(&self, request: &RunRequest, hit: &HeldHit) -> Result<CellRun<'scope>, String> {
+        let (run, scoped) = launch_parts(self.config, request);
         let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
         if request.chat {
-            started.stoppable = Some(Stoppable::new(&started.token, &hit));
+            started.stoppable = Some(Stoppable::new(&started.token, hit));
         } else {
             started.pausable = Some(Pausable::new(
                 &self.config.scheduler.root,
                 &started.token,
-                &hit,
+                hit,
                 request.keeps_running,
             ));
         }
@@ -889,9 +901,7 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
         }
         Ok(started)
     }
-}
 
-impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the seat of the background loop `name` (WO-058) in a fresh
     /// cell, its `packet` in its cell config, ended by `hit`, calling the
     /// model [`run_model`] resolved for it, which sized its packet.
@@ -2060,7 +2070,7 @@ pub(crate) mod tests {
     }
 
     /// A run request as the dispatcher builds one.
-    fn request(grants: Vec<ScheduleGrant>) -> RunRequest {
+    pub(crate) fn request(grants: Vec<ScheduleGrant>) -> RunRequest {
         RunRequest {
             schedule_id: String::from("sch-1"),
             task: String::from("t"),
@@ -3125,6 +3135,44 @@ pub(crate) mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
 
+    /// A run put back as often as it may be is started as on its last try,
+    /// and any other isn't (#1444).
+    #[test]
+    fn a_run_on_its_last_try_is_known_as_one() {
+        let dir = helper_dir("last-try");
+        let mut config = config();
+        config.agent_uid = PeerUid::from_kernel(
+            hatchling_isolation::platform()
+                .identity(None, 1)
+                .unwrap()
+                .principal,
+        );
+        let key = MasterKey::generate().unwrap();
+        std::thread::scope(|scope| {
+            let env = RunEnv {
+                spawner: PathBuf::from("/bin/sh"),
+                agent_bin: PathBuf::from("/bin/true"),
+                run_root: dir.clone(),
+                timeout: Duration::from_secs(5),
+                chat_timeout: Duration::from_secs(5),
+            };
+            let launcher = CellLauncher::new(scope, &config, &key, env);
+            for last in [false, true] {
+                let request = request(Vec::new());
+                let mut started = if last {
+                    launcher.launch_last(request).unwrap()
+                } else {
+                    launcher.launch(request).unwrap()
+                };
+                assert_eq!(started.hit.is_last_try(), last);
+                assert!(started.pausable.is_some(), "as any nobody waits for");
+                started.child.wait_deadline(Duration::from_secs(5)).unwrap();
+                let _ = started.teardown();
+            }
+        });
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn a_started_helper_is_polled_to_its_exit_code() {
         let dir = helper_dir("exit");
@@ -3549,6 +3597,107 @@ pub(crate) mod tests {
             said.iter().any(|text| text.ends_with("can run again.")),
             "{said:?}"
         );
+    }
+
+    /// The same minute, and the looks between two, for a run whose model's
+    /// calls are used up: its end is taken before the next, the owner's told
+    /// at that one, it starts at the time its provider gave, and they're told
+    /// that it's over once it stays so (#1444).
+    #[test]
+    fn a_minute_and_the_looks_between_hold_a_run_that_was_used_up() {
+        use hatchling_core::{ScheduleGrant, ScheduleSpec};
+        use hatchling_scheduler::Ending;
+        use hatchling_scheduler::Store as _;
+        const SERVER: &str = "https://minute.used.test/v1";
+        /// The first run's model calls are used up, until then; the others'
+        /// aren't.
+        struct Starts(std::cell::Cell<u32>, i64);
+        struct Ended(bool);
+        impl Run for Ended {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                Some(if self.0 {
+                    Err(String::from("used up"))
+                } else {
+                    Ok(String::from("done"))
+                })
+            }
+            fn ending(&self) -> Option<Ending> {
+                self.0.then_some(Ending::CallsUsedUp)
+            }
+        }
+        impl Launcher for Starts {
+            type Run = Ended;
+            fn launch(&self, request: RunRequest) -> Result<Ended, String> {
+                self.0.set(self.0.get().saturating_add(1));
+                let first = self.0.get() == 1;
+                if first {
+                    let server = crate::model_hold::Connection::of(SERVER, "m").unwrap();
+                    let why = crate::model_hold::Why::UsedUp { until: self.1 };
+                    let at = request.due.as_second();
+                    crate::model_hold::turned_away(&server, why, at, at);
+                }
+                Ok(Ended(first))
+            }
+        }
+        let scratch = crate::api_auth::tests::scratch("minute-used-up");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.scheduler = SchedulerConfig {
+            root: scratch.0.join("schedules"),
+            model_endpoint: Some(String::from(SERVER)),
+            model_name: Some(String::from("m")),
+            ..SchedulerConfig::disabled()
+        };
+        let key = MasterKey::generate().unwrap();
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let once = hatchling_scheduler::validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &std::collections::BTreeSet::from([send]),
+            at(1_790_000_000),
+        )
+        .unwrap();
+        let due = once.next_due;
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        assert!(store.insert(&once).unwrap());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+        let starts = Starts(std::cell::Cell::new(0), due + 3_600);
+        let loops = crate::background_ops::NoLoops;
+        let mut minutes = Minutes::starting(&config, &key);
+        // The minute, and a look ten seconds on: what's started, what's told
+        // in the chat by then, and whether the fire is over.
+        let mut each = |second| {
+            minutes.each(&config, &key, None, &starts, &loops, at(second));
+            let now = at(second + 10);
+            let dispatcher = &mut minutes.dispatcher;
+            let _ = gather_once(dispatcher, &config, &key, None, &starts, now).unwrap();
+            let told = bus.after(None).into_iter().filter(|event| {
+                matches!(&event.body, hatchling_core::ui::UiEventBody::ChatMessage(message)
+                    if message.text.contains("minute.used.test"))
+            });
+            let waits = store
+                .load()
+                .unwrap()
+                .iter()
+                .any(|kept| kept.due() == Some(at(due)) && kept.ledger.occurrence.is_none());
+            (starts.0.get(), told.count(), waits)
+        };
+        assert_eq!(each(due), (1, 0, true), "taken before the next minute");
+        assert_eq!(each(due + 60), (1, 1, true));
+        assert_eq!(each(due + 3_540), (1, 1, true));
+        assert_eq!(each(due + 3_600), (2, 1, false), "its time has come");
+        assert_eq!(each(due + 4_140), (2, 1, false));
+        assert_eq!(each(due + 4_200), (2, 2, false), "over");
     }
 
     /// A hit ends a run the moment it's next looked at, however long it

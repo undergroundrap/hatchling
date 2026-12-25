@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CronExpr;
 use crate::dispatcher::MISSED_GRACE_SECS;
-use crate::model_hold::ModelHold;
+use crate::model_hold::{MOST_PUT_BACK, ModelHold};
 use crate::short_memory::Short;
 
 /// A tick that finds the last one more than this long ago records a gap:
@@ -271,6 +271,17 @@ pub trait Launcher {
     ///
     /// Returns why it couldn't start.
     fn start(&self, name: &str, missed: bool) -> Result<Self::Run, String>;
+
+    /// Starts `name`'s run for the last time in a row: its model's calls were
+    /// used up each time before (#1444). Turned away once more, it's to end as
+    /// [`Outcome::Failed`], and to hold nothing else.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't start.
+    fn start_last(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        self.start(name, missed)
+    }
 }
 
 /// What, outside the clock, holds background work back.
@@ -343,12 +354,16 @@ pub struct Clock<R> {
     flight: Option<Flight<R>>,
     /// Since when the computer has been short of memory.
     short: Short,
+    /// How many times in a row each loop's run ended as its model's calls were
+    /// used up. Not stored: a restart counts anew.
+    used_up: BTreeMap<String, u32>,
 }
 
 impl<R> std::fmt::Debug for Clock<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Clock")
             .field("loops", &self.loops)
+            .field("used_up", &self.used_up)
             .field("running", &self.flight.as_ref().map(|flight| &flight.name))
             .field("short", &self.short)
             .finish()
@@ -363,6 +378,7 @@ impl<R: Run> Clock<R> {
             loops,
             flight: None,
             short: Short::new(),
+            used_up: BTreeMap::new(),
         }
     }
 
@@ -457,6 +473,7 @@ impl<R: Run> Clock<R> {
                 .then(|| flight.run.more());
                 let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
                 self.flight = None;
+                self.count_used_up(&name, outcome);
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
                         state.running = None;
@@ -508,6 +525,26 @@ impl<R: Run> Clock<R> {
             };
         }
         Ok(report)
+    }
+
+    /// Counts how often in a row the run of `name` was put back as its model's
+    /// calls were used up, now that one ended as `outcome`.
+    fn count_used_up(&mut self, name: &str, outcome: Outcome) {
+        match outcome {
+            Outcome::CallsUsedUp => {
+                let times = self.used_up.entry(name.to_owned()).or_default();
+                *times = times.saturating_add(1);
+            }
+            // Stopped, it says nothing of its calls.
+            Outcome::Stopped => {}
+            Outcome::Done
+            | Outcome::NothingNew
+            | Outcome::Failed
+            | Outcome::Interrupted
+            | Outcome::KeyRefused => {
+                self.used_up.remove(name);
+            }
+        }
     }
 
     /// The loops due at `at` in `state` that have something to do.
@@ -595,7 +632,13 @@ impl<R: Run> Clock<R> {
         let Some((name, missed)) = claimed else {
             return Ok(());
         };
-        match launcher.start(&name, missed) {
+        let times = self.used_up.get(&name).copied().unwrap_or_default();
+        let started = if times < MOST_PUT_BACK {
+            launcher.start(&name, missed)
+        } else {
+            launcher.start_last(&name, missed)
+        };
+        match started {
             Ok(run) => {
                 self.flight = Some(Flight {
                     name: name.clone(),

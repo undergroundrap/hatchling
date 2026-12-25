@@ -59,144 +59,46 @@ fn of_status(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Option<i64> 
     until(&response, T0)
 }
 
-/// A `Retry-After` is read as seconds or as a date. It holds nothing at two
-/// minutes or less, which the agent waits out, past a day, or as anything
-/// that isn't a time, and then nothing else is read in its place.
+/// A time holds when it's further away than two minutes, which the agent
+/// waits out, and about a day away at most, whichever header gives it
+/// ([`ComeBack`] reads them, and its tests say how).
 #[test]
-fn a_retry_after_says_until_when() {
-    let after = |text: &str| read(&[("retry-AFTER", text)], b"{}");
-    assert_eq!(after("121"), Some(T0 + 121));
-    assert_eq!(after(" 3600 "), Some(T0 + HOUR));
-    assert_eq!(after("86400"), Some(T0 + 24 * HOUR));
-    // T0 is 14:05:00 on that day, a Wednesday.
-    assert_eq!(after("Wed, 23 Dec 2026 15:05:00 GMT"), Some(T0 + HOUR));
-    for nothing in [
-        "120",
-        "0",
-        "86401",
-        "-3600",
-        "+3600",
-        "3600.5",
-        "3600s",
-        "",
-        "99999999999999999999999",
-        "9223372036854775807",
-        "Wed, 23 Dec 2026 14:07:00 GMT",
-        "Wed, 23 Dec 2026 13:05:00 GMT",
-        "Thu, 24 Dec 2026 14:05:01 GMT",
-        "Mon, 23 Dec 2026 15:05:00 GMT",
-        "tomorrow",
-    ] {
-        assert_eq!(after(nothing), None, "{nothing}");
-    }
-    let millis = (T0 + HOUR).saturating_mul(1000).to_string();
-    let both = |after: &str| {
+fn a_time_worth_waiting_for_is_after_two_minutes_and_within_a_day() {
+    let after = |secs: i64| read(&[("Retry-After", &secs.to_string())], b"{}");
+    let reset = |secs: i64| {
+        let millis = (T0 + secs).saturating_mul(1000).to_string();
         let headers = [
             ("X-RateLimit-Remaining", "0"),
             ("X-RateLimit-Reset", millis.as_str()),
-            ("Retry-After", after),
         ];
         read(&headers, b"{}")
     };
-    assert_eq!(both("7200"), Some(T0 + 2 * HOUR), "it's the first read");
-    assert_eq!(both("5"), None, "soon is what it says");
-    assert_eq!(both("soon"), None);
-}
-
-/// `OpenRouter`'s own reset is read, in milliseconds, where nothing remains:
-/// never a time in seconds, and never one with calls left.
-#[test]
-fn openrouters_reset_says_until_when() {
-    let said = |remaining: &str, reset: &str| {
-        let headers = [
-            ("x-ratelimit-limit", "50"),
-            ("x-ratelimit-remaining", remaining),
-            ("x-ratelimit-reset", reset),
-        ];
-        read(&headers, b"{}")
-    };
-    let millis = |second: i64| second.saturating_mul(1000).to_string();
-    assert_eq!(said("0", &millis(T0 + 9 * HOUR)), Some(T0 + 9 * HOUR));
-    assert_eq!(said("0", "1798038300001"), Some(T0 + HOUR + 1), "not early");
-    for (remaining, reset) in [
-        ("1", millis(T0 + HOUR)),
-        ("", millis(T0 + HOUR)),
-        ("0", millis(T0 + 120)),
-        ("0", millis(T0 - HOUR)),
-        ("0", millis(T0 + 25 * HOUR)),
-        ("0", (T0 + HOUR).to_string()),
-        ("0", format!("-{}", millis(T0 + HOUR))),
-        ("0", String::from("1h")),
-        ("0", String::new()),
-    ] {
-        assert_eq!(said(remaining, &reset), None, "{remaining} {reset}");
+    // A clock ten minutes behind has the next midnight that much further.
+    for secs in [121, HOUR, 86_400, 87_000] {
+        assert_eq!(after(secs), Some(T0 + secs), "{secs}");
+        assert_eq!(reset(secs), Some(T0 + secs), "{secs}");
     }
-    let alone = millis(T0 + HOUR);
-    assert_eq!(read(&[("X-RateLimit-Reset", &alone)], b"{}"), None);
-    assert_eq!(read(&[("X-RateLimit-Remaining", "0")], b"{}"), None);
-}
-
-/// Anthropic's limits say it each for itself: the last to start over, of
-/// those with nothing left.
-#[test]
-fn anthropics_resets_say_until_when() {
-    let one = |remaining: &str, reset: &str| {
-        let headers = [
-            ("anthropic-ratelimit-requests-remaining", remaining),
-            ("anthropic-ratelimit-requests-reset", reset),
-        ];
-        read(&headers, b"{}")
-    };
-    assert_eq!(one("0", "2026-12-23T15:05:00Z"), Some(T0 + HOUR));
-    assert_eq!(one("7", "2026-12-23T15:05:00Z"), None);
-    for nothing in ["2026-12-23T14:06:00Z", "2026-12-22T15:05:00Z", "60", ""] {
-        assert_eq!(one("0", nothing), None, "{nothing}");
+    for secs in [0, 7, 120, 87_001, 30 * 24 * HOUR, i64::MAX] {
+        assert_eq!(after(secs), None, "{secs}");
     }
-    let headers = [
-        ("anthropic-ratelimit-requests-remaining", "3"),
-        ("anthropic-ratelimit-requests-reset", "2026-12-23T19:05:00Z"),
-        ("anthropic-ratelimit-tokens-remaining", "0"),
-        ("anthropic-ratelimit-tokens-reset", "2026-12-23T15:05:00Z"),
-        ("anthropic-ratelimit-input-tokens-remaining", "0"),
-        (
-            "anthropic-ratelimit-input-tokens-reset",
-            "2026-12-23T17:05:00Z",
-        ),
-        ("anthropic-ratelimit-output-tokens-remaining", "0"),
-        (
-            "anthropic-ratelimit-output-tokens-reset",
-            "2026-12-23T16:05:00Z",
-        ),
-    ];
-    assert_eq!(read(&headers, b"{}"), Some(T0 + 3 * HOUR));
+    for secs in [-HOUR, 0, 120, 87_001] {
+        assert_eq!(reset(secs), None, "{secs}");
+    }
+    assert_eq!(after(-HOUR), None);
 }
 
-/// Only a 429 says it, and its body gives no time: not in its words, nor in
-/// what another provider said. One that's out of credit isn't over at any
-/// time, and one too large isn't looked at.
+/// With no time there's nothing to hold until, and none is given by an
+/// account out of credit, or by any answer but a 429.
 #[test]
 fn nothing_else_says_until_when() {
     let hour = [("Retry-After", "3600")];
-    for status in [200, 400, 401, 402, 403, 500, 503, 529] {
+    for status in [200, 401, 402, 503] {
         assert_eq!(of_status(status, &hour, b"{}"), None, "{status}");
     }
     assert_eq!(read(&[], b"{}"), None);
-    let millis = (T0 + HOUR).saturating_mul(1000);
-    let body = format!(
-        r#"{{"error":{{"message":"Rate limit exceeded: free-models-per-day. Try again in 3600 seconds","code":429,"metadata":{{"raw":"retry after 3600","provider_name":"Other","headers":{{"Retry-After":"3600","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"{millis}"}}}}}}}}"#
-    );
-    assert_eq!(read(&[], body.as_bytes()), None);
-    for spent in [
-        &br#"{"error":{"code":"insufficient_quota"}}"#[..],
-        br#"{"error":{"type":"insufficient_quota","code":null}}"#,
-    ] {
-        assert_eq!(read(&hour, spent), None);
-    }
-    for other in [&b""[..], b"<html>busy</html>", b"[]"] {
-        assert_eq!(read(&hour, other), Some(T0 + HOUR));
-    }
-    assert_eq!(read(&hour, &[b' '; 65_536]), Some(T0 + HOUR));
-    assert_eq!(read(&hour, &[b' '; 65_537]), None);
+    let spent = br#"{"error":{"code":"insufficient_quota"}}"#;
+    assert_eq!(read(&hour, spent), None);
+    assert_eq!(read(&hour, b"busy"), Some(T0 + HOUR));
 }
 
 /// Used-up calls hold what nobody waits for on that connection alone, until
@@ -217,8 +119,6 @@ fn used_up_calls_hold_until_the_time_given() {
     };
     is_off(&config, 9 * HOUR);
     is_off(&config, 10 * HOUR);
-    // A clock set back by more than a day since doesn't hold it for longer.
-    is_off(&config, -16 * HOUR);
     config.scheduler.model_name = Some(String::from("other"));
     is_off(&config, HOUR);
     config.scheduler.model_name = Some(String::from("m"));
@@ -226,19 +126,65 @@ fn used_up_calls_hold_until_the_time_given() {
     is_off(&config, HOUR);
 }
 
-/// Of two calls the one sent last knows until when, whichever came back
-/// first.
+/// Of two times the later holds: a limit on a minute's calls, met while a
+/// day's are used up, doesn't end that one, sent since or not.
 #[test]
-fn the_newest_call_says_until_when() {
-    let server = of("newest.used.test");
+fn of_two_times_the_later_holds() {
+    let server = of("later.used.test");
     use_up(&server, T0 + HOUR, T0);
-    use_up(&server, T0 + 2 * HOUR, T0 + 10);
-    assert!(holds(&server, None, T0 + HOUR));
+    use_up(&server, T0 + 9 * HOUR, T0 + 10);
     turned_away(&server, T0 + HOUR, T0 + 5, T0 + 20);
-    assert!(holds(&server, None, T0 + HOUR));
-    // Sooner than was said, by one sent since.
-    use_up(&server, T0 + HOUR, T0 + 30);
-    assert!(!holds(&server, None, T0 + HOUR));
+    use_up(&server, T0 + 300, T0 + 30);
+    for later in [300, HOUR, 9 * HOUR - 1] {
+        assert!(holds(&server, None, T0 + later), "{later}");
+    }
+    assert!(!holds(&server, None, T0 + 9 * HOUR));
+}
+
+/// Its time is by the clock there was: put back by minutes since the last
+/// call was turned away, the note goes, and isn't there when the clock has
+/// caught up. A clock set right by seconds leaves it.
+#[test]
+fn a_clock_put_back_lets_used_up_calls_go() {
+    let server = of("clock.used.test");
+    use_up(&server, T0 + 9 * HOUR, T0 - HOUR);
+    use_up(&server, T0 + 9 * HOUR, T0);
+    assert!(holds(&server, None, T0 - 120), "by seconds");
+    assert!(!holds(&server, None, T0 - 121));
+    assert!(!holds(&server, None, T0 + 1), "it's gone");
+}
+
+/// A call turned away with a time, sent since the key was refused, shows that
+/// the key is taken: what waits, waits until then, with no try an hour, and
+/// the owner is told that alone. One that was on its way as the key was
+/// refused shows nothing.
+#[test]
+fn calls_used_up_since_the_key_was_refused_show_its_taken() {
+    let (config, _dir) = config("key-then", "key-then.used.test");
+    let server = of("key-then.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        waits_on(&config.scheduler);
+        notice.look(&config, at(second));
+        told(&bus)
+    };
+    crate::model_hold::turned_away(&server, Why::Key, T0, T0);
+    assert_eq!(look(T0 + 1).len(), 1);
+    turned_away(&server, T0 + 300, T0 - 5, T0 + 5);
+    crate::model_hold::turned_away(&server, Why::UsedUp { until: T0 + 300 }, T0, T0 + 6);
+    let asked = |second| hold(&config.scheduler, at(second));
+    assert_eq!(asked(T0 + HOUR), ModelHold::OneTry, "the key's");
+    use_up(&server, T0 + 9 * HOUR, T0 + HOUR);
+    assert_eq!(asked(T0 + 3 * HOUR), ModelHold::On, "with no try");
+    let said = look(T0 + HOUR + 60);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.last().unwrap().contains("away until"), "{said:?}");
+    assert_eq!(asked(T0 + 9 * HOUR), ModelHold::Off);
+    let said = look(T0 + 9 * HOUR + 600);
+    assert_eq!(said.len(), 3, "one end: {said:?}");
+    assert!(said.last().unwrap().contains("were used up can run again"));
+    assert_eq!(look(T0 + 10 * HOUR).len(), 3);
 }
 
 /// A call sent since, and answered, lets it go, and one that was on its way
@@ -282,17 +228,17 @@ fn a_refused_key_goes_first_and_neither_ends_the_other() {
     let (config, _dir) = config("both", "both.used.test");
     let server = of("both.used.test");
     let asked = |second| hold(&config.scheduler, at(second));
-    crate::model_hold::turned_away(&server, Why::Key, T0, T0);
-    use_up(&server, T0 + 2 * HOUR, T0 + 60);
-    assert_eq!(asked(T0 + HOUR - 1), ModelHold::On);
-    assert_eq!(asked(T0 + HOUR), ModelHold::OneTry, "the key's");
-    tried(&config.scheduler, at(T0 + HOUR), Tries::Schedules);
+    use_up(&server, T0 + 2 * HOUR, T0);
+    crate::model_hold::turned_away(&server, Why::Key, T0 + 60, T0 + 60);
+    assert_eq!(asked(T0 + HOUR + 59), ModelHold::On);
+    assert_eq!(asked(T0 + HOUR + 60), ModelHold::OneTry, "the key's");
+    tried(&config.scheduler, at(T0 + HOUR + 60), Tries::Schedules);
     // Those calls' time is over, and the key is refused still.
-    assert_eq!(asked(T0 + 2 * HOUR - 1), ModelHold::On);
-    assert_eq!(asked(T0 + 2 * HOUR), ModelHold::OneTry);
+    assert_eq!(asked(T0 + 2 * HOUR + 59), ModelHold::On);
+    assert_eq!(asked(T0 + 2 * HOUR + 60), ModelHold::OneTry);
     // Used up with a new key: the one before is no longer what's refused.
-    key_changed(&config.scheduler, None, at(T0 + 2 * HOUR + 5)).unwrap();
-    use_up(&server, T0 + 9 * HOUR, T0 + 2 * HOUR + 10);
+    key_changed(&config.scheduler, None, at(T0 + 2 * HOUR + 65)).unwrap();
+    use_up(&server, T0 + 9 * HOUR, T0 + 2 * HOUR + 70);
     assert_eq!(asked(T0 + 4 * HOUR), ModelHold::On, "with no try");
     assert_eq!(asked(T0 + 9 * HOUR), ModelHold::Off);
     // One call answered says both are over.
@@ -326,7 +272,8 @@ fn waits_on(scheduler: &SchedulerConfig) {
 }
 
 /// The owner is told once something waits, once for all that does, and once
-/// more at the time given. With no app to tell, it's told once there is one.
+/// more when it's been over for ten minutes. With no app to tell, it's told
+/// once there is one.
 /// An app that's told the same again would show it twice.
 #[test]
 fn the_owner_is_told_once_something_waits_and_once_its_over() {
@@ -352,7 +299,12 @@ fn the_owner_is_told_once_something_waits_and_once_its_over() {
     );
     notice.look(&config, at(T0 + 9 * HOUR));
     assert_eq!(told(&bus).len(), 1, "it still holds");
-    for later in [10, 60, 700] {
+    // Over five seconds past that, as the last of them said.
+    for later in [5, 60, 604] {
+        notice.look(&config, at(T0 + 9 * HOUR + later));
+        assert_eq!(told(&bus).len(), 1, "{later}: not yet");
+    }
+    for later in [605, 660] {
         notice.look(&config, at(T0 + 9 * HOUR + later));
     }
     assert_eq!(
@@ -428,6 +380,41 @@ fn used_up_time_after_time_is_told_once() {
     assert!(told(&bus).get(2).unwrap().ends_with("can run again."));
 }
 
+/// A limit that starts over every few minutes, and is met again each time, is
+/// told of once, however long it goes on, and its end once nothing has been
+/// turned away for ten minutes. Met after that, it's another.
+#[test]
+fn a_limit_met_again_each_time_it_passes_is_told_once() {
+    let (config, _dir) = config("passes", "passes.used.test");
+    let server = of("passes.used.test");
+    let bus = app(&config);
+    let mut notice = Notice::default();
+    let mut look = |second| {
+        notice.look(&config, at(second));
+        told(&bus).len()
+    };
+    for time in 0..9 {
+        let met = T0 + time * 1_000;
+        // The third time nobody looked as it was over.
+        for passed in [-519, -460, -1] {
+            assert!(time == 3 || look(met + passed) <= 1, "{time}: {passed}");
+        }
+        use_up(&server, met + 480, met);
+        waits_on(&config.scheduler);
+        assert_eq!(look(met + 1), 1, "{time}");
+    }
+    let last = T0 + 8 * 1_000 + 480;
+    assert_eq!(look(last + 599), 1);
+    assert_eq!(look(last + 600), 2);
+    use_up(&server, last + 1_080, last + 600);
+    waits_on(&config.scheduler);
+    assert_eq!(look(last + 601), 3, "another");
+    // One met long after is another too, though its end couldn't be told.
+    use_up(&server, last + 40_000, last + 30_000);
+    waits_on(&config.scheduler);
+    assert_eq!(look(last + 30_001), 4, "another");
+}
+
 /// What the owner changed is answered at once: a new key, though a call had
 /// just been answered, and another model. Not while that one's are used up
 /// too: then it isn't over.
@@ -493,7 +480,7 @@ fn the_end_of_one_is_not_told_while_the_other_holds() {
     assert_eq!(said.len(), 3);
     assert!(said.last().unwrap().contains("away until"), "{said:?}");
     let _ = look(T0 + 9 * HOUR);
-    let said = look(T0 + 9 * HOUR + 60);
+    let said = look(T0 + 9 * HOUR + 600);
     assert_eq!(said.len(), 4, "one end, not two: {said:?}");
     assert!(said.last().unwrap().contains("were used up can run again"));
     // Refused and used up at once: the key alone.
@@ -577,6 +564,29 @@ fn the_owners_words_say_which_model_and_until_when() {
     assert!(next_day.contains("until 2026-12-24 05:05:"), "{next_day}");
     let unknown = used_up_words("X", "m", T0 + HOUR, T0, None);
     assert!(unknown.contains("until 15:05 UTC:"), "{unknown}");
+}
+
+/// A chat message that got no answer for it says the same, until when, and
+/// what they can do; and nothing once it's over, or of another model.
+#[test]
+fn a_chat_message_is_told_until_when_in_the_same_words() {
+    let server = of("told.used.test");
+    assert_eq!(chat_told(&server, at(T0)), None);
+    let until = T0 + 9 * HOUR;
+    use_up(&server, until, T0);
+    let zone = hatchling_scheduler::system_zone();
+    let notice = used_up_words("told.used.test:443", "m", until, T0 + 1, zone.as_deref());
+    let (away, _) = notice.split_once(" What runs on its own").unwrap();
+    assert!(away.starts_with("told.used.test:443 turns Hatchling's calls to m away until "));
+    assert_eq!(
+        chat_told(&server, at(T0 + 1)),
+        Some(format!(
+            "{away} Try again then, or choose another model in Settings if you don't want to wait."
+        ))
+    );
+    assert_eq!(chat_told(&server, at(until)), None);
+    let other = Connection::of("https://told.used.test/v1", "other").unwrap();
+    assert_eq!(chat_told(&other, at(T0 + 1)), None);
 }
 
 /// What's kept is bounded: the connection turned away longest ago goes

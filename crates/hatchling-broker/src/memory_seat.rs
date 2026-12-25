@@ -362,6 +362,24 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
     type Run = MemoryRun<'scope, 'env>;
 
     fn start(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        self.start_run(name, missed, HeldHit::default())
+    }
+
+    fn start_last(&self, name: &str, missed: bool) -> Result<Self::Run, String> {
+        let hit = HeldHit::default();
+        hit.last_try();
+        self.start_run(name, missed, hit)
+    }
+}
+
+impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
+    /// Starts `name`'s run, ended by `hit`.
+    fn start_run(
+        &self,
+        name: &str,
+        missed: bool,
+        hit: HeldHit,
+    ) -> Result<MemoryRun<'scope, 'env>, String> {
         if name != LOOP {
             return Err(format!("no background loop named {name:?} can run"));
         }
@@ -374,7 +392,6 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             packet
                 .env()
                 .map_err(|error| format!("its packet can't be handed over: {error}"))?;
-            let hit = HeldHit::default();
             let cell = self
                 .cells
                 .launch_seat(LOOP, packet, missed, hit.clone(), model)?;

@@ -651,7 +651,8 @@ mod tests {
         for hour in 2..9 {
             assert_eq!(tick(T0 + hour * 3_600), (model, false, 1), "{hour}");
         }
-        assert_eq!(tick(until), (None, true, 2), "and it's told that it's over");
+        assert_eq!(tick(until), (None, true, 1), "it isn't told as it starts");
+        assert_eq!(tick(until + 600).2, 2, "but once it has stayed over");
         let _ = std::fs::remove_dir_all(&root);
     }
 

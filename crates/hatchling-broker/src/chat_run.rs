@@ -1078,17 +1078,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     // when the model was still loading: its notes go to the
                     // next run. One told twice is told of a file still there.
                     notes.give_back(given);
-                    let reached = self.reached(now);
-                    let model = crate::model_choice::named(
-                        self.choice.as_deref(),
-                        self.endpoint.as_deref(),
-                        self.model.as_deref(),
-                        &self.others,
-                    );
                     let quiet = cell
                         .as_deref()
                         .is_some_and(crate::machine::took_quiet_model);
-                    let told = failed_with(ending, model.as_deref(), reached.as_ref(), quiet);
+                    let told = self.failure_told(ending, server.as_deref(), quiet, now);
                     let step = answer_with(delivery, &told);
                     self.failed_note(cell.as_deref());
                     return step;
@@ -1112,6 +1105,37 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             return Step::Idle;
         };
         self.answer(message, sent_in, notes, launcher, delivery, now)
+    }
+
+    /// What the owner is told of a run that failed as `ending` says at
+    /// `now`: until when its model's calls are used up, when that's why and
+    /// its provider said (#1444), else as [`failed_with`] says. `server` is
+    /// the one it called: what's known of another's calls isn't told of it.
+    fn failure_told(
+        &self,
+        ending: Option<hatchling_scheduler::Ending>,
+        server: Option<&str>,
+        quiet: bool,
+        now: Timestamp,
+    ) -> String {
+        use hatchling_core::run_failure::RunFailure;
+        let (choice, endpoint) = (self.choice.as_deref(), self.endpoint.as_deref());
+        let model =
+            crate::model_choice::named(choice, endpoint, self.model.as_deref(), &self.others);
+        let busy = matches!(
+            ending,
+            Some(hatchling_scheduler::Ending::Exited(code))
+                if RunFailure::from_code(code) == Some(RunFailure::ModelBusy)
+        );
+        let used_up = || {
+            let endpoint = crate::model_choice::endpoint(choice, endpoint, &self.others)?;
+            let own = crate::model_hold::Connection::of(&endpoint, model.as_deref()?)?;
+            let called = server.is_none_or(|server| own.is_at(server));
+            called.then(|| crate::used_up::chat_told(&own, now))?
+        };
+        busy.then(used_up).flatten().unwrap_or_else(|| {
+            failed_with(ending, model.as_deref(), self.reached(now).as_ref(), quiet)
+        })
     }
 
     /// Shows the owner the answer of the run that `ended`, kept in its
@@ -5362,6 +5386,51 @@ mod tests {
             "{told}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run turned away as its model's calls are used up says until when;
+    /// one whose server is busy with no time given, or that failed another
+    /// way, or called another model, says what it always did (#1444).
+    #[test]
+    fn a_run_turned_away_for_used_up_calls_says_until_when() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        const SERVER: &str = "https://chat.used.test/v1";
+        let told = |model: &str, code: RunFailure| {
+            let ending = Ending::Exited(code.code().into());
+            let launches = OneEnded(RefCell::new(Some(Ended(ending))));
+            let answers = Answers::default();
+            let mut chat = Chat::new(vec![send_local()])
+                .with_model(Some(String::from(model)))
+                .with_endpoint(Some(String::from(SERVER)));
+            let now = Timestamp::now();
+            chat.step(|| Some((message("one"), 0)), 0, &launches, &answers, now);
+            chat.step(|| None, 0, &launches, &answers, now);
+            let delivered = answers.delivered.borrow();
+            let first = delivered.first().map(|(_, told)| told.clone());
+            first.unwrap_or_default()
+        };
+        assert_eq!(told("m", RunFailure::ModelBusy), model_busy(Some("m")));
+        let now = Timestamp::now().as_second();
+        let own = crate::model_hold::Connection::of(SERVER, "m").unwrap();
+        let why = crate::model_hold::Why::UsedUp { until: now + 7200 };
+        crate::model_hold::turned_away(&own, why, now, now);
+        let said = told("m", RunFailure::ModelBusy);
+        assert!(
+            said.starts_with("chat.used.test:443 turns Hatchling's calls to m away until ")
+                && said.contains("Try again then"),
+            "{said}"
+        );
+        assert_eq!(told("n", RunFailure::ModelBusy), model_busy(Some("n")));
+        // The server it called may not be the one in use by now.
+        let chat = Chat::<Ended>::new(vec![send_local()])
+            .with_model(Some(String::from("m")))
+            .with_endpoint(Some(String::from(SERVER)));
+        let busy = Some(Ending::Exited(RunFailure::ModelBusy.code().into()));
+        let of = |server| chat.failure_told(busy, Some(server), false, Timestamp::now());
+        assert_eq!(of("chat.used.test:443"), said);
+        assert_eq!(of("before.used.test:443"), model_busy(Some("m")));
+        assert!(told("m", RunFailure::ToolsMisused).starts_with("The model (m) kept"));
     }
 
     #[test]

@@ -192,6 +192,9 @@ struct Seen {
     answered: bool,
     /// Whether it has done something, or may have: more than read.
     acted: bool,
+    /// Whether it isn't put back once more, its model's calls used up or not
+    /// ([`HeldHit::last_try`]).
+    last_try: bool,
 }
 
 impl Tree {
@@ -319,9 +322,25 @@ impl HeldHit {
     }
 
     /// Notes that the model call just noted ([`Self::key_told`]) was turned
-    /// away as the model's calls are used up.
+    /// away as the model's calls are used up. Nothing on its last try.
     pub(crate) fn used_up_told(&self) {
-        self.tree().seen.turned_away = Some(TurnedAway::UsedUp);
+        let mut tree = self.tree();
+        if !tree.seen.last_try {
+            tree.seen.turned_away = Some(TurnedAway::UsedUp);
+        }
+    }
+
+    /// Notes that the run has been put back as often as one may be, its
+    /// model's calls used up each time: its own call may be too large to ever
+    /// pass. Turned away once more, it ends as any run that failed, and
+    /// nothing waits for what its provider said to it.
+    pub(crate) fn last_try(&self) {
+        self.tree().seen.last_try = true;
+    }
+
+    /// Whether it's its last try ([`Self::last_try`]).
+    pub(crate) fn is_last_try(&self) -> bool {
+        self.tree().seen.last_try
     }
 
     /// Notes that one of the tree's model calls was answered: from then on

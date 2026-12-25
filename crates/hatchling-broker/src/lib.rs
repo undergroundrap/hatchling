@@ -173,6 +173,11 @@ pub mod model_servers;
 pub mod model_switch;
 pub mod model_window;
 pub mod models_cli;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail reads what a reply says"
+)]
+mod no_answer;
 pub mod offered_prices;
 pub mod operator;
 pub mod output_gate;

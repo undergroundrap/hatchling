@@ -33,6 +33,7 @@
 //!
 //! [loop_model]: hatchling_loop::Model
 
+pub mod come_back;
 pub mod endpoint;
 pub mod error;
 pub mod messages;
@@ -42,6 +43,7 @@ pub mod responses;
 pub mod stream;
 pub mod transport;
 
+pub use come_back::ComeBack;
 pub use endpoint::{Endpoint, LOCAL_HOST};
 pub use error::Error;
 pub use messages::{MESSAGES_MAX_TOKENS, MessagesProvider};

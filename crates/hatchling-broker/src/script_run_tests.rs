@@ -288,6 +288,8 @@ struct Agents(AtomicU32);
 
 /// Why [`Agents`] start none.
 const NO_AGENT: &str = "no agent in this test";
+/// What [`Agents`] says of a run on its last try.
+const LAST_TRY: &str = "no agent, for the last time";
 
 #[derive(Debug)]
 struct Never;
@@ -304,6 +306,10 @@ impl Launcher for &Agents {
     fn launch(&self, _: RunRequest) -> Result<Never, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(String::from(NO_AGENT))
+    }
+
+    fn launch_last(&self, _: RunRequest) -> Result<Never, String> {
+        Err(String::from(LAST_TRY))
     }
 }
 
@@ -1457,6 +1463,20 @@ fn a_record_that_lost_its_script_starts_no_agent() {
     assert!(computer.scripts().is_empty());
 }
 
+/// Nor is it as the run's last try (#1444).
+#[test]
+fn a_record_that_lost_its_script_starts_no_agent_as_a_last_try() {
+    let world = World::new("older-last");
+    let request = world.turn(None, false).request;
+    world.store().forget_script(&world.id);
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, None, &computer, &agents);
+        let started = launcher.launch_last(request).map(|_| ());
+        assert_eq!(started, Err(String::from(LOST_SCRIPT)));
+    });
+}
+
 /// Only a schedule's own run is looked at for a script it lost: a chat's
 /// starts whatever its name is, and any does where nothing is scheduled.
 #[test]
@@ -1474,6 +1494,8 @@ fn a_run_that_is_no_schedules_starts_as_it_did() {
         let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
         std::thread::scope(|scope| {
             let launcher = world.launcher(scope, None, &computer, &agents);
+            let last = launcher.launch_last(request.clone()).map(|_| ());
+            assert_eq!(last, Err(String::from(LAST_TRY)), "{name}: as its last try");
             let started = launcher.launch(request).map(|_| ());
             assert_eq!(started, Err(String::from(NO_AGENT)), "{name}");
         });

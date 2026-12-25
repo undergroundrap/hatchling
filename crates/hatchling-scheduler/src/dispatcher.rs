@@ -97,7 +97,7 @@ use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
-use crate::model_hold::ModelHold;
+use crate::model_hold::{MOST_PUT_BACK, ModelHold};
 use crate::schedule::{
     Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
 };
@@ -409,6 +409,18 @@ pub trait Launcher {
     /// Returns why it could not start.
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String>;
 
+    /// Starts one run for the last time in a row: its model's calls were used
+    /// up each time before (#1444). Turned away once more, it's to end as any
+    /// run that failed, not as [`Ending::CallsUsedUp`], and to hold nothing
+    /// else.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not start.
+    fn launch_last(&self, request: RunRequest) -> Result<Self::Run, String> {
+        self.launch(request)
+    }
+
     /// Whether a script could start now (WO-079). One that's due while it
     /// couldn't waits, not claimed, and is looked at again on the next tick.
     fn script_may_start(&self) -> bool {
@@ -599,7 +611,8 @@ pub struct TickReport {
     /// Schedules due that wait, as the computer is short of memory (#1335).
     pub waiting: Vec<String>,
     /// Schedules due, and hooks whose event came, that wait as the model's
-    /// provider turns Hatchling away (#1444).
+    /// provider turns Hatchling away (#1444): each would start now if it
+    /// didn't. Not one held for the owner, nor one whose last run isn't over.
     pub model_waits: Vec<String>,
     /// The one of those let through, to find out whether it still does.
     pub tried: Option<String>,
@@ -630,6 +643,19 @@ struct Active<R> {
     event: Option<HookSource>,
     /// Whether its fire was one the owner had retried.
     retried: bool,
+}
+
+impl<R> Active<R> {
+    /// Whether it ended as its model's calls were used up.
+    const fn used_up(&self) -> bool {
+        matches!(
+            self.ended,
+            Some(Outcome::Failed {
+                ending: Some(Ending::CallsUsedUp),
+                ..
+            })
+        )
+    }
 }
 
 /// A schedule's fire whose claim failed, and may have landed.
@@ -692,6 +718,11 @@ pub struct Dispatcher<R> {
     /// 1, the latest highest. A schedule's fire the owner had retried has had
     /// its start, and waits with the rest.
     refused: BTreeMap<String, u64>,
+    /// The schedules and hooks whose run was put back as its model's calls
+    /// were used up (#1444): when that fire was due, `None` for a hook's
+    /// event, and how many times in a row. Not stored: after a restart it's
+    /// counted anew.
+    used_up: BTreeMap<String, (Option<i64>, u32)>,
 }
 
 /// An event whose hooks haven't started yet.
@@ -715,6 +746,7 @@ impl<R> Default for Dispatcher<R> {
             waiting: HashMap::new(),
             told: HashMap::new(),
             refused: BTreeMap::new(),
+            used_up: BTreeMap::new(),
         }
     }
 }
@@ -730,6 +762,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("waiting", &self.waiting.len())
             .field("told", &self.told.len())
             .field("refused", &self.refused.len())
+            .field("used_up", &self.used_up.len())
             .finish()
     }
 }
@@ -848,6 +881,7 @@ impl<R: Run> Dispatcher<R> {
         }
         let away = services.paused == Pause::Away;
         let schedules = services.store.load()?;
+        self.forget_used_up(&schedules);
         self.settle(&schedules, now, services, &mut report);
         let due: Vec<(&Schedule, Timestamp)> = schedules
             .iter()
@@ -906,6 +940,36 @@ impl<R: Run> Dispatcher<R> {
             .min_by_key(|(last, _)| *last)
     }
 
+    /// Forgets how often each run was put back whose fire isn't waited for
+    /// any more: its schedule was cancelled, or moved on by a pause, or no
+    /// event waits for the hook.
+    fn forget_used_up(&mut self, schedules: &[Schedule]) {
+        let Self {
+            active,
+            events,
+            used_up,
+            ..
+        } = self;
+        used_up.retain(|id, (fire, _)| {
+            let due = schedules
+                .iter()
+                .find(|schedule| schedule.id == *id)
+                .and_then(|schedule| Some(schedule.due()?.as_second()));
+            let event = events.iter().any(|event| {
+                let hooks = event.hooks.as_ref();
+                hooks.is_none_or(|ids| ids.contains(id))
+            });
+            active.contains_key(id) || if fire.is_some() { *fire == due } else { event }
+        });
+    }
+
+    /// Whether a run of `id` that starts now has been put back as often as it
+    /// may be, its model's calls used up each time.
+    fn on_its_last_try(&self, id: &str) -> bool {
+        let times = self.used_up.get(id).map(|(_, times)| *times);
+        times.is_some_and(|times| times >= MOST_PUT_BACK)
+    }
+
     /// Whether `schedule`, its fire `retried` by the owner or not, waits
     /// while the model can't be called (#1444). A feed's and an approved
     /// script's call none, and one they retried starts, once.
@@ -934,13 +998,14 @@ impl<R: Run> Dispatcher<R> {
         }
         let waits =
             |schedule: &Schedule| self.waits_out_a_refusal(schedule, schedule.ledger.retried);
+        // Its last fire is over, and isn't held for the owner.
+        let can_start = |schedule: &Schedule| {
+            schedule.ledger.occurrence.is_none() && !self.active.contains_key(&schedule.id)
+        };
         let turn = due
             .iter()
             .filter(|(schedule, _)| {
-                hold == ModelHold::OneTry
-                    && waits(schedule)
-                    && schedule.ledger.occurrence.is_none()
-                    && !self.active.contains_key(&schedule.id)
+                hold == ModelHold::OneTry && waits(schedule) && can_start(schedule)
             })
             .map(|(schedule, at)| (self.last_refused(&schedule.id), *at, &schedule.id))
             .min()
@@ -949,9 +1014,12 @@ impl<R: Run> Dispatcher<R> {
         let (waiting, starts): (Vec<_>, Vec<_>) = due
             .into_iter()
             .partition(|(schedule, _)| waits(schedule) && turn.as_ref() != Some(&schedule.id));
-        report
-            .model_waits
-            .extend(waiting.iter().map(|(schedule, _)| schedule.id.clone()));
+        report.model_waits.extend(
+            waiting
+                .iter()
+                .filter(|(schedule, _)| can_start(schedule))
+                .map(|(schedule, _)| schedule.id.clone()),
+        );
         (starts, turn)
     }
 
@@ -1110,7 +1178,11 @@ impl<R: Run> Dispatcher<R> {
         }
         for hook in waiting {
             self.keep_event_for(source.clone(), &hook.id);
-            report.model_waits.push(hook.id.clone());
+            // One held for the owner wouldn't start, nor one whose last run
+            // isn't over.
+            if !hook.held && !self.active.contains_key(&hook.id) {
+                report.model_waits.push(hook.id.clone());
+            }
         }
         starts
     }
@@ -1316,7 +1388,9 @@ impl<R: Run> Dispatcher<R> {
     /// did anything (#1444): its schedule is due as it was, so a pause after
     /// that isn't what it missed, and a hook's event is kept for it. It isn't a
     /// fire that failed, and nobody is told of it as one. One the store
-    /// can't put back yet is tried again.
+    /// can't put back yet is tried again. Those put back as their model's
+    /// calls were used up are counted: a fire is put back for that
+    /// [`MOST_PUT_BACK`] times in a row at most.
     fn put_back_refused<S: Store, L, D: Delivery>(
         &mut self,
         services: &Services<'_, S, L, D>,
@@ -1349,7 +1423,14 @@ impl<R: Run> Dispatcher<R> {
                 }
             }
             tracing::warn!(%id, "the model's provider turned this run away before it did anything: it waits, still due");
-            self.active.remove(&id);
+            let ended = self.active.remove(&id);
+            if ended.as_ref().is_some_and(Active::used_up) {
+                let fire = ended.filter(|run| run.kind == Kind::Schedule).map(|_| due);
+                let (_, times) = self.used_up.entry(id.clone()).or_insert((fire, 0));
+                *times = times.saturating_add(1);
+            } else {
+                self.used_up.remove(&id);
+            }
             let latest = self.refused.values().max().copied().unwrap_or_default();
             self.refused.insert(id.clone(), latest.saturating_add(1));
             report.put_back.push(id);
@@ -1377,6 +1458,7 @@ impl<R: Run> Dispatcher<R> {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ended {
+            self.used_up.remove(&id);
             let Some(active) = self.active.get(&id) else {
                 continue;
             };
@@ -1820,6 +1902,7 @@ impl<R: Run> Dispatcher<R> {
         self.refused.remove(&id);
         let launched = match start.script {
             Some(script) => services.launcher.launch_script(request, script),
+            None if self.on_its_last_try(&id) => services.launcher.launch_last(request),
             None => services.launcher.launch(request),
         };
         let (run, ended) = match launched {

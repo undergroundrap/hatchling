@@ -37,7 +37,8 @@
 //! Calls that are used up until a time the provider gives hold the same,
 //! until then ([`crate::used_up`]): another [`Why`], with a note of its own,
 //! so that neither one's end is taken for the other's. While both are known
-//! the refused key goes first.
+//! the refused key goes first. A provider that counts a call against such a
+//! limit took the key: calls used up since the key was refused let go of that.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -233,6 +234,14 @@ pub(crate) fn refuses_key(status: u16, body: &[u8]) -> bool {
 pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64) {
     if let Why::UsedUp { until } = why {
         crate::used_up::turned_away(connection, until, sent, at);
+        // It took the key, to count the call: what waits, waits for the time.
+        if key_taken(connection, sent, at) {
+            tracing::info!(
+                server = %connection.destination,
+                model = %connection.name,
+                "the model's provider takes Hatchling's key again, and its calls are used up"
+            );
+        }
         return;
     }
     let mut notes = notes();
@@ -269,19 +278,28 @@ pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64)
 /// nothing about now.
 pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
     crate::used_up::answered(connection, sent, at);
-    let mut notes = notes();
-    let over = notes
-        .get(connection)
-        .is_some_and(|note| sent > note.last || at < note.last);
-    if over {
-        forget(&mut notes, connection, Some(at));
-        drop(notes);
+    if key_taken(connection, sent, at) {
         tracing::info!(
             server = %connection.destination,
             model = %connection.name,
             "the model's provider takes Hatchling's key again: what waited can run"
         );
     }
+}
+
+/// Lets go of `connection`'s refused key, as a call sent at `sent` and
+/// answered at `at` shows it was taken, and returns whether there was one.
+/// Not for one that was on its way as another was refused.
+fn key_taken(connection: &Connection, sent: i64, at: i64) -> bool {
+    let mut notes = notes();
+    let taken = notes
+        .get(connection)
+        .is_some_and(|note| sent > note.last || at < note.last);
+    if taken {
+        forget(&mut notes, connection, Some(at));
+    }
+    drop(notes);
+    taken
 }
 
 /// Lets go what runs call now, as the owner chose the model or its server:
