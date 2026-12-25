@@ -542,13 +542,17 @@ fn the_best_two_bring_the_newest_with_their_rarest_word() {
     assert_eq!(hits.get(..2), Some(&[(0, Some(1)), (1, None)][..]));
 }
 
-/// A long passage is shown from a quarter of the room before the word.
+/// A long passage is shown from a quarter of the room before the word, and
+/// before the first of them where it stands there twice.
 #[test]
 fn a_cut_passage_starts_a_little_before_the_word() {
-    let text = format!("First. {}boiler{}", "ab ".repeat(40), " cd".repeat(40));
-    let shown = excerpt(&text, &(7..text.len()), "boiler", 40);
-    assert!(
-        shown == "\u{2026}b ab ab boiler cd cd cd cd cd cd c\u{2026}",
-        "it differs"
-    );
+    let once = format!("First. {}boiler{}", "ab ".repeat(40), " cd".repeat(40));
+    let twice = format!("{once} boiler");
+    for text in [once, twice] {
+        let shown = excerpt(&text, &(7..text.len()), "boiler", 40);
+        assert!(
+            shown == "\u{2026}b ab ab boiler cd cd cd cd cd cd c\u{2026}",
+            "it differs"
+        );
+    }
 }

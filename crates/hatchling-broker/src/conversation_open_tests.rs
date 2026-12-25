@@ -620,3 +620,22 @@ fn no_run_is_at_work_as_the_broker_starts() {
     store.hold_interrupted(200, |_| {}).unwrap();
     assert!(at_work::of(root).is_none());
 }
+
+/// A lost entry is written anew before a run is at work, whichever was
+/// before it; for one that's known to be, nothing is read or written.
+#[test]
+fn a_lost_entry_is_written_anew_before_another_run() {
+    let (config, _scratch, key) = kept("open-settles");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    said.keep(&new(STAYS), || true, || 0).unwrap();
+    store
+        .begin_in_flight(&Note::new(RUN, STAYS, 100), || false)
+        .unwrap();
+    let path = config.scheduler.conversation.join(OPEN);
+    loses(&config, &key, "gone");
+    store.settle_open(RUN);
+    assert!(!path.exists(), "it's at work already");
+    store.settle_open("run-fedcba9876543210fedcba9876543210");
+    assert!(path.exists(), "another is about to be");
+}

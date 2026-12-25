@@ -5663,6 +5663,21 @@ pub(crate) mod tests {
                 },
                 "match than one search gives",
             ),
+            // The owner's own words alone, or pasted ones alone, may not agree.
+            (
+                SaidFound {
+                    own: vec![said_hit("said/7", "The car was serviced in May.")],
+                    ..SaidFound::default()
+                },
+                "ask the owner which holds",
+            ),
+            (
+                SaidFound {
+                    pasted: vec![said_hit("said/3", "Service every seven days.")],
+                    ..SaidFound::default()
+                },
+                "ask the owner which holds",
+            ),
         ];
         for (said, tells) in cases {
             let some = said.held_back > 0;

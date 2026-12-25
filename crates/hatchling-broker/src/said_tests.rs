@@ -757,3 +757,37 @@ fn a_run_has_as_much_as_there_is_room_for() {
     assert!(run.give(&[(1, &most)]), "just as much");
     assert!(!run.give(&[(2, "y")]));
 }
+
+/// Words held are found in a message as they stand, however few they are;
+/// none held, or an empty one, is in no message.
+#[test]
+fn a_few_words_held_are_found_as_they_stand() {
+    let held = |words: &str| [words.to_owned()];
+    assert!(has_held("Is it true? Call Rook now.", &held("Call Rook")));
+    assert!(!has_held("Is it true? Call Ines now.", &held("Call Rook")));
+    assert!(!has_held("Call Rook now.", &held("")));
+    assert!(!has_held("Call Rook now.", &[]));
+}
+
+/// A message whose first letters stand earlier in what a run was given is
+/// still found where it stands whole.
+#[test]
+fn a_message_is_found_past_one_that_begins_as_it_does() {
+    let mut run = InRun::default();
+    run.given("The hall is shut today. The hall is free tomorrow.");
+    let message = |id, text: &str| Message {
+        id,
+        at: 0,
+        conversation: 0,
+        chat: String::new(),
+        to: String::new(),
+        marked: false,
+        cut: None,
+        text: text.to_owned(),
+    };
+    let has = run.has(&[
+        message(1, "The hall is free tomorrow."),
+        message(2, "The hall is gone."),
+    ]);
+    assert_eq!(has, [true, false]);
+}

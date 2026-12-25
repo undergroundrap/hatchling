@@ -243,4 +243,9 @@ exclude_re = [
     # `""` is the same function. Its other replacement, by a name, is caught.
     # To go when a chat has a name of its own (WO-082).
     "hatchling-broker/src/said\\.rs:.*replace chat_of -> &'static str with \"\"$",
+    # `InRun::has`: the arm for a short text that's in `had` already. Without
+    # it the arm below looks through what was given again: it finds the text,
+    # which only got into `had` from there, and puts it into the set it's in.
+    # The arm saves that looking, and what comes back is the same.
+    "hatchling-broker/src/said\\.rs:.*replace match guard had\\.contains\\(text\\) with false in InRun::has$",
 ]

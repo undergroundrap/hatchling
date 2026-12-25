@@ -1979,3 +1979,13 @@ fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
         "They take 1 sugar."
     ));
 }
+
+/// A message that says some of a memory is told from one that says none of
+/// it, and a memory with no word to go by is said by none (WO-081).
+#[test]
+fn a_message_says_some_of_a_memory() {
+    let memory = "They drive a red Fiat.";
+    assert!(says_some("I drive a Fiat.", memory));
+    assert!(!says_some("The dentist is on Friday.", memory));
+    assert!(!says_some("I drive a Fiat.", "They are."));
+}
