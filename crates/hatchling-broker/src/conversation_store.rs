@@ -812,10 +812,7 @@ impl<'k> ConversationStore<'k> {
         } else {
             Self::move_slots(&vault, &index, &exchanges)?;
         }
-        Ok(Conversation {
-            earlier,
-            exchanges,
-        })
+        Ok(Conversation { earlier, exchanges })
     }
 
     /// Moves a conversation kept in `index`'s slots to [`SLOTS`], its
