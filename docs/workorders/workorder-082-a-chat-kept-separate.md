@@ -40,7 +40,7 @@ The owner can keep several chats ([WO-078](workorder-078-side-chats.md)), and al
 
 The list is written first. Then the chat's run is stopped, the way a delete stops it. A run that starts after the write has the new setting.
 
-One moment is left: a run that read the old setting before the write, and that its chat knew only after the stop, was stopped by nobody. So a run looks at the setting again once its chat knows it, and stops itself if it isn't what it was started with. From then on a change finds it.
+One moment is left: a run that read the old setting before the write, and that its chat knew only after the stop, was stopped by nobody. So a run looks at the setting again once its chat knows it, and stops itself if it isn't what it was started with. From then on a change finds it. Until it has looked, nothing it asks is answered: its cell runs by then, and its session waits. If that takes more than half a minute, or the run is over first, a side chat's run isn't answered at all. The main chat's is, as nothing there can be set.
 
 ### When it shares again
 
@@ -131,7 +131,7 @@ Rust tests are in `crates/hatchling-broker/src`, the app's in `frontend/tests`.
 - [ ] No word, another word, a number and `null` each read as separate, the list still reads, and it says the same once it's written again: `a_chat_whose_line_doesnt_plainly_share_is_separate` (`side_chats_tests.rs`).
 - [ ] What's set is in the list before the run is stopped, and with a list that can't be written nothing changes and no run is stopped: `what_a_chat_shares_is_kept_before_its_run_is_stopped` (`side_chats_tests.rs`).
 - [ ] A change stops that chat's run and no other's, what waits there still waits, and one that changes nothing stops nothing: `what_a_side_chat_shares_is_set_and_stops_its_run_alone` (`chat_ops_tests.rs`).
-- [ ] A change as a run starts stops it, though the stop didn't find it: `a_change_as_a_run_starts_stops_it_at_the_second_look` (`chat_reach_tests.rs`), `a_chat_run_looks_again_once_its_chat_knows_it` (`run_launcher.rs`), `a_run_looks_again_only_once_a_stop_finds_it` (`chat_run_sides_tests.rs`).
+- [ ] A change as a run starts stops it, though the stop didn't find it, and before anything it asks is answered: `a_change_as_a_run_starts_stops_it_at_the_second_look` (`chat_reach_tests.rs`), `a_chat_run_looks_again_once_its_chat_knows_it` (`run_launcher.rs`), `a_run_looks_again_only_once_a_stop_finds_it` (`chat_run_sides_tests.rs`), `a_chats_run_waits_for_its_notes_from_before_its_cell_starts` (`run_launcher.rs`). A side chat's run that didn't come to look in time, or was over first, isn't answered: `a_side_chats_run_nobody_noted_isnt_served` (`run_launcher.rs`).
 - [ ] A chat that was to share and whose list can't be written then stays separate and has the notes, the messages and what could be gone on with that it had: `a_chat_that_cant_be_set_loses_nothing` (`side_chats_tests.rs`), `a_chat_that_stays_separate_loses_nothing` (`hub.rs`).
 - [ ] The run at work in it goes on taking what the owner sends, and words written while it was separate are refused only when the list says that the chat shares: `a_chat_that_stays_separate_goes_on_as_before` (`hub.rs`), `what_is_written_as_a_chat_stays_separate_is_queued` (`api_ops.rs`).
 - [ ] The main chat can't be set, and a caller with less than the owner's grants sets nothing: `what_cant_be_done_is_said_in_plain_words`, `a_caller_with_less_than_the_owners_grants_does_nothing_with_chats` (`chat_ops_tests.rs`).
@@ -245,7 +245,7 @@ Over a message that's back in its box: "Your message is back here, unsent: you w
 | A subagent asks for what its parent can't | It has its parent's settings, narrowed. The place is never worked out again for it |
 | A schedule or a follow-up carries the way out, as it runs with no chat | Its memory and goals are cut as it's asked for, so what the owner approves has neither, and again as it starts |
 | A schedule's answer brings a separate chat's words to another run | It's shown to the owner in the main chat and is in no run's history. A follow-up has no card, and its answer shows there too |
-| A run starts in the moment the setting changes | It looks again once its chat knows it, and stops if it isn't what it was started with |
+| A run starts in the moment the setting changes | It looks again once its chat knows it, and stops if it isn't what it was started with. Nothing it asks is answered before |
 | A secret said in a separate chat is written to `/workspace` and read by another chat's run | **Not stopped.** Said where the setting is. Another chat keeps nothing from there without the owner, as a conversation that used the computer has read from outside |
 | The same through a signed-in site, a draft in a web mail say | **Not stopped.** Said in the same line |
 | A card asked for in a separate chat is approved after a change, and lands in the shared memory | The card holds its place from when it was asked, and says it |
@@ -261,6 +261,7 @@ Over a message that's back in its box: "Your message is back here, unsent: you w
 - **What a schedule or a follow-up was sent and answered goes by its age,** 7 days or 200 runs, and not with the chat that asked for it: it's kept as the background work it is, sealed, and only the owner can read it. A chat's own runs' go with the chat.
 - **Two changes to Shared at once that both fail lose the notes** kept for the chat's next run, about work that ended.
 - **A run begun in the very instant of a failed change to Shared may take no more messages.** What's sent to it then waits for the next run.
+- **On a disk so slow that a side chat takes more than half a minute to note its run, that run isn't answered.** The chat says that the agent couldn't answer, and the owner can send it again.
 - **An attachment doesn't carry the setting it was sent under.** Files attached while the chat was separate and sent once it shares go into it as shared, as do those of a message whose words come back.
 - **The version before doesn't know the setting.** Going back to it hides side chats and leaves their own memories where they are. They're there again with this one.
 

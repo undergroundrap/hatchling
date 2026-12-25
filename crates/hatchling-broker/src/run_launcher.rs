@@ -927,6 +927,10 @@ impl<'scope> CellLauncher<'scope, '_> {
     ) -> Result<CellRun<'scope>, String> {
         let given = Given::now(self.config, self.key, request);
         let (run, scoped) = launch_parts(self.config, request, given.reach());
+        // Its cell runs before the chat can note what it was given.
+        if request.chat {
+            hit.waits_for_marks();
+        }
         let mut started = start(run, hit.clone(), Box::new(scoped))?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
@@ -1230,9 +1234,14 @@ impl Run for CellRun<'_> {
         Some(self.token.clone())
     }
 
+    /// First whether its chat still shares what it was started with: once it's
+    /// marked its session answers, and one that's over is never marked.
     fn begun(&self) {
         if let Some(given) = &self.given {
             given.look_again(&self.token, &self.hit);
+        }
+        if !self.hit.over() {
+            self.hit.marked();
         }
     }
 
@@ -1715,6 +1724,44 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
 /// How often a run's session checks for its connection or its stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
+/// How long a chat run's session waits for the chat to note what the run was
+/// given, before it answers. The chat does it as soon as the run has started;
+/// what it waits for there is the disk, and the key's keeper.
+const MARKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Whether the session of the run in `cell` answers it, once the chat noted
+/// what it was given: not when it's stopped before that. When that isn't
+/// there `within` the time, it's answered as one of which nothing can be told.
+/// In a side chat it isn't then, nor when it was over first, going by its
+/// `config`: nothing looked again at whether that chat still shares what the
+/// run was started with (WO-082).
+fn answers(
+    config: &Config,
+    hit: &HeldHit,
+    stop: &AtomicBool,
+    cell: &str,
+    within: Duration,
+) -> bool {
+    if hit.until_marked(stop, within) {
+        return true;
+    }
+    if config.scheduler.side_chat.is_some() {
+        tracing::warn!("a side chat's run isn't answered: what it was given isn't noted");
+        return false;
+    }
+    if hit.over() {
+        return true;
+    }
+    if stop.load(Ordering::Acquire) {
+        return false;
+    }
+    tracing::warn!(
+        "a run is answered before what it was given is noted: it counts as one that read from outside"
+    );
+    crate::conversation_taint::unsure(cell);
+    true
+}
+
 /// Serves the one session a run gets, on the connection its helper sends
 /// on `handoff`, as the run's cell `cell_id`. Returns once `stop` is set
 /// without a connection, or the helper goes without sending one: a run
@@ -1750,6 +1797,9 @@ fn serve_run_session(
             }
         }
     };
+    if !answers(config, hit, stop, cell_id.as_str(), MARKED_WITHIN) {
+        return;
+    }
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,
@@ -2947,18 +2997,106 @@ pub(crate) mod tests {
         };
         let dir = helper_dir("looks-again");
         let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+        let going = AtomicBool::new(false);
+        let marked = |hit: &HeldHit| hit.until_marked(&going, Duration::ZERO);
+        run.hit.waits_for_marks();
         run.begun();
+        assert!(marked(&run.hit));
         run.given = Some(Given::now(&config, &keys, &asked));
+        run.hit.waits_for_marks();
         run.begun();
-        assert!(!run.hit.stopped());
+        assert!(marked(&run.hit) && !run.hit.stopped());
+        run.hit.waits_for_marks();
         let id = asked.side.as_ref().unwrap();
         let separate = ChatMemory::Separate;
         sides.set_memory(id, separate).unwrap();
         assert!(!run.hit.stopped(), "it's known to no chat");
         run.begun();
         assert!(run.hit.stopped());
+        assert!(!marked(&run.hit), "it may answer what it was stopped for");
         drop(run);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat's run is said to wait for its chat's notes before its cell is
+    /// started, whose session would answer at once. Any other never waits:
+    /// nobody notes it.
+    #[test]
+    fn a_chats_run_waits_for_its_notes_from_before_its_cell_starts() {
+        let (config, _scratch, keys) =
+            crate::conversation_store::tests::kept_running("run-launch-waits");
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        let going = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for chat in [true, false] {
+                let dir = helper_dir(&format!("launch-waits-{chat}"));
+                let asked = RunRequest {
+                    chat,
+                    ..request(Vec::new())
+                };
+                let run = launcher.launch_by(&asked, &HeldHit::default(), |_, hit, _| {
+                    let waits = !hit.until_marked(&going, Duration::ZERO);
+                    assert_eq!(waits, chat, "as its cell starts");
+                    Ok(helper_run(
+                        Path::new("/bin/sh"),
+                        &dir,
+                        Duration::from_secs(30),
+                    ))
+                });
+                drop(run.unwrap());
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
+    /// A side chat's run that its chat didn't note in time isn't served, and
+    /// nor is one that was over first: nothing looked again at what that chat
+    /// shares (WO-082). The main chat's is, and both are once they're noted.
+    #[test]
+    fn a_side_chats_run_nobody_noted_isnt_served() {
+        use hatchling_core::framing::{read_frame, write_frame};
+        let key = MasterKey::generate().unwrap();
+        let going = AtomicBool::new(false);
+        for (side, name) in [
+            (None, "run-unnoted-main"),
+            (Some("chat-1"), "run-unnoted-side"),
+        ] {
+            let mut config = config();
+            config.scheduler.side_chat = side.map(str::to_owned);
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            let serves = |hit: &HeldHit| answers(&config, hit, &going, name, Duration::ZERO);
+            assert_eq!(serves(&hit), side.is_none(), "{name}: not noted in time");
+            hit.marked();
+            assert!(serves(&hit), "{name}: noted");
+
+            // Over before it was noted: through its own connection.
+            hit.waits_for_marks();
+            hit.stop();
+            let (handoff, helper_end) = UnixStream::pair().unwrap();
+            let (agent, cell_end) = UnixStream::pair().unwrap();
+            hatchling_sys::net::send_fd(helper_end.as_fd(), cell_end.as_fd()).unwrap();
+            drop(cell_end);
+            let hello = hatchling_core::AgentMessage::Hello {
+                v: hatchling_core::PROTOCOL_VERSION,
+                cell_id: name.to_owned(),
+            };
+            write_frame(&agent, &serde_json::to_vec(&hello).unwrap()).unwrap();
+            let cut = hatchling_egress::Cut::default();
+            std::thread::scope(|scope| {
+                let id = name.parse().unwrap();
+                scope.spawn(|| serve_run_session(&handoff, id, &config, &key, &going, &hit, &cut));
+                assert_eq!(read_frame(&agent).is_ok(), side.is_none(), "{name}: over");
+                let _ = agent.shutdown(std::net::Shutdown::Both);
+            });
+        }
     }
 
     /// The Library goes to a chat run, which gives the owner a file with
@@ -3352,6 +3490,58 @@ pub(crate) mod tests {
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         helper_run(&script, &dir, Duration::from_secs(30))
+    }
+
+    /// A run whose chat never notes what it was given is answered as one of
+    /// which nothing can be told, one its owner stopped is told so, and one
+    /// whose session is stopped isn't answered.
+    #[test]
+    fn a_run_nothing_was_noted_of_is_answered_as_one_that_read() {
+        use crate::conversation_taint::{began, clean, ended};
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let waiting = || {
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            hit
+        };
+        let stopped = waiting();
+        stopped.stop();
+        let long = Duration::from_secs(60);
+        for (cell, hit, stop, within, answered, stays) in [
+            ("run-marks-there", HeldHit::default(), &on, long, true, true),
+            (
+                "run-marks-late",
+                waiting(),
+                &on,
+                Duration::ZERO,
+                true,
+                false,
+            ),
+            ("run-marks-stopped", stopped, &on, long, true, true),
+            ("run-marks-gone", waiting(), &off, long, false, true),
+        ] {
+            began(cell, false, false);
+            let answers = answers(&config(), &hit, stop, cell, within);
+            assert_eq!(answers, answered, "{cell}");
+            assert_eq!(clean(cell), stays, "{cell}");
+            let _ = ended(cell);
+        }
+    }
+
+    /// A cell's run told that its chat noted what it was given lets its
+    /// session go on. One that was stopped first doesn't.
+    #[test]
+    fn a_cells_run_goes_on_once_its_told_that_its_noted() {
+        let run = run_that_says("noted", "done");
+        run.hit.waits_for_marks();
+        let waits = |run: &CellRun<'_>| !run.hit.until_marked(&run.stop, Duration::ZERO);
+        assert!(waits(&run), "until it's told");
+        run.begun();
+        assert!(!waits(&run), "and no longer");
+        run.hit.waits_for_marks();
+        run.hit.stop();
+        run.begun();
+        assert!(waits(&run), "nor does one that's over go on");
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the

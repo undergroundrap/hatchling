@@ -152,6 +152,8 @@ pub fn heard(
     ask: Option<&str>,
     asked: &crate::memory_proposal::Asked<'_>,
 ) -> Heard {
+    // Looked at first: what it's held to is all there once it's registered.
+    let clean = chat && crate::conversation_taint::clean(cell);
     let reasons: Vec<&str> = [asked.why, asked.how_to_apply, asked.description]
         .into_iter()
         .flatten()
@@ -169,7 +171,7 @@ pub fn heard(
     {
         return Heard::Described;
     }
-    if !(chat && crate::conversation_taint::clean(cell)) {
+    if !clean {
         return Heard::Outside;
     }
     let said_now = |words: &str| ask.is_some_and(|ask| crate::memory_loop::supports(ask, words));

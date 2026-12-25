@@ -384,9 +384,10 @@ pub trait Run {
         None
     }
 
-    /// The chat has noted it as its run in flight: from now on, what the
-    /// owner changes in that chat finds it. What changed since it started
-    /// didn't, so it looks again at what it started with (WO-082).
+    /// The chat has noted it as its run in flight, and all it was given: it
+    /// needn't wait for that any longer. By now, what the owner changes in
+    /// that chat finds it. What changed since it started didn't, so it looks
+    /// again at what it started with first (WO-082).
     fn begun(&self) {}
 
     /// The model server it calls, as a `host:port`: what it was told went
