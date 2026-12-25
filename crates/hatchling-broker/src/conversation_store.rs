@@ -2044,6 +2044,22 @@ const KEPT_AGAIN_SECS: i64 = 3_600;
 /// What they're told once it has been kept again for that long.
 pub const KEPT_AGAIN: &str = "The conversation is kept on this computer again. What was said while it couldn't be may still be missing from it once Hatchling starts again.";
 
+/// The same, told in another conversation than the one that couldn't be:
+/// nothing is missing from this one.
+pub const KEPT_AGAIN_ELSEWHERE: &str = "The conversation is kept on this computer again.";
+
+/// How the keeping of the chat's answers goes (#1265).
+#[derive(Debug)]
+struct Keeping {
+    /// Whether the last answer couldn't be kept.
+    is_unkept: bool,
+    /// The conversation of the last one that couldn't be.
+    unkept_in: u64,
+    /// When that was last so, in Unix seconds, once the owner was told of it
+    /// and until they're told of its end.
+    told: Option<i64>,
+}
+
 /// The chat's sealed conversation: each exchange kept while the local
 /// hub's conversation is still the one it was sent in.
 #[derive(Debug)]
@@ -2062,11 +2078,8 @@ pub struct SealedConversation<'k> {
     /// Whose own messages are kept too, past this conversation (WO-081), and
     /// whose app is told when an answer can't be kept (#1265).
     config: &'k Config,
-    /// Whether the last answer couldn't be kept.
-    is_unkept: std::sync::atomic::AtomicBool,
-    /// When that was last so, in Unix seconds, once the owner was told of it
-    /// and until they're told of its end.
-    told: Mutex<Option<i64>>,
+    /// Whether the answers are kept, and what the owner knows of it.
+    keeping: Mutex<Keeping>,
 }
 
 impl<'k> SealedConversation<'k> {
@@ -2081,8 +2094,11 @@ impl<'k> SealedConversation<'k> {
             unkept_at: std::sync::atomic::AtomicU64::new(0),
             untainted: std::sync::atomic::AtomicU64::new(0),
             config,
-            is_unkept: std::sync::atomic::AtomicBool::new(false),
-            told: Mutex::new(None),
+            keeping: Mutex::new(Keeping {
+                is_unkept: false,
+                unkept_in: 0,
+                told: None,
+            }),
         }
     }
 
@@ -2130,23 +2146,31 @@ impl Keeps for SealedConversation<'_> {
         } else {
             true
         };
-        self.is_unkept
-            .store(is_unkept, std::sync::atomic::Ordering::SeqCst);
+        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        keeping.is_unkept = is_unkept;
+        if is_unkept {
+            keeping.unkept_in = sent_in;
+        }
     }
 
     fn tell_unkept(&self, now: Timestamp) {
-        let is_unkept = self.is_unkept.load(std::sync::atomic::Ordering::SeqCst);
         let now = now.as_second();
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_unkept = keeping.is_unkept;
+        let again = if keeping.unkept_in == self.hub.conversation() {
+            KEPT_AGAIN
+        } else {
+            KEPT_AGAIN_ELSEWHERE
+        };
         // What couldn't be told is tried again at the next turn.
-        *told = match *told {
+        keeping.told = match keeping.told {
             None if is_unkept => {
                 crate::held_notice::tell(self.config, UNKEPT_ANSWER).then_some(now)
             }
             Some(_) if is_unkept => Some(now),
             Some(last)
                 if crate::held_notice::is_time(Some(last), now, KEPT_AGAIN_SECS)
-                    && crate::held_notice::tell(self.config, KEPT_AGAIN) =>
+                    && crate::held_notice::tell(self.config, again) =>
             {
                 None
             }
@@ -3392,6 +3416,42 @@ pub(crate) mod tests {
         away.back();
         answers(100);
         assert_eq!(system_said(&bus).len(), 4);
+    }
+
+    /// Told in another conversation, that it's kept again says nothing is
+    /// missing from it: only what was said in the one an answer was lost in may
+    /// be, and that's the last one there was (#1265).
+    #[test]
+    fn kept_again_says_whats_missing_only_in_its_own_conversation() {
+        let (config, _scratch, key) = kept("unkept-elsewhere");
+        let bus = std::sync::Arc::new(Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let talk = holding(&[exchange("Hello.", "Hi.")]);
+        let answers = |now| {
+            sealed.keep(hub.conversation(), &talk, None, None, None);
+            sealed.tell_unkept(second(now));
+        };
+        answers(0);
+        let away = Away::of(&config);
+        answers(1);
+        away.back();
+        hub.new_conversation();
+        answers(5_000);
+        assert_eq!(system_said(&bus), [UNKEPT_ANSWER, KEPT_AGAIN_ELSEWHERE]);
+        // One spell that goes on into the next conversation.
+        let away = Away::of(&config);
+        answers(10_000);
+        hub.new_conversation();
+        answers(10_001);
+        away.back();
+        answers(20_000);
+        assert_eq!(
+            system_said(&bus).get(2..),
+            Some([UNKEPT_ANSWER, KEPT_AGAIN].map(String::from).as_slice())
+        );
     }
 
     /// An answer in a conversation the owner has left is neither kept nor

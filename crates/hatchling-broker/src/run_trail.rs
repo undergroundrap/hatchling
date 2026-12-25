@@ -254,7 +254,7 @@ impl Trail {
         if let Some(run) = &self.run {
             run.key_told(refused);
             let by_status = || crate::held_check::ServerSaid::of(response.status);
-            run.server_told(failed.or_else(by_status));
+            run.server_told(failed.map_or_else(by_status, |failed| failed.said));
             // Close to that time no answer says it's worth waiting for, and
             // the agent has asked for minutes by then. On its last try it's
             // turned away for any 429.
@@ -2046,6 +2046,7 @@ mod tests {
                 b"data: {\"error\":{\"code\":404}}\n\n",
                 Some(ServerSaid::NoSuchModel),
             ),
+            (b"{\"error\":{\"code\":429}}", None),
             (
                 b"data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\ndata: {\"error\":{}}\n\n",
                 None,
