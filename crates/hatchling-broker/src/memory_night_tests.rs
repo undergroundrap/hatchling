@@ -418,6 +418,46 @@ fn deleting_the_newest_between_the_parts_has_nothing_read_again() {
     assert!(owner.run().reads.nothing());
 }
 
+/// WO-081: what the owner said once, that no memory was made of, is found by a
+/// search once a night has read it and let it go, and Hatchling has started
+/// again.
+#[test]
+fn what_was_said_is_found_after_a_night_and_a_restart() {
+    use crate::conversation_store::said::{New, Said};
+    let mut owner = Owner::new("found-later");
+    let passing = "Book the dentist, and by the way Ines has gymnastics on Mondays.";
+    let sent = New {
+        chat: "",
+        at: 1_797_500_000,
+        to: Some(LOCAL),
+        marked: false,
+        cut: None,
+        text: passing,
+    };
+    let said = Said::of(&owner.config, &owner.key).unwrap();
+    said.keep(&sent, || true, || 0).unwrap();
+    owner.says(passing);
+    owner.new_conversation();
+    let (read, _) = night(&owner, None, |_, run| well(run));
+    assert_eq!(read.get("message:chat/0-owner"), Some(&1));
+    assert_eq!(owner.held(), Vec::<u64>::new(), "the night let it go");
+    // Started again: each store is opened anew, and the run is the first.
+    let store = owner.store();
+    let _ = store.resume_or_start_new();
+    assert!(store.hold_interrupted(1_798_000_000, |_| {}).is_ok());
+    let cell = "run-night-found-later";
+    crate::conversation_taint::began(cell, false, false);
+    crate::conversation_taint::given(cell, "When does Ines train?");
+    let asks = crate::said_search::Asks { cell, own: true };
+    let now = hatchling_scheduler::Timestamp::from_second(1_798_113_600).unwrap();
+    let found = crate::said_search::search(&owner.config, &owner.key, asks, "Ines gymnastics", now)
+        .unwrap();
+    assert_eq!(found.own.len(), 1);
+    let hit = found.own.first().unwrap();
+    assert!(hit.text == passing && hit.day.contains("days ago"));
+    let _ = crate::conversation_taint::ended(cell);
+}
+
 /// In a conversation that read from outside, a message shaped like a paste is
 /// given to no run, as the owner's words or as another's, and counts as read.
 /// In a clean one it's given as outside content.

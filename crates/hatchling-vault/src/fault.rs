@@ -10,7 +10,9 @@
 //! ships carries the switch.
 //!
 //! Reading an entry and removing one can fail too, and a disk that fails for a
-//! moment fails several times in a row ([`fail_from`]).
+//! moment fails several times in a row ([`fail_from`]). And a store can stop
+//! for good before one of its changes, whichever kind it is, as when Hatchling
+//! is killed ([`stop_at`]).
 
 /// A step of the vault's atomic write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,8 @@ std::thread_local! {
     /// The step to fail at, how many times it goes ahead first, and how many
     /// times it fails then.
     static NEXT: std::cell::Cell<Option<(Step, usize, usize)>> = const { std::cell::Cell::new(None) };
+    /// How many changes go ahead before the store stops for good.
+    static STOPS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Whether it failed since it was chosen.
     static FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -60,12 +64,24 @@ pub fn fail_from(step: Step, skipped: usize, times: usize) {
     NEXT.with(|next| next.set(Some((step, skipped, times))));
 }
 
+/// Stops the store on this thread before the `skipped`th change it makes to
+/// the disk after this, counted from 0, as when Hatchling is killed there.
+///
+/// From there on nothing is written, removed or read. What it reads before
+/// doesn't count.
+#[cfg(feature = "fault-injection")]
+pub fn stop_at(skipped: usize) {
+    FAILED.with(|failed| failed.set(false));
+    STOPS.with(|stops| stops.set(Some(skipped)));
+}
+
 /// Fails no more on this thread. Whether the failure last chosen came: when
 /// it didn't, what ran had fewer such steps.
 #[cfg(feature = "fault-injection")]
 #[must_use]
 pub fn fail_no_more() -> bool {
     NEXT.with(|next| next.set(None));
+    STOPS.with(|stops| stops.set(None));
     FAILED.with(|failed| failed.replace(false))
 }
 
@@ -77,19 +93,36 @@ pub fn fail_no_more() -> bool {
 /// Returns [`crate::Error::Io`] at the step a test chose.
 #[cfg(feature = "fault-injection")]
 pub(crate) fn at(step: Step) -> Result<(), crate::Error> {
+    if let Some(left) = STOPS.with(std::cell::Cell::get) {
+        let stopped = FAILED.with(std::cell::Cell::get);
+        if stopped || (left == 0 && step != Step::Read) {
+            FAILED.with(|failed| failed.set(true));
+            return Err(injected(step));
+        }
+        if step != Step::Read {
+            STOPS.with(|stops| stops.set(Some(left - 1)));
+        }
+        return Ok(());
+    }
     match NEXT.with(std::cell::Cell::get) {
         Some((at, 0, times)) if at == step => {
             FAILED.with(|failed| failed.set(true));
             NEXT.with(|next| next.set((times > 1).then(|| (at, 0, times - 1))));
-            Err(crate::Error::Io {
-                source: std::io::Error::other(format!("a failure injected at {step:?}")),
-            })
+            Err(injected(step))
         }
         Some((at, left, times)) if at == step => {
             NEXT.with(|next| next.set(Some((at, left - 1, times))));
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// The failure a test asked for, at `step`.
+#[cfg(feature = "fault-injection")]
+fn injected(step: Step) -> crate::Error {
+    crate::Error::Io {
+        source: std::io::Error::other(format!("a failure injected at {step:?}")),
     }
 }
 
@@ -144,5 +177,24 @@ mod tests {
         assert!(at(Step::Read).is_ok());
         assert!(!fail_no_more(), "it hadn't come");
         assert!(at(Step::Read).is_ok(), "nor does it now");
+    }
+
+    /// A stop comes before a change of any kind, reads don't count towards
+    /// it, and nothing goes ahead after it, a read neither.
+    #[test]
+    fn nothing_goes_ahead_after_a_stop() {
+        stop_at(2);
+        for step in [Step::Read, Step::TempWrite, Step::Read, Step::Remove] {
+            assert!(at(step).is_ok(), "{step:?}");
+        }
+        assert!(at(Step::Read).is_ok(), "what's there is still read");
+        for step in [Step::Rename, Step::Read, Step::TempWrite, Step::Remove] {
+            assert!(at(step).is_err(), "{step:?}");
+        }
+        assert!(fail_no_more());
+        assert!(at(Step::Rename).is_ok(), "it's over");
+        stop_at(1);
+        assert!(at(Step::DirSync).is_ok());
+        assert!(!fail_no_more(), "it hadn't come");
     }
 }

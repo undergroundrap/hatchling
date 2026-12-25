@@ -76,15 +76,15 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 | `reset conversation`, `agent`, `everything` | All of them go. |
 | Turning it off, or deleting all | All of them go, and every exchange waiting for the nightly run, and what couldn't be cleared of an earlier conversation when it ended. |
 
-**However a message is deleted, its copies go in the same step:** the exchange it was sent in where the nightly run hasn't read it, set aside or in the open conversation, and its words held as somebody else's (the conversation then counts as one that read from outside). A nightly run already reading it comes to nothing and starts again without it: a run that was stopped counts as not having read. When what was deleted can't be told any more (its entry is lost), nothing said by then is read at night. The Memory page's waiting forgets hold no message's words.
+**However a message is deleted, its copies go in the same step:** the exchange it was sent in where the nightly run hasn't read it, set aside or in the open conversation, and its words held as somebody else's (the conversation then counts as one that read from outside). That the exchange isn't to be read is noted before anything goes, so one that won't go is read at no night; the owner is told, and the message is still listed. A nightly run already reading it comes to nothing and starts again without it: a run that was stopped counts as not having read. When what was deleted can't be told any more (its entry is lost), nothing said by then is read at night. The Memory page's waiting forgets hold no message's words.
 
-**Deleting all of it is noted before any of it goes, until all of it went.** So a step that fails, or a stop, leaves nothing that's learned from: what's left is given to no run and read at no night, and the Memory page offers to delete it again. When that can't be noted, nothing is deleted, and the owner is told.
+**Deleting all of it is noted before any of it goes, until all of it went.** So a step that fails, or a stop, leaves nothing that's learned from: what's left is given to no run and read at no night, and the Memory page offers to delete it again. When that can't be noted, nothing is deleted, and the owner is told: until it's asked again and works, searches still find the messages, and what waits for the night may be read.
 
 **Two limits, said in the app:** a message that says the same in quite different words isn't recognised, and the open conversation still holds it until a new one starts, so a later answer there may repeat it and is read at night.
 
 **One file a forget doesn't reach:** what the Ideas page let go is kept beside it (`ideas-let-go`), so the nightly run doesn't take it for the owner's own words. Beside the agent's own, it can hold words the owner wrote, from a card they kept from a chat. A forget or a deletion changes nothing in it: its words stay until newer ones push them out, at 1,000 cards. They're given to no run, and no search finds them.
 
-**Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. In Chinese, Japanese or Thai, which put no space between words, a whole clause counts as one term: a forget there usually finds no message that says it, and reports none. The owner can delete it on the Memory page. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both.
+**Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. In Chinese, Japanese or Thai, which put no space between words, a whole clause counts as one term: a forget there usually finds no message that says it, and reports none. The owner can delete it on the Memory page. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both. That version knows none of the new entries either: its own night reads the exchanges an unfinished deletion left, and those of the open conversation whose message was deleted.
 
 ## Threat model
 
@@ -117,26 +117,26 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] A message holding a vault secret isn't kept; one whose secret is saved later is removed instead of given.
 - [ ] Forgetting a memory removes each message that says it and the one that asked; Restore brings back none.
 - [ ] A memory of one or two terms takes only messages with a passage that says nothing else; each other that mentions it stays and is shown.
-- [ ] Going back to 0.13.0 keeps the open conversation and what waits to be read, and nothing deleted comes back on the return.
+- [ ] Going back to 0.13.0 keeps the open conversation and what waits to be read, and nothing deleted comes back on the return. The tests write by hand what 0.13.0 writes: they don't run 0.13.0 itself.
 - [ ] When what was deleted of the open conversation can't be told, nothing said by then is read at night, and what's said after is.
-- [ ] Whichever step of deleting them all fails, no later run or night is given any of what was there, the page offers to delete what's left, after a restart too, and asked again it's done.
-- [ ] Deleting a chat, "delete what I wrote in this one", turning it off, and each of the three resets leave none of the messages they name.
+- [ ] When any step of deleting them all fails, or Hatchling is stopped between any two of them, no later search or night is given any of what was there, the page offers to delete what's left, after a restart too, and asked again it's done. When it can't be noted that they go, none of them do, and the owner is told.
+- [ ] "Delete what I wrote in this one", turning it off, and each of the three resets leave none of the messages they name. Deleting a chat leaves none of its own either, once there are side chats to delete.
 - [ ] A backup restored to a new install returns the messages, readable.
 - [ ] Past 32 MiB the oldest go first, and the app is told since when.
 - [ ] Messages that can't be read are said as such, never as "nothing matches", and the chat still answers.
 - [ ] No message, word of one or search word is in any log, or in clear on the disk.
 - [ ] A search finds messages from all of the owner's chats, and says which were in another, without its name.
-- [ ] A search takes at most 300 ms at one heavy year of messages (about 12 MB).
+- [ ] A search takes at most 300 ms at one heavy year of messages (about 12 MB), measured by hand on the maintainer's PC while it isn't busy: no test holds it.
 - [x] The Memory page lists, finds, deletes and downloads them, and turns it off; "New conversation" has its second choice.
 
 **B**
 
 - [ ] A clean chat's fact is kept on a night when another chat was tainted.
 - [ ] A tainted chat's fact still waits, whichever chat is open.
-- [ ] The run for tainted chats is given no answer of the agent's and no marked message.
+- [ ] The run for tainted chats is given no answer of the agent's and no message shaped like a paste, and whatever it finds waits for the owner.
 - [ ] Every exchange passed over in the first run is read in the second or the next night, once.
 
-**C**
+**C** (the next pull request: nothing of it is built yet)
 
 - [ ] A run that leaves a message out is sent back once with the ones missing, and what's still missing shows as "not answered for".
 - [ ] "Already kept" must name a memory that exists.

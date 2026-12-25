@@ -903,7 +903,7 @@ impl<'k> ConversationStore<'k> {
         }
         // Whether the owner deleted what they said in it while its run worked
         // (WO-081): said before the index names it.
-        Self::bound_going(&vault, &index, || self.said().next_message(&vault))?;
+        Self::bound_going(&vault, &index, || Ok(self.said().next_message(&vault)))?;
         if let Some(open) = self.open_beside(&vault, &index)? {
             self.write_open(&vault, &open.with_newest(run, next, kept))?;
         }
@@ -1262,6 +1262,7 @@ impl<'k> ConversationStore<'k> {
     /// Why it can't be kept.
     pub fn begin_in_flight(&self, note: &Note, left: impl FnOnce() -> bool) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_open(&note.run);
         at_work::begins(self.root, &note.run);
         self.begin_noted(note, left)
             .inspect_err(|_| at_work::untold(self.root, &note.run))
@@ -1301,6 +1302,7 @@ impl<'k> ConversationStore<'k> {
         change: impl FnOnce(&mut Note),
     ) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_open(run);
         at_work::heard(self.root, run);
         self.update_noted(run, change)
             .inspect_err(|_| at_work::untold(self.root, run))
@@ -2087,12 +2089,15 @@ impl Keeps for SealedConversation<'_> {
         record: Option<&RunRecord>,
         server: Option<&str>,
     ) {
-        if !self.may_keep(sent_in) {
-            return;
-        }
         let current = || self.hub.conversation() == sent_in;
-        if let Err(error) = self.store.keep_if(current, kept, run, record, server) {
-            tracing::warn!(%error, "the conversation can't be kept");
+        let is_kept = self.may_keep(sent_in)
+            && self
+                .store
+                .keep_if(current, kept, run, record, server)
+                .inspect_err(|error| tracing::warn!(%error, "the conversation can't be kept"))
+                .is_ok();
+        if let Some(config) = self.said_with.filter(|_| !is_kept) {
+            crate::said::tell_unkept(config, crate::said::UNKEPT_ANSWER);
         }
     }
 

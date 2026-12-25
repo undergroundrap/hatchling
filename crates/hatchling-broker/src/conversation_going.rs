@@ -75,8 +75,8 @@ impl ConversationStore<'_> {
     /// it reaches, its end: `index`, whose next number is about to be given,
     /// and past each message there is, as `messages` tells. Called with the
     /// store locked before a message or an exchange is kept, or a
-    /// conversation started: those come after it. Where the messages' end
-    /// can't be told, the next message kept gives it.
+    /// conversation started: those come after it. Where `messages` can't
+    /// tell, the next message kept gives their end.
     ///
     /// # Errors
     ///
@@ -85,14 +85,17 @@ impl ConversationStore<'_> {
     pub(super) fn bound_going(
         vault: &SealedVault<'_>,
         index: &Index,
-        messages: impl FnOnce() -> Option<u64>,
+        messages: impl FnOnce() -> Result<Option<u64>, String>,
     ) -> Result<(), String> {
         let Some(going) = Self::going(vault)? else {
             return Ok(());
         };
         let bounded = Going {
             exchanges: going.exchanges.or(Some(index.next)),
-            messages: going.messages.or_else(messages),
+            messages: match going.messages {
+                Some(end) => Some(end),
+                None => messages()?,
+            },
         };
         if bounded == going {
             return Ok(());

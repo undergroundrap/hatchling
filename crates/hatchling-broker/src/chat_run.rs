@@ -5175,6 +5175,63 @@ mod tests {
         assert!(owner.has_kept(&[first, second]));
     }
 
+    /// WO-081: of a run that was given a file, read a page and ran a tool, what
+    /// the owner typed is kept, and nothing else.
+    #[test]
+    fn nothing_a_run_read_is_kept_as_the_owners() {
+        let owner = crate::said::tests::Owner::new("chat-read");
+        let file = "[a file: notes.txt] The plumber comes at nine.";
+        owner.hub.note(String::from("0001-a"), String::from(file));
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let launches = SpentSeen::default();
+        let cell = "run-said-read";
+        launches.runs.borrow_mut().push(spent(None, cell));
+        let (answers, now) = (Answers::default(), Timestamp::now());
+        let sent = "Read this.";
+        let taken = || Some((message(sent), 0));
+        let step = chat.step_noted(taken, &owner.hub, 0, &launches, &answers, now);
+        assert_eq!(step, Step::Started);
+        // What a page and a tool gave it, as its session marks them.
+        crate::conversation_taint::unheld(cell);
+        crate::conversation_taint::held(cell, "The tool said the hall is free.");
+        assert_eq!(
+            chat.step(|| None, 0, &launches, &answers, now),
+            Step::Answered
+        );
+        let run = launches.requests.borrow().len();
+        assert_eq!((run, answers.delivered.borrow().len()), (1, 1));
+        assert!(owner.has_kept(&[sent]), "more than they typed");
+    }
+
+    /// WO-081: messages that can't be read keep no run from answering: it
+    /// starts, its answer is kept, and what the owner sent is too.
+    #[test]
+    fn the_chat_answers_though_the_messages_cant_be_read() {
+        let owner = crate::said::tests::Owner::new("chat-damaged");
+        owner.sends("before", "The car is a Fiat.");
+        owner.plants("said-0", b"{");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let run = spent(None, "run-said-damaged");
+        let sent = "The dentist is on Friday.";
+        run_through(&mut chat, &SpentSeen::default(), run, sent, 0);
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let answered = store.for_loop().unwrap();
+        assert!(answered.iter().any(|(_, kept)| kept.exchange.user == sent));
+        let said = conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+        let read = said.read().unwrap();
+        assert!(read.unread, "it's said that some can't be read");
+        assert!(read.messages.iter().any(|kept| kept.text == sent));
+        assert!(!owner.told().contains(&String::from(crate::said::UNKEPT)));
+    }
+
     /// WO-081: the owner said it, though no run could be given it.
     #[test]
     fn what_the_owner_sent_is_kept_though_no_run_starts() {
@@ -5321,6 +5378,41 @@ mod tests {
             );
             let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
             assert_eq!(marked, !before, "{name}");
+        }
+    }
+
+    /// An answer that can't be kept is told, once until the next start, and
+    /// so is one that waits for the conversation's mark: the owner would
+    /// count on it being there after a restart. One that's kept isn't.
+    #[test]
+    fn the_owner_is_told_that_an_answer_wasnt_kept() {
+        use crate::said::UNKEPT_ANSWER;
+        use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+        for owed in [false, true] {
+            let owner = crate::said::tests::Owner::new(&format!("chat-unkept-{owed}"));
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+            let sent_in = owner.hub.conversation();
+            let mut talk = Conversation::default();
+            let mut answers = |user: &str| {
+                let exchange = ChatExchange {
+                    user: user.to_owned(),
+                    assistant: String::from("Yes."),
+                };
+                talk.push(exchange, &Bounds::LEAST);
+                keeps.keep(sent_in, &talk, None, None, None);
+            };
+            answers("Hello.");
+            assert!(owner.told().is_empty(), "{owed}: it was kept");
+            fail_from(Step::TempWrite, 0, usize::MAX);
+            if owed {
+                keeps.taint(sent_in);
+            }
+            answers("The car is a Fiat.");
+            answers("The hall is free.");
+            assert!(fail_no_more(), "{owed}: nothing failed");
+            answers("Bye.");
+            assert_eq!(owner.told(), [UNKEPT_ANSWER], "{owed}");
         }
     }
 

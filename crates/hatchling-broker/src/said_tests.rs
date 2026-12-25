@@ -577,6 +577,32 @@ fn a_choice_the_owner_made_stands() {
     assert_eq!(owner.told(), [NOW_KEPT], "once");
 }
 
+/// A message that can't be kept is told, once until the next start, without
+/// a word of it, and one that's kept after isn't. With keeping turned off
+/// nothing is told: none was to be.
+#[test]
+fn the_owner_is_told_that_a_message_wasnt_kept() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("unkept");
+    let sends_unwritten = |run: &str| {
+        fail_from(Step::TempWrite, 0, usize::MAX);
+        owner.sends(run, "The car is a Fiat.");
+        assert!(fail_no_more(), "nothing failed");
+    };
+    owner.sends("a", "Hello.");
+    sends_unwritten("b");
+    assert!(owner.has_kept(&["Hello."]));
+    assert_eq!(owner.told(), [NOW_KEPT, UNKEPT]);
+    sends_unwritten("c");
+    owner.sends("d", "The hall is free.");
+    assert_eq!(owner.told(), [NOW_KEPT, UNKEPT], "once");
+    let off = Owner::new("unkept-off");
+    choose(&off.config.scheduler, false).unwrap();
+    std::fs::write(&off.config.vault.root, b"").unwrap();
+    off.sends("a", "The car is a Fiat.");
+    assert!(off.told().is_empty());
+}
+
 /// The list beside the messages started again: they're kept as before, and
 /// the owner is told, once.
 #[test]

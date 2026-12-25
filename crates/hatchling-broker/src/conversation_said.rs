@@ -44,7 +44,7 @@ use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
 use super::open::{Open, Talk};
-use super::{ConversationStore, HELD_WORDS, HeldWords, Index, STORE};
+use super::{ConversationStore, HELD_WORDS, HeldWords, Index, STORE, Unread};
 use crate::Config;
 
 /// The chat a message is said to be of when it's the main one.
@@ -300,9 +300,14 @@ impl<'k> Said<'k> {
         let index = ConversationStore::index_or_new(&vault)?;
         // One that can't be read is left as it is: the next message starts
         // another.
-        let newest = pages.last().map(|at| (*at, Self::page(&vault, *at).ok()));
+        let newest = pages.last().map(|at| (*at, Self::judged(&vault, *at)));
         let next = Self::past_page(newest.as_ref());
-        ConversationStore::bound_going(&vault, &index, || Some(next))?;
+        ConversationStore::bound_going(&vault, &index, || match &newest {
+            // It may read again and take more: an end past it would hide
+            // those.
+            Some((_, Err(unread))) if unread.may_pass => Err(unread.why.clone()),
+            _ => Ok(Some(next)),
+        })?;
         let noted = self.0.open_beside(&vault, &index)?;
         let mut open = noted.unwrap_or_else(|| Open::of(&index));
         let counted = open.talk;
@@ -327,7 +332,7 @@ impl<'k> Said<'k> {
             cut: new.cut,
             text: new.text.to_owned(),
         };
-        if let Some((number, Some(mut page))) = newest {
+        if let Some((number, Ok(mut page))) = newest {
             let id = next;
             page.said.push(message(id));
             page.next += 1;
@@ -663,12 +668,12 @@ impl<'k> Said<'k> {
             return Some(0);
         };
         let page = Self::page(vault, last).ok()?;
-        Some(Self::past_page(Some(&(last, Some(page)))))
+        Some(Self::past_page(Some(&(last, Ok(page)))))
     }
 
     /// The number after the last of the newest page, `newest`: where that
     /// doesn't read, the first one of the page after it.
-    fn past_page(newest: Option<&(u64, Option<Page>)>) -> u64 {
+    fn past_page(newest: Option<&(u64, Result<Page, Unread>)>) -> u64 {
         newest.map_or(0, |(number, page)| {
             number * NUMBERS + page.as_ref().map_or(NUMBERS, |page| page.next)
         })
@@ -713,14 +718,26 @@ impl<'k> Said<'k> {
     }
 
     fn page(vault: &SealedVault<'_>, number: u64) -> Result<Page, String> {
+        Self::judged(vault, number).map_err(|unread| unread.why)
+    }
+
+    /// [`Self::page`], and whether what keeps it from being read may pass.
+    fn judged(vault: &SealedVault<'_>, number: u64) -> Result<Page, Unread> {
         let name = page_name(number);
-        let page = vault
-            .fetch(&ConversationStore::name(&name)?)
-            .map_err(|error| format!("the conversation's {name} can't be read: {error}"))?;
+        let lost = |why| Unread {
+            why,
+            may_pass: false,
+        };
+        let entry = ConversationStore::name(&name).map_err(lost)?;
+        let page = vault.fetch(&entry).map_err(|error| Unread {
+            why: format!("the conversation's {name} can't be read: {error}"),
+            may_pass: !ConversationStore::never_reads(&error),
+        })?;
         // Where, never what: it holds the owner's words.
         serde_json::from_slice(page.as_bytes()).map_err(|error| {
             let (kind, line, at) = (error.classify(), error.line(), error.column());
-            format!("the conversation's {name} is corrupt: {kind:?} at line {line} column {at}")
+            let at = format!("{kind:?} at line {line} column {at}");
+            lost(format!("the conversation's {name} is corrupt: {at}"))
         })
     }
 
@@ -878,7 +895,7 @@ impl ConversationStore<'_> {
         (before, ahead): (Before, Ahead),
     ) -> Result<Gone, String> {
         let said = self.said();
-        Self::bound_going(vault, last, || said.next_message(vault))?;
+        Self::bound_going(vault, last, || Ok(said.next_message(vault)))?;
         let open = self.open_beside(vault, last)?;
         let counted = open.and_then(|open| open.talk);
         let mut talk = match counted {

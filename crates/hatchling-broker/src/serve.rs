@@ -6783,7 +6783,34 @@ mod recall_ask_tests {
         (attended, known): (bool, bool),
         prepare: &dyn Fn(&mut Config, &MasterKey),
     ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
-        // Each session's own stores, sealed under its own key.
+        let (config, key) = readied(dir, cell, ask, attended, prepare);
+        let requests = requests();
+        let answers = over_session(&config, &key, cell, known, |agent| {
+            requests
+                .iter()
+                .map(|request| {
+                    write_frame(agent, &serde_json::to_vec(request).unwrap()).unwrap();
+                    serde_json::from_slice(&read_frame(agent).unwrap()).unwrap()
+                })
+                .collect()
+        });
+        let waiting = crate::review_queue::list(&config.scheduler, &key)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.change, item.why))
+            .collect();
+        (answers, waiting)
+    }
+
+    /// The settings of a session of the run in `cell`, answering `ask`, with
+    /// its own stores, sealed under its own key: readied by `prepare`.
+    fn readied(
+        dir: &std::path::Path,
+        cell: &str,
+        ask: &str,
+        attended: bool,
+        prepare: &dyn Fn(&mut Config, &MasterKey),
+    ) -> (Config, MasterKey) {
         let dir = dir.join(cell);
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = crate::api_auth::tests::owner_config(None);
@@ -6805,7 +6832,18 @@ mod recall_ask_tests {
         });
         let key = MasterKey::generate().unwrap();
         prepare(&mut config, &key);
-        let requests = requests();
+        (config, key)
+    }
+
+    /// What `talk` comes to, over a session served as `config` says to the
+    /// agent in `cell`, a run the broker knows when it's `known`.
+    fn over_session<T>(
+        config: &Config,
+        key: &MasterKey,
+        cell: &str,
+        known: bool,
+        talk: impl FnOnce(&UnixStream) -> T,
+    ) -> T {
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
         // Long enough to wait its turn (#1164): the broker queues on the
@@ -6820,8 +6858,8 @@ mod recall_ask_tests {
             let served = scope.spawn(|| {
                 serve_session(
                     &broker,
-                    &config,
-                    &key,
+                    config,
+                    key,
                     &skills,
                     &cell_id,
                     known,
@@ -6833,21 +6871,10 @@ mod recall_ask_tests {
                     SkillReach::WithHarnesses,
                 )
             });
-            let answers = requests
-                .iter()
-                .map(|request| {
-                    write_frame(&agent, &serde_json::to_vec(request).unwrap()).unwrap();
-                    serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
-                })
-                .collect();
+            let came = talk(&agent);
             drop(agent);
             served.join().unwrap().unwrap();
-            let waiting = crate::review_queue::list(&config.scheduler, &key)
-                .unwrap()
-                .into_iter()
-                .map(|item| (item.change, item.why))
-                .collect();
-            (answers, waiting)
+            came
         })
     }
 
@@ -6998,6 +7025,169 @@ mod recall_ask_tests {
                 "{run}"
             );
         }
+    }
+
+    /// Lets a session recall what's kept about the owner, and keeps each of
+    /// `texts` as a message they wrote before.
+    fn wrote_before(config: &mut Config, key: &MasterKey, texts: &[String]) {
+        config.agent_uid = crate::api_auth::tests::real_uid();
+        config.memory.grants.push(MemoryGrant {
+            scope: String::from("user"),
+            action: MemoryAction::Recall,
+        });
+        config.scheduler.conversation = config.scheduler.root.with_file_name("conversation");
+        config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
+        let said = crate::conversation_store::said::Said::of(config, key).unwrap();
+        for text in texts {
+            let new = crate::conversation_store::said::New {
+                chat: "",
+                at: 1_798_000_000,
+                to: Some("api.example:443"),
+                marked: false,
+                cut: None,
+                text,
+            };
+            said.keep(&new, || true, || 0).unwrap();
+        }
+    }
+
+    /// What a search for `query` over `agent`'s session says of the owner's
+    /// messages.
+    fn searched_over(agent: &UnixStream, query: &str) -> Option<hatchling_core::SaidFound> {
+        let search = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+            tag: String::from(crate::memory_keep::RECALL_TAG),
+            index_bytes: 4096,
+            full_bytes: 0,
+            query: Some(query.to_owned()),
+            id: None,
+        });
+        write_frame(agent, &serde_json::to_vec(&search).unwrap()).unwrap();
+        let answer = serde_json::from_slice(&read_frame(agent).unwrap()).unwrap();
+        if let SessionResponse::Memory(MemoryResult::Recalled { said, .. }) = answer {
+            said
+        } else {
+            None
+        }
+    }
+
+    /// WO-081: the agent's own `memory_search`, over the session of the run
+    /// answering the owner, gives its model what they wrote before, with its
+    /// day and the id that forgets it.
+    #[test]
+    fn the_agents_own_search_gives_what_the_owner_wrote_before() {
+        use hatchling_loop::{Tool as _, ToolOutput};
+        let dir = crate::api_auth::tests::scratch("serve-said-tool");
+        let run = "run-00000000000000000000000000008105";
+        let texts = [String::from("Ines has gymnastics on Mondays.")];
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &texts);
+        let (config, key) = readied(&dir.0, run, "When does Ines train?", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let found = over_session(&config, &key, run, true, |agent| {
+            hatchling_agent::tools::MemorySearchTool::new(agent, std::sync::Arc::default())
+                .execute(serde_json::json!({"query": "Ines gymnastics"}))
+        });
+        let _ = crate::conversation_taint::ended(run);
+        let Ok(ToolOutput::Ok(found)) = found else {
+            unreachable!("the search failed");
+        };
+        let messages = found.get("messages").and_then(serde_json::Value::as_str);
+        let messages = messages.unwrap_or_default();
+        assert!(messages.contains("(id said/0):\n> Ines has gymnastics on Mondays."));
+        assert!(messages.contains("December"), "its day");
+    }
+
+    /// WO-081: what a run may be given of the owner's messages is counted by
+    /// its cell, not by its session: a second one of the same cell goes on
+    /// where the first stopped.
+    #[test]
+    fn a_runs_sessions_share_what_it_may_be_given() {
+        let dir = crate::api_auth::tests::scratch("serve-said-shared");
+        let run = "run-00000000000000000000000000008106";
+        let filler = "and it goes on for quite a while with the summer ".repeat(20);
+        let texts: Vec<String> = (0..120)
+            .map(|each| format!("Topic{} note{each} {filler}", each / 10))
+            .collect();
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &texts);
+        let (config, key) = readied(&dir.0, run, "Hello.", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let session = |topics: std::ops::Range<u32>| -> (usize, bool) {
+            over_session(&config, &key, run, true, |agent| {
+                topics.fold((0, false), |(bytes, spent), topic| {
+                    let found = searched_over(agent, &format!("topic{topic}")).unwrap();
+                    let given: usize = found.own.iter().map(|hit| hit.text.len()).sum();
+                    (bytes + given, spent || found.spent)
+                })
+            })
+        };
+        let (first, second) = (session(0..5), session(5..12));
+        let _ = crate::conversation_taint::ended(run);
+        let most = crate::said::MOST_A_RUN;
+        assert!(first.0 > most / 3 && !first.1, "{first:?}");
+        assert!(second.0 > 0 && second.1, "{second:?}");
+        assert!(first.0 + second.0 <= most, "{first:?} {second:?}");
+    }
+
+    /// WO-081: a schedule's run, a hook's, a follow-up's, one that goes on
+    /// while the owner is away, and a subagent's, each with the settings its
+    /// launch gives it: a search in its session gives none of the owner's
+    /// messages, and says they weren't searched. A background loop's may
+    /// recall nothing at all. The chat's own run is given them.
+    #[test]
+    fn no_other_kind_of_run_is_given_the_owners_messages() {
+        use crate::run_launcher::{scoped_config, seat_config, seat_request, tests::request};
+        use hatchling_core::{HookSource, SaidState, ScheduleGrant};
+        let dir = crate::api_auth::tests::scratch("serve-said-kinds");
+        let run = "run-00000000000000000000000000008107";
+        let texts = [String::from("Ines has gymnastics on Mondays.")];
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &texts);
+        let (broker, key) = readied(&dir.0, run, "Hello.", true, &prepare);
+        let grants = || {
+            vec![ScheduleGrant::Memory {
+                scope: String::from("user"),
+                action: String::from("recall"),
+            }]
+        };
+        let socket = || broker.socket.clone();
+        let of = |change: &dyn Fn(&mut hatchling_scheduler::RunRequest)| {
+            let mut request = request(grants());
+            request.depth = 0;
+            change(&mut request);
+            scoped_config(&broker, &request, run, socket())
+        };
+        let hook = HookSource::ChannelMessage {
+            channel: String::from("local"),
+        };
+        let chat = of(&|request| request.chat = true);
+        let kinds = [
+            ("schedule", of(&|_| {})),
+            ("hook", of(&|request| request.event = Some(hook.clone()))),
+            ("follow-up", of(&|request| request.depth = 1)),
+            ("away", of(&|request| request.keeps_running = true)),
+            (
+                "subagent",
+                crate::subagent_ops::child_config(&chat, &grants(), run, socket()),
+            ),
+        ];
+        // The registry has the run as the chat's: only its settings say what
+        // it is.
+        crate::conversation_taint::began(run, false, false);
+        let search = |config: &Config| {
+            over_session(config, &key, run, true, |agent| {
+                searched_over(agent, "Ines gymnastics")
+            })
+        };
+        let own = search(&chat).unwrap();
+        assert_eq!((own.state, own.own.len()), (SaidState::Searched, 1));
+        for (kind, config) in kinds {
+            let found = search(&config).unwrap();
+            assert_eq!(found.state, SaidState::NotThisRun, "{kind}");
+            assert!(found.own.is_empty() && found.pasted.is_empty(), "{kind}");
+        }
+        let model = crate::model_choice::server(&broker.scheduler);
+        let seat = seat_request(&broker, "memory", false, &model);
+        let seat = seat_config(&broker, &seat, &model, run, socket());
+        assert_eq!(search(&seat), None, "it may recall nothing");
+        let _ = crate::conversation_taint::ended(run);
     }
 
     /// WO-081: what the owner sends while a run works is kept as the run

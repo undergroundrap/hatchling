@@ -1,6 +1,7 @@
 //! WO-081: what the owner said is kept in the conversation's store, across
 //! conversations, whatever stops it. No message is in an assertion's output.
 
+use hatchling_core::ui::{SaidOp, SaidResult};
 use hatchling_vault::{MasterKey, Secret, Store};
 
 use super::*;
@@ -789,7 +790,7 @@ fn past_the_most_the_oldest_go_first() {
             next: 1,
             said: vec![Message {
                 id,
-                at: 1,
+                at: i64::try_from(id).unwrap(),
                 conversation: 0,
                 chat: String::new(),
                 to: String::new(),
@@ -803,8 +804,23 @@ fn past_the_most_the_oldest_go_first() {
     for number in 1..1024 {
         plant(&config, &key, &page_name(number), &page(number * NUMBERS));
     }
+    // What the app is told of it: whether some went, and since when they're
+    // there.
+    let told = || {
+        let op = SaidOp::List {
+            find: None,
+            after: None,
+        };
+        let listed = crate::said_ops::handle(&config, &key, &op);
+        let SaidResult::Listed { full, since, .. } = listed else {
+            unreachable!("not a list");
+        };
+        (full, since)
+    };
     assert_eq!(said.full(), Ok(false));
-    assert_eq!(ids(&said.read().unwrap()).first(), Some(&first));
+    let read = said.read().unwrap();
+    assert_eq!(ids(&read).first(), Some(&first));
+    assert_eq!(told(), (false, read.messages.first().map(|first| first.at)));
     keep(&said, &new(&text));
     assert_eq!(
         said.pages().unwrap().len(),
@@ -816,6 +832,8 @@ fn past_the_most_the_oldest_go_first() {
     assert_eq!(said.pages().unwrap().len(), PAGES);
     assert_eq!(ids(&read).first(), Some(&NUMBERS));
     assert_eq!((said.full(), read.unread), (Ok(true), false));
+    let since = i64::try_from(NUMBERS).unwrap();
+    assert_eq!(told(), (true, Some(since)), "since the oldest left");
     said.clear().unwrap();
     assert_eq!(said.full(), Ok(false));
 }

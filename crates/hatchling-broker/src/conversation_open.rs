@@ -8,9 +8,10 @@
 //! conversation, and what waited to be read. It never opens this entry.
 //!
 //! - **What the owner deleted is noted here** ([`Open::skips`]): an exchange
-//!   the open conversation still holds, of which a message went, isn't read
-//!   by the memory loop, nor set aside for it. One set aside already is
-//!   taken out at once, so nothing depends on this entry to keep it out.
+//!   the open conversation still holds, or that's set aside, of which a
+//!   message went, isn't read by the memory loop, nor set aside for it. One
+//!   set aside already is taken out right after, so this entry keeps it out
+//!   only when that fails, until it's gone.
 //! - **Two entries, so a stop may come between the writes.** The index is
 //!   still the one write that starts a conversation. This entry is written
 //!   before it, and says both which conversation is open and which one
@@ -26,7 +27,8 @@
 //!   or isn't there though something of the owner's messages is. Nobody can
 //!   tell then what they deleted, so no exchange there is by then is read
 //!   ([`Open::shut`]), and no later write makes it "nothing was deleted".
-//!   Those after are read: that ends by itself.
+//!   Those after are read: that ends by itself, with the next write, or
+//!   before the next run is at work ([`ConversationStore::settle_open`]).
 //! - **One that can't be read for now** is an error, and nothing is read.
 //! - **Until a deletion of all is finished** ([`super::going`]), no exchange
 //!   it covers is read, whatever this entry says.
@@ -76,7 +78,8 @@ pub(super) struct Open {
     /// The conversation being started, if one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     begins: Option<Talk>,
-    /// The numbers of its exchanges a message of which the owner deleted.
+    /// The numbers of its exchanges a message of which the owner deleted,
+    /// and of those set aside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gone: Vec<u64>,
     /// No exchange with a lower number is read: what was deleted of them
@@ -198,19 +201,52 @@ impl ConversationStore<'_> {
         vault: &SealedVault<'_>,
         index: &Index,
     ) -> Result<Option<Open>, String> {
+        self.noted_or_lost(vault, index).map(|(open, _)| open)
+    }
+
+    /// The run `run` is about to be at work: an entry that's lost is written
+    /// anew first, so that it ends before what that run is given. Later it
+    /// couldn't be told that the run came after. For a run already known to
+    /// be at work there's nothing to settle, so nothing is read: a lost
+    /// entry closes its exchange too ([`Self::noted_or_lost`]).
+    ///
+    /// One that can't be is logged: the run's exchange isn't read then.
+    pub(super) fn settle_open(&self, run: &str) {
+        if at_work::of(self.root).is_some_and(|at_work| at_work.id == run) {
+            return;
+        }
+        let settled = self.vault().and_then(|vault| {
+            let index = Self::index_or_new(&vault)?;
+            match self.noted_or_lost(&vault, &index)? {
+                (Some(open), true) => self.write_open(&vault, &open),
+                _ => Ok(()),
+            }
+        });
+        if let Err(error) = settled {
+            tracing::warn!(%error, "what's noted of the open conversation can't be written anew: the next exchange may not be read for the owner's memory");
+        }
+    }
+
+    /// [`Self::noted_beside`], and whether the entry is lost.
+    fn noted_or_lost(
+        &self,
+        vault: &SealedVault<'_>,
+        index: &Index,
+    ) -> Result<(Option<Open>, bool), String> {
         let error = match Self::read_json::<Open>(vault, OPEN)? {
-            Some(Ok(open)) => return Ok(Some(open.beside(index))),
-            None if !self.ever_noted()? => return Ok(None),
+            Some(Ok(open)) => return Ok((Some(open.beside(index)), false)),
+            None if !self.ever_noted()? => return Ok((None, false)),
             None => String::from("it isn't there"),
             Some(Err(error)) => error,
         };
         tracing::warn!(%error, "what the owner deleted of the open conversation can't be told: what they said in it until now isn't read for their memory");
-        Ok(Some(Open {
+        let closed = Open {
             shut: Some(index.next),
             // Nor can it for the exchange a run at work will make.
             run: at_work::of(self.root).map(|run| run.id),
             ..Open::of(index)
-        }))
+        };
+        Ok((Some(closed), true))
     }
 
     /// Whether anything about the owner's messages was ever written: their

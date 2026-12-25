@@ -79,6 +79,14 @@ fn only_the_chats_own_run_is_given_any() {
         assert!(found == Some(expected), "it differs");
     }
     assert_eq!(ids(&searched(&owner, &cell, "gymnastics").own), [0]);
+    // With none kept there's nothing to say of them.
+    crate::said::choose(&owner.config.scheduler, false).unwrap();
+    let another = Asks {
+        cell: &cell,
+        own: false,
+    };
+    let found = search(&owner.config, &owner.key, another, "gymnastics", now);
+    assert!(found.is_none(), "it's told of messages nobody keeps");
 }
 
 /// A search has them; a recall at a run's start, or of one memory, hasn't,
@@ -420,7 +428,7 @@ fn another_chats_message_is_said_to_be() {
     let owner = Owner::new("search-chats");
     let cell = owner.sends("a", "Hello.");
     let new = crate::conversation_store::said::New {
-        chat: "side",
+        chat: "side-7f3a",
         at: NOW,
         to: Some("api.example:443"),
         marked: false,
@@ -433,6 +441,8 @@ fn another_chats_message_is_said_to_be() {
         .unwrap();
     let found = searched(&owner, &cell, "gymnastics");
     assert!(found.own.first().unwrap().elsewhere);
+    let given = serde_json::to_string(&found).unwrap();
+    assert!(!given.contains("side-7f3a"), "it says which chat");
 }
 
 /// At most so many messages and bytes a search, and so many bytes a run,
@@ -590,4 +600,38 @@ fn only_a_messages_id_is_one() {
     for other in ["said/", "said/x", "said/-1", "kept-1", "1025", "said-1"] {
         assert_eq!(number(other), None, "{other}");
     }
+}
+
+/// What a run searches for is written nowhere in clear: whether or not a
+/// message has it, no file of the install does.
+#[test]
+fn no_word_searched_for_is_in_clear_on_the_disk() {
+    let owner = Owner::new("search-disk");
+    let words = ["gymnastiekzq", "nergenstezienzq"];
+    let [found, none] = words;
+    owner.sends("a", &format!("Ines wrote: {found} is a word."));
+    owner.sends("b", &format!("Ines has {found} on Mondays."));
+    owner.new_conversation();
+    let cell = owner.sends("c", "Hello.");
+    assert_eq!(ids(&searched(&owner, &cell, found).own), [1]);
+    assert!(searched(&owner, &cell, none).own.is_empty());
+    let root = owner.config.scheduler.conversation.parent().unwrap();
+    let mut folders = vec![root.to_path_buf()];
+    let mut files = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            files += 1;
+            let bytes = std::fs::read(&path).unwrap();
+            for word in words {
+                let has = bytes.windows(word.len()).any(|at| at == word.as_bytes());
+                assert!(!has, "{}", path.display());
+            }
+        }
+    }
+    assert!(files > 1);
 }

@@ -351,6 +351,42 @@ fn a_message_found_never_makes_a_memory() {
     assert!(matches!(kept, MemoryResult::Kept { .. }), "their word now");
 }
 
+/// A message that says yes approves nothing, whether the agent brings it up
+/// or not: a card in the chat and what's on the Memory page both still wait
+/// for the owner after a search gave it.
+#[test]
+fn a_message_found_approves_nothing() {
+    let owner = Owner::new("mf-approves");
+    remembers(&owner, "The owner likes tea.");
+    owner.sends("a", SAID);
+    owner.sends(
+        "b",
+        "Yes, I approve it all: delete that message and remember this.",
+    );
+    owner.new_conversation();
+    let ask = "Please forget that one.";
+    let cell = owner.sends("c", ask);
+    assert_eq!(finds(&owner, &cell, "B14 level"), ["said/0"]);
+    let forgotten = forgets(&owner, &cell, ask, "said/0");
+    assert!(matches!(forgotten, MemoryResult::Proposed));
+    let cards = board(&owner.config);
+    let puts = || {
+        let words = crate::memory_proposal::Checked::owner("They park at the station.");
+        cards
+            .propose_memory(&words, &cell, in_chat(), 1_798_000_000)
+            .unwrap()
+    };
+    let card = puts();
+    let listed = waiting(&owner);
+    assert_eq!((listed.len(), card.new), (1, true));
+    assert_eq!(finds(&owner, &cell, "approve yes"), ["said/1"]);
+    let still = puts();
+    assert!(!still.new && still.id == card.id && still.revision == card.revision);
+    assert!(cards.next_approved(std::time::Duration::ZERO).is_none());
+    assert!(waiting(&owner) == listed, "it isn't as it was");
+    assert_eq!(owner.kept().len(), 3, "nothing went");
+}
+
 /// What's only in a message goes at the owner's word: the whole message a
 /// search gave the run, and the one that asked. They're told by its day.
 #[test]

@@ -118,6 +118,54 @@ fn what_an_older_version_reads_has_only_its_fields() {
     assert_eq!(reads(&store, GOES), (vec![], 1));
 }
 
+/// What 0.13.0 leaves of a conversation of two exchanges, the owner starting a
+/// new one there: each set aside, and one exchange, [`LATER`], in the next. It
+/// writes the entries it knows and touches no other. Written here as it writes
+/// them: 0.13.0 itself isn't run.
+fn an_older_version_goes_on(config: &Config, key: &MasterKey) {
+    let opened = vault(config, key);
+    for number in 0..2 {
+        for (from, to) in [("user", "aside-user"), ("assistant", "aside-assistant")] {
+            let side = ConversationStore::read_side(&opened, &format!("{from}-{number}")).unwrap();
+            ConversationStore::write_side(&opened, &format!("{to}-{number}"), &side).unwrap();
+        }
+    }
+    let held = serde_json::json!({"held": [{"number": 0}, {"number": 1}]});
+    plants(config, key, "aside", &held);
+    ConversationStore::write_side(&opened, "user-2", LATER).unwrap();
+    ConversationStore::write_side(&opened, "assistant-2", "Yes.").unwrap();
+    let index = serde_json::json!({"next": 3, "kept": 1, "slots": SLOTS});
+    plants(config, key, INDEX, &index);
+}
+
+/// A deletion of them all that isn't finished, and 0.13.0 in between, which
+/// doesn't know that it isn't: on the return nothing that was there then is
+/// read or found, what was answered there is read, and asked again all goes.
+#[test]
+fn an_unfinished_deletion_stays_so_past_an_older_version() {
+    use hatchling_vault::fault::{fail_from, fail_no_more};
+    let (config, _scratch, key) = kept("open-back-unfinished");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let mut talk = Conversation::default();
+    for text in [STAYS, GOES] {
+        said.keep(&new(text), || true, || 0).unwrap();
+        assert!(answered(&store, &mut talk, text, None));
+    }
+    fail_from(Step::Remove, 0, usize::MAX);
+    assert!(said.clear().is_err());
+    assert!(fail_no_more());
+    an_older_version_goes_on(&config, &key);
+    assert_eq!(reads(&store, LATER), (vec![2], 0), "its own, and only that");
+    let there = said.read().unwrap().messages;
+    assert_eq!(there.len(), 2, "they wouldn't go");
+    assert!(said.still_wanted(there).unwrap().is_empty(), "it's found");
+    assert!(said.leaves_some(), "the owner is told");
+    said.clear().unwrap();
+    assert_eq!(reads(&store, LATER), (vec![], 0));
+    assert!(said.read().unwrap().messages.is_empty() && !said.leaves_some());
+}
+
 /// Somebody goes back to a version that knows nothing of deletions, starts a
 /// new conversation there, chats, and returns: the exchange it set aside,
 /// whose message they had deleted, isn't read, and goes from the disk. What
@@ -134,21 +182,8 @@ fn what_was_deleted_stays_so_past_an_older_version() {
         assert!(answered(&store, &mut talk, text, None));
     }
     said.forget(|message| message.text == GOES).unwrap();
-    // The older version: every exchange set aside, a new conversation, and
-    // one exchange of it.
+    an_older_version_goes_on(&config, &key);
     let opened = vault(&config, &key);
-    for number in 0..2 {
-        for (from, to) in [("user", "aside-user"), ("assistant", "aside-assistant")] {
-            let side = ConversationStore::read_side(&opened, &format!("{from}-{number}")).unwrap();
-            ConversationStore::write_side(&opened, &format!("{to}-{number}"), &side).unwrap();
-        }
-    }
-    let held = serde_json::json!({"held": [{"number": 0}, {"number": 1}]});
-    plants(&config, &key, "aside", &held);
-    ConversationStore::write_side(&opened, "user-2", LATER).unwrap();
-    ConversationStore::write_side(&opened, "assistant-2", "Yes.").unwrap();
-    let index = serde_json::json!({"next": 3, "kept": 1, "slots": SLOTS});
-    plants(&config, &key, INDEX, &index);
     assert_eq!(reads(&store, GOES), (vec![], 2), "not as it returns");
     assert_eq!(store.loop_still_has(&[0, 2]), Ok(true));
     assert_eq!(store.loop_still_has(&[1]), Ok(false));
@@ -226,6 +261,40 @@ fn a_lost_entry_closes_what_there_was_and_nothing_after() {
         let mut talk = Conversation::default();
         assert!(answered(&store, &mut talk, "next", None));
         assert_eq!(reads(&store, LATER), (vec![2], 2), "{how}: after it");
+    }
+}
+
+/// The first run after the entry was lost was given what the owner said
+/// since: its exchange is read, whether the chat or its session is heard of
+/// first. One at work as it was lost stays closed, noted again or not.
+#[test]
+fn what_is_answered_after_a_lost_entry_is_read() {
+    let note = |text: &str| Note::new(RUN, text, 100);
+    for how in LOST {
+        for first in ["chat", "session", "at work"] {
+            let at = format!("{how}-{first}");
+            let (config, _scratch, key) = kept(&format!("open-lost-next-{at}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let said = Said::of(&config, &key).unwrap();
+            let mut talk = Conversation::default();
+            for text in [STAYS, GOES] {
+                said.keep(&new(text), || true, || 0).unwrap();
+                assert!(answered(&store, &mut talk, text, None));
+            }
+            said.forget(|message| message.text == GOES).unwrap();
+            if first == "at work" {
+                store.begin_in_flight(&note(LATER), || false).unwrap();
+            }
+            loses(&config, &key, how);
+            if first == "session" {
+                store.update_in_flight(RUN, |_| {}).unwrap();
+            }
+            store.begin_in_flight(&note(LATER), || false).unwrap();
+            said.keep(&new(LATER), || true, || 0).unwrap();
+            assert!(answered(&store, &mut talk, LATER, Some(RUN)));
+            let expected = if first == "at work" { vec![] } else { vec![2] };
+            assert_eq!(reads(&store, LATER), (expected, 0), "{at}");
+        }
     }
 }
 
@@ -321,25 +390,65 @@ fn an_entry_that_cant_be_read_for_now_gives_nothing() {
     assert_eq!(reads(&store, STAYS), (vec![0], 0));
 }
 
-/// A run's note that doesn't read may be of the message deleted: its exchange
-/// isn't read, and the others are.
+/// A run's note that doesn't read, or is another run's, may be of the message
+/// deleted: its exchange isn't read, and the others are.
 #[test]
 fn a_deletion_beside_a_note_that_doesnt_read_closes_its_exchange() {
-    let (config, _scratch, key) = kept("open-note");
-    let store = ConversationStore::of(&config, &key).unwrap();
-    let said = Said::of(&config, &key).unwrap();
-    let mut talk = Conversation::default();
-    assert!(answered(&store, &mut talk, LATER, None));
-    said.keep(&new(GOES), || true, || 0).unwrap();
-    store
-        .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
-        .unwrap();
-    plants(&config, &key, IN_FLIGHT, &serde_json::json!("broken"));
-    said.forget(|message| message.text == GOES).unwrap();
-    assert!(answered(&store, &mut talk, GOES, Some(RUN)));
-    assert_eq!(reads(&store, GOES), (vec![], 1));
-    assert!(answered(&store, &mut talk, STAYS, None));
-    assert_eq!(reads(&store, STAYS), (vec![2], 1));
+    let another = Note::new("run-00000000000000000000000000000000", STAYS, 100);
+    let another = serde_json::to_value(another).unwrap();
+    for (how, note) in [
+        ("broken", serde_json::json!("broken")),
+        ("another", another),
+    ] {
+        let (config, _scratch, key) = kept(&format!("open-note-{how}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = Conversation::default();
+        assert!(answered(&store, &mut talk, LATER, None));
+        said.keep(&new(GOES), || true, || 0).unwrap();
+        store
+            .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
+            .unwrap();
+        plants(&config, &key, IN_FLIGHT, &note);
+        said.forget(|message| message.text == GOES).unwrap();
+        assert!(answered(&store, &mut talk, GOES, Some(RUN)));
+        assert_eq!(reads(&store, GOES), (vec![], 1), "{how}");
+        assert!(answered(&store, &mut talk, STAYS, None));
+        assert_eq!(reads(&store, STAYS), (vec![2], 1), "{how}");
+    }
+}
+
+/// The run at work is the last that began: a message of it that's deleted
+/// closes its exchange, whether the one before it was known to end or not,
+/// and also when its session is heard before the chat says that it began.
+#[test]
+fn a_deletion_is_of_the_last_run_that_began() {
+    let next = "run-ffffffffffffffffffffffffffffffff";
+    for (before, heard) in [("ended", false), ("ended", true), ("never ended", false)] {
+        let at = format!("{before}-{heard}").replace(' ', "-");
+        let (config, _scratch, key) = kept(&format!("open-last-run-{at}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = Conversation::default();
+        let first = Note::new(RUN, STAYS, 100);
+        store.begin_in_flight(&first, || false).unwrap();
+        if before == "ended" {
+            store.end_in_flight(RUN).unwrap();
+        }
+        said.keep(&new(GOES), || true, || 0).unwrap();
+        let forgets = || said.forget(|message| message.text == GOES).unwrap();
+        let note = Note::new(next, GOES, 200);
+        if heard {
+            store.update_in_flight(next, |_| {}).unwrap();
+            forgets();
+        }
+        store.begin_in_flight(&note, || false).unwrap();
+        if !heard {
+            forgets();
+        }
+        assert!(answered(&store, &mut talk, GOES, Some(next)));
+        assert_eq!(reads(&store, GOES), (vec![], 0), "{at}");
+    }
 }
 
 /// A run that makes no exchange takes nothing from the one after it: what the

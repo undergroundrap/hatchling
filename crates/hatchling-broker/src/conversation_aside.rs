@@ -32,10 +32,11 @@
 //!   so no words are left unnamed. One the store can't read is an error:
 //!   nothing is removed for a failure that may pass.
 //! - **An exchange whose message the owner deleted is never read**
-//!   (WO-081): one set aside goes, and one the conversation still holds is
-//!   noted ([`super::open`]) and passed over
-//!   ([`ConversationStore::forget_exchanges`]). A reading of it that's under
-//!   way comes to nothing ([`ConversationStore::loop_still_has`]).
+//!   (WO-081): it's noted ([`super::open`]) and passed over from then on
+//!   ([`ConversationStore::forget_exchanges`]). One set aside goes after
+//!   that, so one that won't go is only words on the disk. A reading of it
+//!   that's under way comes to nothing
+//!   ([`ConversationStore::loop_still_has`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -530,9 +531,9 @@ impl ConversationStore<'_> {
     }
 
     /// The memory loop never reads an exchange of which `goes` says so,
-    /// given all the owner said in it (WO-081): one set aside is let go, one
-    /// the conversation still holds is passed over, and so is the one a run
-    /// at work will make.
+    /// given all the owner said in it (WO-081): one set aside, one the
+    /// conversation still holds and the one a run at work will make are
+    /// passed over, and then the one set aside is let go.
     ///
     /// # Errors
     ///
@@ -542,15 +543,16 @@ impl ConversationStore<'_> {
         vault: &SealedVault<'_>,
         goes: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
-        // One set aside that won't go doesn't keep the rest from being noted.
+        // Noted first: one set aside that then won't go isn't read either.
+        let passed = self.pass_over(vault, goes);
+        // Tried though it couldn't be: one that went needs no note.
         let aside = Self::let_go_aside(vault, |_, said| said.is_none_or(goes));
-        self.pass_over(vault, goes)?;
-        aside
+        passed.and(aside)
     }
 
-    /// Notes each exchange the conversation still holds of which `goes` says
-    /// so, and the one a run at work will make: the memory loop passes over
-    /// them.
+    /// Notes each exchange the conversation still holds or that's set aside
+    /// of which `goes` says so, and the one a run at work will make: the
+    /// memory loop passes over them.
     ///
     /// # Errors
     ///
@@ -574,6 +576,21 @@ impl ConversationStore<'_> {
             let [user, _] = Self::sides(slot(number, index.slots));
             if Self::read_side(vault, &user).map_or(true, |said| goes(&said)) {
                 new |= open.skip(number);
+            }
+        }
+        let aside = match Self::read_aside(vault) {
+            Ok(Listed::Read(aside)) => aside.held,
+            // One that isn't a list names none, for the loop either. Where it
+            // can't be read, letting those in it go says so.
+            Ok(Listed::Corrupt(reason)) | Err(reason) => {
+                tracing::warn!(%reason, "which exchanges set aside have a message that's deleted can't be told");
+                Vec::new()
+            }
+        };
+        for held in aside {
+            let [user, _] = Self::aside_sides(held.at());
+            if Self::read_side(vault, &user).map_or(true, |said| goes(&said)) {
+                new |= open.skip(held.number);
             }
         }
         // Before the run's exchange is kept, only its note says what it's of.

@@ -106,7 +106,8 @@ fn in_a_frame(mut recalled: MemoryResult) -> MemoryResult {
 }
 
 /// What `query` finds of the owner's earlier messages for the run `asks`:
-/// none when they aren't kept.
+/// none when they aren't kept. A run that isn't given any is told that they
+/// weren't searched, never that nothing matches.
 #[must_use]
 pub fn search(
     config: &Config,
@@ -115,18 +116,21 @@ pub fn search(
     query: &str,
     now: Timestamp,
 ) -> Option<SaidFound> {
-    let store = Said::of(config, keys)?;
-    if !crate::said::keeps(&config.scheduler.owners()) {
-        return None;
-    }
     let only = |state| {
         Some(SaidFound {
             state,
             ..SaidFound::default()
         })
     };
+    // Before the store is looked for: no other run's settings name it.
     if !asks.own || crate::conversation_taint::said(asks.cell, |_| ()).is_none() {
-        return only(SaidState::NotThisRun);
+        return may_be_kept(&config.scheduler)
+            .then(|| only(SaidState::NotThisRun))
+            .flatten();
+    }
+    let store = Said::of(config, keys)?;
+    if !crate::said::keeps(&config.scheduler.owners()) {
+        return None;
     }
     if !said_rank::askable(query) {
         return only(SaidState::NoWords);
@@ -198,6 +202,12 @@ pub fn search(
         "a search was given messages of the owner's"
     );
     Some(found)
+}
+
+/// Whether the owner's messages may be kept, as far as a run that isn't given
+/// any can tell. A subagent's settings don't say where the owner's choice is.
+fn may_be_kept(scheduler: &crate::SchedulerConfig) -> bool {
+    scheduler.subagent_depth > 0 || crate::said::keeps(&scheduler.owners())
 }
 
 /// Those of `hits` whose messages are kept still: the store isn't locked
