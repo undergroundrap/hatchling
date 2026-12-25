@@ -396,3 +396,17 @@ fn what_a_wish_replaces_is_a_memory_it_was_given() {
     let (named, rules) = replaced(entry(&[], "memory:user/m1"));
     assert!(named.is_none() && rules.contains(&"known_exists"));
 }
+
+/// The sentences around a quote, by the ends that are sure alone.
+#[test]
+fn a_quote_stands_in_whole_sentences() {
+    let message = "The hall is free. Write to Dr. Brandt until Friday. Use tables. Use tables!";
+    let around = |quote: &str| -> Vec<&str> { sentences_around(message, quote) };
+    assert_eq!(around("to Dr"), ["Write to Dr. Brandt until Friday."]);
+    assert_eq!(
+        around("free. Write"),
+        ["The hall is free. Write to Dr. Brandt until Friday."]
+    );
+    assert_eq!(around("Use tables"), ["Use tables.", "Use tables!"]);
+    assert!(around("a cat").is_empty());
+}

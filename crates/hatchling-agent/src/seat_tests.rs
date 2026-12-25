@@ -591,9 +591,26 @@ fn the_memory_seat_is_sent_back_once_for_a_message_it_left_out() {
     assert_eq!(ending, first, "it has ended");
     let (ending, _) = ends(vec![left_out.clone()]);
     assert_eq!(ending, first, "none came");
-    let one_step = FakeModel::new(vec![call("finish", left_out)]);
+    let one_step = FakeModel::new(vec![call("finish", left_out.clone())]);
     let ending = run(&one_step, &packet, &snapshot, (&memory, &schema), 1);
     assert_eq!(ending, first, "out of steps");
+    // Nor does one that answers, and leaves out what stood.
+    let answers = |wishes: &[&str]| json!([{"message": "message:chat/4-owner", "from_now_on": wishes, "why": "nothing"}]);
+    let keep = json!([{"claim": "keep", "words": "The hall is free.", "kind": "pointer",
+        "cites": [{"handle": "message:chat/4-owner", "quote": "The hall is free."}]}]);
+    let claims = json!({"claims": keep});
+    let both = json!({"claims": keep, "messages": answers(&[])});
+    for (repair, better) in [
+        (json!({"messages": answers(&[])}), false),
+        (left_out, false),
+        (both, true),
+        (json!({"messages": answers(&["The hall is free."])}), true),
+    ] {
+        let (ending, _) = ends(vec![claims.clone(), repair.clone()]);
+        let output = if better { repair } else { claims.clone() }.to_string();
+        let repaired = better;
+        assert_eq!(ending, Ending::Finished { output, repaired });
+    }
     // Wrong in itself, it's held by nothing.
     let (ending, said) = ends(vec![wrong.clone(), wrong.clone()]);
     assert!(matches!(ending, Ending::Failed(_)));
@@ -644,4 +661,42 @@ fn the_memory_seats_finish_says_its_claims_shapes() {
         .find(|tool| tool.name == "finish")
         .unwrap();
     assert_eq!(finish.parameters_schema, schema);
+}
+
+/// A repair that answers for another message than the first output did, and for
+/// fewer, leaves the step with that one: it answered for more.
+#[test]
+fn a_repair_that_answers_for_fewer_messages_isnt_taken() {
+    let record = |number: u32| PacketRecord {
+        handle: format!("message:chat/{number}-owner"),
+        fingerprint: String::from("fp"),
+        origin: Origin::Owner,
+        text: String::from("The hall is free."),
+    };
+    let packet = Packet {
+        records: vec![record(4), record(5), record(6)],
+        ..packet()
+    };
+    let snapshot = packet.snapshot().unwrap();
+    let schema = json!({"type": "object"});
+    let output = |numbers: &[u32]| {
+        let answers: Vec<Value> = numbers
+            .iter()
+            .map(|number| json!({"message": format!("message:chat/{number}-owner"), "from_now_on": [], "why": "nothing"}))
+            .collect();
+        json!({ "messages": answers })
+    };
+    for (first, repair, repaired) in [
+        (output(&[4, 5]), output(&[6]), false),
+        (output(&[4]), output(&[5, 6]), true),
+    ] {
+        let model = FakeModel::new(vec![
+            call("finish", first.clone()),
+            call("finish", repair.clone()),
+            done(),
+        ]);
+        let ending = run(&model, &packet, &snapshot, (&memory, &schema), 10);
+        let output = if repaired { repair } else { first }.to_string();
+        assert_eq!(ending, Ending::Finished { output, repaired });
+    }
 }

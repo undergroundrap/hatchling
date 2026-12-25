@@ -627,7 +627,14 @@ fn the_lists_of_words_are_sorted_and_said_once() {
     assert_eq!(sorted, LANGUAGES);
     assert!(TURNS.iter().all(|word| EVERY_WISH.contains(word)));
     let sorted = |list: &[&str]| list.is_sorted_by(|one, next| one < next);
-    for list in [&EVERY_WISH[..], &TAKES_BACK, &KEEPS, &SAYS_NO, &POINTS] {
+    for list in [
+        &EVERY_WISH[..],
+        &SMALL,
+        &TAKES_BACK,
+        &KEEPS,
+        &SAYS_NO,
+        &POINTS,
+    ] {
         assert!(sorted(list), "one of them");
     }
 }
@@ -787,4 +794,121 @@ fn a_wish_said_twice_has_the_day_of_the_one_read() {
     kept.last_mut().unwrap().marked = true;
     said.wishes.sent = Some(crate::memory_answered::sent_of(&there, &kept));
     assert_eq!(first(&said), Verdict::Wait(Waits::ReadFromOutside));
+}
+
+/// What the rule makes of `wish` when the owner said `later` after it, and the
+/// run wasn't given that.
+fn before(wish: &str, later: &str) -> Verdict {
+    let mut said = said(&[wish]);
+    let there = BTreeMap::from([(10, wish), (11, later)]);
+    let given = said.wishes.sent.clone().unwrap();
+    said.wishes.unheard = Some(Unheard::beside(&given, &there, &[], false));
+    ruled(&said, &said.facts(), 10, wish)
+}
+
+/// A "what" or a "can" in both is no reason to have a wish wait.
+#[test]
+fn a_later_message_shares_more_than_small_words_to_have_a_wish_wait() {
+    let wish = "Don't tell me what you're about to do.";
+    for other in [
+        "What can we do about the bike?",
+        "How about some more of those, but only one?",
+        "We're out. What do you need to get there?",
+    ] {
+        assert_eq!(before(wish, other), Verdict::Apply, "it's something else");
+    }
+    let waits = Verdict::Wait(Waits::MaybeTurned);
+    assert_eq!(before(wish, "Tell me about the bike first."), waits);
+    // Not by a word, but by what it asks.
+    let language = "Always answer in German.";
+    assert_eq!(before(language, "Please answer in English."), waits);
+    assert_eq!(before(language, "Is it an English bike?"), Verdict::Apply);
+}
+
+/// Each way to take something back, as somebody says it.
+#[test]
+fn whatever_takes_something_back_has_a_wish_wait() {
+    let says = [
+        "Actually, no.",
+        "Not after all.",
+        "I don't want it any more.",
+        "I don't want it anymore.",
+        "Cancel the thing with the format.",
+        "I may change my mind.",
+        "I've changed my mind.",
+        "Delete it, please.",
+        "Delete that, please.",
+        "Disregard the first one.",
+        "Please don't do that.",
+        "Drop that, please.",
+        "Forget the format.",
+        "Go back to how it was.",
+        "Please ignore my last message.",
+        "Ignore that, please.",
+        "Never mind the format.",
+        "Nevermind, it's fine.",
+        "That's no longer what I need.",
+        "On second thought, leave it.",
+        "On second thoughts, leave it.",
+        "Remove that, please.",
+        "Scrap that, please.",
+        "Scratch that, please.",
+        "Stop that, please.",
+        "Strike that, please.",
+        "I take it back.",
+        "I take that back.",
+        "Please undo it.",
+    ];
+    assert_eq!(says.len(), TAKES_BACK.len(), "a sentence for each");
+    for (at, later) in says.into_iter().enumerate() {
+        assert!(is_read(later) && !may_change(WISH, later), "sentence {at}");
+        let waits = Verdict::Wait(Waits::MaybeTurned);
+        assert_eq!(before(WISH, later), waits, "sentence {at}");
+    }
+}
+
+/// What two wishes both say as wishes do isn't a word they share.
+#[test]
+fn a_word_of_every_wish_isnt_shared() {
+    for word in [
+        "also", "instead", "onwards", "respond", "starting", "talk", "thanks", "your",
+    ] {
+        let (wish, kept) = (format!("{word}, tables"), format!("{word}, lists"));
+        assert!(!shares_a_word(&wish, &kept), "one of them");
+    }
+}
+
+/// Guidance that waits as its wish would takes no place in the day's keeps.
+#[test]
+fn guidance_that_waits_leaves_its_place_in_the_day() {
+    let text = "Write prices in euros until Friday. My dog is called Rook.";
+    let said = said(&[text]);
+    let facts = Facts {
+        tainted: false,
+        keeps_left: 1,
+        ..said.facts()
+    };
+    let keep = |words: &str, kind, quote: &str| LoopClaim::Keep {
+        words: words.to_owned(),
+        kind,
+        why: Some(String::from("They said so.")),
+        how_to_apply: Some(String::from("In what it writes.")),
+        cites: vec![Cited {
+            handle: String::from("message:chat/10-owner"),
+            quote: Some(quote.to_owned()),
+        }],
+    };
+    let euros = "The owner wants prices in euros.";
+    let rook = "The owner has a dog called Rook.";
+    let checked = hatchling_core::seat::Checked {
+        grounded: vec![
+            keep(euros, Kind::Guidance, "Write prices in euros"),
+            keep(rook, Kind::Owner, "My dog is called Rook."),
+        ],
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let judged = crate::memory_loop::judge(checked, &[], &said.snapshot, &facts);
+    let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Wait(Waits::Dated), Verdict::Apply]);
 }

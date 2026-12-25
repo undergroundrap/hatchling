@@ -76,7 +76,12 @@ fn answer(number: u64, wishes: &[&str], why: Option<&str>) -> serde_json::Value 
 
 /// A cell's line for a step that found nothing but `answers`.
 fn answers(answers: &[serde_json::Value]) -> String {
-    let output = json!({"claims": [], "messages": answers}).to_string();
+    beside(&json!([]), answers)
+}
+
+/// The same with `claims` beside them.
+fn beside(claims: &serde_json::Value, answers: &[serde_json::Value]) -> String {
+    let output = json!({"claims": claims, "messages": answers}).to_string();
     json!({"ending": "finished", "output": output, "repaired": false}).to_string()
 }
 
@@ -608,5 +613,126 @@ fn a_paste_is_counted_by_the_run_that_reads_it() {
     assert!(counted.len() > 1, "more than one run");
     for (reads_it, pasted) in counted {
         assert_eq!(pasted, u32::from(reads_it), "only once it's read");
+    }
+}
+
+/// Guidance in the run's own words waits as the wish it's from does, whether the
+/// run named that or not: by what its whole sentence says, and those around it.
+/// Anything else the message says is kept.
+#[test]
+fn what_the_run_makes_of_a_wish_waits_as_that_does() {
+    const EUROS: (&str, &str, &str) = (
+        "guidance",
+        "The owner wants prices in euros.",
+        "rite prices in euros",
+    );
+    const ROOK: (&str, &str, &str) = (
+        "owner",
+        "The owner has a dog called Rook.",
+        "My dog is called Rook.",
+    );
+    let dated = "From now on write prices in euros until Friday.";
+    let both = "My dog is called Rook. From now on write prices in euros until Friday.";
+    let turned = "Don't do that. Write prices in euros.";
+    let about = ("owner", EUROS.1, EUROS.2);
+    for (at, (sent, wish, keep, came)) in [
+        (dated, Some(dated), EUROS, (0, 2)),
+        (dated, None, EUROS, (0, 1)),
+        (dated, Some(dated), about, (0, 2)),
+        (turned, None, EUROS, (0, 1)),
+        (both, Some(dated), ROOK, (1, 1)),
+        ("Please write prices in euros.", None, EUROS, (1, 0)),
+        // Another sentence of the same message says how to work too.
+        (
+            "Please never be curt. From now on write prices in euros until Friday.",
+            Some(dated),
+            ("guidance", "The owner says never be curt.", "never be curt"),
+            (0, 2),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut owner = Owner::new(&format!("wish-reworded-{at}"));
+        owner.sends(sent, false);
+        owner.new_conversation();
+        let mut run = owner.run();
+        let (kind, words, quote) = keep;
+        let mut keep = super::keep(words, 0, quote);
+        says_too(&mut keep, "kind", kind);
+        says_too(&mut keep, "why", "They said so.");
+        says_too(&mut keep, "how_to_apply", "In what it writes.");
+        let wishes: Vec<&str> = wish.into_iter().collect();
+        let why = wishes.is_empty().then_some("nothing");
+        let said = beside(&keep, &[answer(0, &wishes, why)]);
+        let applied = ends(&mut run, &said, "run-1");
+        assert_eq!((applied.kept, applied.waiting), came, "case {at}");
+    }
+}
+
+/// Once a wish is kept, a card that asks for its words is taken away, and no
+/// other: nor one that asks for them in another memory's place.
+#[test]
+fn a_wish_that_is_kept_leaves_no_card_asking_for_it() {
+    use crate::review_queue::{Proposal, list, propose};
+    let mut owner = Owner::new("wish-card");
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    let scheduler = owner.config.scheduler.owners();
+    for (change, target) in [
+        (WISH, None),
+        (WISH, Some("memory:kept-0")),
+        ("Use tables.", None),
+    ] {
+        let proposal = Proposal {
+            proposed_by: "the memory loop",
+            kind: hatchling_core::ui::ReviewKind::Remember,
+            target,
+            change,
+            why: "It waits.",
+            evidence: &[String::from("run:run-0")],
+        };
+        let now = hatchling_scheduler::Timestamp::now();
+        propose(&scheduler, &owner.key, &proposal, now).unwrap();
+    }
+    let mut run = owner.run();
+    let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+    assert_eq!((applied.kept, applied.waiting), (1, 0));
+    drop(run);
+    let mut gone: Vec<bool> = list(&scheduler, &owner.key)
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let gone = item.state == hatchling_core::ui::ReviewState::Stale;
+            assert_eq!(gone, item.change == WISH && item.target.is_none());
+            gone
+        })
+        .collect();
+    gone.sort_unstable();
+    assert_eq!(gone, [false, false, true]);
+}
+
+/// With keeping what the owner says turned off, whether they took it back can't
+/// be looked at: guidance is kept as before, unless its own words are for a time.
+#[test]
+fn guidance_from_a_message_that_isnt_kept_waits_only_for_its_time() {
+    for (at, (sent, came)) in [
+        ("Please write prices in euros.", (1, 0)),
+        ("Please write prices in euros until Friday.", (0, 1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut owner = Owner::new(&format!("wish-unkept-{at}"));
+        owner.says(sent);
+        owner.new_conversation();
+        let mut run = owner.run();
+        let mut keep = keep("The owner wants prices in euros.", 0, "prices in euros");
+        says_too(&mut keep, "kind", "guidance");
+        says_too(&mut keep, "why", "They said so.");
+        says_too(&mut keep, "how_to_apply", "In what it writes.");
+        let said = beside(&keep, &[answer(0, &[], Some("nothing"))]);
+        let applied = ends(&mut run, &said, "run-1");
+        assert_eq!((applied.kept, applied.waiting), came, "case {at}");
     }
 }

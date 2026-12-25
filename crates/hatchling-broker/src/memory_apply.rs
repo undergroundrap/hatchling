@@ -860,6 +860,9 @@ impl Writer<'_> {
             let record = KeptRecord::automatic(run, None, self.now);
             crate::memory_keep::keep_as(self.config, proposal, record, now, as_read)
         };
+        if kept.is_ok() {
+            crate::memory_keep::no_longer_waits(self.config, self.key, &proposal.content);
+        }
         match kept {
             Ok(
                 Keeping::Kept { .. }

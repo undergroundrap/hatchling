@@ -1962,6 +1962,10 @@ test('Hatchling\'s notice of a memory it kept automatically offers to forget it,
     assert.equal(messages()[1].selected, null);
     // Forgotten: the offer shows the choice made.
     choosing = adapter.execute({ type: 'message.choose', id: 'n-1:forget', option: 'Forget it' });
+    // Pressed twice, it's asked once, and the second press says no error.
+    const pressed = forgets().length;
+    assert.deepEqual(await adapter.execute({ type: 'message.choose', id: 'n-1:forget', option: 'Forget it' }), { ok: true, message: '' });
+    assert.equal(forgets().length, pressed);
     await flush();
     answer(transport, transport.last().request_id, { result: 'memory', outcome: { result: 'forgotten' } });
     await flush();

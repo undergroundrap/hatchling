@@ -811,6 +811,33 @@ fn why_it_waits(
     why
 }
 
+/// Whether `item` waits for the owner to have `content` kept.
+fn waits_to_keep(item: &hatchling_core::ui::ReviewItem, content: &str) -> bool {
+    item.kind == hatchling_core::ui::ReviewKind::Remember
+        && item.state == hatchling_core::ui::ReviewState::Waiting
+        && same_words(&item.change, content)
+}
+
+/// Takes what waits for the owner to have `content` kept off their Memory page,
+/// as it's kept now: there's nothing left to decide. One that would replace a
+/// memory stays, as that isn't done.
+pub(crate) fn no_longer_waits(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    content: &str,
+) {
+    let scheduler = &config.scheduler.owners();
+    let items = crate::review_queue::list(scheduler, key).unwrap_or_default();
+    let done = items
+        .iter()
+        .filter(|item| item.target.is_none() && waits_to_keep(item, content));
+    for item in done {
+        if let Err(error) = crate::review_queue::mark_stale(scheduler, key, &item.item_id) {
+            tracing::error!(%error, "a memory that waited, and is kept now, couldn't be taken off the Memory page");
+        }
+    }
+}
+
 /// [`wait_for_review`], of what the owner said at `said_at`, in Unix seconds,
 /// when that's to be shown beside it: a lasting wish's (WO-081).
 pub(crate) fn wait_for_review_said(
@@ -823,11 +850,10 @@ pub(crate) fn wait_for_review_said(
     let scheduler = &config.scheduler.owners();
     // The same words waiting already: asked once.
     let waiting = crate::review_queue::list(scheduler, key).ok()?;
-    if waiting.iter().any(|item| {
-        item.kind == hatchling_core::ui::ReviewKind::Remember
-            && item.state == hatchling_core::ui::ReviewState::Waiting
-            && same_words(&item.change, &proposal.content)
-    }) {
+    if waiting
+        .iter()
+        .any(|item| waits_to_keep(item, &proposal.content))
+    {
         return Some(MemoryResult::Proposed);
     }
     let evidence: Vec<String> = [

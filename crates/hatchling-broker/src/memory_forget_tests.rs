@@ -1732,3 +1732,41 @@ fn a_forget_that_fails_lists_nothing_as_forgotten() {
     assert_eq!(forgotten_listed(&config).len(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The removal itself fails, or a write beside it: the memory is still kept,
+/// and isn't listed as one that was forgotten.
+#[test]
+fn a_removal_that_fails_lists_nothing_as_forgotten() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    for step in [Step::Remove, Step::TempWrite] {
+        let mut failed = 0;
+        for nth in 0.. {
+            let name = format!("removal-fails-{step:?}-{nth}");
+            let (config, dir, _bus) = broker(&name, "Please forget that.");
+            let now = now_secs();
+            let at = i64::try_from(now).unwrap();
+            let (tea, _) = crate::memory_proposal::check_wish("Answer in English.").unwrap();
+            let record = hatchling_memory::KeptRecord::wish(None, now - 100, now);
+            let place = crate::memory_wish::Place::Shared(&config);
+            assert!(crate::memory_wish::keep(place, &tea, record, at, None).is_ok());
+            let item = kept(&config).into_iter().next().unwrap();
+            let (principal, store) = crate::memory_keep::open(&config).unwrap();
+            fail_from(step, nth, 1);
+            let forgot = forget_now(&config, None, (&store, &principal), &item, now);
+            let hit = fail_no_more();
+            if forgot.is_err() {
+                failed += 1;
+                let there = store.recall(&principal, &MemoryScope::User, &item.id, now);
+                assert!(there.unwrap().is_some(), "it's still kept");
+                assert_eq!(forgotten_listed(&config).len(), 0);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            if !hit {
+                assert!(forgot.is_ok(), "nothing failed");
+                break;
+            }
+            assert!(nth < 100);
+        }
+        assert!(failed > 0, "it never failed");
+    }
+}

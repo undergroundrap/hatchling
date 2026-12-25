@@ -33,6 +33,22 @@ fn a_wish_for_a_time_isnt_lasting() {
             "Answer in French till May.",
             "Please answer briefly the rest of the day.",
             "HERE, answer in English.",
+            "After the exam answer briefly.",
+            "Before the trip answer briefly.",
+            "Answer in English, and later in French.",
+            "Soon answer in French.",
+            "Once I'm home answer briefly.",
+            "Whilst I'm away answer briefly.",
+            "Answer briefly within the hour.",
+            "Answer briefly within ten minutes of lunch.",
+            "Use the metric system for the current trip.",
+            "The week I'm in Rome answer in Italian.",
+            "Answer briefly the day I travel.",
+            "The day of the exam answer briefly.",
+            "The day John arrives answer briefly.",
+            "Answer briefly for 5 min.",
+            "This fall answer in French.",
+            "Answer briefly at lunch.",
         ],
         false,
     );
@@ -56,6 +72,10 @@ fn a_wish_that_starts_on_a_day_isnt_lasting() {
             "Write prices in euros as of 2026-12-31.",
             "After the holidays write prices in euros.",
             "Write prices in euros from here onwards.",
+            "Write prices in euros in 2027.",
+            "Write prices in euros by late 2027.",
+            "2026-12-31 on, write prices in euros.",
+            "Write prices in euros on 1.5.",
             "Never call me on Monday.",
             "Never call me on Mondays.",
         ],
@@ -82,6 +102,21 @@ fn a_wish_with_no_time_in_it_is_lasting() {
             "Write 40.50, not 40,50.",
             "Please don't give me lists, not now and not later.",
             "Never quote from books.",
+            "Ask me before you delete anything.",
+            "Always ask me before any change.",
+            "After each change run the tests.",
+            "Once you're done, tell me.",
+            "While coding use tabs.",
+            "Always use the current version.",
+            "Keep answers within three sentences.",
+            "Keep replies under 2000 words.",
+            "Keep replies under 2048 words.",
+            "Stay under 1.5 pages.",
+            "Give me a summary every morning.",
+            "Give me a summary every Monday.",
+            "Always be polite. Sign emails as Ocean.",
+            "Write times as 6 pm, not 18:00.",
+            "From now on 19:30, please, like on a station clock.",
             "Write 19:30, please, like on a station clock. That goes for everything you write me: am and pm only mix me up.",
             "No am and pm for me, ever, they only mix me up. 19:30, like on a station clock.",
             "No lists, though: I have your answers read out to me in the car, so I only ever want whole sentences.",
@@ -160,6 +195,10 @@ fn the_lists_of_words_are_sorted_and_said_once() {
         &DAYS[..],
         &SPANS[..],
         &MEASURES[..],
+        &WHICH[..],
+        &TELLS[..],
+        &WHEN[..],
+        &EACH[..],
         &MAY_DO[..],
         &COMMON[..],
         &ELSEWHERE[..],
@@ -170,4 +209,35 @@ fn the_lists_of_words_are_sorted_and_said_once() {
     {
         assert!(sorted(list), "list {at}");
     }
+}
+
+/// An hour bounds a wish when a word before it says so; without one it's how to
+/// write it.
+#[test]
+fn an_hour_of_the_day_bounds_a_wish() {
+    all_are(
+        &[
+            "Starting at 6 pm answer briefly.",
+            "Answer briefly from 17:00.",
+            "Answer briefly at 17:00-19:00.",
+            "Answer briefly at 6pm.",
+            "Answer briefly by 6:30pm.",
+            "Answer briefly at 6 p.m.",
+            "Answer briefly around six o'clock.",
+            "Answer briefly between 5 and 7 pm.",
+            "Answer briefly from 5 to 7 pm.",
+            "Answer briefly by 17.30.",
+            "Answer briefly for 48h.",
+        ],
+        false,
+    );
+    all_are(
+        &[
+            "Write 17:00, never 5 pm.",
+            "Write prices at 40.50, never less.",
+            "Never answer in more than 5 to 7 sentences.",
+            "Give me the names in 2 to 3 words.",
+        ],
+        true,
+    );
 }

@@ -103,7 +103,7 @@ struct Progress {
     attempt: Attempt,
     ending: Option<Ending>,
     /// A first output sent back only for what a repair may leave out: it's
-    /// what the step comes to when no better one follows.
+    /// what the step comes to when no better one follows ([`says_less`]).
     held: Option<String>,
 }
 
@@ -111,11 +111,41 @@ impl Progress {
     /// How the step ends without another output: with the one held, if there
     /// is one, as it was given.
     fn held(&mut self) -> Option<Ending> {
-        self.held.take().map(|output| Ending::Finished {
-            output,
-            repaired: false,
-        })
+        self.held.take().map(as_given)
     }
+}
+
+/// The ending with a first output, as it was given.
+const fn as_given(output: String) -> Ending {
+    Ending::Finished {
+        output,
+        repaired: false,
+    }
+}
+
+/// Whether `repair` finds less than the output `held`, in claims and wishes, or
+/// answers for fewer messages: the model then left out what stood already.
+fn says_less(repair: &Value, held: &str) -> bool {
+    let held: Value = serde_json::from_str(held).unwrap_or_default();
+    let list = |of: &Value, name: &str| {
+        let list = of.get(name).and_then(Value::as_array);
+        list.cloned().unwrap_or_default()
+    };
+    let finds = |output: &Value| {
+        let answers = list(output, "messages");
+        let wishes = answers.iter().map(|one| list(one, "from_now_on").len());
+        list(output, "claims").len() + wishes.sum::<usize>()
+    };
+    let answered = |output: &Value| {
+        let mut messages: Vec<String> = list(output, "messages")
+            .iter()
+            .filter_map(|one| Some(one.get("message")?.as_str()?.to_owned()))
+            .collect();
+        messages.sort_unstable();
+        messages.dedup();
+        messages.len()
+    };
+    finds(repair) < finds(&held) || answered(repair) < answered(&held)
 }
 
 /// The step's tools, over `snapshot`, with `finish` taking `schema` and
@@ -382,14 +412,17 @@ impl Tool for Finish<'_> {
         let stands = attempt == Attempt::First
             && checked.is_err()
             && (self.check)(&output, self.snapshot, Attempt::Repair).is_ok();
-        let held = lock().held().filter(|_| checked.is_err());
+        let held = lock().held.take();
+        let held = held
+            .filter(|held| checked.is_err() || says_less(&arguments, held))
+            .map(as_given);
         let (next, ending, reply) = match (checked, attempt) {
             (Ok(()), attempt) => (
                 attempt,
-                Some(Ending::Finished {
+                Some(held.unwrap_or_else(|| Ending::Finished {
                     output,
                     repaired: attempt == Attempt::Repair,
-                }),
+                })),
                 ToolOutput::Ok(json!({
                     "finished": true,
                     "next": "reply with one word, done",

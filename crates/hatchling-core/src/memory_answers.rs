@@ -312,6 +312,23 @@ pub fn whole_sentences(message: &str, words: &str) -> bool {
         .any(|(at, _)| starts.contains(&at) && ends.contains(&at.saturating_add(words.len())))
 }
 
+/// The neighbouring whole sentences of `message` that `quote` stands in, each
+/// time it does.
+#[must_use]
+pub fn sentences_around<'a>(message: &'a str, quote: &str) -> Vec<&'a str> {
+    let (starts, ends) = edges(message);
+    let around = message.match_indices(quote).map(|(at, quote)| {
+        let to = at.saturating_add(quote.len());
+        let start = starts.iter().filter(|start| **start <= at).max();
+        let end = ends.iter().filter(|end| **end >= to).min();
+        let end = end.copied().unwrap_or(message.len());
+        message
+            .get(start.copied().unwrap_or_default()..end)
+            .unwrap_or(message)
+    });
+    around.collect()
+}
+
 /// Where the sentences of `message` start, and where they end, in bytes.
 fn edges(message: &str) -> (Vec<usize>, Vec<usize>) {
     let small = !message.chars().any(char::is_uppercase);

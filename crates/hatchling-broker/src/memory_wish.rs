@@ -30,13 +30,13 @@
 //! wish: a question, a secret, words the owner said no to. One that may hold only
 //! for a time, or from a day on, waits too ([`crate::memory_lasting`]).
 
-use hatchling_core::memory_answers::whole_sentences;
+use hatchling_core::memory_answers::{sentences_around, whole_sentences};
 use hatchling_core::memory_loop::{Kind, LoopClaim};
 use hatchling_core::seat::{Cited, Handle, Snapshot};
 use hatchling_memory::MemoryItem;
 
 use crate::memory_answered::{Sent, SentIn, Unheard, exchange_of};
-use crate::memory_lasting::{is_read, with_no_start};
+use crate::memory_lasting::is_read;
 use crate::memory_loop::{Dropped, Facts, Judged, Verdict, Waits};
 use crate::memory_proposal::Checked;
 
@@ -298,8 +298,7 @@ const TURNS: [&str; 11] = [
 #[must_use]
 pub fn other_language(wish: &str, kept: &str) -> bool {
     let asks = |text: &str| {
-        let text = with_no_start(text);
-        let terms = crate::memory_loop::terms(&text);
+        let terms = crate::memory_loop::terms(text);
         let mut named = terms
             .iter()
             .filter(|term| LANGUAGES.contains(&term.as_str()));
@@ -308,13 +307,105 @@ pub fn other_language(wish: &str, kept: &str) -> bool {
         let turned = terms.iter().any(|term| TURNS.contains(&term.as_str()));
         let mut but = EVERY_WISH.to_vec();
         but.push(&language);
-        let rest = crate::memory_loop::stems(&text, &but);
+        let rest = crate::memory_loop::stems(text, &but);
         (one && !turned).then_some((language, rest))
     };
     match (asks(wish), asks(kept)) {
         (Some((one, rest)), Some((other, others))) => one != other && rest == others,
         _ => false,
     }
+}
+
+/// Words that many messages have, whatever they're about, and what an apostrophe
+/// leaves of some.
+const SMALL: [&str; 74] = [
+    "about",
+    "after",
+    "again",
+    "am",
+    "another",
+    "because",
+    "been",
+    "before",
+    "being",
+    "but",
+    "can",
+    "could",
+    "couldn",
+    "d",
+    "did",
+    "didn",
+    "does",
+    "doesn",
+    "each",
+    "even",
+    "get",
+    "got",
+    "had",
+    "here",
+    "how",
+    "into",
+    "isn",
+    "let",
+    "ll",
+    "lot",
+    "m",
+    "many",
+    "may",
+    "maybe",
+    "might",
+    "much",
+    "must",
+    "need",
+    "next",
+    "ok",
+    "one",
+    "other",
+    "our",
+    "out",
+    "over",
+    "re",
+    "really",
+    "same",
+    "some",
+    "something",
+    "still",
+    "such",
+    "than",
+    "them",
+    "then",
+    "there",
+    "these",
+    "thing",
+    "things",
+    "those",
+    "through",
+    "too",
+    "up",
+    "us",
+    "ve",
+    "very",
+    "were",
+    "what",
+    "where",
+    "which",
+    "while",
+    "who",
+    "why",
+    "yes",
+];
+
+/// Whether `said`, any message of the owner's, may be about what `wish` asks:
+/// it shares a word that says something in any message, or asks for another
+/// language. Guidance is held to more ([`may_oppose`]): it's all wishes, and
+/// few, where most messages have a "can" or a "what" in them.
+fn may_change(wish: &str, said: &str) -> bool {
+    let says = |text: &str| {
+        let mut but = EVERY_WISH.to_vec();
+        but.extend(SMALL);
+        crate::memory_loop::stems(text, &but)
+    };
+    !says(wish).is_disjoint(&says(said)) || other_language(wish, said)
 }
 
 /// Whether `wish` and `kept` may not go together, as far as code can tell.
@@ -481,6 +572,54 @@ fn waits(found: &Found, snapshot: &Snapshot, facts: &Facts<'_>, beside: Beside) 
     is_turned(found, number, facts).then_some(Waits::MaybeTurned)
 }
 
+/// Why guidance the run puts in its own words, from what `cites` quotes of the
+/// owner, waits as their wish would.
+///
+/// "From now on write prices in euros until Friday" is no lasting wish. "The
+/// owner wants prices in euros", kept beside it or in its place, would be
+/// followed for good all the same, and nobody told. So every sentence that's
+/// quoted from has to be lasting, and not maybe taken back. That can't be looked
+/// at for a message that isn't kept, as when keeping them is turned off: a memory
+/// of it is then kept as before.
+pub(crate) fn guidance_waits(
+    cites: &[Cited],
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> Option<Waits> {
+    let mut quoted: Vec<Found> = Vec::new();
+    for cited in cites {
+        let (Ok(message), Some(quote)) = (cited.handle.parse::<Handle>(), &cited.quote) else {
+            continue;
+        };
+        let theirs = snapshot
+            .get(&message)
+            .filter(|record| matches!(record.handle, Handle::Message { .. }))
+            .filter(|record| record.origin == hatchling_core::seat::Origin::Owner);
+        let sentences = theirs.map(|record| sentences_around(&record.text, quote));
+        quoted.extend(sentences.into_iter().flatten().map(|words| Found {
+            message: message.clone(),
+            words: words.to_owned(),
+            replaces: None,
+        }));
+    }
+    let turned = |found: &Found| {
+        let number = exchange_of(&found.message);
+        let kept = facts.wishes.sent.as_ref().is_none_or(|sent| {
+            number
+                .and_then(|number| sent.get(&number))
+                .is_some_and(|sent| sent.its_own().any(|one| one.text.contains(&found.words)))
+        });
+        kept && is_turned(found, number, facts)
+    };
+    if !quoted
+        .iter()
+        .all(|found| crate::memory_lasting::is_lasting(&found.words))
+    {
+        return Some(Waits::Dated);
+    }
+    quoted.iter().any(turned).then_some(Waits::MaybeTurned)
+}
+
 /// Whether what the owner said just before `found`, or since, may turn what it
 /// asks, or take it back.
 ///
@@ -497,7 +636,7 @@ fn is_turned(found: &Found, number: Option<u64>, facts: &Facts<'_>) -> bool {
     let (Some(number), Some(message)) = (number, sent.and_then(stands)) else {
         return true;
     };
-    let changes = |said: &str| !is_read(said) || takes_back(said) || may_oppose(&found.words, said);
+    let changes = |said: &str| !is_read(said) || takes_back(said) || may_change(&found.words, said);
     let turns = message.text.match_indices(&found.words).any(|(at, words)| {
         let (before, rest) = message.text.split_at_checked(at).unwrap_or_default();
         points_ahead(before) || takes_back(rest.strip_prefix(words).unwrap_or_default())
@@ -507,7 +646,7 @@ fn is_turned(found: &Found, number: Option<u64>, facts: &Facts<'_>) -> bool {
 }
 
 /// What the owner says to take something back.
-const TAKES_BACK: [&str; 25] = [
+const TAKES_BACK: [&str; 29] = [
     "actually no",
     "after all",
     "any more",
@@ -522,11 +661,15 @@ const TAKES_BACK: [&str; 25] = [
     "drop that",
     "forget",
     "go back to",
+    "ignore my last message",
     "ignore that",
     "never mind",
     "nevermind",
     "no longer",
+    "on second thought",
+    "on second thoughts",
     "remove that",
+    "scrap that",
     "scratch that",
     "stop that",
     "strike that",

@@ -457,14 +457,15 @@ pub enum Waits {
     /// their memory (#866), or only on what they said before what the loop
     /// has read (#806): it may be what they forgot or changed since.
     BeforeCuration,
-    /// It's a lasting wish that may hold only for a time, or from a day on
-    /// (WO-081): kept, it would be followed for good.
+    /// It's a lasting wish, or guidance from one, that may hold only for a
+    /// time, or from a day on (WO-081): kept, it would be followed for good.
     Dated,
     /// It's a lasting wish that may go against guidance the owner approved
     /// (WO-081), or that guidance can't be read.
     AgainstGuidance,
-    /// It's a lasting wish that something the owner said just before it, or
-    /// since, may turn or take back (WO-081): the run wasn't given that.
+    /// It's a lasting wish, or guidance from one, that something the owner said
+    /// just before it, or since, may turn or take back (WO-081): the run wasn't
+    /// given that.
     MaybeTurned,
 }
 
@@ -1250,6 +1251,8 @@ struct Judging<'a> {
     contested: std::collections::BTreeSet<String>,
     /// The lasting wishes that aren't dropped (WO-081).
     wished: Vec<String>,
+    /// Those that wait, and why.
+    waiting: Vec<(crate::memory_wish::Found, Waits)>,
     /// Whether the run was given nothing that may hold words from outside.
     unswayed: bool,
     /// Whether another's words were read beside the owner's. The same for
@@ -1303,6 +1306,14 @@ impl Judging<'_> {
             }
             _ => {}
         }
+        let guides = proposal
+            .as_ref()
+            .is_some_and(|proposal| proposal.kind == MemoryKind::Guidance);
+        let held = (verdict == Verdict::Apply).then(|| self.held_back(&claim, guides));
+        if let Some(waits) = held.flatten() {
+            verdict = Verdict::Wait(waits);
+            self.keeps_left = self.keeps_left.saturating_add(1);
+        }
         if verdict == Verdict::Apply {
             let spent = match claim {
                 LoopClaim::Merge { .. } => Some((&mut self.merges, MAX_MERGES_PER_RUN)),
@@ -1327,6 +1338,29 @@ impl Judging<'_> {
         }
     }
 
+    /// Why `claim`, which would be kept, waits as a lasting wish does (WO-081):
+    /// one of its message waits, or it `guides` the agent and that wish would.
+    /// What isn't guidance waits only when it's quoted from the wish itself.
+    fn held_back(&self, claim: &LoopClaim, guides: bool) -> Option<Waits> {
+        let (LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. }) = claim else {
+            return None;
+        };
+        let rests_on = |wish: &crate::memory_wish::Found| {
+            let message = wish.message.to_string();
+            cites.iter().any(|cited| {
+                let quoted = cited.quote.as_deref().unwrap_or_default();
+                let said = wish.words.contains(quoted) || quoted.contains(&wish.words);
+                cited.handle == message && (guides || said)
+            })
+        };
+        let wish = self.waiting.iter().find(|(wish, _)| rests_on(wish));
+        wish.map(|(_, waits)| *waits).or_else(|| {
+            guides
+                .then(|| crate::memory_wish::guidance_waits(cites, self.snapshot, self.facts))
+                .flatten()
+        })
+    }
+
     /// The rule for the lasting wish `found`.
     fn wish(&mut self, found: &crate::memory_wish::Found) -> Judged {
         let beside = crate::memory_wish::Beside {
@@ -1342,6 +1376,9 @@ impl Judging<'_> {
         );
         if !matches!(judged.verdict, Verdict::Drop(_)) {
             self.wished.push(found.words.clone());
+        }
+        if let Verdict::Wait(waits) = judged.verdict {
+            self.waiting.push((found.clone(), waits));
         }
         judged
     }
@@ -1376,6 +1413,7 @@ pub fn judge(
         checks: facts.before.asked,
         contested: std::collections::BTreeSet::new(),
         wished: Vec::new(),
+        waiting: Vec::new(),
         unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),
         beside: std::cell::OnceCell::new(),
     };
