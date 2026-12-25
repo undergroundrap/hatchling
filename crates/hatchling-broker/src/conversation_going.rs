@@ -148,8 +148,8 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be told.
-    fn next_known(vault: &SealedVault<'_>) -> Result<u64, String> {
+    pub(super) fn next_known(vault: &SealedVault<'_>) -> Result<u64, String> {
         Self::index_unless_lost(vault)?
-            .map_or_else(|| Self::past_those_set_aside(vault), |index| Ok(index.next))
+            .map_or_else(|| Self::past_all(vault), |index| Ok(index.next))
     }
 }

@@ -53,7 +53,7 @@ Each level asks you to confirm, and takes a backup first:
 
 | Command | Clears | Keeps |
 | --- | --- | --- |
-| `reset conversation` | The conversation, and everything you wrote in earlier ones that the agent could still search; the agent's computer's room disk is closed, and keeps its files | Everything else |
+| `reset conversation` | The conversation, and everything you wrote in earlier ones that the agent could still search, and the note of when you last cleaned up your memory, which goes by its exchanges; the agent's computer's room disk is closed, and keeps its files | Everything else |
 | `reset agent` | The conversation and what you wrote in earlier ones, memory, goals, schedules and what it made, its room disk and the files it handed you (the Library) included | Your API keys, sign-ins, security keys and backup codes |
 | `reset everything` | All of that, your API keys and sign-ins, the sites you allowed and those you blocked for good, and the keyring | Your settings. Security keys aren't changed |
 

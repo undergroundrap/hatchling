@@ -243,12 +243,12 @@ fn a_reading_counts_while_the_list_doesnt_decode() {
     let _ = keep(&store, Conversation::default(), 0..1);
     store.start_new(|| {}).unwrap();
     let _ = keep(&store, Conversation::default(), 1..2);
-    assert_eq!(store.loop_still_has(&[0, 1]), Ok(true));
+    assert_eq!(store.loop_still_has(&[0, 1], |_, _| true), Ok(true));
     plant(&vault(&config, &key), ASIDE, b"{");
-    assert_eq!(store.loop_still_has(&[0]), Ok(false));
+    assert_eq!(store.loop_still_has(&[0], |_, _| true), Ok(false));
     let given: Vec<u64> = read(&store).into_iter().map(|(number, _)| number).collect();
     assert_eq!(given, [1]);
-    assert_eq!(store.loop_still_has(&given), Ok(true));
+    assert_eq!(store.loop_still_has(&given, |_, _| true), Ok(true));
 }
 
 /// #797: one both set aside and still kept, as a keep stopped between the
@@ -357,6 +357,9 @@ fn numbers_go_on_past_what_was_set_aside() {
     store.start_new(|| {}).unwrap();
     store.release(0, &[]).unwrap();
     let vault = vault(&config, &key);
+    // As in a store from before what says how far the numbers got.
+    let counted = "numbers".parse().unwrap();
+    vault.remove(&counted).unwrap();
     plant(&vault, super::super::INDEX, b"not json");
     assert_eq!(
         store.resume_or_start_new(),
@@ -367,6 +370,7 @@ fn numbers_go_on_past_what_was_set_aside() {
     // With no index at all, a keep numbers on too: past those let go.
     store.release(3, &[]).unwrap();
     vault.remove(&super::super::INDEX.parse().unwrap()).unwrap();
+    vault.remove(&counted).unwrap();
     let _ = keep(&store, Conversation::default(), 4..5);
     assert_eq!(read(&store), numbers(4, 5, false));
     // And with nothing set aside or let go, from 0.
@@ -627,6 +631,24 @@ fn a_list_naming_no_slot_or_a_number_twice_is_corrupt() {
         plant(&vault, "aside", list.as_bytes());
         let read = ConversationStore::read_aside(&vault);
         assert_eq!(matches!(read, Ok(Listed::Read(_))), whole, "{list}");
+    }
+}
+
+/// Whether a number still names the exchange the loop was given is asked of
+/// what's there now, also of one set aside: another one's words are told.
+#[test]
+fn what_is_set_aside_is_compared_by_its_words() {
+    let (config, _scratch, key) = kept("same-words");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let _ = keep(&store, Conversation::default(), 0..2);
+    store.start_new(|| {}).unwrap();
+    let _ = keep(&store, Conversation::default(), 2..3);
+    let same = |number, there: &ChatExchange| *there == said(number);
+    assert_eq!(store.loop_still_has(&[0, 1, 2], same), Ok(true));
+    for other in 0..3 {
+        let one_differs = |number, there: &ChatExchange| number != other || *there != said(other);
+        let still = store.loop_still_has(&[0, 1, 2], one_differs);
+        assert_eq!(still, Ok(false), "{other}");
     }
 }
 
