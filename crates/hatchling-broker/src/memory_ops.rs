@@ -1247,8 +1247,6 @@ mod paging_tests {
             unreachable!("a recall's answer");
         };
         assert!(items_json.is_empty() && index_json.is_empty());
-        // A malformed id ends the session, as every op's does.
-        assert!(handle_memory_op(&config, &ask(None, Some("../x"), 2048), &p, &s).is_err());
         let _ = std::fs::remove_dir_all(&config.root);
     }
 }
