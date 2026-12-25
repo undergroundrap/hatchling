@@ -444,3 +444,28 @@ fn what_an_exchange_answered_doesnt_go_on() {
     assert!(store.next_number().unwrap() >= 128);
     assert!(store.carried().unwrap().records.is_empty(), "it answered");
 }
+
+/// "Delete what I wrote in this one" still reaches what was written before the
+/// numbers went on, and nothing of an earlier conversation.
+#[test]
+fn it_stays_the_conversation_the_messages_were_sent_in() {
+    let (config, _scratch, key) = kept("numbers-back-said");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let says = |text: &str| said.keep(&new(text), || true, || 0).unwrap();
+    says("In an earlier one.");
+    keep(&store, "In an earlier one.");
+    store.start_new(|| {}).unwrap();
+    says("Before.");
+    keep(&store, "Before.");
+    plants(&config, &key, br#"{"below":128}"#);
+    store.resume().unwrap();
+    assert!(store.next_number().unwrap() >= 128);
+    says("After.");
+    keep(&store, "After.");
+    let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert_eq!((gone.messages, gone.maybe), (2, false));
+    let left = said.read().unwrap().messages;
+    let left: Vec<_> = left.iter().map(|message| &*message.text).collect();
+    assert_eq!(left, ["In an earlier one."]);
+}
