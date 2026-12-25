@@ -413,6 +413,8 @@ fn a_conversation_that_read_from_outside_or_ask_me_puts_it_on_a_card() {
 fn a_card_says_why_its_memory_waits() {
     use super::{Heard, asks_because, waits_because};
     let whys = [
+        asks_because((true, false), true, Heard::Pasted),
+        asks_because((true, true), true, Heard::Outside),
         asks_because((true, true), true, Heard::Clean),
         asks_because((false, true), true, Heard::Clean),
         asks_because((false, false), true, Heard::Clean),
@@ -422,7 +424,19 @@ fn a_card_says_why_its_memory_waits() {
     ];
     let distinct: std::collections::BTreeSet<_> = whys.into_iter().collect();
     assert_eq!(distinct.len(), whys.len());
-    let [said_no, asks, full, pasted, outside, later] = whys;
+    let [
+        no_pasted,
+        no_outside,
+        said_no,
+        asks,
+        full,
+        pasted,
+        outside,
+        later,
+    ] = whys;
+    let no = "You said no to keeping these words before, and they're asked ";
+    assert!(no_pasted.starts_with(no) && no_pasted.contains("from words you pasted"));
+    assert!(no_outside.starts_with(no) && no_outside.contains("that read from outside"));
     assert!(said_no.starts_with("You said no to keeping these words before"));
     assert!(asks.starts_with("You have Hatchling ask before it keeps anything"));
     assert!(full.starts_with("As many memories as may be were kept"));

@@ -2725,6 +2725,15 @@ test('sending: the typed send_message action under the UI\'s request id, with ho
         assert.equal(settled.state, state);
         assert.match(settled.detail, words);
     }
+    // The setting its words were written under goes with it; in one that shares now, they're the owner's again (WO-082).
+    for (const [index, shares] of ['separate', 'shared', null].entries()) {
+        const id = `apart-${index}`;
+        const outcome = adapter.chatSession.send({ id, command, shares });
+        await flush();
+        assert.deepEqual(transport.last().action, { action: 'send_message', chat_id: 'local', text: 'Hello', ...(shares === null ? {} : { memory: shares }) });
+        answer(transport, id, { result: 'refused', reason: 'chat_shares' });
+        assert.deepEqual(await outcome, { state: 'rejected', detail: 'you wrote it while this chat was separate, and this chat shares its memory now. Send it again if you want it here.', isBack: true });
+    }
     const lost = adapter.chatSession.send({ id: 'lost', command });
     await flush();
     transport.drop();
@@ -2945,6 +2954,9 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     answer(transport, 'r3', { result: 'refused', reason: 'unavailable' });
     assert.deepEqual(await refused, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } });
     // What a side chat can't take, or one that's gone, was never done: why is in words (WO-078).
+    const apart = client.request('r6', { ...action, memory: 'separate' });
+    answer(transport, 'r6', { result: 'refused', reason: 'chat_shares' });
+    assert.deepEqual(await apart, { kind: 'unsent', detail: 'This chat shares its memory now, so nothing was sent.', isShared: true });
     for (const [id, reason, detail] of [['r4', 'no_such_chat', 'This chat was deleted, so nothing was done.'], ['r5', 'main_chat_only', 'Only the main chat can do this, so nothing was done. Open it and try again there.']]) {
         const elsewhere = client.request(id, action);
         answer(transport, id, { result: 'refused', reason });

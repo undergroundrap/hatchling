@@ -473,6 +473,7 @@ mod tests {
             action: UiAction::SendMessage {
                 chat_id: String::from("local"),
                 text: String::from("hi"),
+                memory: None,
             },
         };
         let subscribe = UiRequest::Subscribe { after_seq: None };

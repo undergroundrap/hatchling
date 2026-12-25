@@ -77,6 +77,19 @@ impl Chat<'_> {
         assert!(self.answered(text, None));
     }
 
+    /// What a run there keeps of the owner in `text`: its id.
+    fn remembers(&self, text: &str) -> String {
+        let at = u64::try_from(now()).unwrap();
+        let proposal = crate::memory_proposal::Asked::about_owner(text);
+        let proposal = crate::memory_proposal::check(&proposal, at).unwrap();
+        let record = hatchling_memory::KeptRecord::owner_words(at);
+        let kept = crate::memory_keep::keep_as(&self.config, &proposal, record, now(), None);
+        let Ok(crate::memory_keep::Keeping::Kept { id }) = kept else {
+            unreachable!("it wasn't kept");
+        };
+        id.to_string()
+    }
+
     /// Of each kind that deleting them all takes: a message, its exchange,
     /// a run at work on another, and words held.
     fn has_all(&self, text: &str) {
@@ -674,6 +687,37 @@ fn a_search_doesnt_say_that_a_separate_chat_has_any() {
     });
 }
 
+/// The night reads the main chat alone, and each chat numbers its own. So what
+/// the owner forgets in a side chat that shares is marked by the main chat's
+/// number, be the side chat's lower or higher: nothing said there before
+/// brings it back, and what's said there since doesn't wait. A chat kept
+/// separate marks nothing (WO-082).
+#[test]
+fn a_forget_in_a_side_chat_is_marked_as_the_main_chat_counts() {
+    let ask = "Please forget my parking spot.";
+    for (in_main, in_taxes) in [(3, 1), (1, 3)] {
+        sides(&format!("said-sides-curated-{in_main}"), |world, chats| {
+            let [main, taxes, trip] = chats;
+            for (chat, count) in [(main, in_main), (taxes, in_taxes)] {
+                for _ in 0..count {
+                    chat.says("The hall is free.");
+                }
+            }
+            let marked = || crate::memory_curated::before(&main.config.scheduler.owners());
+            let forgets_one = |chat: &Chat<'_>| {
+                let id = chat.remembers("Their parking spot is B14 on level 3.");
+                let given = BTreeSet::from([id.clone(), format!("user/{id}")]);
+                let forgot = forgets_given(chat, &chat.writes(ask), (ask, &given), &id);
+                assert_eq!(forgot, MemoryResult::Forgotten);
+            };
+            forgets_one(&trip.separate(world));
+            assert_eq!(marked(), None, "a separate chat's is none of the night's");
+            forgets_one(taxes);
+            assert_eq!(marked(), Some(in_main), "the side chat has {in_taxes}");
+        });
+    }
+}
+
 /// A run that forgets a memory at the owner's word lets go of the messages it
 /// could find itself, and the owner is told of those alone, and that there are
 /// others (WO-082). On their own page it's every chat's.
@@ -682,17 +726,6 @@ fn a_forget_reaches_the_messages_found_from_its_chat() {
     const PARKING: &str = "Their parking spot is B14 on level 3.";
     const SAID: &str = "My parking spot is B14 on level 3.";
     let ask = "Please forget my parking spot.";
-    let remembers = |chat: &Chat<'_>| -> String {
-        let proposal = crate::memory_proposal::Asked::about_owner(PARKING);
-        let at = u64::try_from(now()).unwrap();
-        let proposal = crate::memory_proposal::check(&proposal, at).unwrap();
-        let record = hatchling_memory::KeptRecord::owner_words(at);
-        let kept = crate::memory_keep::keep_as(&chat.config, &proposal, record, now(), None);
-        let Ok(crate::memory_keep::Keeping::Kept { id }) = kept else {
-            unreachable!("it wasn't kept");
-        };
-        id.to_string()
-    };
     for in_apart in [false, true] {
         sides(&format!("said-sides-reach-{in_apart}"), |world, chats| {
             let [main, taxes, trip] = chats;
@@ -705,7 +738,7 @@ fn a_forget_reaches_the_messages_found_from_its_chat() {
             let answered = || [main, taxes, &apart].map(|chat| !chat.loop_reads(SAID).0.is_empty());
             assert_eq!(answered(), [true; 3]);
             let from = if in_apart { &apart } else { main };
-            let id = remembers(from);
+            let id = from.remembers(PARKING);
             let cell = from.writes(ask);
             let given = BTreeSet::from([id.clone(), format!("user/{id}")]);
             let forgot = forgets_given(from, &cell, (ask, &given), &id);
@@ -722,7 +755,7 @@ fn a_forget_reaches_the_messages_found_from_its_chat() {
             assert!(told.contains(&gone));
             assert!(told.ends_with(crate::said::NOT_LOOKED_AT), "it says so");
             // The owner's own page leaves none.
-            let id = format!("user/{}", remembers(main));
+            let id = format!("user/{}", main.remembers(PARKING));
             let op = hatchling_core::ui::KeptOp::Forget { id };
             let done = crate::memory_loop_report::handle(&main.config, main.key, &op);
             let hatchling_core::ui::KeptResult::Forgotten { messages, .. } = done else {

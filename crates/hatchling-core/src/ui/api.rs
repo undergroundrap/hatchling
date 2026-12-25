@@ -318,6 +318,7 @@ mod tests {
                 action(UiAction::SendMessage {
                     chat_id: id(),
                     text: id(),
+                    memory: None,
                 }),
                 ApiRequest::SendMessage,
             ),

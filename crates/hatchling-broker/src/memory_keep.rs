@@ -721,15 +721,24 @@ fn first_automatic(config: &Config) -> &'static str {
 
 /// Why a memory asked `in_chat` (or by a run), heard as `heard`, is put to the
 /// owner on a card, in their words: they `refused` its words before, or its
-/// words aren't plainly theirs, or they have it `asks` first. With none of
-/// those, as many as may be were kept by themselves today.
+/// words aren't plainly theirs, which is said beside the first, or they have
+/// it `asks` first. With none of those, as many as may be were kept by
+/// themselves today.
 pub(crate) const fn asks_because(
     (refused, asks): (bool, bool),
     in_chat: bool,
     heard: Heard,
 ) -> &'static str {
     if refused {
-        return "You said no to keeping these words before, so it's kept only if you approve it.";
+        return match (in_chat, heard) {
+            (true, Heard::Outside) => {
+                "You said no to keeping these words before, and they're asked in a conversation that read from outside, so it's kept only if you approve it."
+            }
+            (true, Heard::Pasted) => {
+                "You said no to keeping these words before, and they're asked from words you pasted, which may not be yours, so it's kept only if you approve it."
+            }
+            _ => "You said no to keeping these words before, so it's kept only if you approve it.",
+        };
     }
     match (in_chat && matches!(heard, Heard::Clean), asks) {
         (true, true) => {
@@ -1358,27 +1367,23 @@ fn history_of(
 
 /// What the owner's memory `listed`, by its id as their page lists it, says,
 /// and what each it had replaced said, back to the first: what a message of
-/// theirs is held to when they forget it (WO-081). Nothing when it's gone or
-/// doesn't read: then nothing goes with it.
-pub(crate) fn words_of(config: &Config, listed: &str) -> Vec<String> {
+/// theirs is held to when they forget it (WO-081). One a side chat has of its
+/// own is read there (WO-082). `None` when `listed` names none of theirs, or
+/// the one it names can't be read: whether a message says it isn't known then.
+pub(crate) fn words_of(config: &Config, listed: &str) -> Option<Vec<String>> {
+    let own = of_its_chat(config, listed);
+    let (config, listed) = own
+        .as_ref()
+        .map_or((config, listed), |(own, id)| (own, id.as_str()));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let Ok((principal, store)) = open(config) else {
-        return Vec::new();
-    };
-    let Some((scope, id)) = parse_kept_id(listed, &principal) else {
-        return Vec::new();
-    };
-    let Ok(Some(item)) = store.recall(&principal, &scope, &id, now) else {
-        return Vec::new();
-    };
-    let replaced = history_of(&store, &principal, &item, now)
-        .map(|(_, retired)| retired)
-        .unwrap_or_default();
-    std::iter::once(item.content)
-        .chain(replaced.into_iter().map(|old| old.content))
-        .collect()
+    let (principal, store) = open(config).ok()?;
+    let (scope, id) = parse_kept_id(listed, &principal)?;
+    let item = store.recall(&principal, &scope, &id, now).ok()??;
+    let (_, replaced) = history_of(&store, &principal, &item, now).ok()?;
+    let replaced = replaced.into_iter().map(|old| old.content);
+    Some(std::iter::once(item.content).chain(replaced).collect())
 }
 
 /// Adds what `item`'s record names as replaced or merged to `named`, by
@@ -1707,8 +1712,16 @@ fn in_its_chat(config: &Config, op: &KeptOp) -> Option<(Config, KeptOp)> {
     } else {
         return None;
     };
-    let (chat, memory) = id.split_once('/')?;
-    Some((of_chat(config, chat)?, of(format!("user/{memory}"))))
+    let (config, id) = of_its_chat(config, id)?;
+    Some((config, of(id)))
+}
+
+/// What a memory's id as it's listed, `listed`, names in the side chat that
+/// has it of its own (WO-082): that chat's place, and its id there. `None`
+/// for one of the shared memory, and for a chat that isn't this broker's.
+fn of_its_chat(config: &Config, listed: &str) -> Option<(Config, String)> {
+    let (chat, memory) = listed.split_once('/')?;
+    Some((of_chat(config, chat)?, format!("user/{memory}")))
 }
 
 /// `config` with the memory the side chat `chat` has of its own (WO-082) in
@@ -1771,13 +1784,14 @@ fn first_says_where(config: &Config, mut page: KeptResult, after: Option<&str>) 
 }
 
 /// The side chats that keep something of their own (WO-082), by id. One whose
-/// memory can't be read is among them: it may.
+/// memory can't be read is among them: it may. So is every one, when it can't
+/// be read which have any.
 fn keeping_their_own(config: &Config) -> Vec<String> {
     let chats = match crate::memory_sealed::with_own(&config.scheduler.conversation) {
         Ok(chats) => chats,
         Err(error) => {
             tracing::error!(%error, "which side chats keep memories of their own can't be read");
-            return Vec::new();
+            return board(config).side_chats();
         }
     };
     let now = SystemTime::now()

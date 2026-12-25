@@ -213,6 +213,7 @@ export class App implements AppContext {
         dialogRoot.after(this.callRoot, this.waiting.root, this.modelSaid);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
+        this.delivery.sharing = chatId => this.sideChats?.sharing(chatId) ?? null;
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
         this.tray = adapter.inbox === undefined ? undefined : trayFor(this, adapter.inbox, chatId => this.drafts.read(chatId).text, this.frame.soon);
         for (const draft of this.delivery.savedDrafts())

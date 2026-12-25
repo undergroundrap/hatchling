@@ -1530,6 +1530,7 @@ mod tests {
                     UiAction::SendMessage {
                         chat_id: String::from("local"),
                         text: String::from("hi"),
+                        memory: None,
                     },
                 ),
             ] {

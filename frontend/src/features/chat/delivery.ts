@@ -1,6 +1,7 @@
 import { Conversations } from '../../session/conversations.js';
 import type { NewAsked, WrittenFor } from '../../session/conversations.js';
 import type { ProtocolAdapter } from '../../protocol/models.js';
+import type { ChatSharing } from '../../session/side-chats.js';
 import type { ChatSendCommand, ChatSessionPort, ConnectionState, DeliveryOutcome, HistoryState, PendingPhase, ReliabilityScenario, SavedDraft, SavedSend } from '../../session/chat-session.js';
 export interface OutboxItem {
     readonly id: string;
@@ -17,6 +18,8 @@ export interface OutboxItem {
     isForChoice?: boolean;
     /** The conversation it's for: said of all but what's from before a reload, until the owner has that go. */
     written?: WrittenFor;
+    /** What its side chat was shown to share as the owner sent it: kept over a reload, and sent with it (WO-082). */
+    shares?: ChatSharing | null;
     /** It waited for a choice of a model, or for its files: another conversation may be open by now. */
     hasWaited?: boolean;
 }
@@ -48,6 +51,8 @@ export class ChatDelivery {
     choosing: () => boolean = () => false;
     /** Settles a message sent for a choice of a model that's still in its box, waiting for its files: the one that isn't sent now. */
     boxEnded: (isTaken: boolean) => Pick<SentBack, 'chatId' | 'text'> | null = () => null;
+    /** What a side chat is shown to share: null of the main chat, and in the demo. */
+    sharing: (chatId: string) => ChatSharing | null = () => null;
     /** Puts what waited and isn't sent after all back in its box. */
     returned: (back: readonly SentBack[]) => void = () => undefined;
     private readonly conversations: Conversations;
@@ -185,24 +190,26 @@ export class ChatDelivery {
         const batchId = `${this.prefix}-${++this.serial}`;
         const { written, isForChoice } = waited ?? { written: this.writtenFor(chatId), isForChoice: this.choosing() };
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, hasWaited: waited !== undefined });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, shares: written?.shares ?? null, hasWaited: waited !== undefined });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;
     }
     resumeRecovered(): void {
         this.pausedAfterRestore = false;
+        // Which chat they were written in, one that shares or one kept separate, is still as it was.
         for (const item of this.items)
-            this.sendNow(item);
+            this.sendNow(item, item.shares);
         this.publish();
         this.pump();
     }
     /** The conversation a message sent in the chat now is for. */
-    writtenFor(chatId: string): WrittenFor { return this.conversations.writtenFor(chatId); }
-    /** The owner sends `item` anew: it's for what's chosen, and open, now. */
-    private sendNow(item: OutboxItem): void {
+    writtenFor(chatId: string): WrittenFor { return { ...this.conversations.writtenFor(chatId), shares: this.sharing(chatId) }; }
+    /** The owner sends `item` anew: it's for what's chosen, and open, now, and for the chat as it is but where `shares` says how it was. */
+    private sendNow(item: OutboxItem, shares?: ChatSharing | null): void {
         item.isForChoice = this.choosing();
         item.written = this.writtenFor(item.command.chatId);
+        item.shares = shares ?? item.written.shares ?? null;
         item.hasWaited = false;
     }
     /** A choice of a model is settled: what waited for it goes on, where it still fits. Not taken (`why`), what was sent for it is taken out, and returned. */
@@ -448,7 +455,7 @@ export class ChatDelivery {
         }, this.timeoutMs);
         this.watchdogs.set(item.id, timer);
         try {
-            const outcome = this.port ? await this.port.send({ id: item.id, command: item.command }) : await this.legacySend(item.command);
+            const outcome = this.port ? await this.port.send({ id: item.id, command: item.command, shares: item.shares ?? null }) : await this.legacySend(item.command);
             if (!this.disposed && item.generation === generation)
                 this.settle(item, outcome);
         }
@@ -487,6 +494,8 @@ export class ChatDelivery {
             item.messageId = outcome.messageId;
             item.detail = '';
         }
+        else if (outcome.state === 'rejected' && outcome.isBack === true)
+            this.sendBack(item, outcome.detail);
         else if (outcome.state === 'rejected') {
             item.phase = 'failed';
             item.detail = outcome.detail;
@@ -499,6 +508,11 @@ export class ChatDelivery {
             this.active.delete(item.command.chatId);
             clearTimeout(this.watchdogs.get(item.id));
         }
+    }
+    /** `item` was written while its chat was separate, and the chat shares now (`why`): it's back in its box, with what waits behind it and was written then too. */
+    private sendBack(item: OutboxItem, why: string): void {
+        const then = this.items.filter(other => other === item || (other.command.chatId === item.command.chatId && other.phase === 'queued' && other.shares === 'separate'));
+        this.returned(this.takeOut(new Map(then.map(other => [other, why]))));
     }
     private observeHistory(): void {
         const histories = this.port?.getSnapshot().histories ?? {};
@@ -523,7 +537,7 @@ export class ChatDelivery {
         const outbox: SavedSend[] = [];
         for (const item of this.items)
             if (item.phase !== 'accepted')
-                outbox.push({ id: item.id, batchId: item.batchId, command: item.command, phase: item.phase, detail: item.detail });
+                outbox.push({ id: item.id, batchId: item.batchId, command: item.command, phase: item.phase, detail: item.detail, ...(item.shares ? { shares: item.shares } : {}) });
         try {
             this.persisted = this.port?.saveRecovery?.({ version: 1, drafts: [...this.drafts.values()], outbox }) ?? false;
         }

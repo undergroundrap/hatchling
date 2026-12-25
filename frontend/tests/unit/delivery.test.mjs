@@ -409,6 +409,45 @@ test('messages from before a reload, taken up while the model is being changed, 
     await tick();
     assert.deepEqual([h.calls, h.delivery.entries('main').map(item => item.id)], [[], ['sent']], 'one that may have arrived isn\'t put back');
 });
+test('words written while a chat was separate are back in its box once it shares, with what waits behind them (WO-082)', async (t) => {
+    const why = 'you wrote it while this chat was separate.';
+    const h = cleanup(t, harness({ connection: 'offline', send: (request, accept) => request.shares === 'separate' && request.command.chatId === 'chat-1' ? { state: 'rejected', detail: why, isBack: true } : accept(request) }));
+    const now = { 'chat-1': 'separate', 'chat-2': 'separate' };
+    h.delivery.sharing = chatId => now[chatId] ?? null;
+    const back = [];
+    h.delivery.returned = given => { back.push(...given); };
+    for (const [chatId, text] of [['chat-1', 'One'], ['chat-1', 'Two'], ['chat-2', 'Three'], ['chat-2', 'Six'], ['main', 'Four']])
+        h.delivery.enqueue(chatId, text, []);
+    now['chat-1'] = 'shared';
+    // Written since, it's for the chat as it is.
+    h.delivery.enqueue('chat-1', 'Five', []);
+    h.emit('ready');
+    await tick();
+    assert.deepEqual(back, [{ chatId: 'chat-1', why, text: 'One\n\nTwo', files: [] }]);
+    assert.deepEqual(h.calls.map(({ command, shares }) => [command.text, shares]).toSorted(), [['Five', 'shared'], ['Four', null], ['One', 'separate'], ['Six', 'separate'], ['Three', 'separate']]);
+    assert.deepEqual([h.delivery.count('chat-1'), h.delivery.attention('chat-1')], [0, false], 'nothing of them waits');
+});
+test('what a chat shared as its words were sent is kept over a reload, and sent with them; tried again, they’re for it as it is (WO-082)', async (t) => {
+    const first = cleanup(t, harness({ connection: 'offline' }));
+    first.delivery.sharing = chatId => chatId === 'main' ? null : 'separate';
+    for (const chatId of ['main', 'chat-1'])
+        first.delivery.enqueue(chatId, 'kept', []);
+    const recovery = parseRecovery(JSON.stringify(first.saved()));
+    assert.deepEqual(recovery.outbox.map(item => item.shares), [undefined, 'separate']);
+    // A word that isn't one of the two is none.
+    assert.equal(parseRecovery(JSON.stringify({ ...recovery, outbox: [{ ...recovery.outbox[1], shares: 'borrows' }] })).outbox[0].shares, undefined);
+    let isTaken = false;
+    const h = cleanup(t, harness({ recovery, send: (request, accept) => isTaken ? accept(request) : { state: 'rejected', detail: 'Not now.' } }));
+    h.delivery.sharing = chatId => chatId === 'main' ? null : 'shared';
+    h.delivery.resumeRecovered();
+    await tick();
+    const sent = () => h.calls.filter(call => call.command.chatId === 'chat-1').map(call => call.shares);
+    assert.deepEqual(sent(), ['separate']);
+    isTaken = true;
+    h.delivery.retry(h.delivery.entries('chat-1')[0].id);
+    await tick();
+    assert.deepEqual(sent(), ['separate', 'shared']);
+});
 test('a message that waited goes only where the open conversation is known, and is the one it was sent in', async (t) => {
     const command = { type: 'chat.send', chatId: 'main', text: 'kept' };
     for (const [isRestored, isStarted, isAllIn, why] of [[true, true, true, /may be in another/u], [false, true, true, /may be in another/u], [true, false, true, null], [false, false, true, null], [false, false, false, /isn’t known which/u]]) {

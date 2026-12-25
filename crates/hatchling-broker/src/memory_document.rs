@@ -621,15 +621,19 @@ fn save_checked(
         Ok(again) => return changed_since(&again),
         Err(result) => return result,
     }
-    let out: Vec<String> = planned
+    let Some(out) = planned
         .changes
         .iter()
         .filter_map(|change| match change {
             Change::Forget { id } => Some(crate::memory_keep::words_of(config, id)),
             Change::Keep { .. } | Change::Correct { .. } | Change::Rekind { .. } => None,
         })
-        .flatten()
-        .collect();
+        .collect::<Option<Vec<Vec<String>>>>()
+        .map(|out| out.concat())
+    else {
+        tracing::error!("the owner's memory file wasn't saved: what it leaves out can't be read");
+        return KeptResult::Failed;
+    };
     if let Err(error) = apply(config, &store, &principal, &planned, now) {
         tracing::error!(%error, "the owner's memory file was saved only in part");
         return KeptResult::Failed;

@@ -731,6 +731,27 @@ fn a_chat_shares_again_only_once_its_kept_where_the_agent_starts() {
     assert_eq!(told(), [&line, &line, &line, &line].map(Clone::clone));
 }
 
+/// A chat whose line can't be written stays separate, with all that its next
+/// run would have been given (WO-082): what Hatchling notes for it, and that it
+/// may be kept going.
+#[test]
+fn a_chat_that_cant_be_set_loses_nothing() {
+    let (config, _scratch, key) = kept("side-shares-stays");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    assert_eq!(to(ChatMemory::Separate), Ok(ChatMemory::Separate));
+    side.hub.note(String::from("k"), String::from("a note"));
+    side.hub.may_keep_going(side.hub.conversation(), true);
+    // Where it starts is written first, and then the list isn't.
+    hatchling_vault::fault::fail_nth(Step::TempWrite, 1);
+    assert!(matches!(to(ChatMemory::Shared), Err(Refused::Store(_))));
+    assert!(side.hub.keeps_going(), "there's nothing to keep going from");
+    let left = left_of(&config, &side.id).into_iter();
+    assert_eq!(left.filter(|name| name.ends_with("-given-from")).count(), 1);
+    assert_eq!(side.hub.take_notes().len(), 1, "the note is gone");
+}
+
 /// Where the agent starts is kept before the list says that a chat shares
 /// (WO-082): when it can't be, or what's there can't be read, the list isn't
 /// touched and the chat stays separate.

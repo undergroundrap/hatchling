@@ -419,7 +419,16 @@ fn a_chat_whose_own_cant_be_read_is_said_to_keep_some() {
         }
     }
     assert_eq!(lists(Some(chat.clone())), KeptResult::Failed);
-    assert_eq!(keeps(), [chat]);
+    assert_eq!(keeps(), std::slice::from_ref(&chat));
+    // Nor which have any: every one may.
+    let talk = &config.scheduler.conversation;
+    std::fs::remove_dir_all(talk).unwrap();
+    std::fs::write(talk, b"no folder").unwrap();
+    let other = format!("chat-{:064x}", 2);
+    board(&config).chat_opened(&other);
+    let mut all = keeps();
+    all.sort_unstable();
+    assert_eq!(all, [chat, other]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

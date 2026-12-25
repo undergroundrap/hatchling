@@ -125,13 +125,13 @@ export function offersSideChats(ctx: Chats): {
         return { isShown: true, canOpen: true };
     return { isShown: list.kind !== 'none' || list.why !== '', canOpen: list.kind !== 'none' };
 }
-/** What deleting a side chat does, and what it leaves: `left`, the messages not known to have arrived. */
-export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean, isSeparate = false): HTMLElement {
+/** What deleting a side chat does, and what it leaves, whatever it shared and when: `left`, the messages not known to have arrived. */
+export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean): HTMLElement {
     const many = left.unsent.length;
     const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
     const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
     const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
-    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more.${isSeparate ? ' What it remembered there goes too, and so do the words of what you decided there.' : ''}`), h('p', {}, h('strong', {}, 'What stays: '), `${isSeparate ? '' : 'what you approved in it, what Hatchling remembers, '}the schedules you asked for, and files Hatchling made. A backup made before still has the chat.`));
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more. If it was ever separate, what was kept for this chat alone goes too, and so do the words of what you decided then.`), h('p', {}, h('strong', {}, 'What stays: '), 'what Hatchling remembers for all your chats, also what it learned here while this chat shared, the schedules you asked for, and files Hatchling made. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days. A backup made before still has the chat.'));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
 export function unknownChat(ctx: AppContext): HTMLElement {

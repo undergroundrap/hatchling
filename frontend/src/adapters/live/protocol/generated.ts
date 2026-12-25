@@ -18,7 +18,7 @@ export const CONTROL_TRANSITIONS: readonly {
 /**
  * Why an action was refused before anything ran.
  */
-export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted' | 'too_big' | 'no_such_chat' | 'main_chat_only';
+export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted' | 'too_big' | 'no_such_chat' | 'main_chat_only' | 'chat_shares';
 /**
  * One pinned input of an activation: its name and content hash.
  */
@@ -7319,6 +7319,13 @@ export type UiAction = {
      * The chat.
      */
     readonly chat_id: string;
+    /**
+     * What the chat was shown to share as the owner sent it (v50,
+     * WO-082): words written while it was kept separate are refused in
+     * one that shares ([`ActionRefusal::ChatShares`]). Left out, it's
+     * sent to the chat as it is.
+     */
+    readonly memory?: ChatMemory | null;
     /**
      * Plain text.
      */

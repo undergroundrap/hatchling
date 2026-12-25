@@ -40,12 +40,12 @@ use hatchling_core::FileInEnded;
 use hatchling_core::messages::{ScheduleGrant, ScheduleOp};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::ui::{
-    ActionRefusal, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMessage, ControlRefusal,
-    Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal, FileOutRefusal, FolderEntry,
-    GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile, LibraryFolder, LibraryStanding,
-    PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SaidOp,
-    SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction,
-    UiActionResult, UiEvent, UiEventBody, VaultProtection,
+    ActionRefusal, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMemory, ChatMessage,
+    ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
+    FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
+    LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
+    RoomDiskView, RunsOp, SaidOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView,
+    SuggestionOp, UiAction, UiActionResult, UiEvent, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -62,6 +62,15 @@ use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
 use crate::{Config, Error, handle_schedule_op, handle_skill_op};
+
+/// Why what's sent to a chat isn't queued in it.
+enum Unsent {
+    /// It was written while the chat was kept separate, and it shares now
+    /// (WO-082).
+    ChatShares,
+    /// It would continue a run, and there's none to continue (WO-053).
+    NothingToContinue,
+}
 
 /// What of the owner's an API call manages.
 #[derive(Clone, Copy)]
@@ -444,11 +453,15 @@ impl<'a> Ops<'a> {
             crate::away::seen(&self.config.scheduler, self.key, Timestamp::now());
         }
         match action {
-            UiAction::SendMessage { chat_id, text } => {
+            UiAction::SendMessage {
+                chat_id,
+                text,
+                memory,
+            } => {
                 if !owns {
                     return refused(ActionRefusal::NotGranted);
                 }
-                self.send(chat_id, text, replies)
+                self.send(chat_id, text, *memory, replies)
             }
             UiAction::KeepGoing { chat_id } => self.keep_going(owns, chat_id, replies),
             UiAction::NewConversation { .. } => self.new_conversation(owns, action),
@@ -1157,20 +1170,56 @@ impl<'a> Ops<'a> {
 
     /// Queues `text` for the agent on the local channel, shows it on the
     /// stream with the agent working on it, and routes the agent's
-    /// replies to the stream, each leaving it idle.
+    /// replies to the stream, each leaving it idle. Written while its chat
+    /// was shown to share what `memory` says, if the app says.
     fn send(
         &self,
         chat_id: &str,
         text: &str,
+        memory: Option<ChatMemory>,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
-        self.send_as(
-            chat_id,
-            text,
-            |hub, message| Some(hub.inject(message)),
-            false,
-            replies,
-        )
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let since = match self.written_apart(chat_id, memory) {
+            Ok(since) => since,
+            Err(reason) => return refused(reason),
+        };
+        let queue = |hub: &LocalHub, message| {
+            let queued = match since {
+                None => Some(hub.inject(message)),
+                Some(since) => hub.inject_since(since, message),
+            };
+            queued.ok_or(Unsent::ChatShares)
+        };
+        self.send_as(chat_id, text, queue, false, replies)
+    }
+
+    /// Whether what's sent to `chat_id` was written while that was kept
+    /// separate, by `memory`: how often the chat has started afresh, as it's
+    /// separate still, and those words go into it only until it does again
+    /// (WO-082).
+    ///
+    /// # Errors
+    ///
+    /// Why they don't go into it: it shares what's remembered by now, or it
+    /// isn't there.
+    fn written_apart(
+        &self,
+        chat_id: &str,
+        memory: Option<ChatMemory>,
+    ) -> Result<Option<u64>, ActionRefusal> {
+        if memory != Some(ChatMemory::Separate) {
+            return Ok(None);
+        }
+        let side = self.side(chat_id)?.ok_or(ActionRefusal::ChatShares)?;
+        // Before the list is read: it starts afresh once more after that says
+        // that it shares.
+        let since = side.hub.afresh();
+        if crate::chat_reach::is_separate(self.config, self.key, Some(&side.id)) {
+            Ok(Some(since))
+        } else {
+            Err(ActionRefusal::ChatShares)
+        }
     }
 
     /// Keep going (WO-053): when the conversation's last run stopped
@@ -1189,23 +1238,22 @@ impl<'a> Ops<'a> {
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
-        self.send_as(
-            chat_id,
-            crate::chat_run::KEEP_GOING_TEXT,
-            LocalHub::inject_keep_going,
-            false,
-            replies,
-        )
+        let queue = |hub: &LocalHub, message| {
+            hub.inject_keep_going(message)
+                .ok_or(Unsent::NothingToContinue)
+        };
+        let text = crate::chat_run::KEEP_GOING_TEXT;
+        self.send_as(chat_id, text, queue, false, replies)
     }
 
-    /// As [`Self::send`], queued with `queue`: `None` from it, there was
-    /// nothing to keep going from, and nothing is sent. `spoken`, it was said
-    /// in a call, and is shown so.
+    /// As [`Self::send`], queued with `queue`: when it isn't, nothing is
+    /// sent, and why is the answer. `spoken`, it was said in a call, and is
+    /// shown so.
     fn send_as(
         &self,
         chat_id: &str,
         text: &str,
-        queue: impl FnOnce(&LocalHub, Message) -> Option<IngressEvent>,
+        queue: impl FnOnce(&LocalHub, Message) -> Result<IngressEvent, Unsent>,
         spoken: bool,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
@@ -1238,13 +1286,14 @@ impl<'a> Ops<'a> {
             text: text.to_owned(),
         };
         match queue(hub, message) {
-            None => (
+            Err(Unsent::ChatShares) => refused(ActionRefusal::ChatShares),
+            Err(Unsent::NothingToContinue) => (
                 UiActionResult::NothingToContinue {
                     chat_id: chat_id.to_owned(),
                 },
                 ApiOutcome::Served,
             ),
-            Some(IngressEvent::Queued) => {
+            Ok(IngressEvent::Queued) => {
                 // Kept sealed while it waits (#1193): a stop before a run
                 // takes it shows it as not answered.
                 if let Some(store) = ConversationStore::of(self.config, self.key) {
@@ -1274,7 +1323,7 @@ impl<'a> Ops<'a> {
                     ApiOutcome::Served,
                 )
             }
-            Some(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
+            Ok(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
                 refused(if side.is_some_and(|side| side.is_going()) {
                     ActionRefusal::NoSuchChat
                 } else {
@@ -2403,7 +2452,7 @@ impl Chat for CalledIn<'_, '_> {
     fn send(&mut self, words: &str) -> bool {
         // Words of theirs are the owner being there; a call's silence isn't.
         crate::away::seen(&self.ops.config.scheduler, self.ops.key, Timestamp::now());
-        let queue = |hub: &LocalHub, message| Some(hub.inject(message));
+        let queue = |hub: &LocalHub, message| Ok(hub.inject(message));
         let sent = self
             .ops
             .send_as(LOCAL_CHAT, words, queue, true, self.replies);
@@ -2739,6 +2788,7 @@ mod tests {
         UiAction::SendMessage {
             chat_id: String::from(LOCAL_CHAT),
             text: text.to_owned(),
+            memory: None,
         }
     }
 
@@ -5565,6 +5615,7 @@ mod tests {
         let elsewhere = UiAction::SendMessage {
             chat_id: String::from("main"),
             text: String::from("hi"),
+            memory: None,
         };
         assert_eq!(ops.handle(&owner, &elsewhere, &mut replies), bad);
         assert_eq!(

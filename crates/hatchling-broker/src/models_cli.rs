@@ -127,9 +127,10 @@ pub fn model_of(result: UiActionResult) -> Result<ModelState, String> {
         return Err(String::from("the broker answered with something else"));
     };
     Err(String::from(match reason {
-        ActionRefusal::BadRequest | ActionRefusal::NoSuchChat | ActionRefusal::MainChatOnly => {
-            "there's no server by that name to switch to"
-        }
+        ActionRefusal::BadRequest
+        | ActionRefusal::NoSuchChat
+        | ActionRefusal::MainChatOnly
+        | ActionRefusal::ChatShares => "there's no server by that name to switch to",
         ActionRefusal::Unavailable => {
             "Hatchling couldn't switch: its settings don't let it reach that server, scheduling is off, a write failed, or no spending limit could be set for a model that costs money. The main chat says if it was the limit. If not, `sudo hatchling-broker doctor` or its log says which"
         }

@@ -37,6 +37,11 @@
           "const": "main_chat_only",
           "description": "What it asks for is done in the main chat only (v50, WO-078).",
           "type": "string"
+        },
+        {
+          "const": "chat_shares",
+          "description": "The message was written while its chat was kept separate, and that\nshares what's remembered now (v50, WO-082). Nothing of it is kept.",
+          "type": "string"
         }
       ]
     },
@@ -17769,6 +17774,17 @@
             "chat_id": {
               "description": "The chat.",
               "type": "string"
+            },
+            "memory": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatMemory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the chat was shown to share as the owner sent it (v50,\nWO-082): words written while it was kept separate are refused in\none that shares ([`ActionRefusal::ChatShares`]). Left out, it's\nsent to the chat as it is."
             },
             "text": {
               "description": "Plain text.",

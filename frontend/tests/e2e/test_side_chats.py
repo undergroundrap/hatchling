@@ -18,7 +18,7 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false;
+    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, held = null, heard = null;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
@@ -42,6 +42,8 @@ BROKER = """(() => {
             chats[at] = { ...chats[at], title: op.title };
             return { result: 'renamed', chat: chats[at] };
         }
+        if (op.op === 'set_memory' && isStuck)
+            return refused('failed', 'That couldn’t be kept, so nothing changed.');
         if (op.op === 'set_memory') {
             chats[at] = { ...chats[at], memory: op.memory };
             return { result: 'memory_set', chat: chats[at] };
@@ -55,10 +57,15 @@ BROKER = """(() => {
         const kept = own[op.chat_id] ?? [];
         if (op.op === 'list')
             return { result: 'listed', kept: kept.map(([id, content]) => ({ id, content, kept_at: 1790000000, approved: false, kept_by: 'automatic', from: { from: 'chat', chat: op.chat_id } })), ...(op.chat_id ? {} : { in_chats: Object.keys(own).filter(id => own[id].length > 0) }) };
-        if (op.op === 'recently_forgotten')
+        if (op.op === 'recently_forgotten') {
+            // The last a chat's list asks: it has all of it once this answer is there.
+            setTimeout(() => setTimeout(() => heard?.()));
             return { result: 'recently_forgotten', forgotten: [] };
+        }
         if (op.op !== 'forget')
             return { result: 'off' };
+        if (isStuck)
+            return { result: 'failed' };
         asked.push(['forget', op.id, '']);
         const [of] = op.id.split('/');
         own[of] = (own[of] ?? []).filter(([id]) => id !== op.id);
@@ -70,7 +77,12 @@ BROKER = """(() => {
             case 'set_model':
                 choice = { id, name: action.name };
                 return null;
-            case 'manage_memory': return { result: 'memory', outcome: keeps(action.op) };
+            case 'manage_memory':
+                if (held && action.op.op === 'list') {
+                    held.push({ type: 'action_result', request_id: id, result: { result: 'memory', outcome: keeps(action.op) } });
+                    return null;
+                }
+                return { result: 'memory', outcome: keeps(action.op) };
             case 'manage_chats':
                 if (action.op.op !== 'list')
                     asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? '']);
@@ -78,6 +90,10 @@ BROKER = """(() => {
             case 'send_message': {
                 if (isSilent)
                     return null;
+                if (action.memory === 'separate' && chats.find(one => one.chat_id === action.chat_id)?.memory === 'shared') {
+                    asked.push(['refused', action.chat_id, action.text]);
+                    return { result: 'refused', reason: 'chat_shares' };
+                }
                 const id = `msg-${asked.push(['send', action.chat_id, action.text])}`;
                 chat(action.chat_id, id, 'user', action.text);
                 return { result: 'message_accepted', message_id: id };
@@ -108,6 +124,15 @@ BROKER = """(() => {
         choosing: () => choice !== null,
         // It answers no message from here on: whether one arrived isn't known.
         silent: () => { isSilent = true; },
+        // Nothing can be written there, or it can again.
+        stuck: now => { isStuck = now; },
+        // What's asked of what's kept is answered only once it's let go.
+        holds: () => { held = []; },
+        letGo: () => new Promise(done => {
+            heard = done;
+            held.splice(0).forEach(say);
+            held = null;
+        }),
         // Hours go by at Hatchling.
         later: hours => { clock += hours * 3600000; },
         // What another device did.
@@ -260,7 +285,7 @@ class SideChatTests(unittest.TestCase):
         self.manage('Taxes 2026', 'Delete chat')
         expect(self.dialog).to_contain_text('Delete “Taxes 2026”?')
         expect(self.dialog).to_contain_text('everything said in it, on all your devices, and what you’ve written and not sent.')
-        expect(self.dialog).to_contain_text('what Hatchling remembers, the schedules you asked for, and files Hatchling made')
+        expect(self.dialog).to_contain_text('what Hatchling remembers for all your chats, also what it learned here while this chat shared, the schedules you asked for, and files Hatchling made')
         self.assertEqual(len(self.asked()), 3, 'nothing goes before the owner says so')
         self.dialog.get_by_role('button', name='Delete chat').click()
         expect(self.names).to_have_count(0)
@@ -277,7 +302,7 @@ class SideChatTests(unittest.TestCase):
         self.dialog.get_by_role('textbox').fill('Surprise')
         shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
         expect(shared).to_be_checked()
-        expect(self.dialog).to_contain_text('Knows nothing from outside this chat. What you write and what it remembers stay here.')
+        expect(self.dialog).to_contain_text('Knows nothing from outside this chat. What you write and what it remembers stay here. Schedules and follow-ups you ask for here answer in the main chat.')
         expect(self.dialog).to_contain_text('This keeps memory apart, not files or the sites you’re signed in to. All chats use the same computer and browser')
         # By the keyboard alone, from the name.
         self.page.keyboard.press('Tab')
@@ -294,7 +319,7 @@ class SideChatTests(unittest.TestCase):
         expect(self.dialog.get_by_role('heading', name='Memory in “Surprise”')).to_be_visible()
         self.page.keyboard.press('Escape')
         self.manage('Surprise', 'Delete chat')
-        expect(self.dialog).to_contain_text('What it remembered there goes too')
+        expect(self.dialog).to_contain_text('what was kept for this chat alone goes too')
 
     def test_what_it_shares_is_changed_later_and_what_it_keeps_is_forgotten_there(self):
         for width, height in ((1280, 844), (320, 640)):
@@ -323,12 +348,101 @@ class SideChatTests(unittest.TestCase):
                 left = self.dialog.locator('.chat-memory-entry')
                 expect(left).to_have_count(1)
                 expect(left).to_contain_text('It’s for Ines.')
+                expect(self.dialog.get_by_role('heading', name='Kept in this chat')).to_be_focused()
                 change.click()
+                expect(self.dialog.get_by_role('status').filter(has_text='This chat is shared now, and the agent starts afresh in it.')).to_be_visible()
                 expect(self.dialog).to_contain_text('Not used while this chat is shared.')
                 expect(change).to_be_disabled()
+                expect(self.dialog.get_by_role('radio', name='Shared')).to_be_focused()
+                expect(self.page.locator('.toast')).to_have_count(0)
                 self.assertEqual(self.asked(), [['forget', 'chat-1/a', ''], ['set_memory', 'chat-1', 'shared']])
                 self.page.keyboard.press('Escape')
                 expect(self.row('Taxes').locator('.chat-separate')).to_have_count(0)
+
+    def test_what_cant_be_changed_there_is_said_there_and_the_choice_is_what_holds(self):
+        self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'})
+        self.manage('Taxes', 'Memory')
+        shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
+        change, says = self.dialog.get_by_role('button', name='Change'), self.dialog.get_by_role('alert')
+        self.broker('broker.stuck(true);')
+        shared.check()
+        change.click()
+        expect(says).to_have_text('That couldn’t be kept, so nothing changed.')
+        expect(separate).to_be_checked()
+        expect(separate).to_be_focused()
+        expect(change).to_be_disabled()
+        expect(self.dialog).not_to_contain_text('The agent starts afresh here')
+        forget = self.dialog.get_by_role('button', name='Forget: The surprise is on Friday.')
+        forget.click()
+        self.dialog.get_by_role('button', name='Forget', exact=True).click()
+        expect(says).not_to_contain_text('nothing changed')
+        expect(says).to_contain_text('couldn’t')
+        expect(self.dialog.locator('.chat-memory-entry')).to_have_count(2)
+        expect(self.dialog.get_by_role('heading', name='Kept in this chat')).to_be_focused()
+        expect(self.page.locator('.toast')).to_have_count(0)
+        # What's said last is all that's said.
+        self.broker('broker.stuck(false);')
+        shared.check()
+        change.click()
+        expect(self.dialog.get_by_role('status').filter(has_text='This chat is shared now')).to_be_visible()
+        expect(self.dialog).not_to_contain_text('couldn’t')
+
+    def test_the_memory_dialog_follows_what_happens_while_it_is_open(self):
+        self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'shared'})
+        self.manage('Taxes', 'Memory')
+        shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
+        change = self.dialog.get_by_role('button', name='Change')
+        expect(self.dialog).to_contain_text('Not used while this chat is shared.')
+        separate.check()
+        expect(self.dialog).to_contain_text('From your next message')
+        expect(self.dialog).not_to_contain_text('Changing this stops it.')
+        # A run starts only now.
+        self.broker("broker.status('working', 'chat-1');")
+        expect(self.dialog).to_contain_text('Hatchling is working in this chat. Changing this stops it.')
+        self.broker("broker.status('idle', 'chat-1');")
+        expect(self.dialog).not_to_contain_text('Changing this stops it.')
+        # Another window sets it, to what's chosen here, and back.
+        self.broker("broker.elsewhere(chats => { chats[0] = { ...chats[0], memory: 'separate' }; });")
+        expect(self.dialog.get_by_role('status').filter(has_text='This chat is separate now.')).to_be_visible()
+        expect(self.dialog).not_to_contain_text('Not used while this chat is shared.')
+        expect(change).to_be_disabled()
+        expect(separate).to_be_checked()
+        self.broker("broker.elsewhere(chats => { chats[0] = { ...chats[0], memory: 'shared' }; });")
+        expect(shared).to_be_checked()
+        expect(change).to_be_disabled()
+        expect(self.dialog).to_contain_text('Not used while this chat is shared.')
+        # A press as what's kept is drawn anew isn't lost.
+        self.broker('broker.holds();')
+        self.broker("broker.elsewhere(chats => { chats[0] = { ...chats[0], memory: 'separate' }; });")
+        expect(separate).to_be_checked()
+        self.dialog.get_by_role('button', name='Forget: The surprise is on Friday.').hover()
+        self.page.mouse.down()
+        self.broker('return broker.letGo();')
+        self.page.mouse.up()
+        forgets = self.page.locator('dialog[open]').last
+        expect(forgets).to_contain_text('The surprise is on Friday.')
+        forgets.get_by_role('button', name='Cancel').click()
+        expect(self.dialog).not_to_contain_text('Not used while this chat is shared.')
+        # Deleted there, there's nothing of it to choose.
+        self.broker('broker.elsewhere(chats => { chats.pop(); });')
+        expect(self.dialog).to_have_count(0)
+        self.assertEqual(self.asked(), [])
+
+    def test_words_written_while_it_was_separate_are_the_owners_again_once_it_shares(self):
+        self.open({**TAXES, 'memory': 'separate'})
+        self.go('Taxes')
+        # Another window sets it, and this one doesn't know yet.
+        self.broker("broker.chats[0] = { ...broker.chats[0], memory: 'shared' };")
+        self.box.fill('It’s on Friday')
+        self.box.press('Enter')
+        expect(self.box).to_have_value('It’s on Friday')
+        expect(self.page.locator('main')).to_contain_text('Your message is back here, unsent: you wrote it while this chat was separate, and this chat shares its memory now. Send it again if you want it here.')
+        expect(self.words).not_to_contain_text('It’s on Friday')
+        self.broker('broker.elsewhere(() => undefined);')
+        expect(self.row('Taxes').locator('.chat-separate')).to_have_count(0)
+        self.page.keyboard.press('Enter')
+        expect(self.words).to_contain_text('It’s on Friday')
+        self.assertEqual(self.asked(), [[what, 'chat-taxes', 'It’s on Friday'] for what in ('refused', 'send')])
 
     def test_the_memory_page_says_which_chats_keep_something_and_not_what(self):
         self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'}, GARDEN)

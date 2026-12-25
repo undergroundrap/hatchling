@@ -462,7 +462,13 @@ fn forget_with_messages(
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key
         .filter(|_| forgot == Forgot::Done)
-        .map(|key| crate::said::forget_with(config, key, &words, asking, finds))
+        .map(|key| {
+            let says = words.as_deref().unwrap_or_default();
+            let mut went = crate::said::forget_with(config, key, says, asking, finds);
+            // With words that couldn't be read, one that says it may be left.
+            went.unread |= words.is_none();
+            went
+        })
         .unwrap_or_default();
     Ok((forgot, went))
 }

@@ -1053,7 +1053,9 @@ fn serve_session(
     // It hands the owner a file only as the broker's own run, named by
     // the cell the broker started it as (WO-041).
     // A chat run asking after a command it didn't run is told how an
-    // earlier reply's came out, from its conversation (WO-044).
+    // earlier reply's came out, from its conversation (WO-044): one that
+    // shares, of none from while its chat was separate (WO-082).
+    let apart = config.memory.own.is_some();
     let earlier = (run_cell.is_some() && crate::room_ops::attended(config))
         .then(|| crate::conversation_store::ConversationStore::of(config, key))
         .flatten();
@@ -1069,7 +1071,7 @@ fn serve_session(
             earlier
                 .as_ref()
                 .map_or_else(std::collections::BTreeMap::new, |store| {
-                    store.job_states().unwrap_or_else(|error| {
+                    store.job_states(apart).unwrap_or_else(|error| {
                         tracing::warn!(%error, "a chat's earlier commands can't be read");
                         std::collections::BTreeMap::new()
                     })
@@ -1117,8 +1119,7 @@ fn serve_session(
         let noted = run_cell.is_some()
             && crate::room_ops::attended(config)
             && !sealed.as_os_str().is_empty();
-        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone()))
-            .apart(config.memory.own.is_some())
+        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone())).apart(apart)
     });
     // Whether a string the run's record keeps holds a secret, checked
     // against the vault: none known is treated as holding one.
@@ -1139,6 +1140,7 @@ fn serve_session(
                 .in_chat(config.scheduler.side_chat.clone()),
             journal.run(),
         )
+        .apart(apart)
     });
 
     // The session's children live in the session's own scope:
@@ -6770,8 +6772,9 @@ mod run_record_tests {
     }
 
     /// A chat run asking after a command an earlier reply ran is told how
-    /// it came out, from its conversation's records (WO-044). A session
-    /// the broker didn't start reads none of them.
+    /// it came out, from its conversation's records (WO-044): of a run kept
+    /// apart, only one that is too (WO-082). A session the broker didn't start
+    /// reads none of them.
     #[test]
     fn a_chat_run_is_told_of_its_conversations_earlier_commands() {
         let dir = crate::api_auth::tests::scratch("earlier-commands");
@@ -6801,22 +6804,32 @@ mod run_record_tests {
                 state: hatchling_core::run_record::JobState::Running,
             },
         );
+        note.record.apart = true;
         store.begin_in_flight(&note, || false).unwrap();
         assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
+        let own = Some(crate::config::OwnMemory {
+            conversation: config.scheduler.conversation.clone(),
+            chat: format!("chat-{:064x}", 1),
+        });
         let lost = format!(
             "jold-1 ran in an earlier reply, and was lost: {}. What it wrote to /workspace then is there, and may be half done",
             crate::in_flight::STOPPED
         );
-        for (known, told) in [
-            (true, hatchling_core::RoomResult::Refused { reason: lost }),
+        let untold = hatchling_core::RoomResult::Failed {
+            reason: String::from(crate::room_ops::NO_ROOM),
+            job: None,
+        };
+        // The run was kept apart (WO-082): only another that is, is told.
+        for (known, own, told) in [
             (
-                false,
-                hatchling_core::RoomResult::Failed {
-                    reason: String::from(crate::room_ops::NO_ROOM),
-                    job: None,
-                },
+                true,
+                &own,
+                hatchling_core::RoomResult::Refused { reason: lost },
             ),
+            (true, &None, untold.clone()),
+            (false, &own, untold),
         ] {
+            config.memory.own.clone_from(own);
             let cell_id: CellId = "run-0000000000000000000000b2".parse().unwrap();
             let (agent, broker) = UnixStream::pair().unwrap();
             agent

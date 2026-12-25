@@ -1446,6 +1446,23 @@ pub(crate) mod tests {
         assert_eq!(part_of("library"), Part::Mind);
     }
 
+    /// Brings back the backup at `file`, made with `key` and the keyring
+    /// `ring`, over what `config` has now, by way of `dir`.
+    fn brings_back(config: &Config, dir: &Path, key: &MasterKey, file: &Path) {
+        let all = places(config).unwrap();
+        let by_name: BTreeMap<&str, &Place> = all
+            .iter()
+            .map(|place| (place.name.as_str(), place))
+            .collect();
+        let mut opened = fs::File::open(file).unwrap();
+        assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
+        let mut reader = ArchiveReader::new(opened, key, b"ring").unwrap();
+        let staging = dir.join("staging");
+        fresh_staging(&staging).unwrap();
+        stage(&mut reader, &by_name, &staging).unwrap();
+        swap_in_for(config, &backed_up(places(config).unwrap()), &staging).unwrap();
+    }
+
     /// `reset conversation` clears every chat, and says so (WO-078). A backup
     /// made before brings each back, as it was, for the broker to serve.
     #[test]
@@ -1518,18 +1535,7 @@ pub(crate) mod tests {
         assert_eq!(SideChats::at_start(&config, key, &hub).all().len(), 0);
         assert!(!remembers());
 
-        let all = places(&config).unwrap();
-        let by_name: BTreeMap<&str, &Place> = all
-            .iter()
-            .map(|place| (place.name.as_str(), place))
-            .collect();
-        let mut opened = fs::File::open(&file).unwrap();
-        assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
-        let mut reader = ArchiveReader::new(opened, &keys.0, b"ring").unwrap();
-        let staging = scratch.0.join("staging");
-        fresh_staging(&staging).unwrap();
-        stage(&mut reader, &by_name, &staging).unwrap();
-        swap_in_for(&config, &backed_up(places(&config).unwrap()), &staging).unwrap();
+        brings_back(&config, &scratch.0, key, &file);
         assert!(store.side_chats().unwrap() == before, "the list isn't back");
         let main = store.resume().unwrap();
         assert!(main == said("in main"), "the main chat isn't back");
@@ -1543,6 +1549,58 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(served.len(), 2);
+    }
+
+    /// From where on a run that shares is given a side chat, and which records
+    /// are of runs kept apart, come back with a backup (WO-082): no more is
+    /// given for it.
+    #[test]
+    fn a_backup_brings_back_from_where_on_a_chat_is_given() {
+        use crate::conversation_store::ConversationStore;
+        use hatchling_core::conversation::{ChatExchange, Conversation};
+        let (mut config, scratch, key) = crate::conversation_store::tests::kept("side-given-back");
+        let keys = (key, b"ring".to_vec());
+        let key = &keys.0;
+        config.vault.root = scratch.0.join("vault");
+        fs::create_dir_all(&config.vault.root).unwrap();
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let chats = crate::conversation_store::side::SideChats::at_start(&config, key, &hub);
+        let id = chats.open("One").unwrap().id;
+        let chat = || {
+            let of = ConversationStore::of(&config, key).unwrap();
+            of.in_chat(Some(id.clone()))
+        };
+        let says = |words: &str| ChatExchange {
+            user: words.to_owned(),
+            assistant: String::from("yes"),
+        };
+        let mut talk = Conversation::default();
+        for words in ["while separate", "since"] {
+            talk.exchanges.push(says(words));
+            let kept = chat().keep_if(|| true, &talk, None, None, None);
+            assert!(kept.unwrap());
+            if words == "while separate" {
+                assert_eq!(chat().start_afresh(), Ok(true));
+            }
+        }
+        let mut record = hatchling_core::run_record::RunRecord::new("run-000000000000000000000001");
+        record.apart = true;
+        let carried = chat().carry_if(|| true, &[record], false, false);
+        assert!(carried.unwrap());
+        let given = || {
+            let given = chat().given().of(talk.clone()).exchanges;
+            let records = chat().carried().unwrap().records;
+            let apart: Vec<bool> = records.iter().map(|record| record.apart).collect();
+            (given, apart)
+        };
+        let before = given();
+        assert_eq!(before, (vec![says("since")], vec![true]));
+        let file = scratch.0.join("made.backup");
+        make_backup(&config, &keys, Some(&file)).unwrap();
+        clear_for(&config, Level::Conversation).unwrap();
+        assert!(given() != before, "nothing was cleared");
+        brings_back(&config, &scratch.0, key, &file);
+        assert!(given() == before, "it's given something else");
     }
 
     /// A backup brought back over changes gives the state it was taken of,

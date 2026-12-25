@@ -653,7 +653,8 @@ impl<'k> SideChats<'k> {
     ///
     /// # Errors
     ///
-    /// Why it doesn't: then the chat shares what it did.
+    /// Why it doesn't: then the chat shares what it did, and has all that its
+    /// next run would be given.
     pub fn set_memory(&self, id: &str, memory: ChatMemory) -> Result<Listed, Refused> {
         self.set_memory_then(id, memory, || {})
     }
@@ -671,12 +672,16 @@ impl<'k> SideChats<'k> {
         let was = was.ok_or(Refused::Unknown)?.memory;
         let side = self.get(id);
         let afresh = was == ChatMemory::Separate && memory == ChatMemory::Shared;
-        let mut said = false;
-        if afresh {
-            said = self.store_of(id)?.start_afresh()?;
-            side.as_ref().inspect(|side| side.hub.start_afresh());
-        }
-        let listed = self.listed()?.change_list(|chats| {
+        let list = self.listed()?;
+        let (mut said, went) = if afresh {
+            let said = self.store_of(id)?.start_afresh()?;
+            // Before the list says it too: a run that finds there that the
+            // chat shares finds what waited sent before.
+            (said, side.as_ref().map(|side| side.hub.start_afresh()))
+        } else {
+            (false, None)
+        };
+        let set = list.change_list(|chats| {
             let chat = chats
                 .iter_mut()
                 .find(|chat| chat.id == id && !chat.going)
@@ -684,12 +689,16 @@ impl<'k> SideChats<'k> {
             changed = chat.memory != memory;
             chat.memory = memory;
             Ok(chat.clone())
-        })?;
+        });
+        if let (Err(_), Some(side), Some(went)) = (&set, &side, went) {
+            side.hub.goes_on(went);
+        }
+        let listed = set?;
         meanwhile();
         if let Some(side) = side.filter(|_| changed) {
             // Once more, for what was sent and told until now.
             if afresh {
-                side.hub.start_afresh();
+                let _went = side.hub.start_afresh();
                 said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
             }
             self.stop(&side);

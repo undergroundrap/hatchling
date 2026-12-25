@@ -3,6 +3,7 @@
 // It is never a Command, so automation can't start one: what the agent is
 // given is the owner's to reset.
 import type { CommandResult, DeepReadonly, Message } from '../protocol/models.js';
+import type { ChatSharing } from './side-chats.js';
 /** How the broker's notice of a new conversation starts: what came before it isn't carried on from. */
 export const NEW_CONVERSATION = 'New conversation.';
 /** How the broker's line starts in a chat that shares again, after it was separate (WO-082): what came before it is only for the owner to read. */
@@ -15,6 +16,8 @@ export interface NewAsked {
 export interface WrittenFor {
     readonly starts: ReadonlySet<string> | null;
     readonly asked: NewAsked | null;
+    /** What the side chat was shown to share then (WO-082). */
+    readonly shares?: ChatSharing | null;
 }
 /** What may become of a message that waited: it goes, it waits until what was missed is in, or it's back in its box, and why. */
 export type Fit = 'goes' | 'waits' | {

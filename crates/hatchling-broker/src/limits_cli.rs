@@ -394,7 +394,10 @@ pub fn usage_of(result: UiActionResult) -> Result<UsageReport, String> {
         ActionRefusal::NotGranted | ActionRefusal::NotConnected => {
             "this connection may not read or set the limits: run this as Hatchling's owner"
         }
-        ActionRefusal::BadRequest | ActionRefusal::NoSuchChat | ActionRefusal::MainChatOnly => {
+        ActionRefusal::BadRequest
+        | ActionRefusal::NoSuchChat
+        | ActionRefusal::MainChatOnly
+        | ActionRefusal::ChatShares => {
             "the broker doesn't keep a limit like that, so nothing changed"
         }
         ActionRefusal::Unavailable => {

@@ -83,6 +83,7 @@ fn only_what_the_owner_does_counts_as_being_there() {
     let send = UiAction::SendMessage {
         chat_id: String::from("local"),
         text: String::from("hi"),
+        memory: None,
     };
     let set_away = UiAction::SetAway {
         after: AwayAfter::Never,

@@ -24,8 +24,8 @@ use hatchling_core::conversation::Conversation;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CARRIED, Carried, ConversationStore, Entries, INTERRUPTED, Index, Interrupted, PoisonError,
-    STORE,
+    CARRIED, Carried, ConversationStore, Entries, IN_FLIGHT, INTERRUPTED, Index, Interrupted, Note,
+    PoisonError, STORE,
 };
 
 /// The entry.
@@ -218,7 +218,8 @@ impl ConversationStore<'_> {
 
     /// From here on a run that shares is given this chat, a side one: nothing
     /// that was said in it until now, nor what its runs did. The text stays.
-    /// Whether anything was said in its open conversation.
+    /// Whether there was any of it: said in its open conversation, or left by
+    /// a run that stopped or failed before it answered.
     ///
     /// # Errors
     ///
@@ -228,19 +229,28 @@ impl ConversationStore<'_> {
         let vault = self.vault()?;
         let index = Self::index_or_new(&vault)?;
         Self::write_json(&vault, GIVEN, &GivenFrom::now(&index))?;
+        let mut any = says_any(&index);
         // What the next run would continue. One that can't be read already
         // says that no run is given any.
         if let Some(Ok(mut carried)) = Self::read_json::<Carried>(&vault, CARRIED)? {
             for record in &mut carried.records {
                 record.apart = true;
+                any = true;
             }
             Self::write_side(&vault, CARRIED, &carried.fitted()?)?;
         }
         if let Some(Ok(mut left)) = Self::read_json::<Interrupted>(&vault, INTERRUPTED)? {
             left.record.apart = true;
+            any = true;
             Self::write_json(&vault, INTERRUPTED, &left)?;
         }
-        Ok(says_any(&index))
+        // And of the run at work: should Hatchling stop before that has, this
+        // is what it left.
+        if let Some(Ok(mut note)) = Self::read_json::<Note>(&vault, IN_FLIGHT)? {
+            note.record.apart = true;
+            Self::write_json(&vault, IN_FLIGHT, &note)?;
+        }
+        Ok(any)
     }
 }
 

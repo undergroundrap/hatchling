@@ -47,11 +47,13 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     if forgot != KeptResult::FORGOTTEN {
         return forgot;
     }
-    let went = crate::said::forget_with(config, key, &words, &[], &crate::said_finds::Finds::All);
+    // With words that couldn't be read, one that says it may be left.
+    let says = words.as_deref().unwrap_or_default();
+    let went = crate::said::forget_with(config, key, says, &[], &crate::said_finds::Finds::All);
     KeptResult::Forgotten {
         messages: went.messages,
         alike: went.alike,
-        unread: went.unread,
+        unread: went.unread || words.is_none(),
         stayed: crate::said_ops::that_fit(&went.stayed, crate::memory_keep::PAGE_BYTES),
     }
 }

@@ -37,6 +37,10 @@ struct Flight {
     hub: LocalHub,
     /// The conversation the run's own message was sent in.
     sent_in: u64,
+    /// How often its chat had started afresh as it began: `None` when its
+    /// message was sent before the last time, so that it's kept apart in a
+    /// chat that shares (WO-082).
+    afresh: Option<u64>,
     /// What the run was given, oldest first.
     given: Vec<String>,
 }
@@ -88,6 +92,7 @@ impl FollowUps {
             cell: cell.to_owned(),
             hub: hub.clone(),
             sent_in,
+            afresh: (!hub.took_apart()).then(|| hub.afresh()),
             given: Vec::new(),
         });
     }
@@ -103,7 +108,8 @@ impl FollowUps {
 
     /// [`FollowUps::more`], with the hub it was taken from, held in hand
     /// there until it's settled (#1193): none for a cell that isn't a chat
-    /// run in flight.
+    /// run in flight. One kept apart in a chat that shares by now is given
+    /// nothing, and what's sent waits for the next run (WO-082).
     pub fn more_held(&mut self, cell: &str) -> Option<(Vec<String>, LocalHub)> {
         let flight = self.flights.iter_mut().find(|flight| flight.cell == cell)?;
         let mut room = CHAT_MORE_BYTES;
@@ -114,7 +120,10 @@ impl FollowUps {
                 size = written(&message.text);
                 sent_in == flight.sent_in && size <= room
             };
-            let Some(message) = flight.hub.take_if(fits) else {
+            let taken = flight
+                .afresh
+                .and_then(|since| flight.hub.take_if(since, fits));
+            let Some(message) = taken else {
                 break;
             };
             room -= size;
@@ -314,6 +323,34 @@ mod tests {
         let _ = flights.ended("cell-a");
         assert_eq!(flights.cells_of(&hub), ["cell-c"]);
         assert_eq!(flights.cells_of(&other), ["cell-b"]);
+    }
+
+    /// A run kept apart in a chat that shares by now takes no further message
+    /// (WO-082): one that was at work as the chat started afresh, and one for a
+    /// message sent before that. They wait for the next run, which may.
+    #[test]
+    fn a_run_kept_apart_in_a_chat_that_shares_takes_no_more() {
+        let hub = hub();
+        let mut flights = FollowUps::new();
+        flights.began("cell-a", &hub, 0);
+        send(&hub, "before");
+        assert_eq!(flights.more("cell-a"), ["before"], "the chat is separate");
+        let _went = hub.start_afresh();
+        send(&hub, "since");
+        assert!(flights.more("cell-a").is_empty(), "given to a run apart");
+        let _ = flights.ended("cell-a");
+        // Its message was sent before, and waited.
+        let _went = hub.start_afresh();
+        assert!(hub.take_in_conversation().is_some() && hub.took_apart());
+        flights.began("cell-b", &hub, 0);
+        send(&hub, "later");
+        assert!(flights.more("cell-b").is_empty(), "given to one for before");
+        assert_eq!(hub.waiting(), ["before", "since", "later"]);
+        let _ = flights.ended("cell-b");
+        assert!(hub.take_in_conversation().is_some() && !hub.took_apart());
+        flights.began("cell-c", &hub, 0);
+        send(&hub, "last");
+        assert_eq!(flights.more("cell-c"), ["last"]);
     }
 
     /// A run in flight is given what the owner sent, oldest first and

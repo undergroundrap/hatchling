@@ -70,6 +70,23 @@ struct Offer {
     run_said: String,
 }
 
+/// What a hub let go of as its chat started afresh
+/// ([`LocalHub::start_afresh`]).
+#[derive(Default)]
+pub struct LetGo {
+    notes: VecDeque<(String, String)>,
+    taken: Vec<String>,
+    continuing: Option<u64>,
+}
+
+impl std::fmt::Debug for LetGo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LetGo")
+            .field("notes", &self.notes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A note no run is given until the owner allows it.
 struct HeldNote {
     /// What the owner's word names it by: never given to another note.
@@ -411,14 +428,30 @@ impl LocalHub {
     /// what waits was sent before, and so says
     /// [`took_apart`](Self::took_apart) of each as it's taken. The notes kept
     /// for the next run go, those a run was given too, and there's nothing to
-    /// keep going from.
-    pub fn start_afresh(&self) {
+    /// keep going from. What went, for [`goes_on`](Self::goes_on).
+    #[must_use = "dropped, it's let go of for good"]
+    pub fn start_afresh(&self) -> LetGo {
         let mut state = self.state();
         state.afresh = state.afresh.saturating_add(1);
         state.apart_to = state.turns.back().copied().max(state.apart_to);
-        state.notes.clear();
-        state.taken.clear();
-        state.continuing = None;
+        LetGo {
+            notes: std::mem::take(&mut state.notes),
+            taken: std::mem::take(&mut state.taken),
+            continuing: state.continuing.take(),
+        }
+    }
+
+    /// The chat stays separate after all: what it let go of as it was to
+    /// [`start_afresh`](Self::start_afresh) is there again, ahead of the notes
+    /// kept since.
+    pub fn goes_on(&self, was: LetGo) {
+        let mut state = self.state();
+        let since = std::mem::take(&mut state.notes);
+        for (key, line) in was.notes.into_iter().chain(since) {
+            state.keep_note(key, line);
+        }
+        state.taken.extend(was.taken);
+        state.continuing = state.continuing.or(was.continuing);
     }
 
     /// How often the chat has started afresh.
@@ -487,6 +520,15 @@ impl LocalHub {
         }
         drop(state);
         Some(queued)
+    }
+
+    /// As [`inject`](Self::inject), of a message written while the chat was
+    /// kept separate (WO-082): `None`, and nothing queued, when it has started
+    /// afresh since [`afresh`](Self::afresh) said `since`.
+    #[must_use]
+    pub fn inject_since(&self, since: u64, msg: Message) -> Option<IngressEvent> {
+        let mut state = self.state();
+        (state.afresh == since).then(|| self.queue(&mut state, msg))
     }
 
     /// Queues `msg` in `state`, unless it's too long or too many wait.
@@ -565,10 +607,20 @@ impl LocalHub {
     /// Takes the oldest queued message if `wanted` says so of it and of
     /// the number of the conversation it was sent in, held in hand as
     /// [`take_in_conversation`](Self::take_in_conversation) holds it. One
-    /// that isn't wanted stays where it is, first in the queue.
+    /// that isn't wanted stays where it is, first in the queue, and so does
+    /// any when the chat has started afresh since [`afresh`](Self::afresh)
+    /// said `since` (WO-082). `wanted` is asked while the hub is held: it can
+    /// ask the hub nothing itself.
     #[must_use]
-    pub fn take_if(&self, wanted: impl FnOnce(&Message, u64) -> bool) -> Option<Message> {
+    pub fn take_if(
+        &self,
+        since: u64,
+        wanted: impl FnOnce(&Message, u64) -> bool,
+    ) -> Option<Message> {
         let mut state = self.state();
+        if state.afresh != since {
+            return None;
+        }
         let (message, sent_in) = state.inbound.front()?;
         if !wanted(message, *sent_in) {
             return None;
@@ -1083,7 +1135,7 @@ mod tests {
         let notes = hub.take_notes();
         hub.note(String::from("kept"), String::from("k"));
         hub.may_keep_going(0, true);
-        hub.start_afresh();
+        let _went = hub.start_afresh();
         assert_eq!(hub.afresh(), 1);
         assert!(hub.took_apart(), "taken before, its run not started yet");
         sends("d");
@@ -1091,9 +1143,55 @@ mod tests {
         hub.give_back_notes(notes);
         assert!(hub.take_notes().is_empty() && !hub.keeps_going());
         // With nothing waiting, what was sent before the time before stays so.
-        hub.start_afresh();
+        let _went = hub.start_afresh();
         sends("e");
         assert!(!takes("e"));
+    }
+
+    /// A chat that stays separate after all has its notes again, the oldest
+    /// first, those a run has as well, and may be kept going (WO-082).
+    #[test]
+    fn a_chat_that_stays_separate_loses_nothing() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let pair = |key: &str| (key.to_owned(), key.to_owned());
+        hub.note(String::from("taken"), String::from("taken"));
+        let notes = hub.take_notes();
+        hub.note(String::from("kept"), String::from("kept"));
+        hub.may_keep_going(0, true);
+        let went = hub.start_afresh();
+        assert_eq!(format!("{went:?}"), "LetGo { notes: 1, .. }");
+        hub.note(String::from("since"), String::from("since"));
+        assert!(!hub.keeps_going());
+        hub.goes_on(went);
+        assert!(hub.keeps_going());
+        hub.give_back_notes(notes);
+        assert_eq!(hub.take_notes(), ["taken", "kept", "since"].map(pair));
+    }
+
+    /// A message written while the chat was separate is queued only until it
+    /// starts afresh, and one given to a run from then no later (WO-082).
+    #[test]
+    fn what_was_written_apart_goes_only_until_the_chat_starts_afresh() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let sends = |since: u64| {
+            hub.inject_since(
+                since,
+                Message {
+                    sender: SenderId(String::from("api")),
+                    channel: ChannelId::local(),
+                    text: String::from("a"),
+                },
+            )
+        };
+        let before = hub.afresh();
+        assert_eq!(sends(before), Some(IngressEvent::Queued));
+        let _went = hub.start_afresh();
+        assert_eq!(sends(before), None);
+        assert_eq!(hub.waiting().len(), 1);
+        // Nor is one that waits taken for a run from before.
+        assert_eq!(hub.take_if(before, |_, _| true), None);
+        assert!(hub.take_if(hub.afresh(), |_, _| true).is_some());
+        assert_eq!(sends(hub.afresh()), Some(IngressEvent::Queued));
     }
 
     /// Words held as not the owner's own are held for their conversation
@@ -1508,11 +1606,11 @@ mod tests {
             Some(String::from("one"))
         );
         assert_eq!(
-            hub.take_if(|_, _| true).map(|m| m.text),
+            hub.take_if(0, |_, _| true).map(|m| m.text),
             Some(String::from("two"))
         );
         assert!(
-            hub.take_if(|_, _| false).is_none(),
+            hub.take_if(0, |_, _| false).is_none(),
             "one not wanted isn't taken"
         );
         assert_eq!(
@@ -2026,14 +2124,14 @@ mod tests {
             channel: ChannelId::local(),
             text: text.to_owned(),
         };
-        assert_eq!(hub.take_if(|_, _| true), None, "nothing waits");
+        assert_eq!(hub.take_if(0, |_, _| true), None, "nothing waits");
         let _ = hub.inject(said("first"));
         hub.new_conversation();
         let _ = hub.inject(said("second"));
         // The first is asked about, with its conversation, and left.
         let mut asked = Vec::new();
         assert_eq!(
-            hub.take_if(|message, sent_in| {
+            hub.take_if(0, |message, sent_in| {
                 asked.push((message.text.clone(), sent_in));
                 false
             }),
@@ -2042,17 +2140,18 @@ mod tests {
         assert_eq!(asked, [(String::from("first"), 0)]);
         assert_eq!(hub.queued(), 2);
         assert_eq!(
-            hub.take_if(|message, sent_in| message.text == "second" && sent_in == 1),
+            hub.take_if(0, |message, sent_in| message.text == "second"
+                && sent_in == 1),
             None,
             "the second isn't the oldest"
         );
         assert_eq!(
-            hub.take_if(|_, sent_in| sent_in == 0)
+            hub.take_if(0, |_, sent_in| sent_in == 0)
                 .map(|message| message.text),
             Some(String::from("first"))
         );
         assert_eq!(
-            hub.take_if(|_, sent_in| sent_in == 1)
+            hub.take_if(0, |_, sent_in| sent_in == 1)
                 .map(|message| message.text),
             Some(String::from("second"))
         );
@@ -2077,7 +2176,7 @@ mod tests {
         assert!(main.oldest() < side.oldest());
         assert_eq!(main.take_in_conversation().unwrap().0.text, "b");
         assert!(main.oldest() < side.oldest());
-        assert_eq!(main.take_if(|_, _| true).unwrap().text, "c");
+        assert_eq!(main.take_if(0, |_, _| true).unwrap().text, "c");
         assert_eq!(main.oldest(), None);
         assert_eq!(side.take().unwrap().text, "d");
         side.new_conversation();

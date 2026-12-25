@@ -215,7 +215,8 @@ pub use surfaces::{
 /// one; the event `chats_changed`; the chat an `agent_status`, an
 /// `agent_step` and a `messages_joined` are of, and the one a status waits
 /// for; `list_decisions` with `side_chats`, and the chat a decision was asked
-/// in; and the refusals `no_such_chat` and `main_chat_only`. A
+/// in; the refusals `no_such_chat` and `main_chat_only`; and what a chat was
+/// shown to share as a message was sent, `memory`, refused `chat_shares`. A
 /// schedule that is an approved script's says so, with how its last run
 /// went, `script`; a confirmation's field that is a program's text, `code`;
 /// the action `read_schedule_script`, answered `schedule_script`; and the
@@ -3189,6 +3190,12 @@ pub enum UiAction {
         chat_id: String,
         /// Plain text.
         text: String,
+        /// What the chat was shown to share as the owner sent it (v50,
+        /// WO-082): words written while it was kept separate are refused in
+        /// one that shares ([`ActionRefusal::ChatShares`]). Left out, it's
+        /// sent to the chat as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<ChatMemory>,
     },
     /// Start a new conversation in a chat (WO-026): the agent is given
     /// nothing said before it.
@@ -4059,6 +4066,9 @@ pub enum ActionRefusal {
     NoSuchChat,
     /// What it asks for is done in the main chat only (v50, WO-078).
     MainChatOnly,
+    /// The message was written while its chat was kept separate, and that
+    /// shares what's remembered now (v50, WO-082). Nothing of it is kept.
+    ChatShares,
 }
 
 /// The sentence for a version mismatch: the newer side's template,
@@ -5250,6 +5260,7 @@ mod tests {
             &UiAction::SendMessage {
                 chat_id: String::from("main"),
                 text: String::from("hello"),
+                memory: None,
             },
             &json!({"action": "send_message", "chat_id": "main", "text": "hello"}),
         );
@@ -6734,10 +6745,30 @@ mod tests {
         for (reason, name) in [
             (ActionRefusal::NoSuchChat, "no_such_chat"),
             (ActionRefusal::MainChatOnly, "main_chat_only"),
+            (ActionRefusal::ChatShares, "chat_shares"),
         ] {
             pinned(
                 &UiActionResult::Refused { reason },
                 &json!({"result": "refused", "reason": name}),
+            );
+        }
+    }
+
+    /// A message says what its chat was shown to share as it was sent (WO-082),
+    /// in the words the chats' list has.
+    #[test]
+    fn a_message_says_what_its_chat_was_shown_to_share() {
+        for (memory, name) in [
+            (ChatMemory::Shared, "shared"),
+            (ChatMemory::Separate, "separate"),
+        ] {
+            pinned(
+                &UiAction::SendMessage {
+                    chat_id: s("chat-1"),
+                    text: s("hello"),
+                    memory: Some(memory),
+                },
+                &json!({"action": "send_message", "chat_id": "chat-1", "text": "hello", "memory": name}),
             );
         }
     }

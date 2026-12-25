@@ -548,7 +548,7 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// [`Self::of`], for the main chat, whichever `config` answers.
-    fn of_main(config: &'k Config, keys: &'k dyn OpensStores) -> Option<Self> {
+    pub(crate) fn of_main(config: &'k Config, keys: &'k dyn OpensStores) -> Option<Self> {
         let root = config.scheduler.conversation.as_path();
         (!root.as_os_str().is_empty()).then_some(Self {
             root,
@@ -1148,12 +1148,14 @@ impl<'k> ConversationStore<'k> {
     /// finished, unless the owner had left its conversation, then in what
     /// its next run continues, which an earlier such run's record is in
     /// while it's carried (#1270), then in each exchange's record from the latest.
+    /// Those of runs kept apart are said only to a run that's `apart` too
+    /// (WO-082).
     ///
     /// # Errors
     ///
     /// Why they can't be read: the store's failure, or a record or
     /// receipt that isn't one.
-    pub fn job_states(&self) -> Result<BTreeMap<String, JobState>, String> {
+    pub fn job_states(&self, apart: bool) -> Result<BTreeMap<String, JobState>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let receipt = Self::read_whole::<Interrupted>(&vault, INTERRUPTED)?
@@ -1168,6 +1170,7 @@ impl<'k> ConversationStore<'k> {
             .iter()
             .chain(carried.records.iter().rev())
             .chain(records.iter().rev().flatten())
+            .filter(|record| apart || !record.apart)
         {
             for entry in &record.entries {
                 if let Effect::RoomJob { job, state, .. } = &entry.effect {
@@ -1366,7 +1369,9 @@ impl<'k> ConversationStore<'k> {
         note.moved |= left();
         if let Ok(Some(Ok(noted))) = Self::read_json::<Note>(&vault, IN_FLIGHT) {
             if noted.run == note.run {
+                let apart = note.record.apart || noted.record.apart;
                 note.record = noted.record;
+                note.record.apart = apart;
                 note.starting = noted.starting;
                 note.given = noted.given;
                 note.moved |= noted.moved;
@@ -2316,10 +2321,12 @@ impl Keeps for SealedConversation<'_> {
             .is_ok()
     }
 
-    fn began(&self, sent_in: u64, run: &str, said: &str, at: i64) -> bool {
+    fn began(&self, sent_in: u64, run: &str, said: &str, at: i64, apart: bool) -> bool {
         let left = || self.hub.conversation() != sent_in;
+        let mut note = Note::new(run, said, at);
+        note.record.apart = apart;
         self.store
-            .begin_in_flight(&Note::new(run, said, at), left)
+            .begin_in_flight(&note, left)
             .inspect_err(|error| tracing::warn!(%error, "a chat run's note can't be kept"))
             .is_ok()
     }
@@ -2558,13 +2565,34 @@ pub(crate) mod tests {
         let sent_in = hub.conversation();
         let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         let moved = || store.in_flight().unwrap().map(|note| note.moved);
-        assert!(keeps.began(sent_in, &run(1), "in it", 5));
+        assert!(keeps.began(sent_in, &run(1), "in it", 5, false));
         assert_eq!(moved(), Some(false));
         hub.new_conversation();
-        assert!(keeps.began(sent_in, &run(2), "sent before it", 6));
+        assert!(keeps.began(sent_in, &run(2), "sent before it", 6, false));
         assert_eq!(moved(), Some(true));
-        assert!(keeps.began(hub.conversation(), &run(3), "in the new one", 7));
+        assert!(keeps.began(hub.conversation(), &run(3), "in the new one", 7, false));
         assert_eq!(moved(), Some(false));
+    }
+
+    /// The note of a run kept apart says so from the start (WO-082), whether
+    /// its session noted what it did before or not, and as either says.
+    #[test]
+    fn the_note_of_a_run_kept_apart_says_so_from_its_start() {
+        let (config, _scratch, key) = kept("apart-from-the-start");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let begins = |n: u64, session: Option<bool>, apart: bool| {
+            if let Some(apart) = session {
+                let notes = |note: &mut Note| note.record.apart = apart;
+                store.update_in_flight(&run(n), notes).unwrap();
+            }
+            assert!(keeps.began(hub.conversation(), &run(n), "q", 5, apart));
+            store.in_flight().unwrap().unwrap().record.apart
+        };
+        assert!(!begins(1, None, false) && begins(2, None, true));
+        assert!(begins(3, Some(false), true) && begins(4, Some(true), false));
+        assert!(!begins(5, Some(false), false));
     }
 
     /// WO-057: a taint that can't be kept is kept before any more of the
@@ -3609,7 +3637,8 @@ pub(crate) mod tests {
             hub.conversation(),
             "run-unnoted",
             "said",
-            0
+            0,
+            false
         ));
         let kept = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         assert!(Keeps::began(
@@ -3617,7 +3646,8 @@ pub(crate) mod tests {
             hub.conversation(),
             "run-noted",
             "said",
-            0
+            0,
+            false
         ));
         // What waited that can't be held at start: what's kept for that
         // store is left as it is, and that's no error later.
@@ -3802,7 +3832,7 @@ pub(crate) mod tests {
         let held = store.hold_interrupted(50, |_| {}).unwrap().unwrap();
         assert!(held.moved && !held.record.entries.is_empty());
         assert!(store.tainted().unwrap(), "it may have been this one's");
-        assert_eq!(store.job_states().unwrap().get("j1-1"), None);
+        assert_eq!(store.job_states(false).unwrap().get("j1-1"), None);
         note(2);
         store
             .begin_in_flight(&Note::new(&run(2), "q2", 8), || false)
@@ -3881,7 +3911,7 @@ pub(crate) mod tests {
         };
         let (config, _scratch, key) = kept("job-state");
         let store = ConversationStore::of(&config, &key).unwrap();
-        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
+        assert_eq!(store.job_states(false).unwrap().get("j1-1").cloned(), None);
         let first = holding(&[exchange("q0", "a0")]);
         let earlier = jobs_of(1, &[("j1-1", exited(0)), ("j1-2", lost.clone())]);
         assert!(
@@ -3897,27 +3927,61 @@ pub(crate) mod tests {
                 .unwrap()
         );
         assert_eq!(
-            store.job_states().unwrap().get("j1-1").cloned(),
+            store.job_states(false).unwrap().get("j1-1").cloned(),
             Some(exited(3))
         );
-        assert_eq!(store.job_states().unwrap().get("j1-2").cloned(), Some(lost));
-        assert_eq!(store.job_states().unwrap().get("j1-3").cloned(), None);
+        assert_eq!(
+            store.job_states(false).unwrap().get("j1-2").cloned(),
+            Some(lost)
+        );
+        assert_eq!(store.job_states(false).unwrap().get("j1-3").cloned(), None);
         // A run that never finished: its receipt is read first.
         store.begin_in_flight(&noted(10, "q2"), || false).unwrap();
         assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
         assert!(matches!(
-            store.job_states().unwrap().get("j1-1").cloned(),
+            store.job_states(false).unwrap().get("j1-1").cloned(),
             Some(JobState::Lost { .. })
         ));
         store.start_new(|| {}).unwrap();
-        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
+        assert_eq!(store.job_states(false).unwrap().get("j1-1").cloned(), None);
         // One whose conversation the owner left is given to no run.
         store.begin_in_flight(&noted(11, "q3"), || false).unwrap();
         store
             .update_in_flight(&run(11), |note| note.moved = true)
             .unwrap();
         assert!(store.hold_interrupted(60, |_| {}).unwrap().is_some());
-        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
+        assert_eq!(store.job_states(false).unwrap().get("j1-1").cloned(), None);
+    }
+
+    /// How a run's commands came out while its chat was separate is told to a
+    /// run kept apart, and to none that shares (WO-082): of an exchange, of
+    /// what the next run continues, and of a run that never finished.
+    #[test]
+    fn a_command_of_a_run_kept_apart_is_told_to_no_other() {
+        let (config, _scratch, key) = kept("job-state-apart");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let running = |n: u64, job: &str, apart: bool| {
+            let mut record = jobs_of(n, &[(job, JobState::Running)]);
+            record.apart = apart;
+            record
+        };
+        let mut said = Vec::new();
+        for (n, apart) in [(1, true), (2, false)] {
+            said.push(exchange("q", "a"));
+            let record = running(n, &format!("j{n}-1"), apart);
+            let kept = store.keep_if(|| true, &holding(&said), Some(&run(n)), Some(&record), None);
+            assert!(kept.unwrap());
+        }
+        let carries = [running(3, "j3-1", true), running(4, "j4-1", false)];
+        assert!(store.carry_if(|| true, &carries, false, false).unwrap());
+        let mut note = Note::new(&run(5), "q", 7);
+        note.record = running(5, "j5-1", true);
+        store.begin_in_flight(&note, || false).unwrap();
+        assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
+        let told =
+            |apart| -> Vec<String> { store.job_states(apart).unwrap().into_keys().collect() };
+        assert_eq!(told(false), ["j2-1", "j4-1"]);
+        assert_eq!(told(true), ["j1-1", "j2-1", "j3-1", "j4-1", "j5-1"]);
     }
 
     /// The chat's store keeps a run's note as it starts and clears it as
@@ -3928,7 +3992,7 @@ pub(crate) mod tests {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let store = ConversationStore::of(&config, &key).unwrap();
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
-        Keeps::began(&sealed, hub.conversation(), &run(3), "q3", 7);
+        Keeps::began(&sealed, hub.conversation(), &run(3), "q3", 7, false);
         let note = store.in_flight().unwrap().unwrap();
         assert_eq!(
             (note.run, note.said, note.sent_at),
@@ -4071,7 +4135,7 @@ pub(crate) mod tests {
         };
         let lost = |job: &str| {
             matches!(
-                store.job_states().unwrap().get(job),
+                store.job_states(false).unwrap().get(job),
                 Some(JobState::Lost { .. })
             )
         };

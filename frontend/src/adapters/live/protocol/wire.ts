@@ -33,6 +33,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "main_chat_only",
                 "type": "string"
+            },
+            {
+                "const": "chat_shares",
+                "type": "string"
             }
         ]
     },
@@ -8845,6 +8849,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "chat_id": {
                         "type": "string"
+                    },
+                    "memory": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/ChatMemory"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     },
                     "text": {
                         "type": "string"

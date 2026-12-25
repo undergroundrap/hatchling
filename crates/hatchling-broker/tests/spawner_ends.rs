@@ -313,7 +313,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         .ok_or("the run left no receipt")?;
     assert_eq!((receipt.said.as_str(), receipt.lost), (SAID, 1));
     assert_eq!(
-        store()?.job_states()?.get("j1-1"),
+        store()?.job_states(false)?.get("j1-1"),
         Some(&JobState::Lost {
             why: String::from(hatchling_broker::in_flight::STOPPED),
         })

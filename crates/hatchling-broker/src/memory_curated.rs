@@ -9,10 +9,11 @@
 //! rest on words they said after their last curation: the loop's keeps
 //! and corrections that cite only older messages wait for them.
 //!
-//! It's kept as the number the conversation's next exchange will have
-//! when they curated: every exchange said before it has a lower one, as
-//! the conversation numbers them across new ones. Kept beside the owner's
-//! refusals, in their own directory.
+//! It's kept as the number the main chat's next exchange will have when
+//! they curated, whichever chat they did it in: every exchange said there
+//! before has a lower one, across new conversations. Each side chat numbers
+//! its own (WO-078), and the loop reads the main chat alone. Kept beside the
+//! owner's refusals, in their own directory.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write as _;
@@ -90,11 +91,11 @@ pub fn mark(scheduler: &SchedulerConfig, next: u64) -> std::io::Result<()> {
     std::fs::rename(&staged, dir.join(CURATED_FILE))
 }
 
-/// Keeps that the owner curated their memory now, as the conversation in
-/// `config`'s store, opened with `key`, numbers its next exchange, logged
-/// when it can't be.
+/// Keeps that the owner curated their memory now, as the main chat, in the
+/// store `key` opens, numbers its next exchange, whichever chat's `config`
+/// this is. Logged when it can't be.
 pub fn mark_now(config: &crate::Config, key: &dyn hatchling_vault::OpensStores) {
-    let Some(store) = crate::conversation_store::ConversationStore::of(config, key) else {
+    let Some(store) = crate::conversation_store::ConversationStore::of_main(config, key) else {
         return;
     };
     match store.next_number() {

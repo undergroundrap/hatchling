@@ -477,6 +477,12 @@ impl Board {
         self.chats().live.insert(id.to_owned());
     }
 
+    /// The side chats there are, by id.
+    #[must_use]
+    pub fn side_chats(&self) -> Vec<String> {
+        self.chats().live.iter().cloned().collect()
+    }
+
     /// Whether the side chat `id` is there: opened, and not deleted since.
     #[must_use]
     pub fn has_chat(&self, id: &str) -> bool {

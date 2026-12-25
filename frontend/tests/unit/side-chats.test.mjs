@@ -161,10 +161,8 @@ test('what a delete takes names what wasn’t sent, and what stays', () => {
     // One that may have arrived isn't said to be unsent.
     const unsure = ', and what you sent that may not have arrived';
     assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, what you’ve written and not sent${unsure}`, `, the message you haven’t sent yet, what’s in its message box${unsure}`]);
-    assert.match(words(chats.deletedWords(left(), false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
-    // What a chat kept separate remembered is its own, and so are the words decided in it (WO-082).
-    const separate = words(chats.deletedWords(left(), false, true));
-    assert.match(separate, /What goes: .* What it remembered there goes too, and so do the words of what you decided there\.What stays: the schedules you asked for, and files Hatchling made\./u);
+    // It's the same whatever the chat shares now, as it may have been otherwise before (WO-082).
+    assert.match(words(chats.deletedWords(left(), false)), /What goes: .* If it was ever separate, what was kept for this chat alone goes too, and so do the words of what you decided then\.What stays: what Hatchling remembers for all your chats, also what it learned here while this chat shared, the schedules you asked for, and files Hatchling made\. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days\. A backup made before still has the chat\.$/u);
 });
 test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {
     const none = app(), some = app();

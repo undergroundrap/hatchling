@@ -81,6 +81,7 @@ fn text(chat_id: &str, text: &str) -> UiAction {
     UiAction::SendMessage {
         chat_id: chat_id.to_owned(),
         text: text.to_owned(),
+        memory: None,
     }
 }
 
@@ -1588,6 +1589,48 @@ fn what_a_side_chat_shares_is_set_and_stops_its_run_alone() {
         for cell in cells {
             let _ = crate::follow_ups::ended(cell);
         }
+    });
+}
+
+/// What the owner wrote while a side chat was separate doesn't go into it once
+/// it shares (WO-082): it's refused, and nothing of it is kept, shown or
+/// waits. Any other message goes to the chat as it is, one the app says nothing
+/// of among them. The main chat always shares.
+#[test]
+fn what_was_written_apart_is_refused_once_the_chat_shares() {
+    use ChatMemory::{Separate, Shared};
+    world("ops-written-apart", |world| {
+        let id = world.open("Taxes");
+        let hub = world.sides.get(&id).unwrap().hub;
+        let sends = |chat_id: &str, memory| {
+            let (chat_id, text) = (chat_id.to_owned(), String::from("My rent is 900."));
+            world.does(&UiAction::SendMessage {
+                chat_id,
+                text,
+                memory,
+            })
+        };
+        let goes = |memory| {
+            let sent = sends(&id, memory);
+            matches!(sent, UiActionResult::MessageAccepted { .. })
+        };
+        let shows = refused(ActionRefusal::ChatShares);
+        for main in [LOCAL_CHAT, &id] {
+            assert_eq!(sends(main, Some(Separate)), shows);
+        }
+        assert!(hub.waiting().is_empty() && world.hub.waiting().is_empty());
+        assert_eq!(world.said(), []);
+        assert_eq!([None, Some(Shared)].map(goes), [true; 2]);
+        world.sides.set_memory(&id, Separate).unwrap();
+        assert_eq!([None, Some(Shared), Some(Separate)].map(goes), [true; 3]);
+        assert_eq!(hub.waiting().len(), 5);
+        world.sides.set_memory(&id, Shared).unwrap();
+        assert!(!goes(Some(Separate)));
+        world.delete(&id);
+        assert_eq!(
+            sends(&id, Some(Separate)),
+            refused(ActionRefusal::NoSuchChat)
+        );
     });
 }
 

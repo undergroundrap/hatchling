@@ -52,6 +52,12 @@ impl Owner {
     }
 
     pub(crate) fn sends_at(&self, run: &str, text: &str, at: i64) -> String {
+        self.sends_by(&self.key, run, text, at)
+    }
+
+    /// The same, kept with `key`: the process's own, where what a side chat
+    /// remembers for itself is kept beside it (WO-082).
+    pub(crate) fn sends_by(&self, key: &dyn OpensStores, run: &str, text: &str, at: i64) -> String {
         let cell = format!("run-said-{}-{run}", self.name);
         crate::conversation_taint::began(&cell, false, false);
         crate::conversation_taint::given(&cell, text);
@@ -71,7 +77,7 @@ impl Owner {
             apart: false,
         };
         let sent_in = self.hub.conversation();
-        keep(&self.config, &self.key, &self.hub, sent_in, &sent);
+        keep(&self.config, key, &self.hub, sent_in, &sent);
         cell
     }
 

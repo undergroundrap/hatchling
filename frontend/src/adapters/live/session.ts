@@ -15,6 +15,8 @@ const REFUSALS: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection is not allowed to send messages, so it was not sent.',
 };
 const UNCONFIRMED: DeliveryOutcome = { state: 'unknown', detail: 'Hatchling has not confirmed this message. Check the conversation before sending it again.' };
+/** Why a message is back in its box, in the middle of a sentence. */
+const WRITTEN_APART = 'you wrote it while this chat was separate, and this chat shares its memory now. Send it again if you want it here.';
 export class LiveChatSession implements ChatSessionPort {
     readonly #client: LiveClient;
     readonly #chats: ChatBook;
@@ -80,8 +82,10 @@ export class LiveChatSession implements ChatSessionPort {
             action = { action: 'attach_artifact', chat_id: wireChat(command.chatId), artifact_id: command.artifactId, revision };
         }
         else
-            action = { action: 'send_message', chat_id: wireChat(command.chatId), text: command.text };
+            action = { action: 'send_message', chat_id: wireChat(command.chatId), text: command.text, ...(request.shares ? { memory: request.shares } : {}) };
         const reply = await this.#client.request(request.id, action);
+        if (reply.kind === 'unsent' && reply.isShared === true)
+            return { state: 'rejected', detail: WRITTEN_APART, isBack: true };
         if (reply.kind === 'unsent')
             return { state: 'rejected', detail: reply.detail };
         if (reply.kind === 'unknown')

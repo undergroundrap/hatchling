@@ -504,6 +504,9 @@ pub struct Noting<'k> {
     noted: RunRecord,
     /// Whether a command being started is noted, not yet answered for.
     starting: bool,
+    /// Whether the run is kept apart (WO-082), as the note says from its
+    /// first command on, before the run's record does.
+    apart: bool,
 }
 
 impl std::fmt::Debug for Noting<'_> {
@@ -524,7 +527,16 @@ impl<'k> Noting<'k> {
             run: run.to_owned(),
             noted: RunRecord::new(run),
             starting: false,
+            apart: false,
         }
+    }
+
+    /// The same, of a run kept `apart` or not: what's left of one that is, no
+    /// run that shares is told (WO-082).
+    #[must_use]
+    pub const fn apart(mut self, apart: bool) -> Self {
+        self.apart = apart;
+        self
     }
 
     /// Notes that the run is starting the command `asked` is, if it's one:
@@ -542,10 +554,11 @@ impl<'k> Noting<'k> {
         };
         cut(&mut kept, MAX_TEXT_BYTES);
         self.starting = true;
-        if let Err(error) = self
-            .store
-            .update_in_flight(&self.run, |note| note.starting = Some(kept))
-        {
+        let apart = self.apart;
+        if let Err(error) = self.store.update_in_flight(&self.run, |note| {
+            note.starting = Some(kept);
+            note.record.apart |= apart;
+        }) {
             tracing::warn!(%error, "a command being started can't be noted");
         }
     }
@@ -752,6 +765,19 @@ mod tests {
         assert_eq!(starting(&mut noting, Some(true)), Some(WITHHELD.to_owned()));
         let mut noting = Noting::new(store(), RUN);
         assert_eq!(starting(&mut noting, None), Some(WITHHELD.to_owned()));
+        // Of a run kept apart (WO-082), what's left says so.
+        let apart = || {
+            store()
+                .in_flight()
+                .unwrap()
+                .unwrap()
+                .interrupted(9)
+                .record
+                .apart
+        };
+        assert!(!apart());
+        let mut noting = Noting::new(store(), RUN).apart(true);
+        assert!(starting(&mut noting, Some(false)).is_some() && apart());
     }
 
     /// A subagent notes what it did while its parent's command is being

@@ -201,6 +201,9 @@ fn what_would_be_continued_is_said_to_be_apart() {
     assert_eq!(store.start_afresh(), Ok(false), "nothing was said");
     let record = RunRecord::new("run-000000000000000000000001");
     assert!(store.carry_if(|| true, &[record], false, false).unwrap());
+    assert_eq!(store.start_afresh(), Ok(true), "a run stopped there");
+    let record = RunRecord::new("run-000000000000000000000001");
+    assert!(store.carry_if(|| true, &[record], false, false).unwrap());
     let note = Note::new("run-000000000000000000000002", "said", 1);
     store.begin_in_flight(&note, || false).unwrap();
     let apart = || {
@@ -212,4 +215,28 @@ fn what_would_be_continued_is_said_to_be_apart() {
     assert_eq!(apart(), [false, false]);
     store.start_afresh().unwrap();
     assert_eq!(apart(), [true, true]);
+    // One that's all there is: a run that never finished.
+    store
+        .carry_if(|| true, &[], false, false)
+        .map(|_| ())
+        .unwrap();
+    assert_eq!(store.start_afresh(), Ok(true), "a run never finished there");
+}
+
+/// A run that's at work as its chat starts afresh is kept apart in its note as
+/// well (WO-082): should Hatchling stop before that run has, no run that
+/// shares is told of the command it was starting.
+#[test]
+fn the_note_of_a_run_at_work_is_said_to_be_apart() {
+    let (config, _scratch, keys) = kept("given-at-work");
+    let store = side(&config, &keys);
+    let run = "run-000000000000000000000003";
+    let note = Note::new(run, "said", 1);
+    store.begin_in_flight(&note, || false).unwrap();
+    let starts = |note: &mut Note| note.starting = Some(String::from("make"));
+    store.update_in_flight(run, starts).unwrap();
+    store.start_afresh().unwrap();
+    let left = store.hold_interrupted(2, |_| {}).unwrap().unwrap();
+    assert!(left.record.apart);
+    assert_eq!((left.lost, left.record.entries.len()), (1, 1));
 }

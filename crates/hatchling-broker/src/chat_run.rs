@@ -395,8 +395,9 @@ pub trait Keeps {
     /// Notes that the run `run` started at `at`, answering `said`, sent in
     /// the conversation `sent_in` (WO-044), which the owner may have left
     /// since: a note left when the broker starts again is of a run that never
-    /// finished. Whether it was noted: nowhere to note it, it was.
-    fn began(&self, _sent_in: u64, _run: &str, _said: &str, _at: i64) -> bool {
+    /// finished. `apart`, the run is kept apart (WO-082), and so is what's
+    /// left of it. Whether it was noted: nowhere to note it, it was.
+    fn began(&self, _sent_in: u64, _run: &str, _said: &str, _at: i64, _apart: bool) -> bool {
         true
     }
 
@@ -477,9 +478,9 @@ impl<K: Keeps> Keeps for Option<K> {
         self.as_ref().is_none_or(|keeps| keeps.describe(texts))
     }
 
-    fn began(&self, sent_in: u64, run: &str, said: &str, at: i64) -> bool {
+    fn began(&self, sent_in: u64, run: &str, said: &str, at: i64, apart: bool) -> bool {
         self.as_ref()
-            .is_none_or(|keeps| keeps.began(sent_in, run, said, at))
+            .is_none_or(|keeps| keeps.began(sent_in, run, said, at, apart))
     }
 
     fn said(&self, sent_in: u64, sent: &crate::said::Sent<'_>) {
@@ -1555,6 +1556,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             Ok(run) => {
                 self.begun_in = Some(sent_in);
                 self.apart.run = past == Past::Apart || run.apart();
+                let (at, apart) = (now.as_second(), self.apart.run);
                 // Files sent in taint the conversation they're given in
                 // (WO-057): the run reads them in its own computer. One it
                 // isn't told of doesn't (#612): a run that finds it is
@@ -1574,16 +1576,15 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             cell: &cell,
                             text: &message.text,
                             to: run.server().as_deref(),
-                            at: now.as_second(),
+                            at,
                             others,
-                            apart: self.apart.run,
+                            apart,
                         },
                     );
                 }
                 self.unnoted = run.cell_id().filter(|cell| {
-                    !self
-                        .keeps
-                        .began(sent_in, cell, &message.text, now.as_second())
+                    let said = &message.text;
+                    !self.keeps.began(sent_in, cell, said, at, apart)
                 });
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
@@ -2549,7 +2550,7 @@ mod tests {
             !self.5.get()
         }
 
-        fn began(&self, _sent_in: u64, run: &str, said: &str, at: i64) -> bool {
+        fn began(&self, _sent_in: u64, run: &str, said: &str, at: i64, _apart: bool) -> bool {
             self.6.borrow_mut().push(format!("began {run} {said} {at}"));
             true
         }
@@ -4582,9 +4583,16 @@ mod tests {
         gives: std::rc::Rc<std::cell::Cell<Gives>>,
         /// Whether what's said is noted, as the store does.
         notes: std::rc::Rc<std::cell::Cell<bool>>,
+        /// Whether each run was noted as kept apart, as it began.
+        began: std::rc::Rc<RefCell<Vec<bool>>>,
     }
 
     impl Keeps for Sharing {
+        fn began(&self, _: u64, _: &str, _: &str, _: i64, apart: bool) -> bool {
+            self.began.borrow_mut().push(apart);
+            true
+        }
+
         fn keep(
             &self,
             _: u64,
@@ -4613,6 +4621,7 @@ mod tests {
         hub: LocalHub,
         gives: std::rc::Rc<std::cell::Cell<Gives>>,
         notes: std::rc::Rc<std::cell::Cell<bool>>,
+        began: std::rc::Rc<RefCell<Vec<bool>>>,
         chat: Chat<Spent, Sharing>,
         launches: SpentSeen,
         answers: Answers,
@@ -4623,9 +4632,11 @@ mod tests {
             let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
             let gives = std::rc::Rc::new(std::cell::Cell::new(gives));
             let notes = std::rc::Rc::new(std::cell::Cell::new(true));
+            let began = std::rc::Rc::default();
             let keeps = Sharing {
                 gives: std::rc::Rc::clone(&gives),
                 notes: std::rc::Rc::clone(&notes),
+                began: std::rc::Rc::clone(&began),
             };
             let kept = Conversation::default();
             let chat = Chat::resuming(vec![send_local()], 0, kept, keeps).with_follow_ups(&hub);
@@ -4633,6 +4644,7 @@ mod tests {
                 hub,
                 gives,
                 notes,
+                began,
                 chat,
                 launches: SpentSeen::default(),
                 answers: Answers::default(),
@@ -4649,7 +4661,7 @@ mod tests {
         /// It shares again, as [`SideChats::set_memory`] sets it.
         fn starts_afresh(&self) {
             self.gives.set(Gives::Since(Fresh::default()));
-            self.hub.start_afresh();
+            let _went = self.hub.start_afresh();
         }
 
         /// What `run` is asked, for the message that waits longest, to its
@@ -4744,6 +4756,8 @@ mod tests {
             let next = chat.asks(spent(None, "run-0000000000000000000008f4"), "next");
             assert_eq!((next.past, next.task.as_str()), (Past::Shared, "next"));
             assert_eq!(next.records, []);
+            // Should either be cut off, its note says whose it is from its start.
+            assert_eq!(*chat.began.borrow(), [true, false]);
         }
     }
 
@@ -5466,7 +5480,7 @@ mod tests {
 
             fn taint(&self, _sent_in: u64) {}
 
-            fn began(&self, _sent_in: u64, _run: &str, said: &str, _at: i64) -> bool {
+            fn began(&self, _sent_in: u64, _run: &str, said: &str, _at: i64, _apart: bool) -> bool {
                 let waiting = self.0.waiting();
                 self.1
                     .borrow_mut()
@@ -5575,7 +5589,14 @@ mod tests {
 
             fn taint(&self, _sent_in: u64) {}
 
-            fn began(&self, _sent_in: u64, _run: &str, _said: &str, _at: i64) -> bool {
+            fn began(
+                &self,
+                _sent_in: u64,
+                _run: &str,
+                _said: &str,
+                _at: i64,
+                _apart: bool,
+            ) -> bool {
                 false
             }
         }

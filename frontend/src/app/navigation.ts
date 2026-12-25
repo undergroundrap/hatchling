@@ -9,7 +9,7 @@ import { icon } from '../components/icons.js';
 import { workingMark } from '../components/working-mark.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
-import { chatMemory, isSeparate, openChat, separateMark, sharingChoice, sharingOf } from '../features/chat/chat-memory.js';
+import { chatMemory, openChat, separateMark, sharingChoice, sharingOf } from '../features/chat/chat-memory.js';
 import { chatTurn, deletedWords, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
 import { needsNotRead, needsYou } from '../features/notifications/needs.js';
 export const primaryAreas: readonly {
@@ -208,7 +208,7 @@ function askToDelete(ctx: AppContext, { id, title }: {
             // The page may have gone on to the main chat already, as the list no longer has this one.
             (document.querySelector<HTMLElement>('.main-chat-link') ?? document.getElementById('main'))?.focus({ preventScroll: true });
         });
-    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft, isSeparate(ctx, id)) });
+    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft) });
 }
 function chatForm(ctx: AppContext, id?: string): void {
     const chat = ctx.state.chats.find((item) => item.id === id);

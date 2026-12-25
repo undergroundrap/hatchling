@@ -168,7 +168,8 @@ const fn refusal(command: Command, reason: ActionRefusal) -> &'static str {
             ActionRefusal::TooBig
             | ActionRefusal::BadRequest
             | ActionRefusal::NoSuchChat
-            | ActionRefusal::MainChatOnly,
+            | ActionRefusal::MainChatOnly
+            | ActionRefusal::ChatShares,
         ) => "the broker couldn't take that, so nothing changed",
     }
 }
