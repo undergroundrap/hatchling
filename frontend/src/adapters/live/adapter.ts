@@ -163,6 +163,8 @@ export class LiveAdapter implements ProtocolAdapter {
     #clock = '';
     #revision = 0;
     #serial = 0;
+    /** The offers about a memory the owner chose something of that isn't answered yet. */
+    readonly #choosing = new Set<string>();
     #snapshot: AppState;
     /**
      * Connects at once. `name` is how this app introduces itself in the broker's
@@ -361,9 +363,24 @@ export class LiveAdapter implements ProtocolAdapter {
      * that ran out of steps, as a card in their own words, which the broker
      * keeps only if it still offers it; to forget a memory Hatchling kept
      * automatically, by the id its notice gave (WO-057); or to bring back the
-     * wish a newer one took the place of (WO-081).
+     * wish a newer one took the place of (WO-081). One about a memory pressed
+     * again while the first press is on its way is the same choice: there's
+     * nothing more to do, or to say.
      */
     async #choose(id: string, option: string): Promise<CommandResult> {
+        if (this.#chats.forgettable(id) === undefined && this.#chats.bringable(id) === undefined)
+            return this.#chose(id, option);
+        if (this.#choosing.has(id))
+            return { ok: true, message: '' };
+        this.#choosing.add(id);
+        try {
+            return await this.#chose(id, option);
+        }
+        finally {
+            this.#choosing.delete(id);
+        }
+    }
+    async #chose(id: string, option: string): Promise<CommandResult> {
         const memory = this.#chats.forgettable(id);
         if (memory !== undefined && option === FORGET) {
             const forgot = await this.#memory.forget(memory);

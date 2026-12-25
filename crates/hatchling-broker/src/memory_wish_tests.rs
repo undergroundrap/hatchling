@@ -76,6 +76,7 @@ fn said(messages: &[&str]) -> Said {
         wishes: Wishes {
             owners_words: true,
             sent: Some(sent),
+            unheard: Some(Unheard::default()),
             guidance: Some(Vec::new()),
             night_from: Some(10),
         },
@@ -313,6 +314,10 @@ fn a_wish_inside_quote_marks_waits() {
         "He wrote \u{201c}Hello. From now on be brief. Bye.\u{201d} to me.",
         "Er schrieb \u{201e}Hallo. From now on be brief. Bye.\u{201c} an mich.",
         "He wrote \u{ab}Hello. From now on be brief. Bye.\u{bb} to me.",
+        "He wrote \u{2039}Hello. From now on be brief. Bye.\u{203a} to me.",
+        "He wrote \u{300c}Hello. From now on be brief. Bye.\u{300d} to me.",
+        "He wrote \u{300e}Hello. From now on be brief. Bye.\u{300f} to me.",
+        "He wrote `Hello. From now on be brief. Bye.` to me.",
         "He wrote 'Hello. From now on be brief. Bye.' to me.",
         "He wrote \u{2018}Hello. From now on be brief. Bye.\u{2019} to me.",
     ] {
@@ -479,7 +484,6 @@ fn a_question_is_dropped_and_a_day_waits() {
         "From today on write prices as 40 euros.",
         "Write prices as 40 euros from today on.",
         "from TODAY on write prices as 40 euros.",
-        "Ab heute schreib Preise als 40 Euro.",
     ] {
         assert_eq!(of(own), Verdict::Apply, "it says when it starts");
     }
@@ -490,8 +494,15 @@ fn a_question_is_dropped_and_a_day_waits() {
         "From today, on Monday, write prices as 40 euros.",
         "From today once more write prices as 40 euros.",
         "Write it from today onwards.",
+        "From now on until Friday write prices as 40 euros.",
+        "Write prices as 40 euros for now.",
+        "Ab heute schreib Preise als 40 Euro.",
     ] {
-        assert_eq!(of(dated), Verdict::Wait(Waits::Dated), "it names a day");
+        assert_eq!(
+            of(dated),
+            Verdict::Wait(Waits::Dated),
+            "it may be for a time"
+        );
     }
 }
 
@@ -548,6 +559,15 @@ fn a_shared_word_says_something() {
         ),
         ("Please never write it.", "Always write, please.", false),
         ("Don't use tables.", "Don't use lists.", false),
+        // When it starts says nothing of what it asks.
+        (
+            "From today on write prices as 40 euros.",
+            "From today on call me Sam.",
+            false,
+        ),
+        ("Remind me of today.", "From today on call me Sam.", false),
+        ("Starting today, talk to me.", "Speak from today on.", false),
+        ("Write your name.", "Also respond onwards, instead.", false),
     ] {
         assert_eq!(shares_a_word(wish, kept), shares, "a word both have");
     }
@@ -606,4 +626,165 @@ fn the_lists_of_words_are_sorted_and_said_once() {
     sorted.dedup();
     assert_eq!(sorted, LANGUAGES);
     assert!(TURNS.iter().all(|word| EVERY_WISH.contains(word)));
+    let sorted = |list: &[&str]| list.is_sorted_by(|one, next| one < next);
+    for list in [&EVERY_WISH[..], &TAKES_BACK, &KEEPS, &SAYS_NO, &POINTS] {
+        assert!(sorted(list), "one of them");
+    }
+}
+
+/// Another language than one they approved, however either says that it starts.
+#[test]
+fn a_start_hides_no_other_language() {
+    for (wish, kept) in [
+        ("From today on answer in English.", "Answer in German."),
+        ("Answer in English.", "From today on answer in German."),
+        (
+            "From today on speak English.",
+            "From now on reply in German.",
+        ),
+    ] {
+        assert!(other_language(wish, kept), "another language");
+        let mut said = said(&[wish]);
+        said.wishes.guidance = Some(vec![approved_guidance(kept)]);
+        assert_eq!(
+            ruled(&said, &said.facts(), 10, wish),
+            Verdict::Wait(Waits::AgainstGuidance)
+        );
+    }
+}
+
+/// What the owner said since, that the run wasn't given: it may change the
+/// wish, or take it back.
+#[test]
+fn a_wish_that_something_later_may_change_waits() {
+    let after = |later: &str| {
+        let mut said = said(&[WISH]);
+        let mine = said.kept(10).clone();
+        let there = BTreeMap::from([(9, later), (10, WISH), (11, later)]);
+        let of = |there: &BTreeMap<u64, &str>, kept: &[Message], unread| {
+            let mut said = Said {
+                snapshot: said.snapshot.clone(),
+                given: said.given.clone(),
+                wishes: Wishes {
+                    owners_words: true,
+                    sent: said.wishes.sent.clone(),
+                    unheard: None,
+                    guidance: Some(Vec::new()),
+                    night_from: Some(10),
+                },
+            };
+            let given = said.wishes.sent.clone().unwrap();
+            said.wishes.unheard = Some(Unheard::beside(&given, there, kept, unread));
+            first(&said)
+        };
+        let sent = |id| Message {
+            id,
+            text: later.to_owned(),
+            ..mine.clone()
+        };
+        let older = BTreeMap::from([(9, later), (10, WISH)]);
+        assert_eq!(of(&older, &[], false), Verdict::Apply, "said before it");
+        let exchange = of(&there, &[], false);
+        assert_eq!(of(&older, &[sent(1)], false), exchange, "its message alone");
+        exchange
+    };
+    let waits = Verdict::Wait(Waits::MaybeTurned);
+    for turns in [
+        "Actually no, forget the German.",
+        "Never mind what I said.",
+        "Write the price in dollars.",
+        "I need the 40 chairs.",
+        "Das mit den Preisen doch nicht mehr.",
+    ] {
+        assert_eq!(after(turns), waits, "it may change it");
+    }
+    for other in [
+        "Thanks!",
+        "What's the weather like?",
+        "Don't forget the milk.",
+        "That coat is undone.",
+    ] {
+        assert_eq!(after(other), Verdict::Apply, "it's about something else");
+    }
+    let mut unknown = said(&[WISH]);
+    unknown.wishes.unheard = None;
+    assert_eq!(first(&unknown), waits, "it can't be looked at");
+    unknown.wishes.unheard = Some(Unheard::beside(
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &[],
+        true,
+    ));
+    assert_eq!(first(&unknown), waits, "some of it can't be read");
+}
+
+/// One whose middle wasn't kept is looked at where the exchange still has it.
+#[test]
+fn a_later_message_cut_short_is_looked_at_whole() {
+    let mut said = said(&[WISH]);
+    let mine = said.kept(10).clone();
+    let given = said.wishes.sent.unwrap();
+    let whole = "The hall is free. Good to know.";
+    let cut = [Message {
+        id: 7,
+        cut: Some(17),
+        text: String::from("The hall is free. know."),
+        ..mine
+    }];
+    let nothing = |_: &str| false;
+    let gone = Unheard::beside(&given, &BTreeMap::from([(10, WISH)]), &cut, false);
+    assert!(gone.after(10, 0, nothing), "nobody has its middle");
+    let there = Unheard::beside(&given, &BTreeMap::from([(11, whole)]), &cut, false);
+    assert!(!there.after(10, 0, nothing), "the exchange has it");
+    assert!(there.after(10, 0, |said| said.contains("Good to")));
+    assert!(!there.after(11, 7, |_| true), "nothing is after it");
+}
+
+/// The words around it, in its own message.
+#[test]
+fn a_wish_that_the_sentence_before_may_turn_waits() {
+    let of = |text: &str| {
+        let said = said(&[text]);
+        ruled(&said, &said.facts(), 10, "Use tables.")
+    };
+    let waits = Verdict::Wait(Waits::MaybeTurned);
+    for turned in [
+        "Don't do this. Use tables.",
+        "Things I hate: long answers. Use tables.",
+        "Never do the following:\n\nUse tables.",
+        "Such things are bad.\nUse tables.",
+        "Use tables. Actually no, scratch that.",
+        "What I don't want\u{ff1a}long answers. Use tables.",
+    ] {
+        assert_eq!(of(turned), waits, "it may say the opposite");
+    }
+    for own in [
+        "The hall is free. Use tables.",
+        "We meet at 19:30 there. Use tables.",
+        "Don't do this.\n\nUse tables.",
+        "Don't write long answers. Use tables.",
+        "Don't do this. I like charts too. Use tables.",
+        "Use tables. Don't forget the milk.",
+    ] {
+        assert_eq!(of(own), Verdict::Apply, "it stands by itself");
+    }
+}
+
+/// The day it was said is that of the message read, though another says the
+/// same since.
+#[test]
+fn a_wish_said_twice_has_the_day_of_the_one_read() {
+    let mut said = said(&[WISH, WISH]);
+    let there = BTreeMap::from([(10, WISH), (11, WISH)]);
+    let sent = said.wishes.sent.clone().unwrap();
+    let mut kept = sent.get(&10).unwrap().messages.clone();
+    assert_eq!(kept.len(), 2, "either says it");
+    // Marked, the later one has both wait, as before.
+    said.wishes.sent = Some(crate::memory_answered::sent_of(&there, &kept));
+    let at = |said: &Said, number| said_at(&found(number, WISH), Some(number), &said.wishes.sent);
+    let day = u64::try_from(SAID).unwrap();
+    assert_eq!((at(&said, 10), at(&said, 11)), (day, day + 60));
+    kept.last_mut().unwrap().marked = true;
+    said.wishes.sent = Some(crate::memory_answered::sent_of(&there, &kept));
+    assert_eq!(first(&said), Verdict::Wait(Waits::ReadFromOutside));
 }

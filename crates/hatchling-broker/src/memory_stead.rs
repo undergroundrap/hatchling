@@ -13,7 +13,8 @@
 //!   two may not go together ([`crate::memory_wish::may_oppose`]);
 //! - the owner was told of the older one: so of a chain in one night, each
 //!   step is one they saw;
-//! - the newer isn't of one moment ("here", "for now").
+//! - the newer is lasting, as far as code can tell
+//!   ([`crate::memory_lasting`]): not of one moment ("here", "for now").
 //!
 //! **Nothing is lost by it.** The older one is retired as a correction retires
 //! what it corrects: tagged, given to no run, and named by the newer one. The
@@ -34,40 +35,8 @@ use hatchling_memory::{
 use crate::Config;
 use crate::memory_keep::{RECALL_TAG, SUPERSEDED_TAG, correcting};
 
-/// Words that say a wish is of one moment or place. "Now" is one too, but in
-/// "from now on".
-const MOMENT: [&str; 12] = [
-    "here",
-    "meanwhile",
-    "moment",
-    "once",
-    "present",
-    "temporarily",
-    "these",
-    "this",
-    "those",
-    "tonight",
-    "until",
-    "while",
-];
-
 /// How often one that changes as it's written is read again.
 const TRIES: usize = 3;
-
-/// Whether `words` may be of one moment, or of one thing at hand.
-fn of_a_moment(words: &str) -> bool {
-    let words: Vec<String> = words
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let mut next = words.iter().skip(1);
-    words.iter().any(|word| {
-        let then = next.next();
-        MOMENT.contains(&word.as_str())
-            || (word == "now" && then.is_none_or(|then| then != "on" && then != "onwards"))
-    })
-}
 
 /// When the owner said `item`, a wish kept in their own words: none for
 /// anything else, or when that isn't known.
@@ -99,7 +68,7 @@ pub fn may_replace(older: &MemoryItem, words: &str, said_at: u64) -> bool {
     by_this_rule
         && said(older).is_some_and(|older| older < said_at)
         && crate::memory_wish::may_oppose(words, &older.content)
-        && !of_a_moment(words)
+        && crate::memory_lasting::is_lasting(words)
 }
 
 /// Sets `older` aside, as the run was given it, for the wish kept as `newer`:

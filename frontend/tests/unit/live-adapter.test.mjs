@@ -1994,6 +1994,9 @@ test('the notice of a wish that took an older one’s place offers to bring that
     const choosing = adapter.execute({ type: 'message.choose', id: 'n-1:back', option: 'Bring the older one back' });
     await flush();
     assert.deepEqual(ops('restore').at(-1).action.op, { op: 'restore', id: 'user/kept-0' });
+    // Pressed twice, it's asked once, and the second press says no error.
+    const again = await adapter.execute({ type: 'message.choose', id: 'n-1:back', option: 'Bring the older one back' });
+    assert.deepEqual([again, ops('restore').length], [{ ok: true, message: '' }, 1]);
     answer(transport, ops('restore').at(-1).request_id, { result: 'memory', outcome: { result: 'restored' } });
     await flush();
     lists([newer, { ...newer, id: 'user/kept-0', content: 'Answer in German.' }]);

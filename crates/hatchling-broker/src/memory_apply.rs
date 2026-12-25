@@ -519,6 +519,7 @@ impl Applied {
                 nothing: c.nothing.saturating_add(d.nothing),
                 again: c.again.saturating_add(d.again),
                 unanswered: c.unanswered.saturating_add(d.unanswered),
+                pasted: c.pasted.saturating_add(d.pasted),
             },
             stale: self.stale + more.stale,
             failed: self.failed + more.failed,
@@ -899,6 +900,7 @@ impl Writer<'_> {
             Verdict::Wait(Waits::ReadFromOutside) => crate::memory_keep::Heard::MaybeAnothers,
             Verdict::Wait(Waits::Dated) => crate::memory_keep::Heard::Dated,
             Verdict::Wait(Waits::AgainstGuidance) => crate::memory_keep::Heard::Against,
+            Verdict::Wait(Waits::MaybeTurned) => crate::memory_keep::Heard::Turned,
             Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
                 crate::memory_keep::Heard::Outside
             }

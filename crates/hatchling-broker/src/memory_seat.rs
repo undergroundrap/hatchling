@@ -28,18 +28,18 @@
 //!   found is held to what the broker knows as it's judged: the owner's
 //!   messages as they're kept, and the guidance there is ([`Wishes`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::conversation::ChatExchange;
 use hatchling_core::memory_answers::Account;
-use hatchling_core::seat::{Broke, Ended, Handle, Packet, PacketRecord, Snapshot};
+use hatchling_core::seat::{Broke, Ended, Handle, Origin, Packet, PacketRecord, Snapshot};
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_check::HeldHit;
-use crate::memory_answered::{Made, Sent};
+use crate::memory_answered::{Made, Sent, SentIn, Unheard};
 use crate::memory_apply::{Applied, LoopState, Unread};
 use crate::memory_loop::{Before, Facts, Given, Judged, LOOP, QUIET_SECS, Reading, Tally, judge};
 use crate::memory_wish::{Found, Wishes};
@@ -301,6 +301,9 @@ struct Reads {
     next: Vec<u64>,
     /// Of each it could read, what tells it from any other (WO-081).
     words: BTreeMap<u64, Words>,
+    /// Those of them whose message is shaped like a paste, so that it isn't
+    /// read as the owner's own words, and none is answered for (WO-081).
+    pasted: Vec<u64>,
 }
 
 /// What tells an exchange from any other: a digest of both its sides.
@@ -317,6 +320,12 @@ fn words_of(exchange: &ChatExchange) -> Words {
 }
 
 impl Reads {
+    /// How many of the messages it was given are shaped like a paste.
+    fn pasted(&self) -> u32 {
+        let given = |number: &&u64| Some(**number) <= self.given.read_to;
+        u32::try_from(self.pasted.iter().filter(given).count()).unwrap_or(u32::MAX)
+    }
+
     /// Whether there's nothing here to run a seat for.
     fn nothing(&self) -> bool {
         self.snapshot.records().next().is_none() || self.wordless()
@@ -391,6 +400,11 @@ fn reads(
         .iter()
         .map(|(number, read)| (*number, words_of(&read.exchange)))
         .collect();
+    let pasted = chosen
+        .iter()
+        .filter(|(_, read)| crate::conversation_taint::pasted(&read.exchange.user))
+        .map(|(number, _)| *number)
+        .collect();
     let exchanges: Vec<_> = chosen
         .into_iter()
         .map(|(number, read)| (number, read.exchange))
@@ -413,6 +427,7 @@ fn reads(
         unread,
         next,
         words,
+        pasted,
     };
     Ok((state, reads))
 }
@@ -618,8 +633,12 @@ impl MemoryRun<'_, '_> {
             .any(|number| *number <= seen.to)
     }
 
-    /// The owner's kept messages of what it was given, as `store` has it.
-    fn sent(&self, store: &crate::conversation_store::ConversationStore<'_>) -> Sent {
+    /// The owner's kept messages of what it was given, as `store` has it, and
+    /// what they said that it wasn't given as theirs.
+    fn sent(
+        &self,
+        store: &crate::conversation_store::ConversationStore<'_>,
+    ) -> Option<(BTreeMap<u64, SentIn>, Unheard)> {
         let kept = crate::conversation_store::said::Said::of(self.config, self.key)?.read();
         let there = store.for_loop();
         let (Ok(kept), Ok(there)) = (kept, there) else {
@@ -628,24 +647,46 @@ impl MemoryRun<'_, '_> {
             );
             return None;
         };
-        let given = there.iter().filter(|(number, there)| {
-            self.reads.unread.contains(&(*number, true)) && self.read(*number, &there.exchange)
-        });
-        Some(
-            given
-                .map(|(number, there)| {
-                    let said = &there.exchange.user;
-                    let sent = crate::memory_answered::sent_in(said, &kept.messages);
-                    (*number, sent)
-                })
-                .collect(),
-        )
+        let said: BTreeMap<u64, &str> = there
+            .iter()
+            .map(|(number, there)| (*number, there.exchange.user.as_str()))
+            .collect();
+        let mut sent = crate::memory_answered::sent_of(&said, &kept.messages);
+        let given: BTreeSet<u64> = there
+            .iter()
+            .filter(|(number, there)| {
+                self.reads.unread.contains(&(*number, true)) && self.read(*number, &there.exchange)
+            })
+            .map(|(number, _)| *number)
+            .collect();
+        sent.retain(|number, _| given.contains(number));
+        // One given as a paste, or cut to fit, wasn't given as what they said.
+        let whole = |number: &u64| {
+            self.reads.snapshot.records().any(|record| {
+                record.origin == Origin::Owner
+                    && crate::memory_answered::exchange_of(&record.handle) == Some(*number)
+                    && said.get(number).is_some_and(|said| record.text == *said)
+            })
+        };
+        let heard = sent
+            .iter()
+            .filter(|(number, _)| whole(number))
+            .map(|(number, sent)| (*number, sent.clone()))
+            .collect();
+        let unheard = Unheard::beside(&heard, &said, &kept.messages, kept.unread);
+        Some((sent, unheard))
     }
 
     /// What a lasting wish of this run's is held to at `now` (WO-081):
     /// strictest when a store can't be read. `tellable` when what else the
     /// owner's messages are told from could be.
-    fn wishes(&self, sent: Sent, tellable: bool, now: u64) -> Wishes {
+    fn wishes(
+        &self,
+        sent: Option<(BTreeMap<u64, SentIn>, Unheard)>,
+        tellable: bool,
+        now: u64,
+    ) -> Wishes {
+        let (sent, unheard) = sent.unzip();
         let guidance = crate::memory_keep::recalled(self.config, now)
             .inspect_err(|reason| {
                 tracing::warn!(%reason, "the memories kept can't be read: a lasting wish the memory loop finds waits");
@@ -667,6 +708,7 @@ impl MemoryRun<'_, '_> {
         Wishes {
             owners_words: self.reads.tainted && tellable,
             sent,
+            unheard,
             guidance,
             night_from: self.state.night_from.or(late),
         }
@@ -768,7 +810,8 @@ impl MemoryRun<'_, '_> {
     /// Keeps what it read, and that it `applied` as it did at `now`, then lets
     /// go of what was set aside of it. Until that's kept, none of it counts
     /// as read, and no run follows.
-    fn keep_read(&mut self, applied: Applied, made: &Made, now: u64) {
+    fn keep_read(&mut self, mut applied: Applied, made: &Made, now: u64) {
+        applied.answers.pasted = self.reads.pasted();
         let read = crate::memory_apply::counted_read(self.reads.given.read_to, &applied);
         let state = self.state.after(
             read,

@@ -721,6 +721,7 @@ fn what_two_runs_did_is_added_up() {
                 nothing: 6 * why,
                 again: 7 * why,
                 unanswered: 8 * why,
+                pasted: 9 * why,
             },
             stale: 8 * by,
             failed: 9 * by,

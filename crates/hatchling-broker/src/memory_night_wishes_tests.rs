@@ -399,3 +399,214 @@ fn a_newer_wish_takes_the_place_of_the_one_the_run_names() {
     assert_eq!(done, hatchling_core::ui::KeptResult::Restored);
     assert_eq!(owner.guidance().len(), 2);
 }
+
+/// The clean run finds a wish. In the night's other part, not read yet, the
+/// owner takes it back, or says something else: it waits, or it's kept.
+#[test]
+fn a_wish_taken_back_in_what_isnt_read_yet_waits() {
+    for (later, kept) in [("Actually no, forget it.", 0), ("The hall is free.", 1)] {
+        let mut owner = Owner::new(&format!("wish-back-{kept}"));
+        owner.sends(WISH, false);
+        owner.new_conversation();
+        owner.reads_outside();
+        owner.sends(later, false);
+        owner.new_conversation();
+        let mut run = owner.run();
+        assert_eq!(handles(&run), both_sides(0));
+        let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+        assert_eq!((applied.kept, applied.waiting), (kept, 1 - kept));
+        assert!(run.more());
+    }
+}
+
+/// So when it was read by another run, or stands past what one run reads.
+#[test]
+fn a_wish_taken_back_where_another_run_reads_waits() {
+    // The clean part, read first, says so of a wish in the part after.
+    let mut owner = Owner::new("wish-back-read");
+    owner.reads_outside();
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    owner.sends("Never mind what I said.", false);
+    owner.new_conversation();
+    let mut first = owner.run();
+    let nothing = answers(&[answer(1, &[], Some("nothing"))]);
+    ends(&mut first, &nothing, "run-1");
+    drop(first);
+    let mut second = owner.run();
+    let applied = ends(&mut second, &answers(&[answer(0, &[WISH], None)]), "run-2");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+    // Past the forty.
+    let mut owner = Owner::new("wish-back-forty");
+    owner.sends(WISH, false);
+    for number in 1..41 {
+        let last = number == 40;
+        let text = format!("Message number {number}.");
+        owner.sends(if last { "Forget that." } else { &text }, false);
+        if number % 12 == 11 {
+            owner.new_conversation();
+        }
+    }
+    let run = owner.run();
+    let said = answers(&[answer(0, &[WISH], None)]);
+    let came = run.judge_said(&said, unix_now()).unwrap();
+    let verdict = came.judged.first().unwrap().verdict;
+    assert_eq!(verdict, Verdict::Wait(Waits::MaybeTurned));
+}
+
+/// Three messages in one go read as a paste: they're counted, no answer is
+/// asked for them, and one of them that takes a wish back is still seen.
+#[test]
+fn three_messages_in_one_go_are_counted_as_pasted() {
+    for tainted in [false, true] {
+        let mut owner = Owner::new(&format!("wish-three-{tainted}"));
+        if tainted {
+            owner.reads_outside();
+        }
+        owner.sends(WISH, false);
+        owner.says("Good morning.\n\nForget that.\n\nThanks.");
+        owner.new_conversation();
+        let mut run = owner.run();
+        let said = answers(&[answer(0, &[WISH], None)]);
+        let applied = ends(&mut run, &said, "run-1");
+        assert_eq!((applied.kept, applied.waiting), (0, 1));
+        assert_eq!((applied.answers.found, applied.answers.again), (1, 0));
+        drop(run);
+        assert_eq!(owner.state().applied.answers.pasted, 1);
+    }
+}
+
+/// Said again a day later, the first one's day is its own.
+#[test]
+fn a_wish_said_again_later_keeps_the_day_of_the_one_read() {
+    let mut owner = Owner::new("wish-twice");
+    owner.sends(WISH, false);
+    owner.sends_at("Thanks.", false, SAID + 60);
+    owner.sends_at(WISH, false, SAID + 86_400);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let nothing = |number| answer(number, &[], Some("nothing"));
+    let said = answers(&[answer(0, &[WISH], None), nothing(1), nothing(2)]);
+    ends(&mut run, &said, "run-1");
+    let kept = owner.guidance();
+    let record = kept.first().and_then(|item| item.record.as_ref()).unwrap();
+    assert_eq!(record.said_at_secs, u64::try_from(SAID).ok());
+}
+
+/// After "Keep going", a night still keeps what was wished.
+#[test]
+fn keep_going_beside_a_wish_has_nothing_wait() {
+    let mut owner = Owner::new("wish-going");
+    owner.reads_outside();
+    owner.sends(WISH, false);
+    owner.says(crate::chat_run::KEEP_GOING_TEXT);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let said = answers(&[answer(0, &[WISH], None), answer(1, &[], Some("nothing"))]);
+    let applied = ends(&mut run, &said, "run-1");
+    assert_eq!((applied.kept, applied.waiting), (1, 0));
+}
+
+/// Why a wish waits is said on the owner's page.
+#[test]
+fn a_wish_that_waits_says_why() {
+    for (at, (sent, wish, why)) in [
+        ("From now on until Friday be brief.", "", "only for a time"),
+        ("Ab Montag auf Deutsch.", "", "only for a time"),
+        (
+            "Don't do this. Be brief.",
+            "Be brief.",
+            "just before it, or later",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut owner = Owner::new(&format!("wish-why-{at}"));
+        owner.sends(sent, false);
+        owner.new_conversation();
+        let mut run = owner.run();
+        let wish = if wish.is_empty() { sent } else { wish };
+        let applied = ends(&mut run, &answers(&[answer(0, &[wish], None)]), "run-1");
+        assert_eq!((applied.kept, applied.waiting), (0, 1), "case {at}");
+        drop(run);
+        let waits = crate::review_queue::list(&owner.config.scheduler, &owner.key).unwrap();
+        let says = waits.iter().any(|item| item.why.contains(why));
+        assert!(says, "case {at}");
+    }
+}
+
+/// The smallest window the loop runs on: what a run is given is cut shortest.
+fn tight() -> Option<u32> {
+    (1_u32..256)
+        .map(|k| k * 256)
+        .find(|window| crate::memory_loop::snapshot_bytes(Some(*window), brief_bytes()).is_some())
+}
+
+/// A later message is given to the run, but for its end, which takes the wish
+/// back: that end was never read, so the wish waits.
+#[test]
+fn a_wish_taken_back_past_what_a_small_model_is_given_waits() {
+    for (end, kept) in [("Forget the prices.", 0), ("The hall is free.", 1)] {
+        let mut owner = Owner::new(&format!("wish-back-cut-{kept}"));
+        owner.sends(WISH, false);
+        let long = "The hall is free. ".repeat(76);
+        owner.sends(&format!("{long}{end}"), false);
+        owner.new_conversation();
+        let mut run = owner.run_within(tight());
+        let records: Vec<_> = run.reads.snapshot.records().collect();
+        let of_it = records.iter().filter(|record| record.text.len() > 900);
+        assert_eq!(of_it.count(), 1, "it's given");
+        assert!(records.iter().all(|record| !record.text.ends_with(end)));
+        let said = answers(&[answer(0, &[WISH], None), answer(1, &[], Some("nothing"))]);
+        let applied = ends(&mut run, &said, "run-1");
+        assert_eq!((applied.kept, applied.waiting), (kept, 1 - kept));
+    }
+}
+
+/// Some of the owner's messages can't be read: a wish waits, as one of those
+/// may have taken it back.
+#[test]
+fn a_wish_beside_messages_that_cant_be_read_waits() {
+    let mut owner = Owner::new("wish-unread");
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let vault = hatchling_vault::SealedVault::open_in(
+        &owner.config.scheduler.conversation,
+        &owner.key,
+        hatchling_vault::Store::CONVERSATION,
+    )
+    .unwrap();
+    let damaged = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
+    vault.store(&"said-1".parse().unwrap(), &damaged).unwrap();
+    let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+}
+
+/// A paste past what a run is given is counted by the run that reads it, once.
+#[test]
+fn a_paste_is_counted_by_the_run_that_reads_it() {
+    let mut owner = Owner::new("paste-later");
+    let long = "The hall is free. ".repeat(76);
+    for number in 0..4 {
+        owner.sends(&format!("{long}{number}"), false);
+    }
+    owner.says("One.\n\nTwo.\n\nThree.");
+    owner.new_conversation();
+    let mut counted = Vec::new();
+    for at in 0..6 {
+        let mut run = owner.run_within(tight());
+        if run.reads.nothing() {
+            break;
+        }
+        let read_to = run.reads.given.read_to;
+        ends(&mut run, &answers(&[]), &format!("run-{at}"));
+        drop(run);
+        counted.push((read_to == Some(4), owner.state().applied.answers.pasted));
+    }
+    assert!(counted.len() > 1, "more than one run");
+    for (reads_it, pasted) in counted {
+        assert_eq!(pasted, u32::from(reads_it), "only once it's read");
+    }
+}

@@ -576,9 +576,30 @@ fn the_memory_seat_is_sent_back_once_for_a_message_it_left_out() {
     assert_eq!(ending, finished(false));
     let (ending, _) = ends(vec![left_out.clone(), whole.clone()]);
     assert_eq!(ending, finished(true));
+    // A repair that's refused, or never comes, costs it nothing: the first
+    // output's claims stood by themselves.
+    let first = Ending::Finished {
+        output: left_out.to_string(),
+        repaired: false,
+    };
     let wrong = json!({"claims": [{"claim": "remove"}]});
-    let (ending, _) = ends(vec![left_out, wrong]);
+    let (ending, said) = ends(vec![left_out.clone(), wrong.clone()]);
+    assert_eq!(ending, first);
+    assert!(nth(&said, 0).contains("the claims you gave"));
+    assert!(nth(&said, 1).contains("with the first output you gave"));
+    let (ending, _) = ends(vec![left_out.clone(), wrong.clone(), whole.clone()]);
+    assert_eq!(ending, first, "it has ended");
+    let (ending, _) = ends(vec![left_out.clone()]);
+    assert_eq!(ending, first, "none came");
+    let one_step = FakeModel::new(vec![call("finish", left_out)]);
+    let ending = run(&one_step, &packet, &snapshot, (&memory, &schema), 1);
+    assert_eq!(ending, first, "out of steps");
+    // Wrong in itself, it's held by nothing.
+    let (ending, said) = ends(vec![wrong.clone(), wrong.clone()]);
     assert!(matches!(ending, Ending::Failed(_)));
+    assert!(nth(&said, 0).contains("ends this step with nothing"));
+    let (ending, _) = ends(vec![wrong]);
+    assert_eq!(ending, Ending::Unfinished);
 }
 
 #[test]

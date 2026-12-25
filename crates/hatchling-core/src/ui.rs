@@ -2444,6 +2444,10 @@ pub struct LoopAnswers {
     pub again: u32,
     /// It passed over it twice: not answered for.
     pub unanswered: u32,
+    /// It's shaped like something pasted, by its length or its paragraphs, as
+    /// three or more messages sent in one go are: it isn't read as the owner's
+    /// own words, and isn't answered for.
+    pub pasted: u32,
 }
 
 impl LoopAnswers {
@@ -7291,6 +7295,7 @@ mod tests {
                             nothing: 6,
                             again: 7,
                             unanswered: 8,
+                            pasted: 9,
                         },
                         left: vec![
                             LoopLeft {
@@ -7315,7 +7320,7 @@ mod tests {
                             "secret": 5, "unfit": 6, "tidying": 7},
                 "more": true,
                 "answers": {"found": 1, "already_kept": 2, "only_that_day": 3, "guess": 4,
-                            "not_theirs": 5, "nothing": 6, "again": 7, "unanswered": 8},
+                            "not_theirs": 5, "nothing": 6, "again": 7, "unanswered": 8, "pasted": 9},
                 "left": [{"why": "only_that_day", "at": 1_797_595_200_u64, "message": "said/1025"},
                          {"why": "not_theirs"}]
             }}}),

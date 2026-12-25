@@ -192,28 +192,6 @@ fn when_any_condition_isnt_met_both_stay() {
 /// A wish of one moment retires no standing one.
 #[test]
 fn a_wish_of_a_moment_takes_no_place() {
-    for word in MOMENT {
-        assert!(
-            of_a_moment(&format!("Answer in English, {word}.")),
-            "{word}"
-        );
-    }
-    for moment in [
-        "Answer in English for now.",
-        "Now answer in English.",
-        "Now, on second thought, answer in English until Monday.",
-        "HERE, answer in English.",
-    ] {
-        assert!(of_a_moment(moment), "one of them");
-    }
-    for standing in [
-        NEWER,
-        "From now on answer in English.",
-        "From now onwards, answer in English.",
-        "Answer in English everywhere.",
-    ] {
-        assert!(!of_a_moment(standing), "one of them");
-    }
     let (config, _scratch) = install("stead-moment");
     let older = wishes(&config, OLDER, SAID, None, true);
     let newer = wishes(

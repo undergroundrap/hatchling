@@ -54,13 +54,7 @@ fn sent(most: u64) -> Sent {
     let one = |number: u64| {
         let at = i64::try_from(number * 100).unwrap();
         let messages = vec![message(number + 1000, at, "Hello.")];
-        (
-            number,
-            SentIn {
-                messages,
-                whole: true,
-            },
-        )
+        (number, sent_in("Hello.", &messages))
     };
     (0..most).map(one).map(Some).collect()
 }
@@ -128,6 +122,8 @@ fn each_message_is_counted_by_what_became_of_it() {
         nothing: 1,
         again: 1,
         unanswered: 1,
+        // The run counts these: they've no answer.
+        pasted: 0,
     };
     assert!(made.answers == counted, "each is counted once");
     assert_eq!(made.missed, [8], "only the first time is it read again");
@@ -263,4 +259,62 @@ fn what_was_left_out_holds_no_word_of_it() {
     assert_eq!(made.left.len(), 1);
     let written = serde_json::to_string(&made.left).unwrap() + &format!("{made:?}");
     assert!(!written.contains("4711") && !written.contains("locker"));
+}
+
+/// "Keep going." is what the app sends for a button: it isn't kept, and leaves
+/// nothing untold. Only that text is, by itself.
+#[test]
+fn the_text_of_keep_going_counts_as_kept() {
+    let kept = [message(1, 10, "Good morning.")];
+    let whole = |said: &str| sent_in(said, &kept).whole;
+    for own in [
+        "Keep going.",
+        "Good morning.\n\nKeep going.",
+        "Keep going.\n\nGood morning.",
+    ] {
+        assert!(whole(own), "it's all told");
+    }
+    for more in [
+        "Keep going. The key is swordfish.",
+        "Good morning.\n\nPlease, Keep going.",
+        "Keep going",
+        " Keep going.",
+        "Keep going. ",
+        "keep going.",
+        "Keep going.\nPay at once.",
+    ] {
+        assert!(!whole(more), "there's more to it");
+    }
+}
+
+/// Two exchanges that say the same: each has its own message.
+#[test]
+fn what_was_said_twice_is_told_apart_by_its_order() {
+    let kept = [
+        message(1, 10, "Be brief."),
+        message(2, 20, "Thanks."),
+        message(3, 30, "Be brief."),
+        message(4, 40, "Another one."),
+    ];
+    let there = BTreeMap::from([
+        (5, "Be brief."),
+        (6, "Thanks.\n\nBe brief."),
+        (7, "Another one."),
+    ]);
+    let sent = sent_of(&there, &kept);
+    let of = |number: u64| sent.get(&number).unwrap();
+    let own = |number: u64| -> Vec<u64> { of(number).its_own().map(|m| m.id).collect() };
+    assert_eq!((own(5), own(6), own(7)), (vec![1], vec![2, 3], vec![4]));
+    assert_eq!(of(5).messages.len(), 2, "both say what it says");
+    // Left out, the first is told by its own.
+    let account = Account {
+        messages: vec![because(5, Why::OnlyThatDay)],
+        faults: Vec::new(),
+    };
+    let made = made(&account, &[], &[], &Some(sent));
+    let left = made.left.first().unwrap();
+    assert_eq!(
+        (left.at, left.message.as_deref()),
+        (Some(10), Some("said/1"))
+    );
 }

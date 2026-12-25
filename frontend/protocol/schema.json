@@ -7508,6 +7508,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "pasted": {
+          "default": 0,
+          "description": "It's shaped like something pasted, by its length or its paragraphs, as\nthree or more messages sent in one go are: it isn't read as the owner's\nown words, and isn't answered for.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unanswered": {
           "default": 0,
           "description": "It passed over it twice: not answered for.",

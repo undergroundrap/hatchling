@@ -799,14 +799,19 @@ fn forget_now_since(
         return Ok(Forgot::Full);
     }
     // The wishes it took the place of can be restored by themselves (WO-081).
-    let stay = crate::memory_stead::keep_restorable(root, (store, principal), item, now)?;
-    let removed = store.remove_as_read(principal, &MemoryScope::User, item);
+    let stay = crate::memory_stead::keep_restorable(root, (store, principal), item, now);
+    let removed = match &stay {
+        Ok(_) => store.remove_as_read(principal, &MemoryScope::User, item),
+        // What it took the place of can't be read: nothing is forgotten.
+        Err(_) => Ok(Rewrite::Changed),
+    };
     if !matches!(removed, Ok(Rewrite::Done)) {
         // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(root, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
     }
+    let stay = stay?;
     match removed? {
         Rewrite::Done => {
             crate::memory_stead::let_go((store, principal), &stay);

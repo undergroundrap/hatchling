@@ -3080,6 +3080,12 @@ export type LoopAnswers = {
      */
     readonly only_that_day?: number;
     /**
+     * It's shaped like something pasted, by its length or its paragraphs, as
+     * three or more messages sent in one go are: it isn't read as the owner's
+     * own words, and isn't answered for.
+     */
+    readonly pasted?: number;
+    /**
      * It passed over it twice: not answered for.
      */
     readonly unanswered?: number;

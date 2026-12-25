@@ -27,15 +27,16 @@
 //!    with a way to forget it ([`crate::memory_told`]).
 //!
 //! What fails one of these waits for the owner, or is dropped when it's no
-//! wish: a question, a secret, words the owner said no to. One that names a day
-//! ("from tomorrow") waits too, since its words can't be changed to a date.
+//! wish: a question, a secret, words the owner said no to. One that may hold only
+//! for a time, or from a day on, waits too ([`crate::memory_lasting`]).
 
 use hatchling_core::memory_answers::whole_sentences;
 use hatchling_core::memory_loop::{Kind, LoopClaim};
 use hatchling_core::seat::{Cited, Handle, Snapshot};
 use hatchling_memory::MemoryItem;
 
-use crate::memory_answered::{Sent, exchange_of};
+use crate::memory_answered::{Sent, SentIn, Unheard, exchange_of};
+use crate::memory_lasting::{is_read, with_no_start};
 use crate::memory_loop::{Dropped, Facts, Judged, Verdict, Waits};
 use crate::memory_proposal::Checked;
 
@@ -84,6 +85,9 @@ pub struct Wishes {
     pub owners_words: bool,
     /// The owner's kept messages of the exchanges it was given.
     pub sent: Sent,
+    /// What the owner said that it wasn't given as theirs: none when that
+    /// can't be read.
+    pub unheard: Option<Unheard>,
     /// The guidance kept, as it's now: none when it can't be read.
     pub guidance: Option<Vec<MemoryItem>>,
     /// The first exchange of this night (#806): one from before it was passed
@@ -100,6 +104,7 @@ impl std::fmt::Debug for Wishes {
                 "sent",
                 &self.sent.as_ref().map(std::collections::BTreeMap::len),
             )
+            .field("unheard", &self.unheard)
             .field("guidance", &self.guidance.as_ref().map(Vec::len))
             .field("night_from", &self.night_from)
             .finish()
@@ -113,6 +118,7 @@ impl Wishes {
         Self {
             owners_words: false,
             sent: None,
+            unheard: None,
             guidance: None,
             night_from: None,
         }
@@ -163,8 +169,9 @@ fn messages(snapshot: &Snapshot) -> impl Iterator<Item = (&Handle, &str)> {
 }
 
 /// Words that say what every wish says, so sharing one says nothing.
-const EVERY_WISH: [&str; 38] = [
+const EVERY_WISH: [&str; 48] = [
     "all",
+    "also",
     "always",
     "answer",
     "any",
@@ -178,6 +185,7 @@ const EVERY_WISH: [&str; 38] = [
     "future",
     "give",
     "if",
+    "instead",
     "just",
     "like",
     "make",
@@ -187,14 +195,21 @@ const EVERY_WISH: [&str; 38] = [
     "not",
     "now",
     "only",
+    "onwards",
     "please",
     "put",
     "reply",
+    "respond",
     "say",
     "should",
     "so",
+    "speak",
+    "starting",
     "stop",
     "t",
+    "talk",
+    "thanks",
+    "today",
     "use",
     "want",
     "when",
@@ -202,10 +217,12 @@ const EVERY_WISH: [&str; 38] = [
     "without",
     "would",
     "write",
+    "your",
 ];
 
 /// Whether `wish` and `kept` share a word that says something: by its stem,
-/// and a number by its value.
+/// and a number by its value. When one starts says nothing of what it asks:
+/// the words for that are among [`EVERY_WISH`].
 #[must_use]
 pub fn shares_a_word(wish: &str, kept: &str) -> bool {
     let says = |text: &str| -> std::collections::BTreeSet<String> {
@@ -214,8 +231,8 @@ pub fn shares_a_word(wish: &str, kept: &str) -> bool {
     !says(wish).is_disjoint(&says(kept))
 }
 
-/// The names of languages, as a wish names one. In English, as the days that
-/// [`crate::memory_proposal::check_wish`] knows are.
+/// The names of languages, as a wish names one. In English, as
+/// [`crate::memory_lasting`] has a wish be.
 const LANGUAGES: [&str; 48] = [
     "afrikaans",
     "albanian",
@@ -281,7 +298,8 @@ const TURNS: [&str; 11] = [
 #[must_use]
 pub fn other_language(wish: &str, kept: &str) -> bool {
     let asks = |text: &str| {
-        let terms = crate::memory_loop::terms(text);
+        let text = with_no_start(text);
+        let terms = crate::memory_loop::terms(&text);
         let mut named = terms
             .iter()
             .filter(|term| LANGUAGES.contains(&term.as_str()));
@@ -290,7 +308,7 @@ pub fn other_language(wish: &str, kept: &str) -> bool {
         let turned = terms.iter().any(|term| TURNS.contains(&term.as_str()));
         let mut but = EVERY_WISH.to_vec();
         but.push(&language);
-        let rest = crate::memory_loop::stems(text, &but);
+        let rest = crate::memory_loop::stems(&text, &but);
         (one && !turned).then_some((language, rest))
     };
     match (asks(wish), asks(kept)) {
@@ -306,8 +324,9 @@ pub fn may_oppose(wish: &str, kept: &str) -> bool {
 }
 
 /// The quote marks that stand at both ends of a quote, or have a pair.
-const MARKS: [char; 8] = [
-    '"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}', '\u{bb}', '\u{300c}', '\u{300d}',
+const MARKS: [char; 13] = [
+    '"', '`', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}',
+    '\u{300c}', '\u{300d}', '\u{300e}', '\u{300f}',
 ];
 
 /// The most words of a quote inside a wish: a name, as in 'call it "The Shed"'.
@@ -388,11 +407,12 @@ pub fn judge(
 }
 
 /// When the owner said `found`, in exchange `number`: of the messages `sent` in
-/// it, the one it stands in. 0 when that isn't kept.
+/// it, the one it stands in, and never another that says the same. 0 when that
+/// isn't kept.
 fn said_at(found: &Found, number: Option<u64>, sent: &Sent) -> u64 {
     let sent = number.and_then(|number| sent.as_ref()?.get(&number));
     sent.into_iter()
-        .flat_map(|sent| &sent.messages)
+        .flat_map(SentIn::its_own)
         .filter(|message| whole_sentences(&message.text, &found.words))
         .filter_map(|message| u64::try_from(message.at).ok())
         .max()
@@ -455,8 +475,139 @@ fn waits(found: &Found, snapshot: &Snapshot, facts: &Facts<'_>, beside: Beside) 
     // what was kept of it.
     let said = said_at(found, number, &facts.wishes.sent);
     let newer = |kept: &&MemoryItem| said_or_kept(kept) >= said;
-    (before(facts.read_before) && guidance.iter().filter(newer).any(|kept| shares(&kept)))
-        .then_some(Waits::BeforeCuration)
+    if before(facts.read_before) && guidance.iter().filter(newer).any(|kept| shares(&kept)) {
+        return Some(Waits::BeforeCuration);
+    }
+    is_turned(found, number, facts).then_some(Waits::MaybeTurned)
+}
+
+/// Whether what the owner said just before `found`, or since, may turn what it
+/// asks, or take it back.
+///
+/// The run read what it was given, and chose with it. What it wasn't given, it
+/// couldn't: that waits for a later run, was read by an earlier one, or was
+/// there as a paste. So code looks at that.
+fn is_turned(found: &Found, number: Option<u64>, facts: &Facts<'_>) -> bool {
+    let sent = number.and_then(|number| facts.wishes.sent.as_ref()?.get(&number));
+    let stands = |sent: &SentIn| {
+        sent.its_own()
+            .rfind(|message| message.text.contains(&found.words))
+            .cloned()
+    };
+    let (Some(number), Some(message)) = (number, sent.and_then(stands)) else {
+        return true;
+    };
+    let changes = |said: &str| !is_read(said) || takes_back(said) || may_oppose(&found.words, said);
+    let turns = message.text.match_indices(&found.words).any(|(at, words)| {
+        let (before, rest) = message.text.split_at_checked(at).unwrap_or_default();
+        points_ahead(before) || takes_back(rest.strip_prefix(words).unwrap_or_default())
+    });
+    let unheard = facts.wishes.unheard.as_ref();
+    turns || unheard.is_none_or(|unheard| unheard.after(number, message.id, changes))
+}
+
+/// What the owner says to take something back.
+const TAKES_BACK: [&str; 25] = [
+    "actually no",
+    "after all",
+    "any more",
+    "anymore",
+    "cancel",
+    "change my mind",
+    "changed my mind",
+    "delete it",
+    "delete that",
+    "disregard",
+    "don t do that",
+    "drop that",
+    "forget",
+    "go back to",
+    "ignore that",
+    "never mind",
+    "nevermind",
+    "no longer",
+    "remove that",
+    "scratch that",
+    "stop that",
+    "strike that",
+    "take it back",
+    "take that back",
+    "undo",
+];
+
+/// What has one of those in it, and asks for the opposite, or for nothing.
+const KEEPS: [&str; 6] = [
+    "always forget",
+    "do not forget",
+    "don t forget",
+    "i forget",
+    "never forget",
+    "not forget",
+];
+
+/// Whether `said` may take back something said before.
+fn takes_back(said: &str) -> bool {
+    // Whole words only.
+    let mut said = format!(" {} ", crate::memory_loop::words(said).join(" "));
+    for keeps in KEEPS {
+        said = said.replace(&format!(" {keeps} "), " ");
+    }
+    TAKES_BACK
+        .iter()
+        .any(|phrase| said.contains(&format!(" {phrase} ")))
+}
+
+/// Words that say no to what they point at, with one of [`POINTS`].
+const SAYS_NO: [&str; 17] = [
+    "annoying", "avoid", "bad", "cannot", "dislike", "hate", "mustn", "never", "no", "nor", "not",
+    "shouldn", "stop", "t", "without", "worst", "wrong",
+];
+
+/// Words that point at something said beside them.
+const POINTS: [&str; 10] = [
+    "below",
+    "either",
+    "following",
+    "next",
+    "such",
+    "that",
+    "these",
+    "things",
+    "this",
+    "those",
+];
+
+/// Whether `before`, the start of a message, ends in what may say no to the
+/// sentence after it: "Don't do this." or "Things I hate: long answers."
+///
+/// That's when the sentence just before is a no that points at something, or a
+/// colon stands before it, both in the same paragraph.
+fn points_ahead(before: &str) -> bool {
+    let ends = before.trim_end();
+    let mut lines: Vec<&str> = before
+        .trim_end_matches([' ', '\t'])
+        .lines()
+        .rev()
+        .take_while(|line| !line.trim().is_empty())
+        .collect();
+    lines.reverse();
+    let paragraph = lines.join("\n");
+    let last = paragraph
+        .trim_end()
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .rsplit(['.', '!', '?', '\n'])
+        .next()
+        .unwrap_or_default();
+    let words = crate::memory_loop::words(last);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    let colon = paragraph.char_indices().any(|(at, c)| {
+        let after = paragraph.get(at..).and_then(|rest| rest.strip_prefix(c));
+        c == '\u{ff1a}'
+            || (c == ':'
+                && after
+                    .is_none_or(|after| after.is_empty() || after.starts_with(char::is_whitespace)))
+    });
+    colon || ends.ends_with([':', '\u{ff1a}']) || (has(&SAYS_NO) && has(&POINTS))
 }
 
 /// Whether the owner stands behind `kept`: they approved it, wrote it, or said

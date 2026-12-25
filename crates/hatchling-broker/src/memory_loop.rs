@@ -457,12 +457,15 @@ pub enum Waits {
     /// their memory (#866), or only on what they said before what the loop
     /// has read (#806): it may be what they forgot or changed since.
     BeforeCuration,
-    /// It's a lasting wish that names a day, relative to when it was said
-    /// (WO-081): kept in the owner's words, it would mean another day later.
+    /// It's a lasting wish that may hold only for a time, or from a day on
+    /// (WO-081): kept, it would be followed for good.
     Dated,
     /// It's a lasting wish that may go against guidance the owner approved
     /// (WO-081), or that guidance can't be read.
     AgainstGuidance,
+    /// It's a lasting wish that something the owner said just before it, or
+    /// since, may turn or take back (WO-081): the run wasn't given that.
+    MaybeTurned,
 }
 
 /// Why a claim is dropped.
@@ -902,11 +905,16 @@ pub(crate) fn terms(words: &str) -> std::collections::BTreeSet<String> {
         "his", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "owner", "owners", "s",
         "she", "that", "the", "their", "they", "this", "to", "user", "was", "we", "with", "you",
     ];
-    words
-        .split(|c: char| !c.is_alphanumeric())
+    let mut terms: std::collections::BTreeSet<String> = self::words(words).into_iter().collect();
+    terms.retain(|word| !SHARED.contains(&word.as_str()));
+    terms
+}
+
+/// The words of `text`, in order: lowercase, letters and digits.
+pub(crate) fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
-        .filter(|word| !SHARED.contains(&word.as_str()))
         .collect()
 }
 

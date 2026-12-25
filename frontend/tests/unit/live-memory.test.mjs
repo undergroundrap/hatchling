@@ -734,6 +734,8 @@ test('the memory loop says which messages it passed over, once and twice (WO-081
     assert.equal(says({ again: 1 }), ' It passed over 1 message, and reads it once more the next night.');
     assert.equal(says({ again: 2, unanswered: 1 }), ' It passed over 2 messages, and reads them once more the next night. It passed over 1 message twice, and doesn’t read it again.');
     assert.equal(says({ unanswered: 3 }), ' It passed over 3 messages twice, and doesn’t read them again.');
+    assert.equal(says({ pasted: 1 }), ' 1 message was long, or in three or more parts, so it may be pasted text, and wasn’t read as your own words.');
+    assert.equal(says({ again: 1, pasted: 2 }), ' It passed over 1 message, and reads it once more the next night. 2 messages were long, or in three or more parts, so they may be pasted text, and weren’t read as your own words.');
 });
 test('a lasting wish says when the owner said it, and another memory of the loop doesn’t (WO-081)', () => {
     const from = { from: 'loop' };

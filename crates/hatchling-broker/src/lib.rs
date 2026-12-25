@@ -155,6 +155,7 @@ pub mod memory_keep;
     reason = "the run launcher and the skill runner share it"
 )]
 mod memory_kills;
+pub mod memory_lasting;
 pub mod memory_loop;
 pub mod memory_loop_report;
 pub mod memory_mode;

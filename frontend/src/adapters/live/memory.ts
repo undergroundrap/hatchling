@@ -80,11 +80,11 @@ const LEFT: Readonly<Record<LoopLeft['why'], string>> = {
     unfit: 'It isn’t worded so it can be kept.',
     unanswered: 'It passed over this message twice.',
 };
-/** The messages the memory loop passed over (WO-081), in the page's words: empty when none. */
+/** The messages the memory loop passed over, or that may be pasted (WO-081), in the page's words: empty when none. */
 function passedOver(report: LoopReport): string {
-    const again = report.answers?.again ?? 0, unanswered = report.answers?.unanswered ?? 0;
+    const again = report.answers?.again ?? 0, unanswered = report.answers?.unanswered ?? 0, pasted = report.answers?.pasted ?? 0;
     const count = (n: number): string => n === 1 ? '1 message' : `${n} messages`;
-    return `${again === 0 ? '' : ` It passed over ${count(again)}, and reads ${again === 1 ? 'it' : 'them'} once more the next night.`}${unanswered === 0 ? '' : ` It passed over ${count(unanswered)} twice, and doesn’t read ${unanswered === 1 ? 'it' : 'them'} again.`}`;
+    return `${again === 0 ? '' : ` It passed over ${count(again)}, and reads ${again === 1 ? 'it' : 'them'} once more the next night.`}${unanswered === 0 ? '' : ` It passed over ${count(unanswered)} twice, and doesn’t read ${unanswered === 1 ? 'it' : 'them'} again.`}${pasted === 0 ? '' : ` ${pasted === 1 ? '1 message was' : `${pasted} messages were`} long, or in three or more parts, so ${pasted === 1 ? 'it' : 'they'} may be pasted text, and ${pasted === 1 ? 'wasn’t' : 'weren’t'} read as your own words.`}`;
 }
 /**
  * What the memory loop last did, in the page's words (WO-058): "Tidied 2

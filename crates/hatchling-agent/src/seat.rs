@@ -102,6 +102,20 @@ pub fn schema_for(seat: &str) -> Option<Value> {
 struct Progress {
     attempt: Attempt,
     ending: Option<Ending>,
+    /// A first output sent back only for what a repair may leave out: it's
+    /// what the step comes to when no better one follows.
+    held: Option<String>,
+}
+
+impl Progress {
+    /// How the step ends without another output: with the one held, if there
+    /// is one, as it was given.
+    fn held(&mut self) -> Option<Ending> {
+        self.held.take().map(|output| Ending::Finished {
+            output,
+            repaired: false,
+        })
+    }
 }
 
 /// The step's tools, over `snapshot`, with `finish` taking `schema` and
@@ -162,10 +176,13 @@ pub fn run(
             tracing::debug!(%error, "a seat's loop ended without an answer");
         }
     }
-    progress
+    let mut progress = progress
         .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-        .ending
+        .unwrap_or_else(PoisonError::into_inner);
+    let ending = progress.ending.take();
+    // Out of steps, time or money before its repair came.
+    ending
+        .or_else(|| progress.held())
         .unwrap_or(Ending::Unfinished)
 }
 
@@ -360,7 +377,13 @@ impl Tool for Finish<'_> {
             progress.attempt
         };
         let output = arguments.to_string();
-        let (next, ending, reply) = match ((self.check)(&output, self.snapshot, attempt), attempt) {
+        let checked = (self.check)(&output, self.snapshot, attempt);
+        // Its claims stand by themselves: only a message has no answer yet.
+        let stands = attempt == Attempt::First
+            && checked.is_err()
+            && (self.check)(&output, self.snapshot, Attempt::Repair).is_ok();
+        let held = lock().held().filter(|_| checked.is_err());
+        let (next, ending, reply) = match (checked, attempt) {
             (Ok(()), attempt) => (
                 attempt,
                 Some(Ending::Finished {
@@ -372,12 +395,25 @@ impl Tool for Finish<'_> {
                     "next": "reply with one word, done",
                 })),
             ),
-            (Err(Refused(reasons)), Attempt::First) => (
+            (Err(Refused(reasons)), Attempt::First) => {
+                let reasons = reasons.join("; ");
+                let reply = if stands {
+                    lock().held = Some(output);
+                    format!(
+                        "refused, for: {reasons}. Fix each and call finish once more with the whole output: the claims you gave, and every message's entry."
+                    )
+                } else {
+                    format!(
+                        "refused, for: {reasons}. Fix each and call finish once more: a second refusal ends this step with nothing."
+                    )
+                };
+                (Attempt::Repair, None, ToolOutput::Err(reply))
+            }
+            (Err(_), Attempt::Repair) if held.is_some() => (
                 Attempt::Repair,
-                None,
-                ToolOutput::Err(format!(
-                    "refused, for: {}. Fix each and call finish once more: a second refusal ends this step with nothing.",
-                    reasons.join("; ")
+                held,
+                ToolOutput::Err(String::from(
+                    "refused again: this step ends with the first output you gave. Reply with one word, done.",
                 )),
             ),
             (Err(Refused(reasons)), Attempt::Repair) => (

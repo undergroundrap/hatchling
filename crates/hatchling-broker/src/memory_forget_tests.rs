@@ -1703,3 +1703,32 @@ fn a_wish_the_agent_forgets_takes_no_older_one_with_it() {
     assert_eq!(listed, ["Answer in English.", "Answer in German."]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a wish took the place of can't be read: the agent's forget of it fails,
+/// and it isn't listed as forgotten while it's still kept.
+#[test]
+fn a_forget_that_fails_lists_nothing_as_forgotten() {
+    let (config, dir, _bus) = broker("in-place-damaged", "Please forget that.");
+    let now = now_secs();
+    let at = i64::try_from(now).unwrap();
+    let wish = |words: &str, said: u64, older: Option<&MemoryItem>| {
+        let wish = crate::memory_proposal::check_wish(words).unwrap().0;
+        let record = hatchling_memory::KeptRecord::wish(None, said, now);
+        let place = crate::memory_wish::Place::Shared(&config);
+        assert!(crate::memory_wish::keep(place, &wish, record, at, older).is_ok());
+        for (id, _) in crate::memory_keep::recalled(&config, now).unwrap() {
+            crate::memory_told::told(&config, &id);
+        }
+        kept(&config).into_iter().next().unwrap()
+    };
+    let older = wish("Answer in German.", now - 200, None);
+    let newer = wish("Answer in English.", now - 100, Some(&older));
+    crate::memory_sealed::damage(&config.memory.root, &older.id).unwrap();
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let forgot = forget_now(&config, None, (&store, &principal), &newer, now);
+    assert!(forgot.is_err(), "what it replaced can't be read");
+    let there = store.recall(&principal, &MemoryScope::User, &newer.id, now);
+    assert!(there.unwrap().is_some(), "it's still kept");
+    assert_eq!(forgotten_listed(&config).len(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

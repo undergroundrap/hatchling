@@ -125,10 +125,13 @@ pub enum Heard {
     /// agent's ideas can't be read, so it may be one of theirs (#1458).
     IdeasUnread,
     /// A lasting wish the memory loop found in the owner's own words, that
-    /// names a day relative to when they said it (WO-081).
+    /// may hold only for a time, or from a day on (WO-081).
     Dated,
     /// One that may go against guidance they approved (WO-081).
     Against,
+    /// One that something they said just before it, or since, may turn or take
+    /// back (WO-081).
+    Turned,
 }
 
 /// What the broker saw of where `asked`'s words come from, asked by the
@@ -697,10 +700,13 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
             "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."
         }
         (_, Heard::Dated) => {
-            "You said it for the time after a day it names, and it doesn't say which date that was, so it's kept only if you approve it."
+            "You may have meant it only for a time: it names a day or a while, or it's in words Hatchling can't check for one. So it's kept only if you approve it."
         }
         (_, Heard::Against) => {
             "It may go against something you approved about how the agent should work, so it's kept only if you approve it."
+        }
+        (_, Heard::Turned) => {
+            "Something you said just before it, or later, may change it, so it's kept only if you approve it."
         }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
@@ -889,7 +895,8 @@ pub(crate) fn wait_for_review_said(
                     | Heard::Outside
                     | Heard::IdeasUnread
                     | Heard::Dated
-                    | Heard::Against => {
+                    | Heard::Against
+                    | Heard::Turned => {
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
                 };

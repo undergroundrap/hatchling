@@ -566,7 +566,7 @@ fn the_second_run_is_given_no_paste() {
         .snapshot
         .get(&"message:chat/0-owner".parse().unwrap())
         .unwrap();
-    assert_eq!(paste.origin, hatchling_core::seat::Origin::Outside);
+    assert_eq!(paste.origin, Origin::Outside);
     first.done(&Came::default(), "run-1");
     let mut second = owner.run();
     assert_eq!(handles(&second), ["message:chat/1-owner"]);

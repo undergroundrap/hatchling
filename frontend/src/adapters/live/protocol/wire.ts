@@ -4368,6 +4368,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "minimum": 0,
                 "type": "integer"
             },
+            "pasted": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "unanswered": {
                 "minimum": 0,
                 "type": "integer"

@@ -286,8 +286,8 @@ const fn checked_as(kind: MemoryKind) -> Checked {
 /// "From today on" says when a wish starts, as "from now on" does, and names
 /// no day: a wish may say it, but no other.
 ///
-/// It comes with whether it names a day relative to today: then it's for the
-/// owner to decide.
+/// It comes with whether it may hold only for a time, or from a day on
+/// ([`crate::memory_lasting`]): then it's for the owner to decide.
 ///
 /// # Errors
 ///
@@ -296,8 +296,8 @@ pub(crate) fn check_wish(words: &str) -> Result<(Checked, bool), Unfit> {
     let wish = |words: &str| check_owners(words, MemoryKind::Guidance);
     let words = words.trim();
     // Checked with that phrase as it's meant, and kept as it was said.
-    let (checked, dated) = match wish(&with_no_start(words)) {
-        Ok(checked) => (checked, false),
+    let (checked, dated) = match wish(&crate::memory_lasting::with_no_start(words)) {
+        Ok(checked) => (checked, !crate::memory_lasting::is_lasting(words)),
         Err(Unfit::Dated(_)) => (checked_as(MemoryKind::Guidance), true),
         Err(unfit) => return Err(unfit),
     };
@@ -306,30 +306,6 @@ pub(crate) fn check_wish(words: &str) -> Result<(Checked, bool), Unfit> {
         ..checked
     };
     Ok((checked, dated))
-}
-
-/// `words` with each "from today on", in one piece and whole words, said as
-/// "from now on".
-fn with_no_start(words: &str) -> String {
-    const STARTS: &str = "from today on";
-    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
-    let mut said = String::with_capacity(words.len());
-    let mut rest = words;
-    while let Some(c) = rest.chars().next() {
-        let head = rest.get(..STARTS.len());
-        let after = rest.get(STARTS.len()..).unwrap_or_default();
-        if head.is_some_and(|head| head.eq_ignore_ascii_case(STARTS))
-            && edge(said.chars().next_back())
-            && edge(after.chars().next())
-        {
-            said.push_str("from now on");
-            rest = after;
-        } else {
-            said.push(c);
-            rest = rest.strip_prefix(c).unwrap_or_default();
-        }
-    }
-    said
 }
 
 /// What the agent is told.
@@ -438,7 +414,7 @@ const COUNTS: [&str; 15] = [
 ];
 
 /// Whether `word` is a count: a number or a word for one.
-fn is_count(word: &str) -> bool {
+pub(crate) fn is_count(word: &str) -> bool {
     // `word` is never empty: the words are split and the empty dropped.
     COUNTS.contains(&word) || word.bytes().all(|byte| byte.is_ascii_digit())
 }
