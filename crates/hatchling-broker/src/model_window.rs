@@ -348,6 +348,16 @@ pub fn gigabytes(bytes: u64) -> String {
 /// ends it, rather than hanging the test.
 #[cfg(test)]
 pub(crate) fn answering(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    answering_and(answers, |_| {})
+}
+
+/// [`answering`], and what happens between each request and its answer:
+/// `meanwhile` is told how many were answered before.
+#[cfg(test)]
+pub(crate) fn answering_and(
+    answers: Vec<String>,
+    meanwhile: impl Fn(usize) + Send + 'static,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read as _, Write as _};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -375,6 +385,7 @@ pub(crate) fn answering(answers: Vec<String>) -> (String, std::thread::JoinHandl
             while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
                 head.extend_from_slice(&byte);
             }
+            meanwhile(heads.len());
             stream.write_all(answer.as_bytes()).unwrap();
             heads.push(String::from_utf8(head).unwrap());
         }

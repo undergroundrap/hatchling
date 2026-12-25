@@ -209,6 +209,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // The sites the owner blocked, so a list that can't be read is in the log
     // and doctor before anything asks for a site (WO-077).
     crate::site_blocks::read_at_start(config, &key);
+    // A model chosen before choices said which server they're for is held to
+    // the one the settings name now, before anything asks for it (#1441).
+    crate::model_choice::hold_to_its_server(&config.scheduler);
     // Then it holds itself to what it keeps and reads, root's broker or
     // not (WO-017, slice 4): nothing else of its user's, nothing to run.
     // Still on one thread: the confinement holds the thread that asks

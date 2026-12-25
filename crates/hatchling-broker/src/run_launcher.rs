@@ -2424,14 +2424,18 @@ pub(crate) mod tests {
         config.scheduler.model_name = Some(String::from("owner-chooses"));
         config.scheduler.model_reasoning = Disabled;
         assert!(config.scheduler.enabled());
-        crate::model_choice::set_reasoning(&config.scheduler, Some(High)).unwrap();
+        let shown = crate::model_choice::Shown {
+            server: None,
+            endpoint: Some("http://localhost:11434/v1"),
+        };
+        crate::model_choice::set_reasoning(&config.scheduler, Some(High), shown).unwrap();
         let run = scoped_config(&config, &request(Vec::new()), "run-chosen", run_socket());
         assert_eq!(run.scheduler.model_reasoning, High);
         assert_eq!(
             scheduled_run(&config, &request(Vec::new())).model_reasoning,
             High
         );
-        crate::model_choice::set_reasoning(&config.scheduler, None).unwrap();
+        crate::model_choice::set_reasoning(&config.scheduler, None, shown).unwrap();
         let run = scoped_config(&config, &request(Vec::new()), "run-operator", run_socket());
         assert_eq!(run.scheduler.model_reasoning, Disabled);
         assert_eq!(
