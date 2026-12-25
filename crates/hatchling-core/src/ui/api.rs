@@ -168,6 +168,8 @@ pub enum ApiRequest {
     RemoveLibraryFile,
     /// [`UiAction::ListFolder`] (v8).
     ListFolder,
+    /// [`UiAction::ManageSaid`] (v50).
+    ManageSaid,
 }
 
 impl ApiRequest {
@@ -242,6 +244,7 @@ impl ApiRequest {
             UiAction::FileOutPart { .. } => Self::FileOutPart,
             UiAction::RemoveLibraryFile { .. } => Self::RemoveLibraryFile,
             UiAction::ListFolder { .. } => Self::ListFolder,
+            UiAction::ManageSaid { .. } => Self::ManageSaid,
         }
     }
 }
@@ -317,6 +320,7 @@ mod tests {
                 action(UiAction::NewConversation {
                     chat_id: id(),
                     idea: None,
+                    forget: false,
                 }),
                 ApiRequest::NewConversation,
             ),
@@ -446,6 +450,12 @@ mod tests {
                     op: crate::ui::KeptOp::List { after: None },
                 }),
                 ApiRequest::ManageMemory,
+            ),
+            (
+                action(UiAction::ManageSaid {
+                    op: crate::ui::SaidOp::ForgetAll,
+                }),
+                ApiRequest::ManageSaid,
             ),
             (
                 action(UiAction::ManageSkills {

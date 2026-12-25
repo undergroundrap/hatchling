@@ -2051,7 +2051,7 @@ pub(crate) mod tests {
     }
 
     /// A run request as the dispatcher builds one.
-    fn request(grants: Vec<ScheduleGrant>) -> RunRequest {
+    pub(crate) fn request(grants: Vec<ScheduleGrant>) -> RunRequest {
         RunRequest {
             schedule_id: String::from("sch-1"),
             task: String::from("t"),

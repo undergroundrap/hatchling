@@ -190,6 +190,7 @@ def verify_due(path, record):
         return 1
     send(sock, {"type": "subscribe", "after_seq": None})
     deadline = made["due"] + ANSWER_WAIT_SECS
+    told = []
     try:
         while time.time() < deadline:
             sock.settimeout(max(1, deadline - time.time()))
@@ -202,11 +203,11 @@ def verify_due(path, record):
                 print(f"{made['id']} was answered: {body['text']}")
                 return 0
             if body.get("author") == "system":
-                print(f"{made['id']} wasn't answered: {body['text']}")
-                return 1
+                # Why the run failed, or a notice with the answer still to come.
+                told.append(body["text"])
     except TimeoutError:
         pass
-    print(f"no answer to {made['id']} within {ANSWER_WAIT_SECS} seconds of its time")
+    print(f"no answer to {made['id']} within {ANSWER_WAIT_SECS} seconds of its time", *told, sep="; ")
     return 1
 
 

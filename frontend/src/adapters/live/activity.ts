@@ -172,6 +172,8 @@ interface Trail {
     /** The run's cell: its trace is kept by it (WO-060). */
     readonly cell: string;
     readonly tools: readonly ToolTally[];
+    /** How many of the owner's earlier messages its searches were given (WO-081). */
+    readonly given: number;
     /** Why uses were refused or failed, in the broker's own words (v20, #834). */
     readonly refusals: readonly ToolRefusal[];
     readonly modelCalls: number;
@@ -274,18 +276,24 @@ export const THINKING_OFF = 'Written with thinking off';
  * The line under an answer: the tools its run used, as Hatchling served them,
  * and, when the run turned its model's thinking off after it had thought,
  * that this answer was written without it (#876). What it did outside itself
- * comes first (WO-053).
+ * comes first (WO-053), and how many of the owner's earlier messages it was
+ * given goes with the look in memory that found them (WO-081).
  */
-export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did): string {
+export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did, given = 0): string {
     const done = did === undefined ? '' : didWords(did);
-    const used = usedLine(tools, thinkingOff > 0);
+    const used = usedLine(tools, thinkingOff > 0, given);
     return done === '' ? used : `Did: ${done}. ${used}`;
 }
-function usedLine(tools: readonly ToolTally[], off: boolean): string {
+/** How many of the owner's earlier messages a run's searches gave it (WO-081), as part of the look in memory that found them; empty with none. */
+function givenWords(tool: ToolTally['tool'], given: number): string {
+    return tool !== 'memory_recall' || given === 0 ? '' : given === 1 ? '1 earlier message of yours' : `${given} earlier messages of yours`;
+}
+function usedLine(tools: readonly ToolTally[], off: boolean, given: number): string {
     if (tools.length === 0)
         return off ? `Used no tools: this answer came from the model alone. ${THINKING_OFF}.` : 'Used no tools: this answer came from the model alone.';
     const said = tools.map(tally => {
-        const what = TOOLS[tally.tool];
+        const found = givenWords(tally.tool, given);
+        const what = `${TOOLS[tally.tool]}${found === '' ? '' : `, given ${found}`}`;
         return tally.refused + tally.failed === 0 ? what : `${what} (${endings(tally)})`;
     });
     return `Used: ${[...said, ...(off ? [THINKING_OFF] : [])].join(' · ')}`;
@@ -298,7 +306,8 @@ function toolRow(trail: Trail, laneId: string, tally: ToolTally): ActivityRow {
     const what = TOOLS[tally.tool];
     const served = tally.done + tally.asked;
     const status: Verdict = tally.refused + tally.failed === 0 ? 'success' : served === 0 ? 'failed' : 'partial';
-    const said = endings(tally);
+    const found = givenWords(tally.tool, trail.given);
+    const said = `${endings(tally)}${found === '' ? '' : ` · given ${found}`}`;
     const why = trail.refusals.filter(refusal => refusal.tool === tally.tool).map(refusal => refusal.reason);
     const subtitle = why.length === 0 ? said : `${said}: ${why.join('; ')}`;
     const because = why.length === 0 ? '' : ` Why, as Hatchling said it: ${why.join('; ')}.`;
@@ -484,6 +493,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     manage_runs: 'Read what a run’s model saw',
     manage_goals: 'Managed your goals',
     manage_memory: 'Managed your memory',
+    manage_said: 'Managed the messages you wrote',
     manage_skills: 'Managed your skills',
     list_decisions: 'Read the approvals history',
     list_covered: 'Read what your standing grants allowed',
@@ -876,7 +886,7 @@ export class ActivityBook {
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
-                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, cell: event.cell_id, tools: event.tools, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
+                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, cell: event.cell_id, tools: event.tools, given: event.said ?? 0, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
             return;
         }
         if (event.event === 'harness_run') {

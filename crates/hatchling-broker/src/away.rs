@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::ui::{
-    AwayAfter, GoalOp, GrantOp, KeptOp, MAX_AWAY_DAYS, PausedBy, ProfileOp, ReviewOp, SignInOp,
-    SkillsOp, SuggestionOp, UiAction,
+    AwayAfter, GoalOp, GrantOp, KeptOp, MAX_AWAY_DAYS, PausedBy, ProfileOp, ReviewOp, SaidOp,
+    SignInOp, SkillsOp, SuggestionOp, UiAction,
 };
 use hatchling_core::{ScheduleOp, SkillOp};
 use hatchling_scheduler::Timestamp;
@@ -197,6 +197,7 @@ pub const fn counts(action: &UiAction) -> bool {
         UiAction::ManageProfiles { op } => !matches!(op, ProfileOp::List),
         UiAction::ManageSignIns { op } => !matches!(op, SignInOp::List),
         UiAction::ManageGoals { op } => !matches!(op, GoalOp::List),
+        UiAction::ManageSaid { op } => !matches!(op, SaidOp::List { .. }),
         UiAction::ManageSkills { op } => !matches!(op, SkillsOp::List),
         UiAction::ManageSuggestions { op } => !matches!(op, SuggestionOp::List),
         UiAction::ManageReview { op } => !matches!(op, ReviewOp::List),

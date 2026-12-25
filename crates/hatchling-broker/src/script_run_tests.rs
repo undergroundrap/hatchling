@@ -609,12 +609,19 @@ fn what_a_script_printed_is_in_no_later_runs_input() {
         waiting.iter().any(|(_, said)| said.text.contains("zebra")),
         "it isn't kept for the owner"
     );
-    // The conversation, and what each of its runs did: all a run is given.
+    // The conversation, and what each of its runs did: all a run is given to
+    // start with.
     let given = kept.resume().unwrap();
     assert!(given.exchanges.is_empty(), "it's in the conversation");
     assert!(given.earlier.is_empty(), "it's in what was said before");
     assert!(kept.records().unwrap().is_empty(), "it's in a run's record");
     assert!(kept.described().unwrap().is_empty(), "it's in a summary");
+    // And a search of its own finds it nowhere: it's no message of the owner's
+    // (WO-081).
+    let owners = crate::conversation_store::said::Said::of(&world.config, &world.key);
+    let owners = owners.unwrap().read().unwrap();
+    assert!(!owners.unread, "nobody can tell what a search would find");
+    assert!(owners.messages.is_empty(), "it's kept as the owner's");
 }
 
 /// A script calls no model, so its run has nothing to do with a key that the

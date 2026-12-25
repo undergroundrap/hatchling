@@ -644,12 +644,14 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
     let earlier = Asked::about_owner("The owner moved to York in October 2026.");
     let replaces = Asked::about_owner("The owner prefers trains.");
     let described = Asked::about_owner("The owner pays from account 4471.");
+    let anothers = Asked::about_owner("The owner sails.");
     for (asked, heard) in [
         (&replaces, Heard::Replaces),
         (&pasted, Heard::Pasted),
         (&outside, Heard::Outside),
         (&earlier, Heard::Earlier),
         (&described, Heard::Described),
+        (&anothers, Heard::MaybeAnothers),
     ] {
         assert_eq!(
             propose_heard(&config, Some(&key), "task-a", asked, in_chat(), heard),
@@ -696,6 +698,13 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
                     "It would replace something you approved, so it's kept only if you approve it."
                 )
             ),
+            // WO-081.
+            (
+                String::from("The owner sails."),
+                String::from(
+                    "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."
+                )
+            ),
         ]
     );
     assert_eq!(
@@ -706,6 +715,7 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
             "Waiting on your Memory page: “The owner likes Bath.” This conversation read from outside, so it's kept only if you approve it there.",
             "Waiting on your Memory page: “The owner moved to York in October 2026.” Your last message doesn't say all of this, so it's kept only if you approve it there: check its words.",
             "Waiting on your Memory page: “The owner pays from account 4471.” It repeats what a skill's description says, which are its signer's words, not yours, so it's kept only if you approve it there.",
+            "Waiting on your Memory page: “The owner sails.” It's from a conversation that read something from outside, or its words can't all be told to be yours. They may be somebody else's, so it's kept only if you approve it there.",
         ]
     );
     // Clean, it's kept at once.

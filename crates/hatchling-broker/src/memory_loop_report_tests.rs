@@ -171,6 +171,25 @@ fn the_report_says_what_waits_for_another_server() {
     assert_eq!(said(&config, &on), (Some(0), hosted(), true));
     let off = reads("openrouter.ai:443", false);
     assert_eq!(said(&config, &off), two);
+    // The newest it read is deleted: the others are no less read.
+    conversation.push(
+        hatchling_core::conversation::ChatExchange {
+            user: String::from("My dog is called Rook."),
+            assistant: String::from("Hi."),
+        },
+        &hatchling_core::conversation::Bounds::LEAST,
+    );
+    let kept = store.keep_if(|| true, &conversation, None, None, None);
+    assert!(kept.unwrap());
+    let all = LoopState {
+        read_to: Some(4),
+        ..state
+    };
+    crate::memory_apply::keep_state(&config.scheduler, &key, &all).unwrap();
+    let kept = crate::conversation_store::said::Said::of(&config, &key).unwrap();
+    kept.forget_what_says(|_| false, &|said| said.contains("Rook"))
+        .unwrap();
+    assert_eq!(said(&config, &KeptOp::Loop), (Some(1), hosted(), false));
     // Only one of the install's servers may be given more.
     let other = handle(&config, &key, &reads("api.openai.com:443", true));
     assert_eq!(other, KeptResult::Failed);
@@ -425,7 +444,7 @@ fn a_forget_or_a_save_marks_the_owners_curation() {
                 id: format!("user/{id}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(crate::memory_curated::before(&owners), Some(3));
     // A save marks it too, once the conversation has gone on.
