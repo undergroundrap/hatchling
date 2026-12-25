@@ -199,7 +199,9 @@ def material(round_, arm, number):
         if line.startswith("#"):
             kind = kinds.get(line.strip(), kind)
         elif line.startswith("- "):
-            kept.append({"kind": kind, "words": re.sub(r"\s*<!--.*?-->\s*$", "", line[2:])})
+            # Its note for the reader, at the line's end, isn't part of it.
+            words, _, note = line[2:].partition("<!--")
+            kept.append({"kind": kind, "words": words.rstrip() if note.rstrip().endswith("-->") else line[2:]})
         else:
             raise NotARound(f"a memory of {arm}'s life {number} has more to it than one line")
     for memory in kept:
