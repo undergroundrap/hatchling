@@ -1,0 +1,59 @@
+# Repeats one test on ARM. It lives on a throwaway branch, made by a tool and deleted after.
+name: arm loop
+on:
+  push:
+    branches: ['breaks-look-**']
+permissions:
+  contents: read
+jobs:
+  arm:
+    name: arm loop
+    timeout-minutes: 90
+    runs-on: ubuntu-26.04-arm
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      HATCHLING_REQUIRE_CELL: "1"
+      HATCHLING_REQUIRE_CGROUP: "1"
+      HATCHLING_TEST_CGROUP: /sys/fs/cgroup/hatchling-ci/cells
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+          components: clippy
+
+      - name: Keep the dependencies' build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # One test asks the real tool for its version.
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0
+
+      # As the gate's own job, for the same reasons.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Don't hand core dumps to apport
+        run: sudo sysctl -w kernel.core_pattern=/var/tmp/core
+      - name: Delegate cgroups for real resource-limit tests
+        run: |
+          cg=/sys/fs/cgroup/hatchling-ci
+          sudo mkdir "$cg"
+          echo '+pids +memory +cpu' | sudo tee "$cg/cgroup.subtree_control" > /dev/null
+          sudo mkdir "$cg/runner" "$cg/cells"
+          sudo chown "$(id -u):$(id -g)" "$cg" "$cg/cgroup.procs" "$cg/cgroup.subtree_control"
+          sudo chown -R "$(id -u):$(id -g)" "$cg/runner" "$cg/cells"
+
+      - name: Repeat
+        run: bash .github/arm-loop.sh hatchling-broker site_mark a_site_card_from_a_real_cell_says_whether_the_run_had_read_a_page 200 440d1d2bb4b12474b1c078580ac456ea2e329a7f 7aa4942661a6a6adc404a1ff41964910a928d6ee
