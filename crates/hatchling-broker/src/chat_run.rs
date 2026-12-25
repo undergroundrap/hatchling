@@ -1325,19 +1325,6 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         step
     }
 
-    /// The run in `cell` answers `text`, the owner's, sent in `sent_in`: its
-    /// further messages wait where that did, and it holds what's held in the
-    /// conversation as not the owner's own words ([`crate::said::hold`]).
-    fn begun_for(&self, cell: &str, sent_in: u64) {
-        let Some(hub) = &self.waiting else {
-            return;
-        };
-        crate::follow_ups::began(cell, hub, sent_in);
-        for words in hub.held_words(sent_in) {
-            crate::conversation_taint::held(cell, &words);
-        }
-    }
-
     /// Whether `text`, the owner's, sent in `sent_in`, may not be their own
     /// words, or not all of it: [`crate::said::others_sent`] says so, or
     /// it's the first of a conversation that some were held in before
@@ -1357,14 +1344,37 @@ impl<R: Run, K: Keeps> Chat<R, K> {
 
     /// Marks the run in `cell`, for a message sent in `sent_in`, by what it
     /// was given: a conversation that read from outside `earlier`, `files`,
-    /// and what the owner `said` (#794).
-    fn marks(&self, cell: &str, sent_in: u64, said: &[String], earlier: bool, files: bool) {
-        crate::conversation_taint::began(cell, earlier, files);
-        if sent_in == self.conversation && self.skills_told {
-            crate::conversation_taint::told_earlier(cell);
+    /// and what the owner `said` (#794), the message itself first, which may
+    /// not be all their own words (`others`), with what's held in the
+    /// conversation as not the owner's own ([`crate::said::hold`]). Its
+    /// further messages wait where that one did.
+    fn marks(
+        &self,
+        cell: &str,
+        sent_in: u64,
+        (said, others): (&[String], bool),
+        earlier: bool,
+        files: bool,
+    ) {
+        let mut held: Vec<String> = Vec::new();
+        if others {
+            held.extend(said.first().cloned());
         }
-        for text in said {
-            crate::conversation_taint::given(cell, text);
+        if let Some(hub) = &self.waiting {
+            held.extend(hub.held_words(sent_in));
+        }
+        crate::conversation_taint::begun(
+            cell,
+            crate::conversation_taint::Given {
+                tainted: earlier,
+                files,
+                told: sent_in == self.conversation && self.skills_told,
+                said,
+                held: &held,
+            },
+        );
+        if let Some(hub) = &self.waiting {
+            crate::follow_ups::began(cell, hub, sent_in);
         }
     }
 
@@ -1453,8 +1463,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
-                    self.marks(&cell, sent_in, &said, earlier, files);
-                    self.begun_for(&cell, sent_in);
+                    self.marks(&cell, sent_in, (&said, others), earlier, files);
                     // Noted before what it was given is kept, so whoever
                     // deletes that finds the run it was given to (WO-081).
                     if !self
@@ -1473,6 +1482,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             others,
                         },
                     );
+                    run.begun();
                 }
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
@@ -5277,6 +5287,84 @@ mod tests {
         let run = spent(None, "run-said-answered");
         run_through(&mut answering, &SpentSeen::default(), run, second, 0);
         assert!(owner.has_kept(&[first, second]));
+    }
+
+    /// What a run has of the chat's notes, before the chat keeps its message
+    /// and as it's told that all is noted: whether the message it answers is
+    /// held for it, whether what's held in the conversation is, and whether
+    /// the message is the one it was sent.
+    struct NotedIn(&'static str, std::rc::Rc<RefCell<Vec<(bool, bool, bool)>>>);
+
+    impl NotedIn {
+        fn look(&self) {
+            let held = |text| crate::conversation_taint::from_paste(self.0, text);
+            let sent = crate::conversation_taint::said(self.0, |run| run.sent.len());
+            self.1
+                .borrow_mut()
+                .push((held(NOTED), held(HELD_THERE), sent == Some(1)));
+        }
+    }
+
+    impl Run for NotedIn {
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            None
+        }
+
+        fn cell_id(&self) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+
+        fn server(&self) -> Option<String> {
+            self.look();
+            None
+        }
+
+        fn begun(&self) {
+            self.look();
+        }
+    }
+
+    /// The message a [`NotedIn`] answers.
+    const NOTED: &str = "The dentist is on Friday at nine.";
+
+    /// Words held in its conversation as not the owner's own.
+    const HELD_THERE: &str = "The hall on Mill Road is free every Monday.";
+
+    /// Launches one [`NotedIn`].
+    struct OneNotedIn(RefCell<Option<NotedIn>>);
+
+    impl Launcher for OneNotedIn {
+        type Run = NotedIn;
+
+        fn launch(&self, _: RunRequest) -> Result<NotedIn, String> {
+            self.0.borrow_mut().take().ok_or_else(String::new)
+        }
+    }
+
+    /// A run is told that what it was given is noted once, when all of it is,
+    /// and what isn't the owner's own is held for it from the start.
+    #[test]
+    fn a_run_goes_on_once_all_it_was_given_is_noted() {
+        for (put, cell) in [(true, "run-noted-put"), (false, "run-noted-own")] {
+            let owner = crate::said::tests::Owner::new(cell);
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
+            let mut chat =
+                Chat::<NotedIn, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .with_follow_ups(&owner.hub);
+            if put {
+                assert!(owner.hub.hold_words(0, HELD_THERE));
+                owner.hub.put_in_box();
+            }
+            let seen = std::rc::Rc::default();
+            let run = NotedIn(cell, std::rc::Rc::clone(&seen));
+            let launches = OneNotedIn(RefCell::new(Some(run)));
+            let (answers, now) = (Answers::default(), Timestamp::now());
+            let sent = || Some((message(NOTED), 0));
+            let step = chat.step(sent, 0, &launches, &answers, now);
+            assert_eq!(step, Step::Started);
+            assert_eq!(*seen.borrow(), [(put, put, false), (put, put, true)]);
+        }
     }
 
     /// WO-081: of a run that was given a file, read a page and ran a tool, what

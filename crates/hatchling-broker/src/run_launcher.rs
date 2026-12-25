@@ -882,6 +882,10 @@ impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the run `request` asks for, ended by `hit`.
     fn launch_run(&self, request: &RunRequest, hit: &HeldHit) -> Result<CellRun<'scope>, String> {
         let (run, scoped) = launch_parts(self.config, request);
+        // Its cell runs before the chat can note what it was given.
+        if request.chat {
+            hit.waits_for_marks();
+        }
         let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
@@ -1181,6 +1185,10 @@ impl Run for CellRun<'_> {
 
     fn cell_id(&self) -> Option<String> {
         Some(self.token.clone())
+    }
+
+    fn begun(&self) {
+        self.hit.marked();
     }
 
     fn server(&self) -> Option<String> {
@@ -1648,6 +1656,28 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
 /// How often a run's session checks for its connection or its stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
+/// How long a chat run's session waits for the chat to note what the run was
+/// given, before it answers. The chat does it as soon as the run has started;
+/// what it waits for there is the disk, and the key's keeper.
+const MARKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Whether the session of the run in `cell` answers it, once the chat noted
+/// what it was given: not when it's stopped before that. When that isn't
+/// there `within` the time, it's answered as one of which nothing can be told.
+fn answers(hit: &HeldHit, stop: &AtomicBool, cell: &str, within: Duration) -> bool {
+    if hit.until_marked(stop, within) || hit.over() {
+        return true;
+    }
+    if stop.load(Ordering::Acquire) {
+        return false;
+    }
+    tracing::warn!(
+        "a run is answered before what it was given is noted: it counts as one that read from outside"
+    );
+    crate::conversation_taint::unsure(cell);
+    true
+}
+
 /// Serves the one session a run gets, on the connection its helper sends
 /// on `handoff`, as the run's cell `cell_id`. Returns once `stop` is set
 /// without a connection, or the helper goes without sending one: a run
@@ -1683,6 +1713,9 @@ fn serve_run_session(
             }
         }
     };
+    if !answers(hit, stop, cell_id.as_str(), MARKED_WITHIN) {
+        return;
+    }
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,
@@ -3064,6 +3097,53 @@ pub(crate) mod tests {
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         helper_run(&script, &dir, Duration::from_secs(30))
+    }
+
+    /// A run whose chat never notes what it was given is answered as one of
+    /// which nothing can be told, one its owner stopped is told so, and one
+    /// whose session is stopped isn't answered.
+    #[test]
+    fn a_run_nothing_was_noted_of_is_answered_as_one_that_read() {
+        use crate::conversation_taint::{began, clean, ended};
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let waiting = || {
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            hit
+        };
+        let stopped = waiting();
+        stopped.stop();
+        let long = Duration::from_secs(60);
+        for (cell, hit, stop, within, answered, stays) in [
+            ("run-marks-there", HeldHit::default(), &on, long, true, true),
+            (
+                "run-marks-late",
+                waiting(),
+                &on,
+                Duration::ZERO,
+                true,
+                false,
+            ),
+            ("run-marks-stopped", stopped, &on, long, true, true),
+            ("run-marks-gone", waiting(), &off, long, false, true),
+        ] {
+            began(cell, false, false);
+            assert_eq!(answers(&hit, stop, cell, within), answered, "{cell}");
+            assert_eq!(clean(cell), stays, "{cell}");
+            let _ = ended(cell);
+        }
+    }
+
+    /// A cell's run told that its chat noted what it was given lets its
+    /// session go on.
+    #[test]
+    fn a_cells_run_goes_on_once_its_told_that_its_noted() {
+        let run = run_that_says("noted", "done");
+        run.hit.waits_for_marks();
+        let waits = |run: &CellRun<'_>| !run.hit.until_marked(&run.stop, Duration::ZERO);
+        assert!(waits(&run), "until it's told");
+        run.begun();
+        assert!(!waits(&run), "and no longer");
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the

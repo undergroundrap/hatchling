@@ -88,6 +88,13 @@ impl<R: Run> Run for FeedRun<R> {
         }
     }
 
+    fn begun(&self) {
+        match self {
+            Self::Ready(_) => (),
+            Self::Other(run) => run.begun(),
+        }
+    }
+
     /// The wrapped run's cell: a schedule's answer is delivered as coming from
     /// it, and its line in the chat opens that run's record (#1482).
     fn cell_id(&self) -> Option<String> {
