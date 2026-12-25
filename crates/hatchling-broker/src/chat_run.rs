@@ -1437,6 +1437,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let Some(cell) = run.cell_id() {
                     self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
+                    run.begun();
                     // Noted before what it was given is kept, so whoever
                     // deletes that finds the run it was given to (WO-081).
                     if !self

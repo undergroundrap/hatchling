@@ -88,6 +88,12 @@ impl<R: Run> Run for FeedRun<R> {
         }
     }
 
+    fn begun(&self) {
+        if let Self::Other(run) = self {
+            run.begun();
+        }
+    }
+
     fn answered(&self) -> bool {
         match self {
             Self::Ready(_) => false,

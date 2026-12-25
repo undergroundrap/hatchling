@@ -293,6 +293,12 @@ impl<R: Run> Run for ScriptRun<R> {
         }
     }
 
+    fn begun(&self) {
+        if let Self::Other(run) = self {
+            run.begun();
+        }
+    }
+
     fn server(&self) -> Option<String> {
         match self {
             Self::Script(_) => None,

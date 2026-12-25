@@ -882,6 +882,10 @@ impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the run `request` asks for, ended by `hit`.
     fn launch_run(&self, request: &RunRequest, hit: &HeldHit) -> Result<CellRun<'scope>, String> {
         let (run, scoped) = launch_parts(self.config, request);
+        // Its cell runs before the chat can note what it was given.
+        if request.chat {
+            hit.waits_for_marks();
+        }
         let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
@@ -1157,6 +1161,10 @@ impl Run for CellRun<'_> {
 
     fn cell_id(&self) -> Option<String> {
         Some(self.token.clone())
+    }
+
+    fn begun(&self) {
+        self.hit.marked();
     }
 
     fn server(&self) -> Option<String> {
@@ -1624,6 +1632,10 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
 /// How often a run's session checks for its connection or its stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
+/// How long a chat run's session waits for the chat to note what the run was
+/// given, before it answers.
+const MARKED_WITHIN: Duration = Duration::from_secs(5);
+
 /// Serves the one session a run gets, on the connection its helper sends
 /// on `handoff`, as the run's cell `cell_id`. Returns once `stop` is set
 /// without a connection, or the helper goes without sending one: a run
@@ -1659,6 +1671,10 @@ fn serve_run_session(
             }
         }
     };
+    // Past this it counts as one that read from outside.
+    if !hit.until_marked(stop, MARKED_WITHIN) {
+        tracing::debug!("a run's session began before what it was given was noted");
+    }
     // The cell's pid lives in the helper; the audit trail has its id.
     let cell = AgentCell {
         connection,

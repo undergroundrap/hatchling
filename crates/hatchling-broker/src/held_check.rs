@@ -52,7 +52,9 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use hatchling_artifact::SecretSet;
 use hatchling_core::{CellId, SecretName};
@@ -174,6 +176,9 @@ struct Tree {
     journal: Option<Shared>,
     /// What the broker saw of its work.
     seen: Seen,
+    /// Whether what its run was given isn't noted yet
+    /// ([`HeldHit::waits_for_marks`]).
+    unmarked: bool,
 }
 
 /// What a tree's model call was turned away for by its provider, when that
@@ -215,6 +220,9 @@ impl Tree {
             && cells.all(|cell| matches!(cell.has_ended(), Ok(true)))
     }
 }
+
+/// Between two looks at whether what a run was given is noted.
+const MARKS_POLL: Duration = Duration::from_millis(1);
 
 /// A session of a tree being served, until it's dropped.
 #[derive(Debug)]
@@ -340,6 +348,31 @@ impl HeldHit {
     /// what its provider said to it.
     pub(crate) fn last_try(&self) {
         self.tree().seen.last_try = true;
+    }
+
+    /// Notes, before its run starts, that what it's given is noted only once
+    /// it has: its session answers nothing until then
+    /// ([`Self::until_marked`]).
+    pub(crate) fn waits_for_marks(&self) {
+        self.tree().unmarked = true;
+    }
+
+    /// What its run was given is noted.
+    pub(crate) fn marked(&self) {
+        self.tree().unmarked = false;
+    }
+
+    /// Waits until what its run was given is noted, for as long as `within`:
+    /// whether it is. Not when the tree is over or `stop` is set first.
+    pub(crate) fn until_marked(&self, stop: &AtomicBool, within: Duration) -> bool {
+        let started = Instant::now();
+        while self.tree().unmarked {
+            if stop.load(Ordering::Acquire) || self.over() || started.elapsed() >= within {
+                return false;
+            }
+            std::thread::sleep(MARKS_POLL);
+        }
+        true
     }
 
     /// Whether it's its last try ([`Self::last_try`]).
@@ -614,6 +647,39 @@ mod tests {
         list.iter()
             .map(|value| Zeroizing::new(value.to_vec()))
             .collect()
+    }
+
+    /// A run whose marks are to come waits for them, as long as it's told to:
+    /// not once they're there, it's over or its session is stopped. Any other
+    /// waits for nothing.
+    #[test]
+    fn a_session_waits_until_what_its_run_was_given_is_noted() {
+        let (on, off) = (AtomicBool::new(false), AtomicBool::new(true));
+        let (long, short) = (Duration::from_secs(60), Duration::from_millis(20));
+        assert!(HeldHit::default().until_marked(&on, Duration::ZERO));
+
+        let hit = HeldHit::default();
+        hit.waits_for_marks();
+        let began = Instant::now();
+        assert!(!hit.until_marked(&on, short), "nobody noted anything");
+        assert!(began.elapsed() >= short, "it waited as long as it may");
+        assert!(!hit.until_marked(&off, long), "its session is stopped");
+        assert!(began.elapsed() < long, "and that ended the wait");
+
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| hit.clone().until_marked(&on, long));
+            std::thread::sleep(short);
+            assert!(!session.is_finished(), "it goes on only once they're there");
+            hit.marked();
+            assert!(session.join().unwrap());
+        });
+        assert!(hit.until_marked(&on, Duration::ZERO), "and from then on");
+
+        let ended = HeldHit::default();
+        ended.waits_for_marks();
+        ended.stop();
+        assert!(!ended.until_marked(&on, long), "its owner stopped it");
+        assert!(began.elapsed() < long, "and that ended the wait");
     }
 
     /// A hit stays, the first one, and every clone in a run's tree sees it.

@@ -39,7 +39,7 @@ use hatchling_channel::Message;
 use hatchling_core::ui::{Decision, UiEventBody};
 use hatchling_core::{LogLevel, PeerUid, ScheduleGrant};
 use hatchling_egress::web::{Fetched, Page};
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{Launcher, RunRequest, Timestamp};
 use hatchling_vault::MasterKey;
 
 /// How long a test waits for a real run to answer.
@@ -156,6 +156,20 @@ impl hatchling_scheduler::Delivery for Shown {
     }
 }
 
+/// Starts runs as another launcher does, and hands each back only after a
+/// while: its cell runs by then.
+struct Late<L>(L, Duration);
+
+impl<L: Launcher> Launcher for Late<L> {
+    type Run = L::Run;
+
+    fn launch(&self, request: RunRequest) -> Result<Self::Run, String> {
+        let run = self.0.launch(request);
+        std::thread::sleep(self.1);
+        run
+    }
+}
+
 /// A site card as the owner saw it: its site, and its "Before it asked",
 /// if it had one.
 type Card = (String, Option<String>);
@@ -164,7 +178,7 @@ type Card = (String, Option<String>);
 /// run in a real cell under `config`, the owner approving every card as it
 /// comes. Gives back each message's answer and the site cards put to the
 /// owner while it ran, in order.
-fn chat(config: &Config, messages: &[(&str, u64)]) -> Vec<(String, Vec<Card>)> {
+fn chat(config: &Config, messages: &[(&str, u64)], late: Duration) -> Vec<(String, Vec<Card>)> {
     let board = approval_board::board(config);
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));
@@ -210,7 +224,7 @@ fn chat(config: &Config, messages: &[(&str, u64)]) -> Vec<(String, Vec<Card>)> {
                 }
             }
         });
-        let launcher = CellLauncher::new(scope, config, &key, env(config));
+        let launcher = Late(CellLauncher::new(scope, config, &key, env(config)), late);
         let mut chat = Chat::new(vec![ScheduleGrant::ChannelSend {
             channel: String::from("local"),
         }]);
@@ -269,6 +283,28 @@ fn answered(answer: &str, probe: &str, text: &str) -> bool {
         .is_some_and(|answer| answer.contains(text))
 }
 
+/// A run's cell runs before the chat can note what the run was given. What it
+/// asks for by then is answered only once that's noted, so its card says
+/// what's so, and not that it can't be told.
+#[test]
+fn a_run_that_asks_before_its_chat_noted_it_waits_for_that() {
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    serve_pages();
+    let base = base("early");
+    let runs = chat(
+        &config(&base),
+        &[("fetch:https://b.test/y", 0), ("fetch:https://b.test/y", 0)],
+        Duration::from_millis(1500),
+    );
+    let [clean, later] = <[_; 2]>::try_from(runs).unwrap();
+    let site = String::from("https://b.test");
+    assert_eq!(clean.1, [(site.clone(), None)], "{clean:?}");
+    let earlier = Some(String::from(EARLIER));
+    assert_eq!(later.1, [(site, earlier)], "{later:?}");
+}
+
 /// A run that read nothing from outside asks for a site on a card with no
 /// mark. One that read a page first asks for the next site on a card that
 /// says it had, and which kind. A later run in that conversation that read
@@ -290,6 +326,7 @@ fn a_site_card_from_a_real_cell_says_whether_the_run_had_read_a_page() {
             ("fetch:https://c.test/z", 1),
             ("fetch:https://c.test/z", 2),
         ],
+        Duration::ZERO,
     );
     let site = |host: &str| format!("https://{host}");
     let [clean, read, later, new] = <[_; 4]>::try_from(runs).unwrap();
@@ -401,6 +438,7 @@ fn a_site_card_from_a_real_cell_says_the_run_had_opened_a_page_in_its_browser() 
             ("open:https://a.test/ fetch:https://b.test/y", 0),
             ("fetch:https://b.test/y open:https://a.test/", 1),
         ],
+        Duration::ZERO,
     );
     let site = |host: &str| format!("https://{host}");
     let [run, read_first] = <[_; 2]>::try_from(runs).unwrap();
