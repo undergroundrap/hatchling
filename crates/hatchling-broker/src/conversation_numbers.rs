@@ -154,8 +154,14 @@ impl ConversationStore<'_> {
             .saturating_add(rounds.saturating_mul(index.slots));
         Self::carry_on(vault, went_back, index.next)?;
         if index.kept > 0 {
+            // Which conversation it is stays as it's told beside the index
+            // there is.
+            let talk = self
+                .noted_beside(vault, went_back)?
+                .and_then(|open| open.talk);
             let noted = self.noted_beside(vault, &index)?;
             let mut open = noted.unwrap_or_else(|| Open::of(&index));
+            open.talk = open.talk.or(talk);
             for number in index.next.saturating_sub(index.kept)..index.next {
                 open.skip(number);
             }
