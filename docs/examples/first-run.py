@@ -6,8 +6,10 @@ It sends the task on the local chat. The broker answers each message there
 with an agent run: the agent, in a fresh cell, given the message as its task,
 holding the API's grants (HATCHLING_API_GRANTS), which must include reaching
 the model (egress to it) and replying on the local channel. Its answer comes
-back here as a chat message, usually within seconds. When the run fails,
-Hatchling says why as a message of its own, and this prints it and stops.
+back here as a chat message, usually within seconds. Hatchling's own messages
+are printed as they come: one may only tell the owner something, so it doesn't
+end the wait. When the run fails, one says why, and the agent is idle again
+with no answer given: then this stops.
 Only what comes after its own message is about its task.
 See docs/local-api.md.
 """
@@ -63,6 +65,7 @@ def main(path):
     task = None
     seen = set()
     started = False
+    told = False
     while time.monotonic() < deadline:
         frame = receive(sock)
         if frame.get("type") == "action_result" and frame.get("request_id") == "task":
@@ -73,6 +76,12 @@ def main(path):
             started = task in seen
             continue
         body = frame.get("body", {}) if frame.get("type") == "event" else {}
+        if body.get("kind") == "agent_status":
+            # The run is over, and an answer comes before this does. Idle with
+            # nothing said yet isn't taken for the end of this task's run.
+            if started and told and body.get("state") == "idle":
+                return 1
+            continue
         if body.get("kind") != "chat_message":
             continue
         if not started:
@@ -83,9 +92,9 @@ def main(path):
             print("agent:", body["text"])
             return 0
         if body.get("author") == "system":
-            # Hatchling's own word on the run: it failed, and why.
+            # Hatchling's own word: why the run failed, or a notice.
             print("hatchling:", body["text"])
-            return 1
+            told = True
     print("no answer within five minutes; check the broker's log")
     return 1
 
