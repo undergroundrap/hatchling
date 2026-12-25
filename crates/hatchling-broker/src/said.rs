@@ -344,15 +344,11 @@ fn ends_of(text: &str) -> (String, Option<usize>) {
         return (text.to_owned(), None);
     }
     let half = (MOST_MARKED - LEFT_OUT.len()) / 2;
-    let edge = |from: usize, step: fn(usize) -> usize| {
-        let mut at = from;
-        while !text.is_char_boundary(at) {
-            at = step(at);
-        }
-        at
-    };
-    let start = edge(half, |at| at - 1);
-    let end = edge(text.len() - half, |at| at + 1);
+    let whole = |at: &usize| text.is_char_boundary(*at);
+    let start = (0..=half).rfind(whole).unwrap_or_default();
+    let end = (text.len() - half..text.len())
+        .find(whole)
+        .unwrap_or(text.len());
     let kept = format!(
         "{}{LEFT_OUT}{}",
         text.get(..start).unwrap_or_default(),

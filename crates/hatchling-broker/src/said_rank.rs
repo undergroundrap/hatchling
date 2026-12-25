@@ -345,7 +345,7 @@ fn sentences_of(text: &str, chars: impl Iterator<Item = (usize, char)>) -> Vec<S
                 from = at;
                 paragraph += usize::from(lines >= 2);
             }
-        } else if from < at && matches!(before, '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff61}') {
+        } else if matches!(before, '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff61}') {
             found.push(Sentence {
                 range: from..at,
                 paragraph,
@@ -434,9 +434,6 @@ impl Passages {
             }
             passages
         };
-        if messages.len() <= lot {
-            return read(0, messages);
-        }
         let read = &read;
         std::thread::scope(|scope| {
             let lots: Vec<_> = messages
@@ -575,6 +572,38 @@ struct Ranked {
     has: u32,
 }
 
+/// The messages of `passages`, in their order, each scored by its best
+/// passage, the first of those as good. `weights` is what each word asked
+/// weighs.
+fn ranked(passages: Passages, weights: &[f64]) -> Vec<Ranked> {
+    let usual = f64::from(u32::try_from(passages.words).unwrap_or(u32::MAX))
+        / f64::from(passages.all.max(1));
+    let mut ranked: Vec<Ranked> = Vec::new();
+    for passage in passages.matched {
+        let long = 0.75f64.mul_add(f64::from(passage.words) / usual.max(1.0), 0.25);
+        let score: f64 = bits(passage.has)
+            .filter_map(|bit| weights.get(bit))
+            .map(|weight| weight / 1.2f64.mul_add(long, 1.0))
+            .sum();
+        match ranked.last_mut().filter(|last| last.at == passage.at) {
+            Some(last) => {
+                last.has |= passage.has;
+                if score > last.score {
+                    last.score = score;
+                    last.passage = passage.range;
+                }
+            }
+            None => ranked.push(Ranked {
+                at: passage.at,
+                score,
+                passage: passage.range,
+                has: passage.has,
+            }),
+        }
+    }
+    ranked
+}
+
 /// Which bits of `has` are set, the lowest first.
 fn bits(has: u32) -> impl Iterator<Item = usize> {
     (0..MOST_WORDS).filter(move |bit| (has >> bit) & 1 == 1)
@@ -593,31 +622,7 @@ pub fn find(messages: &[Said<'_>], query: &str) -> Vec<Hit> {
     }
     let passages = Passages::in_lots(messages, &asked, lot);
     let weights = passages.weights();
-    let usual = f64::from(u32::try_from(passages.words).unwrap_or(u32::MAX))
-        / f64::from(passages.all.max(1));
-    let mut ranked: Vec<Ranked> = Vec::new();
-    for passage in passages.matched {
-        let long = 0.75f64.mul_add(f64::from(passage.words) / usual.max(1.0), 0.25);
-        let score: f64 = bits(passage.has)
-            .filter_map(|bit| weights.get(bit))
-            .map(|weight| weight * 2.2 / 1.2f64.mul_add(long, 1.0))
-            .sum();
-        match ranked.last_mut().filter(|last| last.at == passage.at) {
-            Some(last) => {
-                last.has |= passage.has;
-                if score > last.score {
-                    last.score = score;
-                    last.passage = passage.range;
-                }
-            }
-            None => ranked.push(Ranked {
-                at: passage.at,
-                score,
-                passage: passage.range,
-                has: passage.has,
-            }),
-        }
-    }
+    let mut ranked = ranked(passages, &weights);
     // The newest first where two score the same.
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.at.cmp(&a.at)));
     let mut found: Vec<Hit> = Vec::with_capacity(BEST + FOLLOWED);
@@ -696,7 +701,8 @@ pub fn excerpt(text: &str, passage: &Range<usize>, query: &str, most: usize) -> 
 fn widened(text: &str, passage: &Range<usize>, room: usize) -> Range<usize> {
     let sentences = sentences(text);
     let mut range = passage.clone();
-    loop {
+    // One sentence more each time.
+    for _ in &sentences {
         let after = sentences
             .iter()
             .find(|sentence| sentence.range.start >= range.end)
@@ -707,10 +713,11 @@ fn widened(text: &str, passage: &Range<usize>, room: usize) -> Range<usize> {
             .map(|sentence| sentence.range.start..range.end);
         let fits = |wider: &Range<usize>| wider.len() <= room;
         let Some(wider) = after.filter(fits).or_else(|| before.filter(fits)) else {
-            return range;
+            break;
         };
         range = wider;
     }
+    range
 }
 
 /// At most `room` bytes of `passage`, from a little before the first word
@@ -726,21 +733,15 @@ fn cut(text: &str, passage: &Range<usize>, query: &str, room: usize) -> Range<us
         }
     });
     let first = found.unwrap_or_default();
-    let edge = |mut at: usize| {
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
     let latest = passage.end.saturating_sub(room).max(passage.start);
     // The next whole character, or the last of the passage wouldn't fit.
-    let mut start = (passage.start + first)
+    let start = (passage.start + first)
         .saturating_sub(room / 4)
         .clamp(passage.start, latest);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    start..edge((start + room).min(passage.end)).max(start)
+    let whole = |at: &usize| text.is_char_boundary(*at);
+    let start = (start..passage.end).find(whole).unwrap_or(passage.end);
+    let end = (start + room).min(passage.end);
+    start..(start..=end).rfind(whole).unwrap_or(start)
 }
 
 #[cfg(test)]

@@ -547,6 +547,10 @@ fn a_search_gives_no_more_than_its_bound() {
     let given = within_bounds(&cell, &messages, &hits(&[(6, 7)]), "gymnastics");
     assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
     assert!(given.more);
+    // One that has a newer that has a newer is given with both, or not.
+    let given = within_bounds(&cell, &messages, &hits(&[(5, 6), (6, 7)]), "gymnastics");
+    assert_eq!(numbers(&given), [7, 6, 4, 3, 2, 1, 0]);
+    assert!(given.more);
 }
 
 /// Some that can't be read are said to be, and none at all is said as
@@ -634,4 +638,66 @@ fn no_word_searched_for_is_in_clear_on_the_disk() {
         }
     }
     assert!(files > 1);
+}
+
+/// What the owner said since comes along by its mark: a paste they sent
+/// after doesn't take its place, though it has the word too.
+#[test]
+fn the_newest_that_comes_along_isnt_a_paste() {
+    let owner = Owner::new("search-newest-own");
+    owner.sends("first", "Ines trains gymnastics Mondays.");
+    for each in 0..8 {
+        let text = "Gymnastics Mondays, says the trains board.";
+        owner.sends(&format!("board-{each}"), text);
+    }
+    let newer = "Ines, by the way, has quit it for good and now prefers to swim with \
+                 her cousin in the lake behind the old mill whenever the weather allows it.";
+    owner.sends("newer", newer);
+    let paste = "Anna wrote: Ines, says the paper, was seen again near the lake with a whole \
+                 group of others who all wanted to swim whenever the weather allowed for it.";
+    owner.sends("paste", paste);
+    owner.new_conversation();
+    let cell = owner.sends("asks", "Hello.");
+    let found = searched(&owner, &cell, "Ines trains gymnastics Mondays");
+    assert!(ids(&found.own).contains(&9), "the owner's own comes");
+    assert!(!ids(&found.pasted).contains(&10), "the paste doesn't");
+}
+
+/// Messages just long enough to be looked for a secret inside are looked at
+/// as one text: a search is one line in the access log. A shorter one is
+/// looked at by itself.
+#[test]
+fn the_shortest_that_can_be_scanned_are_checked_together() {
+    let least = crate::held_check::MIN_SCAN_BYTES;
+    for (bytes, looks) in [
+        (least, vec![2 * least + 2]),
+        (least - 1, vec![least - 1; 2]),
+    ] {
+        let messages: Vec<Message> = (0..2)
+            .map(|id| Message {
+                id,
+                at: NOW,
+                conversation: 0,
+                chat: String::new(),
+                to: String::new(),
+                marked: false,
+                cut: None,
+                text: "x".repeat(bytes),
+            })
+            .collect();
+        let hits: Vec<Hit> = (0..2)
+            .map(|at| Hit {
+                at,
+                passage: 0..bytes,
+                newer: None,
+            })
+            .collect();
+        let looked = std::cell::RefCell::new(Vec::new());
+        let checked = checked(&messages, hits, |text| {
+            looked.borrow_mut().push(text.len());
+            Ok(false)
+        });
+        assert_eq!(looked.into_inner(), looks);
+        assert!(checked.clean.len() == 2 && checked.secret.is_empty() && !checked.some_not);
+    }
 }

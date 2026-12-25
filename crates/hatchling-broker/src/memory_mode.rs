@@ -195,6 +195,21 @@ mod tests {
         std::fs::create_dir_all(scheduler.owner_dir().parent().unwrap()).unwrap();
         std::fs::write(scheduler.owner_dir(), b"").unwrap();
         assert_eq!(mode(&scheduler), Mode::Ask);
+        // Nor is it taken for one with no choice, which a first one may
+        // write: why it can't be told comes back.
+        let first = put_first(&scheduler.owner_dir(), MODE_FILE, b"{}");
+        assert_eq!(first.unwrap_err().kind(), std::io::ErrorKind::NotADirectory);
+    }
+
+    /// A first choice is kept where there's none, and never over the
+    /// owner's.
+    #[test]
+    fn a_first_choice_is_never_written_over_the_owners() {
+        let (scheduler, _scratch) = scheduler("first");
+        let dir = scheduler.owner_dir();
+        assert!(put_first(&dir, MODE_FILE, b"one").unwrap());
+        assert!(!put_first(&dir, MODE_FILE, b"two").unwrap());
+        assert_eq!(std::fs::read(dir.join(MODE_FILE)).unwrap(), b"one");
     }
 
     #[test]
