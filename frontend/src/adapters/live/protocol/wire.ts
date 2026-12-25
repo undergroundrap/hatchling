@@ -8861,7 +8861,19 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "set_model",
                         "type": "string"
                     },
+                    "endpoint": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "server": {
                         "type": [
                             "string",
                             "null"
@@ -8879,6 +8891,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "set_model_reasoning",
                         "type": "string"
                     },
+                    "endpoint": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "reasoning": {
                         "anyOf": [
                             {
@@ -8887,6 +8905,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                             {
                                 "type": "null"
                             }
+                        ]
+                    },
+                    "server": {
+                        "type": [
+                            "string",
+                            "null"
                         ]
                     }
                 },
