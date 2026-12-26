@@ -95,6 +95,15 @@ fn a_message_without_an_answer_is_found_where_it_stood() {
             false,
             &[(2, "y")],
         ),
+        // One that ends as the one before it isn't that one.
+        (
+            &["c", "a\n\nb", "q\n\nb"],
+            &["c", "a\n\nb"],
+            true,
+            &[(2, "q\n\nb")],
+        ),
+        // One that says what two others did isn't in both their exchanges.
+        (&["a", "b", "a\n\nb"], &["a", "b"], true, &[(2, "a\n\nb")]),
         // A longer one, stopped, then answered as it was sent again: it's
         // found in that one, and what was answered between isn't left over.
         (&["l\n\nm", "b"], &["b", "l\n\nm"], true, &[]),
