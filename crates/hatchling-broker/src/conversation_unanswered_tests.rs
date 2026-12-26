@@ -275,6 +275,25 @@ fn a_stopped_request_stays_in_the_chat() {
     assert_eq!(shown(&config, &store).len(), all.len() - 8);
 }
 
+/// Much said in another chat after it, pages of it, doesn't hide a stopped
+/// request.
+#[test]
+fn much_said_in_another_chat_hides_no_stopped_request() {
+    let (config, _scratch, key) = kept("unanswered-pages");
+    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let side = SideChats::at_start(&config, &key, &hub).open("a").unwrap();
+    let store = ConversationStore::of(&config, &key).unwrap();
+    says(&config, &key, "", "stopped");
+    for _ in 0..20 {
+        says(&config, &key, &side.id, &"word ".repeat(500));
+    }
+    let said: Vec<String> = shown(&config, &store)
+        .into_iter()
+        .map(|line| line.1)
+        .collect();
+    assert_eq!(said, [NO_ANSWER_KEPT, "stopped"]);
+}
+
 /// In a new conversation nothing of the last one is shown, and its own first
 /// message is, though no exchange stands beside it.
 #[test]

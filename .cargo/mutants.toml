@@ -248,4 +248,8 @@ exclude_re = [
     # which only got into `had` from there, and puts it into the set it's in.
     # The arm saves that looking, and what comes back is the same.
     "hatchling-broker/src/said\\.rs:.*replace match guard had\\.contains\\(text\\) with false in InRun::has$",
+    # `places`: `of + 1` -> `of * 1`, where the exchanges looked at for one
+    # with no message begin. `of` is the exchange a message was just found
+    # in, so it's never one of those, and looking at it too tells the same.
+    "hatchling-broker/src/conversation_unanswered\\.rs:.*replace \\+ with \\* in places$",
 ]
