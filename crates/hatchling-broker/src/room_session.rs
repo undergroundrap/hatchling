@@ -332,10 +332,11 @@ fn no_edit(why: NoEdit) -> String {
 
 /// What's said where `nothing` is what the Room has: where the files the
 /// owner gave are. The agent goes by the name in the owner's message, and the
-/// inbox puts a number before it.
+/// inbox puts a number before it. Only that one: another there may wait for
+/// the owner's word.
 fn not_there(nothing: &str) -> String {
     format!(
-        "{nothing}. A file the owner gave you is in /workspace/inbox, with a number before its name, like 0003-notes.txt: list that folder before you say you don't have it"
+        "{nothing}. If it's one the owner gave you, look for that one, and no other, in /workspace/inbox before you say you don't have it: it's there until they remove it, with a number before its name, and `_` for spaces and special characters, like 0003-my_notes.txt"
     )
 }
 

@@ -3542,7 +3542,9 @@ fn every_reason_there_is_no_page_has_its_words() {
         assert!(
             nothing.starts_with("the Room has no")
                 && nothing.contains("/workspace/inbox")
-                && nothing.contains("a number before its name"),
+                && nothing.contains("a number before its name")
+                && nothing.contains("that one, and no other")
+                && nothing.contains("until they remove it"),
             "{nothing}"
         );
     }
