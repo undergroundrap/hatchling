@@ -38,4 +38,11 @@ export class ScriptedUsage implements UsagePort {
     waitingSince(_chatId: string): string | null {
         return null;
     }
+    /** Nor on the owner, as its usage tells it. */
+    isAsking(_chatId: string): boolean {
+        return false;
+    }
+    askedFor(_chatId: string): number | null {
+        return 0;
+    }
 }

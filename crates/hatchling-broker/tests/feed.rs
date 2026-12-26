@@ -63,6 +63,7 @@ fn config(base: &Path) -> Config {
                 scope: String::from("user"),
                 action: MemoryAction::Recall,
             }],
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),
@@ -196,7 +197,7 @@ fn seed(config: &Config, at: u64) -> (String, u64) {
     let entry = goals
         .append_tracking(&me, &"whatsapp".parse().unwrap(), "you should sell now", at)
         .unwrap();
-    hatchling_broker::memory_sealed::open_published(&config.memory.root)
+    hatchling_broker::memory_sealed::open_published(config.memory.place())
         .unwrap()
         .write(
             &me,

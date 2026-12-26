@@ -19,7 +19,7 @@ import { HIDDEN_HOOK } from '../../session/attention.js';
 import type { Happening, HappeningPlace, HappeningsPort } from '../../session/happenings.js';
 import { sizeWords } from '../../session/inbox.js';
 import { givenThread, stoppedThread } from './activity.js';
-import { BROKER_MAIN_CHAT } from './chat.js';
+import { BROKER_MAIN_CHAT } from './chat-id.js';
 import { FEED_PAGE, postOf } from './feed.js';
 import { IDEAS_PAGE } from './ideas.js';
 import type { ActivityEvent, ChatMessage, FeedPost, FileOutEnded, ScheduleNotice, ScheduleSummary, ScriptRan } from './protocol/generated.js';
@@ -64,6 +64,8 @@ const NOT_GIVEN: Readonly<Record<Exclude<FileOutEnded, 'offered'>, {
 };
 /** Where it's all read from: what the app already has. */
 export interface HappeningSources {
+    /** Whether the side chat `chatId` is there. */
+    hasChat(chatId: string): boolean;
     files(): AgentFilesState;
     feed(): FeedState;
     /** The Feed page's posts, as the broker keeps them. */
@@ -71,7 +73,7 @@ export interface HappeningSources {
     summaries(): readonly ScheduleSummary[];
     /** Whether those are all the schedules there are. */
     named(): ScheduleNames;
-    /** Which of the lists were read since the app connected, and whether all the events the broker kept came: any other says what was so before. */
+    /** Which of the lists were read since the app connected, and whether all the events the broker kept came, and which side chats there are is known: any other says what was so before. */
     fresh(): Readonly<Record<Source, boolean>>;
     /** Whether all those events did come, and aren't only waited for no more. */
     hasKept(): boolean;
@@ -189,12 +191,12 @@ export class LiveHappenings implements HappeningsPort {
     }
     /** An answer that stopped at a limit: what was asked may not be done. */
     chat(message: ChatMessage, at: string): void {
-        if (message.out_of_steps === true && message.chat_id === BROKER_MAIN_CHAT)
-            this.#note({ id: message.message_id, at, kind: 'stopped', title: 'An answer stopped at a limit', detail: 'What you asked may not be finished.', opens: { page: 'chat', item: message.message_id } });
+        if (message.out_of_steps === true)
+            this.#note({ id: message.message_id, at, kind: 'stopped', title: 'An answer stopped at a limit', detail: 'What you asked may not be finished.', opens: { page: 'chat', item: message.message_id, ...(message.chat_id === BROKER_MAIN_CHAT ? {} : { chat: message.chat_id }) } });
     }
     items(): readonly Happening[] {
         this.#learn();
-        return [...this.#kept.values(), ...this.#runs(), ...this.#scriptRuns(), ...this.#limited(), ...this.#lost(), ...this.#given(), ...this.#posts()]
+        return [...[...this.#kept.values()].filter(item => this.#isThere(item)), ...this.#runs(), ...this.#scriptRuns(), ...this.#limited(), ...this.#lost(), ...this.#given(), ...this.#posts()]
             .filter(item => Number.isFinite(Date.parse(item.at)))
             .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     }
@@ -254,7 +256,11 @@ export class LiveHappenings implements HappeningsPort {
         const posts = this.#sources.posts();
         if (posts !== this.#newestPost.of)
             this.#newestPost = { of: posts, at: this.#newestOf(posts.map(post => post.written_at)) };
-        return { said: Math.max(this.#newestSaid, this.#newestOf([...this.#ended.values()].filter(run => this.#isListed(run)).map(({ at }) => at))), files: this.#newestFile.at, feed: this.#newestPost.at };
+        return { said: Math.max(this.#newestSaid, this.#newestOf([...[...this.#ended.values()].filter(run => this.#isListed(run)), ...[...this.#kept.values()].filter(item => item.opens.page === 'chat' && this.#isThere(item))].map(({ at }) => at))), files: this.#newestFile.at, feed: this.#newestPost.at };
+    }
+    /** Whether what `item` leads to is there: one in a side chat goes with the chat. */
+    #isThere({ opens }: Happening): boolean {
+        return opens.page !== 'chat' || opens.chat === undefined || this.#sources.hasChat(opens.chat);
     }
     /** The time `at` counts for, in milliseconds: when it came, for one that was later than that; 0 for one that is none. */
     #timeOf(at: string): number {
@@ -276,7 +282,9 @@ export class LiveHappenings implements HappeningsPort {
         }
     }
     #note(happening: Happening): void {
-        this.#newestSaid = Math.max(this.#newestSaid, this.#timeOf(happening.at));
+        // What's in a side chat counts for as long as the chat is there.
+        if (happening.opens.page !== 'chat' || happening.opens.chat === undefined)
+            this.#newestSaid = Math.max(this.#newestSaid, this.#timeOf(happening.at));
         this.#keep(this.#kept, happening.id, happening);
     }
     /** One more in the activity log of what `kind` says today. */

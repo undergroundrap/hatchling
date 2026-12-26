@@ -27,6 +27,21 @@
           "const": "too_big",
           "description": "Its answer is too long to send (v37, #863). It may have been done.",
           "type": "string"
+        },
+        {
+          "const": "no_such_chat",
+          "description": "The side chat it names isn't there: it was deleted (v50, WO-078).",
+          "type": "string"
+        },
+        {
+          "const": "main_chat_only",
+          "description": "What it asks for is done in the main chat only (v50, WO-078).",
+          "type": "string"
+        },
+        {
+          "const": "chat_shares",
+          "description": "The message was written while its chat was kept separate, and that\nshares what's remembered now (v50, WO-082). Nothing of it is kept.",
+          "type": "string"
         }
       ]
     },
@@ -917,6 +932,11 @@
         {
           "const": "manage_sign_ins",
           "description": "[`UiAction::ManageSignIns`].",
+          "type": "string"
+        },
+        {
+          "const": "manage_chats",
+          "description": "[`UiAction::ManageChats`] (v50): which chat, or what it's called, is\nnever recorded.",
           "type": "string"
         },
         {
@@ -2957,6 +2977,21 @@
         }
       ]
     },
+    "ChatMemory": {
+      "description": "What a side chat shares of what's remembered and said (v50, WO-082).\n\nAn app or a broker that doesn't know a word here takes it for\n[`Self::Separate`]: that never says of a chat that it shares what it\ndoesn't, or gives it what it isn't to have.",
+      "oneOf": [
+        {
+          "const": "shared",
+          "description": "It's given what Hatchling remembers, and what the owner writes in it\ncan be found from their other shared chats.",
+          "type": "string"
+        },
+        {
+          "const": "separate",
+          "description": "It's given nothing from outside it, and nothing of it is found,\nremembered or learned elsewhere.",
+          "type": "string"
+        }
+      ]
+    },
     "ChatMessage": {
       "description": "One chat message. Its time is its event's `ts`.",
       "properties": {
@@ -3617,6 +3652,17 @@
     "DecisionRecord": {
       "description": "A decision the owner made, kept: the card as they were shown it, and what\nthey decided.",
       "properties": {
+        "apart": {
+          "description": "Whether that chat was kept separate as it asked (WO-082): what was\nasked, the summary and the fields, goes when the chat is deleted.",
+          "type": "boolean"
+        },
+        "chat_id": {
+          "description": "The side chat it was asked in: none for the main one, as in every\nrecord from before there were others (WO-078).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "confirmation_id": {
           "description": "The confirmation.",
           "type": "string"
@@ -6504,6 +6550,13 @@
                 "null"
               ]
             },
+            "chat_id": {
+              "description": "The side chat whose own to list (v50, WO-082); none for what all\nchats share.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "list",
               "type": "string"
@@ -6705,6 +6758,13 @@
         {
           "description": "List what the agent forgot in the last 30 days (v41, WO-068), the\nnewest first: at the owner's word, or with their approval.",
           "properties": {
+            "chat_id": {
+              "description": "The side chat whose own to list (v50, WO-082); none for what all\nchats share.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "recently_forgotten",
               "type": "string"
@@ -6741,6 +6801,13 @@
         {
           "description": "What the agent is given, the newest first: a page of it.",
           "properties": {
+            "in_chats": {
+              "description": "The side chats that keep some of their own, by id, with the first\npage of what all chats share (v50, WO-082): never what they keep.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "kept": {
               "description": "It. One too long for a page alone has its words cut, ending in\nan ellipsis.",
               "items": {
@@ -14963,6 +15030,302 @@
       ],
       "type": "object"
     },
+    "SideChatOp": {
+      "description": "An operation on the owner's side chats, from their app (v50, WO-078).\n\nThe main chat, `local`, is always there: it's in no list, and can't be\nrenamed or deleted. A message is sent to a side chat as to the main one,\nby its id.",
+      "oneOf": [
+        {
+          "description": "List them, in the order they were opened.",
+          "properties": {
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Open one.",
+          "properties": {
+            "memory": {
+              "$ref": "#/$defs/ChatMemory",
+              "description": "What it shares."
+            },
+            "op": {
+              "const": "open",
+              "type": "string"
+            },
+            "title": {
+              "description": "What the owner calls it: one line of 1 to 60 characters.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "title",
+            "memory"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Call one something else.",
+          "properties": {
+            "chat_id": {
+              "description": "The side chat.",
+              "type": "string"
+            },
+            "op": {
+              "const": "rename",
+              "type": "string"
+            },
+            "title": {
+              "description": "What the owner calls it from now on.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "chat_id",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Change what one shares, from its next message on (WO-082): its run\nstops, when it has one. What was read already isn't taken back.",
+          "properties": {
+            "chat_id": {
+              "description": "The side chat.",
+              "type": "string"
+            },
+            "memory": {
+              "$ref": "#/$defs/ChatMemory",
+              "description": "What it shares from now on."
+            },
+            "op": {
+              "const": "set_memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "chat_id",
+            "memory"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Delete one: its run stops, what it asked is withdrawn, and what was\nsaid in it is removed.",
+          "properties": {
+            "chat_id": {
+              "description": "The side chat.",
+              "type": "string"
+            },
+            "op": {
+              "const": "delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "chat_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SideChatRefusal": {
+      "description": "Why a [`SideChatOp`] wasn't done. Nothing changed.",
+      "oneOf": [
+        {
+          "const": "title",
+          "description": "The title is empty, too long, or more than one line.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "There are as many side chats as there may be.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "There's no such side chat: it was deleted, or never was.",
+          "type": "string"
+        },
+        {
+          "const": "main_chat",
+          "description": "It's the main chat, which is always there.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "The list of side chats can't be read, so none is changed.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "This broker keeps no side chats.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It couldn't be done: the broker's log says why.",
+          "type": "string"
+        }
+      ]
+    },
+    "SideChatResult": {
+      "description": "The result of a [`SideChatOp`].",
+      "oneOf": [
+        {
+          "description": "The side chats, in the order they were opened.",
+          "properties": {
+            "chats": {
+              "description": "Them.",
+              "items": {
+                "$ref": "#/$defs/SideChatView"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "listed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chats"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was opened.",
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/SideChatView",
+              "description": "The new one."
+            },
+            "result": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was renamed.",
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/SideChatView",
+              "description": "It, as it's called now."
+            },
+            "result": {
+              "const": "renamed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What it shares was set.",
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/SideChatView",
+              "description": "It, as it is now."
+            },
+            "result": {
+              "const": "memory_set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was deleted.",
+          "properties": {
+            "chat_id": {
+              "description": "Which it was.",
+              "type": "string"
+            },
+            "result": {
+              "const": "deleted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "chat_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It wasn't done.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SideChatRefusal",
+              "description": "Why."
+            },
+            "result": {
+              "const": "refused",
+              "type": "string"
+            },
+            "said": {
+              "description": "Why, in plain words for the owner.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason",
+            "said"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SideChatView": {
+      "description": "One of the owner's side chats.",
+      "properties": {
+        "chat_id": {
+          "description": "Its id: what a message to it names, and its events do.",
+          "type": "string"
+        },
+        "memory": {
+          "description": "What it shares (WO-082), a [`ChatMemory`]. The schema says only that\nit's a word: an app that checks what it's sent by it can still read\nthe list with a word of a later version in it.",
+          "type": "string"
+        },
+        "opened_at": {
+          "description": "When it was opened, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "What the owner calls it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "chat_id",
+        "title",
+        "opened_at",
+        "memory"
+      ],
+      "type": "object"
+    },
     "SignInOp": {
       "description": "An operation on the sign-ins the broker fills for a signed-in profile\n(WO-030): the owner's alone.",
       "oneOf": [
@@ -17412,6 +17775,17 @@
               "description": "The chat.",
               "type": "string"
             },
+            "memory": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatMemory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the chat was shown to share as the owner sent it (v50,\nWO-082): words written while it was kept separate are refused in\none that shares ([`ActionRefusal::ChatShares`]). Left out, it's\nsent to the chat as it is."
+            },
             "text": {
               "description": "Plain text.",
               "type": "string"
@@ -17890,6 +18264,24 @@
           "type": "object"
         },
         {
+          "description": "List, open, rename or delete the owner's side chats (v50, WO-078): the\nowner's alone.",
+          "properties": {
+            "action": {
+              "const": "manage_chats",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/SideChatOp",
+              "description": "The operation."
+            }
+          },
+          "required": [
+            "action",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "description": "List, set, change or close the owner's goals: the owner's alone.",
           "properties": {
             "action": {
@@ -17967,6 +18359,10 @@
             "action": {
               "const": "list_decisions",
               "type": "string"
+            },
+            "side_chats": {
+              "description": "Whether the client knows side chats: without it, it's given those\nmade in the main chat alone (WO-078).",
+              "type": "boolean"
             }
           },
           "required": [
@@ -19078,6 +19474,24 @@
             },
             "result": {
               "const": "sign_ins",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A side chat operation's result (v50, WO-078).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/SideChatResult",
+              "description": "The result."
+            },
+            "result": {
+              "const": "chats",
               "type": "string"
             }
           },
@@ -20205,6 +20619,13 @@
         {
           "description": "What the agent is doing now (v2).",
           "properties": {
+            "chat_id": {
+              "description": "The side chat it is said of (v50, WO-078): none is the main one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "detail": {
               "description": "What it is about, in the user's words. Untrusted text.",
               "type": "string"
@@ -20216,6 +20637,13 @@
             "state": {
               "$ref": "#/$defs/AgentState",
               "description": "The state."
+            },
+            "waits_for": {
+              "description": "The chat whose run this one's message waits for, while it does\n(v50, WO-078): the owner's chats have one run at a time, and the\nmessage sent first goes first.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -20231,6 +20659,13 @@
             "busy": {
               "description": "Whether the model's server just turned the run's call away for too\nmany requests (v36, #1066), HTTP 429: the run may wait and ask\nagain. The next step, the model's when it asks again, says it no\nmore.",
               "type": "boolean"
+            },
+            "chat_id": {
+              "description": "The side chat its run answers (v50, WO-078): none is the main one.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "estimated": {
               "description": "Whether `tokens` is an estimate (v31, WO-064): what the run's\nmodel had written before this call, and the call's own as its\nstreamed reply's events so far, a number the egress proxy counted\nand nothing of what they say. The call's real count replaces it\nwhen it ends, and a call that counts nothing takes it back. Each\nestimate is told at most twice a second.",
@@ -20276,6 +20711,13 @@
         {
           "description": "The run answering the owner took more of their messages into it\n(v24): the oldest `count` of those sent since the one it was\nstarted for. Its answer is for all of them, and no run is started\nfor them.",
           "properties": {
+            "chat_id": {
+              "description": "The side chat they were sent in (v50, WO-078): none is the main\none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "count": {
               "description": "How many.",
               "format": "uint32",
@@ -20290,6 +20732,19 @@
           "required": [
             "kind",
             "count"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The owner's side chats changed: one was opened, renamed or deleted\n(v50, WO-078). The list is read again. It says none of their titles.",
+          "properties": {
+            "kind": {
+              "const": "chats_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         },
@@ -20544,6 +20999,10 @@
               "maximum": 65535,
               "minimum": 0,
               "type": "integer"
+            },
+            "side_chats": {
+              "description": "Whether the client knows side chats (v50, WO-078): for as long\nas the connection lasts. One that doesn't say so is sent what\nit would be if there were none: nothing said, done or asked in\none, nor that the list of them changed, and a `kept_to` that\ncounts none of it.",
+              "type": "boolean"
             },
             "token": {
               "anyOf": [

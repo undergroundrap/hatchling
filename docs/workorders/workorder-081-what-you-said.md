@@ -40,7 +40,7 @@ Three slices, each released alone, in this order.
 
 ### Where, and for how long
 
-In the sealed conversation store, under new names: pages (`said-<n>`) of at most 32 KiB with many messages each, and a small list (`said-list`). Which conversation is open, and what was deleted of it, is in one more (`said-open`). A last one (`said-going`) is there only from when the owner deletes all of it until all of it went. None of it is a field more in an entry 0.13.0 reads: that version refuses those, and would start the conversation over. The same key, lock and sealing for each entry as the conversation has. No list of words is on the disk: a search opens the pages and reads them.
+In the sealed conversation store, under new names: pages (`said-<n>`) of at most 32 KiB with many messages each, and a small list (`said-list`). Which conversation is open, and what was deleted of it, is in one more (`said-open`). A last one (`said-going`) is there only from when the owner deletes all of it until all of it went. The list is one for all the owner's chats, and each message says its chat; a side chat (WO-078) has a `said-open` and a `said-going` of its own, as it has a conversation of its own, and beside each `said-open` a `said-noted` says that there was one. None of it is a field more in an entry 0.13.0 reads: that version refuses those, and would start the conversation over. The same key, lock and sealing for each entry as the conversation has. No list of words is on the disk: a search opens the pages and reads them.
 
 Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app is told since when there are messages.
 
@@ -71,7 +71,8 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 | Forget, or taking it out of the memory document, on the Memory page | As the first line. A save says it in the chat as well. |
 | Correct a memory, tidy, merge | They stay. |
 | Restore a forgotten memory | The memory comes back. The messages don't. |
-| New conversation | They stay, unless the owner chooses beside it to delete what they wrote in this one. That also drops its exchanges waiting for the nightly run. |
+| New conversation | They stay, unless the owner chooses beside it to delete what they wrote in this one: in that chat's last conversation, and nothing they wrote in another chat. That also drops its exchanges waiting for the nightly run. |
+| Deleting a side chat | Those written in it go, and no other chat's. When not all of them can be read, that's said, and the next start tries again. |
 | Backup and restore | They're in the backup, sealed. |
 | `reset conversation`, `agent`, `everything` | All of them go. |
 | Turning it off, or deleting all | All of them go, and every exchange waiting for the nightly run, and what couldn't be cleared of an earlier conversation when it ended. |

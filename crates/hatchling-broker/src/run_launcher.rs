@@ -66,6 +66,7 @@ use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use hatchling_channel::LocalHub;
+use hatchling_core::ui::ChatMemory;
 use hatchling_core::ui::operator::CellKind;
 use hatchling_core::{CellId, LogLevel, ScheduleGrant, SocketPath};
 use hatchling_isolation::Supervised;
@@ -73,6 +74,7 @@ use hatchling_scheduler::{Dispatcher, InFlight, Launcher, Run, RunRequest, Times
 use hatchling_vault::OpensStores;
 
 use crate::cell::{Process, ScheduledRun};
+use crate::chat_reach::{Given, Reach};
 use crate::held_check::HeldHit;
 use crate::{
     AgentCell, ArtifactConfig, CellConfig, Config, Error, FollowupScope, GoalsAction, MemoryAction,
@@ -363,7 +365,8 @@ fn deadline_after(timeout: Duration) -> i64 {
 ///
 /// Its model is the one a run started now calls ([`crate::model_choice::server`]).
 /// A launch resolves it once and calls [`scoped_config_with`], so its cell
-/// and its session agree on it.
+/// and its session agree on it, with what the run's chat shares (WO-082):
+/// here it's as for a chat that shares, and for the main one.
 #[must_use]
 pub fn scoped_config(
     config: &Config,
@@ -372,10 +375,13 @@ pub fn scoped_config(
     socket: SocketPath,
 ) -> Config {
     let model = crate::model_choice::server(&config.scheduler);
-    scoped_config_with(config, request, &model, token, socket)
+    let reach = Reach::Shared;
+    scoped_config_with(config, request, (&model, reach), token, socket)
 }
 
-/// [`scoped_config`], for a run that calls `model`.
+/// [`scoped_config`], for a run that calls `model` and reaches as much
+/// outside its chat as `reach` says (WO-082). `request`'s grants are cut to
+/// that already ([`Reach::cut`]).
 ///
 /// Of the model servers the operator set up, the run reaches `model`'s
 /// alone (WO-066): another's host is taken out of its egress grants,
@@ -384,7 +390,7 @@ pub fn scoped_config(
 pub(crate) fn scoped_config_with(
     config: &Config,
     request: &RunRequest,
-    model: &crate::model_choice::Server,
+    (model, reach): (&crate::model_choice::Server, Reach),
     token: &str,
     socket: SocketPath,
 ) -> Config {
@@ -418,6 +424,11 @@ pub(crate) fn scoped_config_with(
             | ScheduleGrant::ChannelSend { .. } => None,
         })
         .collect();
+    // Its chat's own memory, when that's kept separate. Never taken back: a
+    // subagent's configuration starts from its parent's.
+    if let Some(own) = reach.own(config, request) {
+        run.memory.own = Some(own);
+    }
     run.goals.grants = grants
         .iter()
         .filter_map(|grant| match grant {
@@ -460,7 +471,7 @@ pub(crate) fn scoped_config_with(
         followup: Some(FollowupScope {
             root: config.scheduler.root.clone(),
             run: token.to_owned(),
-            grants: request.grants.clone(),
+            grants: reach.later(request.grants.clone()),
             channel: request.channel.clone(),
             depth: request.depth,
             ask: request.task.clone(),
@@ -477,6 +488,9 @@ pub(crate) fn scoped_config_with(
         } else {
             PathBuf::new()
         },
+        // In that of the chat whose message it answers (WO-078).
+        side_chat: request.side.clone().filter(|_| request.chat),
+        asked_in: request.side.clone(),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -510,10 +524,12 @@ pub fn seat_request(
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 
@@ -543,7 +559,8 @@ pub fn seat_config(
     token: &str,
     socket: SocketPath,
 ) -> Config {
-    let mut run = scoped_config_with(config, request, model, token, socket);
+    let reach = Reach::Shared;
+    let mut run = scoped_config_with(config, request, (model, reach), token, socket);
     run.scheduler.followup = None;
     run
 }
@@ -637,6 +654,8 @@ pub struct CellRun<'scope> {
     /// A run without its owner's place among those their pause stops,
     /// while it runs (WO-070).
     pausable: Option<Pausable>,
+    /// What a chat run was given of what's outside its chat (WO-082).
+    given: Option<Given<'scope>>,
     /// Its model's endpoint and name: a run that fails in a way the
     /// capability probe exists to catch forgets the model's pass (WO-061).
     model: Option<(String, String)>,
@@ -849,17 +868,29 @@ impl std::fmt::Debug for CellRun<'_> {
     }
 }
 
+/// What makes a run's session configuration, from its token and its socket.
+type Scoped<'a> = Box<dyn FnOnce(&str, SocketPath) -> Config + 'a>;
+
 /// A launch's run cell for `request`, and what makes its session's
 /// configuration, from one reading of its model ([`run_model`]): a switch
 /// the owner makes after it is the next run's, never half of this one's.
-fn launch_parts<'a>(
+pub(crate) fn launch_parts<'a>(
     config: &'a Config,
-    request: &'a RunRequest,
+    request: &RunRequest,
+    reach: Reach,
 ) -> (ScheduledRun, impl FnOnce(&str, SocketPath) -> Config + 'a) {
+    let request = reach.cut(request.clone());
     let (model, probed) = run_model(&config.scheduler);
-    let run = scheduled_run_with(config, request, model.clone(), probed);
+    let mut run = scheduled_run_with(config, &request, model.clone(), probed);
+    // Its agent is told that its chat is separate (WO-082), so it doesn't
+    // offer what it can't, and isn't offered a page its session refuses.
+    let own = reach.own(config, &request);
+    run.chat_memory = own.map(|_| ChatMemory::Separate);
+    if let Some(tools) = run.tools.as_mut().filter(|_| request.side.is_some()) {
+        tools.remove(&hatchling_core::run_tools::ToolGroup::Suggest);
+    }
     let scoped = move |token: &str, socket: SocketPath| {
-        scoped_config_with(config, request, &model, token, socket)
+        scoped_config_with(config, &request, (&model, reach), token, socket)
     };
     (run, scoped)
 }
@@ -881,16 +912,31 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
 impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the run `request` asks for, ended by `hit`.
     fn launch_run(&self, request: &RunRequest, hit: &HeldHit) -> Result<CellRun<'scope>, String> {
-        let (run, scoped) = launch_parts(self.config, request);
+        self.launch_by(request, hit, |run, hit, scoped| {
+            self.launch_cell(&request.schedule_id, run, hit, scoped)
+        })
+    }
+
+    /// [`Self::launch_run`], its cell started by `start`: given the cell, what
+    /// ends it, and what makes its session's configuration.
+    fn launch_by<'a>(
+        &'a self,
+        request: &RunRequest,
+        hit: &HeldHit,
+        start: impl FnOnce(ScheduledRun, HeldHit, Scoped<'a>) -> Result<CellRun<'scope>, String>,
+    ) -> Result<CellRun<'scope>, String> {
+        let given = Given::now(self.config, self.key, request);
+        let (run, scoped) = launch_parts(self.config, request, given.reach());
         // Its cell runs before the chat can note what it was given.
         if request.chat {
             hit.waits_for_marks();
         }
-        let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
+        let mut started = start(run, hit.clone(), Box::new(scoped))?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070).
         if request.chat {
             started.stoppable = Some(Stoppable::new(&started.token, hit));
+            started.given = Some(given);
         } else {
             started.pausable = Some(Pausable::new(
                 &self.config.scheduler.root,
@@ -1039,6 +1085,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             hold_again: None,
             stoppable: None,
             pausable: None,
+            given: None,
             model,
             memory_kills,
         })
@@ -1187,13 +1234,25 @@ impl Run for CellRun<'_> {
         Some(self.token.clone())
     }
 
+    /// First whether its chat still shares what it was started with: once it's
+    /// marked its session answers, and one that's over is never marked.
     fn begun(&self) {
-        self.hit.marked();
+        if let Some(given) = &self.given {
+            given.look_again(&self.token, &self.hit);
+        }
+        if !self.hit.over() {
+            self.hit.marked();
+        }
     }
 
     fn server(&self) -> Option<String> {
         let (endpoint, _) = self.model.as_ref()?;
         crate::model_choice::destination(endpoint)
+    }
+
+    fn apart(&self) -> bool {
+        let given = self.given.as_ref();
+        given.is_some_and(|given| given.reach() == Reach::Separate)
     }
 
     fn answered(&self) -> bool {
@@ -1503,6 +1562,8 @@ fn scheduled_run_with(
         token_budget: None,
         subagent: false,
         chat: request.chat,
+        // As its launch says, which knows what its chat shares.
+        chat_memory: None,
         history: given.exchanges,
         earlier: given.earlier,
         records,
@@ -1587,9 +1648,11 @@ fn unattended(run: &mut Config) {
 }
 
 /// A run's Library (WO-041): the broker's, for a chat run, which gives
-/// the owner a file with its person there; none for any other run.
+/// the owner a file with its person there; none for any other run. Nor for
+/// a side chat's (WO-078): what it handed over would be counted as the main
+/// chat's.
 fn run_library(config: &Config, request: &RunRequest) -> PathBuf {
-    if request.chat {
+    if request.chat && request.side.is_none() {
         config.scheduler.library.clone()
     } else {
         PathBuf::new()
@@ -1624,9 +1687,14 @@ fn run_egress(
 
 /// A run's build store (WO-032): for a chat run, when the operator named
 /// builders, the broker's with ideas alone, and no workspace or review
-/// policy to deliver by. Every other run has none.
+/// policy to deliver by. Every other run has none, a side chat's among them
+/// (WO-078).
 fn run_artifacts(config: &Config, request: &RunRequest) -> ArtifactConfig {
-    if request.chat && config.artifacts.enabled() && !config.artifacts.builders.is_empty() {
+    if request.chat
+        && request.side.is_none()
+        && config.artifacts.enabled()
+        && !config.artifacts.builders.is_empty()
+    {
         ArtifactConfig {
             workspace: None,
             policy: None,
@@ -1664,8 +1732,24 @@ const MARKED_WITHIN: Duration = Duration::from_secs(30);
 /// Whether the session of the run in `cell` answers it, once the chat noted
 /// what it was given: not when it's stopped before that. When that isn't
 /// there `within` the time, it's answered as one of which nothing can be told.
-fn answers(hit: &HeldHit, stop: &AtomicBool, cell: &str, within: Duration) -> bool {
-    if hit.until_marked(stop, within) || hit.over() {
+/// In a side chat it isn't then, nor when it was over first, going by its
+/// `config`: nothing looked again at whether that chat still shares what the
+/// run was started with (WO-082).
+fn answers(
+    config: &Config,
+    hit: &HeldHit,
+    stop: &AtomicBool,
+    cell: &str,
+    within: Duration,
+) -> bool {
+    if hit.until_marked(stop, within) {
+        return true;
+    }
+    if config.scheduler.side_chat.is_some() {
+        tracing::warn!("a side chat's run isn't answered: what it was given isn't noted");
+        return false;
+    }
+    if hit.over() {
         return true;
     }
     if stop.load(Ordering::Acquire) {
@@ -1713,7 +1797,7 @@ fn serve_run_session(
             }
         }
     };
-    if !answers(hit, stop, cell_id.as_str(), MARKED_WITHIN) {
+    if !answers(config, hit, stop, cell_id.as_str(), MARKED_WITHIN) {
         return;
     }
     // The cell's pid lives in the helper; the audit trail has its id.
@@ -2087,6 +2171,7 @@ pub(crate) mod tests {
         ChannelAccountSpec, EgressConfig, GoalsConfig, MemoryConfig, VaultConfig, WebConfig,
     };
     use hatchling_core::PeerUid;
+    use hatchling_scheduler::Past;
     use hatchling_vault::MasterKey;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -2129,6 +2214,7 @@ pub(crate) mod tests {
                     scope: String::from("user"),
                     action: MemoryAction::Recall,
                 }],
+                own: None,
             },
             artifacts: ArtifactConfig::disabled(),
             spaces: SpaceConfig::disabled(),
@@ -2160,10 +2246,12 @@ pub(crate) mod tests {
             space: None,
             feed: None,
             chat: false,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: Past::Shared,
         }
     }
 
@@ -2671,6 +2759,7 @@ pub(crate) mod tests {
         );
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2696,6 +2785,7 @@ pub(crate) mod tests {
         assert_eq!(scheduled.web.credentials, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2714,11 +2804,299 @@ pub(crate) mod tests {
         assert_eq!(scheduled.scheduler.conversation, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
         assert_eq!(chat.scheduler.conversation, broker.scheduler.conversation);
+    }
+
+    /// A run of a side chat's is told which it is, and gets neither the
+    /// Library nor the Ideas page, which are the main chat's yet; the rest
+    /// it gets as the main chat's runs do. A scheduled run is in none
+    /// (WO-078).
+    #[test]
+    fn a_side_chats_run_is_told_its_chat() {
+        let mut broker = config();
+        broker.scheduler.conversation = PathBuf::from("/srv/h/conversation");
+        broker.scheduler.library = PathBuf::from("/srv/h/library");
+        broker.web.profiles = PathBuf::from("/srv/h/profiles");
+        broker.artifacts = ArtifactConfig {
+            root: PathBuf::from("/srv/hatchling/artifacts"),
+            ..ArtifactConfig::disabled()
+        };
+        broker
+            .artifacts
+            .builders
+            .insert(String::from("page"), String::from("page-builder@1.0.0"));
+        let of = |chat, side: Option<&str>| {
+            let asked = RunRequest {
+                chat,
+                side: side.map(str::to_owned),
+                ..request(Vec::new())
+            };
+            scoped_config(&broker, &asked, "run-1", run_socket())
+        };
+        let main = of(true, None);
+        assert_eq!(main.scheduler.side_chat, None);
+        assert_eq!(main.scheduler.library, broker.scheduler.library);
+        assert!(main.artifacts.enabled());
+        let side = of(true, Some("chat-1"));
+        assert_eq!(side.scheduler.side_chat.as_deref(), Some("chat-1"));
+        assert_eq!(side.scheduler.conversation, broker.scheduler.conversation);
+        assert_eq!(side.web.profiles, broker.web.profiles);
+        assert_eq!(side.scheduler.library, PathBuf::new());
+        assert!(!side.artifacts.enabled());
+        assert_eq!(side.scheduler.asked_in, side.scheduler.side_chat);
+        assert_eq!(main.scheduler.asked_in, None);
+        // A schedule asked for in a side chat runs in none, and what it asks
+        // to do later was asked in that chat too.
+        let scheduled = of(false, Some("chat-1"));
+        assert_eq!(scheduled.scheduler.side_chat, None);
+        assert_eq!(scheduled.scheduler.asked_in.as_deref(), Some("chat-1"));
+    }
+
+    /// A separate chat's run has that chat's own memory and none of the goals,
+    /// and what the chat asked to be done later has neither memory (WO-082).
+    /// What such a run may ask for in turn has neither too. The cell is told
+    /// of no more than the session gives. Where a chat shares, all is as the
+    /// request says.
+    #[test]
+    fn a_separate_chats_runs_are_given_nothing_from_outside_it() {
+        use hatchling_core::run_tools::ToolGroup;
+        let mut broker = config();
+        broker.scheduler.conversation = PathBuf::from("/srv/h/conversation");
+        let memory = |action: &str| ScheduleGrant::Memory {
+            scope: String::from("user"),
+            action: action.to_owned(),
+        };
+        let stays = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let goals = ScheduleGrant::Goals {
+            action: String::from("query-goals"),
+        };
+        let all = vec![memory("recall"), stays.clone(), goals, memory("propose")];
+        let of = |chat, reach| {
+            let asked = RunRequest {
+                chat,
+                side: Some(String::from("chat-1")),
+                ..request(all.clone())
+            };
+            let (run, scoped) = launch_parts(&broker, &asked, reach);
+            // Its agent is told, and isn't offered what a side chat can't do.
+            let told = (chat && reach == Reach::Separate).then_some(ChatMemory::Separate);
+            assert_eq!(run.chat_memory, told);
+            let tools = run.tools.unwrap();
+            assert!(!tools.contains(&ToolGroup::Suggest));
+            (tools, scoped("run-1", run_socket()))
+        };
+        let main = RunRequest {
+            chat: true,
+            ..request(all.clone())
+        };
+        let (main, _) = launch_parts(&broker, &main, Reach::Shared);
+        assert!(main.chat_memory.is_none() && main.tools.unwrap().contains(&ToolGroup::Suggest));
+        let own = crate::config::OwnMemory {
+            conversation: broker.scheduler.conversation.clone(),
+            chat: String::from("chat-1"),
+        };
+        for chat in [true, false] {
+            let (tools, shares) = of(chat, Reach::Shared);
+            assert!(tools.contains(&ToolGroup::Goals) && tools.contains(&ToolGroup::Memory));
+            assert_eq!(shares.memory.own, None);
+            assert_eq!(
+                (shares.memory.grants.len(), shares.goals.grants.len()),
+                (2, 1)
+            );
+            assert_eq!(shares.scheduler.followup.unwrap().grants, all);
+            let (tools, apart) = of(chat, Reach::Separate);
+            assert!(!tools.contains(&ToolGroup::Goals));
+            assert_eq!(tools.contains(&ToolGroup::Memory), chat);
+            assert_eq!(apart.memory.own, chat.then(|| own.clone()));
+            assert_eq!(apart.memory.grants.len(), if chat { 2 } else { 0 });
+            assert_eq!(apart.goals.grants, []);
+            let later = &apart.scheduler.followup.as_ref().unwrap().grants;
+            assert_eq!(*later, std::slice::from_ref(&stays));
+            assert_eq!(apart.channels, ["local"]);
+            // Its subagent has what it has, and no more.
+            let caps = [memory("recall")];
+            let child = crate::subagent_ops::child_config(&apart, &caps, "run-2", run_socket());
+            assert_eq!(child.memory.own, apart.memory.own);
+        }
+    }
+
+    /// What a chat shares is what its run is launched with, and what the run
+    /// says of itself and looks at again (WO-082): each chat's, and one that
+    /// answers what was sent there while it was separate.
+    #[test]
+    fn a_launch_goes_by_what_its_chat_shares() {
+        use crate::conversation_store::{side::SideChats, tests::kept_running};
+        let (mut config, _scratch, keys) = kept_running("run-launch-shares");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        let main = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sides = SideChats::at_start(&config, &keys, &main);
+        let [shares, apart] = ["a", "b"].map(|title| sides.open(title).unwrap().id);
+        sides.set_memory(&apart, ChatMemory::Separate).unwrap();
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for (at, side, past, separate) in [
+                (0, None, Past::Shared, false),
+                (1, Some(&shares), Past::Shared, false),
+                (2, Some(&apart), Past::Shared, true),
+                (3, Some(&shares), Past::Apart, true),
+            ] {
+                let dir = helper_dir(&format!("launch-shares-{at}"));
+                let asked = RunRequest {
+                    chat: true,
+                    side: side.cloned(),
+                    past,
+                    ..request(Vec::new())
+                };
+                let run = launcher.launch_by(&asked, &HeldHit::default(), |cell, _, scoped| {
+                    let told = separate.then_some(ChatMemory::Separate);
+                    assert_eq!(cell.chat_memory, told);
+                    let own = scoped("run-1", run_socket()).memory.own;
+                    assert_eq!(own.map(|own| own.chat).as_ref(), side.filter(|_| separate));
+                    Ok(helper_run(
+                        Path::new("/bin/sh"),
+                        &dir,
+                        Duration::from_secs(30),
+                    ))
+                });
+                let run = run.unwrap();
+                assert_eq!(run.apart(), separate, "{side:?} {past:?}");
+                let given = run.given.as_ref();
+                assert!(given.is_some(), "it looks again at what it was given");
+                drop(run);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
+    /// Once the chat knows its run, the run looks again at what its chat
+    /// shares, and ends if that changed as it started (WO-082).
+    #[test]
+    fn a_chat_run_looks_again_once_its_chat_knows_it() {
+        use crate::conversation_store::{side::SideChats, tests::kept_running};
+        let (config, _scratch, keys) = kept_running("run-looks-again");
+        let main = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sides = SideChats::at_start(&config, &keys, &main);
+        let asked = RunRequest {
+            chat: true,
+            side: Some(sides.open("a").unwrap().id),
+            ..request(Vec::new())
+        };
+        let dir = helper_dir("looks-again");
+        let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+        let going = AtomicBool::new(false);
+        let marked = |hit: &HeldHit| hit.until_marked(&going, Duration::ZERO);
+        run.hit.waits_for_marks();
+        run.begun();
+        assert!(marked(&run.hit));
+        run.given = Some(Given::now(&config, &keys, &asked));
+        run.hit.waits_for_marks();
+        run.begun();
+        assert!(marked(&run.hit) && !run.hit.stopped());
+        run.hit.waits_for_marks();
+        let id = asked.side.as_ref().unwrap();
+        let separate = ChatMemory::Separate;
+        sides.set_memory(id, separate).unwrap();
+        assert!(!run.hit.stopped(), "it's known to no chat");
+        run.begun();
+        assert!(run.hit.stopped());
+        assert!(!marked(&run.hit), "it may answer what it was stopped for");
+        drop(run);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat's run is said to wait for its chat's notes before its cell is
+    /// started, whose session would answer at once. Any other never waits:
+    /// nobody notes it.
+    #[test]
+    fn a_chats_run_waits_for_its_notes_from_before_its_cell_starts() {
+        let (config, _scratch, keys) =
+            crate::conversation_store::tests::kept_running("run-launch-waits");
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        let going = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for chat in [true, false] {
+                let dir = helper_dir(&format!("launch-waits-{chat}"));
+                let asked = RunRequest {
+                    chat,
+                    ..request(Vec::new())
+                };
+                let run = launcher.launch_by(&asked, &HeldHit::default(), |_, hit, _| {
+                    let waits = !hit.until_marked(&going, Duration::ZERO);
+                    assert_eq!(waits, chat, "as its cell starts");
+                    Ok(helper_run(
+                        Path::new("/bin/sh"),
+                        &dir,
+                        Duration::from_secs(30),
+                    ))
+                });
+                drop(run.unwrap());
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
+    /// A side chat's run that its chat didn't note in time isn't served, and
+    /// nor is one that was over first: nothing looked again at what that chat
+    /// shares (WO-082). The main chat's is, and both are once they're noted.
+    #[test]
+    fn a_side_chats_run_nobody_noted_isnt_served() {
+        use hatchling_core::framing::{read_frame, write_frame};
+        let key = MasterKey::generate().unwrap();
+        let going = AtomicBool::new(false);
+        for (side, name) in [
+            (None, "run-unnoted-main"),
+            (Some("chat-1"), "run-unnoted-side"),
+        ] {
+            let mut config = config();
+            config.scheduler.side_chat = side.map(str::to_owned);
+            let hit = HeldHit::default();
+            hit.waits_for_marks();
+            let serves = |hit: &HeldHit| answers(&config, hit, &going, name, Duration::ZERO);
+            assert_eq!(serves(&hit), side.is_none(), "{name}: not noted in time");
+            hit.marked();
+            assert!(serves(&hit), "{name}: noted");
+
+            // Over before it was noted: through its own connection.
+            hit.waits_for_marks();
+            hit.stop();
+            let (handoff, helper_end) = UnixStream::pair().unwrap();
+            let (agent, cell_end) = UnixStream::pair().unwrap();
+            hatchling_sys::net::send_fd(helper_end.as_fd(), cell_end.as_fd()).unwrap();
+            drop(cell_end);
+            let hello = hatchling_core::AgentMessage::Hello {
+                v: hatchling_core::PROTOCOL_VERSION,
+                cell_id: name.to_owned(),
+            };
+            write_frame(&agent, &serde_json::to_vec(&hello).unwrap()).unwrap();
+            let cut = hatchling_egress::Cut::default();
+            std::thread::scope(|scope| {
+                let id = name.parse().unwrap();
+                scope.spawn(|| serve_run_session(&handoff, id, &config, &key, &going, &hit, &cut));
+                assert_eq!(read_frame(&agent).is_ok(), side.is_none(), "{name}: over");
+                let _ = agent.shutdown(std::net::Shutdown::Both);
+            });
+        }
     }
 
     /// The Library goes to a chat run, which gives the owner a file with
@@ -2731,6 +3109,7 @@ pub(crate) mod tests {
         assert_eq!(scheduled.scheduler.library, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2760,6 +3139,7 @@ pub(crate) mod tests {
         };
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2845,7 +3225,13 @@ pub(crate) mod tests {
             context_window: None,
             other: true,
         };
-        let switched = scoped_config_with(&config, &request, &other, "run-1", run_socket());
+        let switched = scoped_config_with(
+            &config,
+            &request,
+            (&other, Reach::Shared),
+            "run-1",
+            run_socket(),
+        );
         assert_eq!(
             reached(&switched),
             ["api.openai.com:443", "api.example.com:443"]
@@ -2859,7 +3245,13 @@ pub(crate) mod tests {
             endpoint: None,
             ..other
         };
-        let bare = scoped_config_with(&config, &request, &none, "run-1", run_socket());
+        let bare = scoped_config_with(
+            &config,
+            &request,
+            (&none, Reach::Shared),
+            "run-1",
+            run_socket(),
+        );
         assert_eq!(reached(&bare), ["api.example.com:443"]);
         // What it may ask a follow-up for is still its request's: that
         // run is narrowed to its own model when it starts.
@@ -2934,7 +3326,7 @@ pub(crate) mod tests {
                 destination: String::from("api.openai.com:443"),
             },
         ]);
-        let (run, scoped) = launch_parts(&config, &request);
+        let (run, scoped) = launch_parts(&config, &request, Reach::Shared);
         crate::model_choice::switch(&config.scheduler, true, &|_| true).unwrap();
         // The next run's is the other.
         assert!(crate::model_choice::server(&config.scheduler).other);
@@ -3084,6 +3476,7 @@ pub(crate) mod tests {
             hold_again: None,
             stoppable: None,
             pausable: None,
+            given: None,
             model: None,
             memory_kills: crate::memory_kills::MemoryKills::default(),
         }
@@ -3128,14 +3521,15 @@ pub(crate) mod tests {
             ("run-marks-gone", waiting(), &off, long, false, true),
         ] {
             began(cell, false, false);
-            assert_eq!(answers(&hit, stop, cell, within), answered, "{cell}");
+            let answers = answers(&config(), &hit, stop, cell, within);
+            assert_eq!(answers, answered, "{cell}");
             assert_eq!(clean(cell), stays, "{cell}");
             let _ = ended(cell);
         }
     }
 
     /// A cell's run told that its chat noted what it was given lets its
-    /// session go on.
+    /// session go on. One that was stopped first doesn't.
     #[test]
     fn a_cells_run_goes_on_once_its_told_that_its_noted() {
         let run = run_that_says("noted", "done");
@@ -3144,6 +3538,10 @@ pub(crate) mod tests {
         assert!(waits(&run), "until it's told");
         run.begun();
         assert!(!waits(&run), "and no longer");
+        run.hit.waits_for_marks();
+        run.hit.stop();
+        run.begun();
+        assert!(waits(&run), "nor does one that's over go on");
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the
@@ -3192,6 +3590,7 @@ pub(crate) mod tests {
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -4473,6 +4872,7 @@ echo the answer
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -4523,6 +4923,7 @@ echo the answer
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -4839,6 +5240,7 @@ echo the answer
         for (chat, clock) in [(true, 1800), (false, 600)] {
             let asked = RunRequest {
                 chat,
+                side: None,
                 keeps_running: false,
                 ..request(Vec::new())
             };
@@ -4876,6 +5278,7 @@ echo the answer
         for chat in [true, false] {
             let asked = RunRequest {
                 chat,
+                side: None,
                 keeps_running: false,
                 ..request(Vec::new())
             };

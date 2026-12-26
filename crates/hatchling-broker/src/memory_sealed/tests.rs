@@ -58,7 +58,7 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
 #[test]
 fn every_scope_reads_and_writes_as_before_and_no_word_is_on_the_disk() {
     let (_scratch, key, root) = sealed("scopes");
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let me = principal();
     let project = MemoryScope::Project(ProjectName::from_str("notes").unwrap());
     for (n, scope) in [MemoryScope::User, project.clone(), MemoryScope::Session]
@@ -153,7 +153,7 @@ fn every_scope_reads_and_writes_as_before_and_no_word_is_on_the_disk() {
 #[test]
 fn an_expired_item_is_purged_from_every_space() {
     let (_scratch, key, root) = sealed("purge");
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let me = principal();
     let soon = RetentionPolicy::Ttl { ttl_secs: 5 };
     for scope in [MemoryScope::User, MemoryScope::Session] {
@@ -193,7 +193,7 @@ fn an_expired_item_is_purged_from_every_space() {
 #[test]
 fn an_item_removed_with_its_index_left_is_skipped_not_an_error() {
     let (_scratch, key, root) = sealed("crash");
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let me = principal();
     store
         .write(
@@ -207,10 +207,10 @@ fn an_item_removed_with_its_index_left_is_skipped_not_an_error() {
         )
         .unwrap();
     // What a crash after the item's removal, before its index's, leaves.
-    let backing = SealedMemory::new(&root, &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
     let vault = backing.vault().unwrap();
     let space = Space::new(vec![String::from("user"), String::from("4242")]);
-    assert!(sealed_blobs::remove(&vault, &item_key(&space, &id("a"))).unwrap());
+    assert!(vault.remove(&item_key(&space, &id("a"))).unwrap());
     assert_eq!(backing.ids(&space).unwrap(), vec![id("a")]);
     assert!(
         store
@@ -229,7 +229,7 @@ fn an_item_removed_with_its_index_left_is_skipped_not_an_error() {
 #[test]
 fn an_item_swapped_for_another_or_opened_with_another_key_is_refused() {
     let (_scratch, key, root) = sealed("swap");
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let me = principal();
     store
         .write(
@@ -267,7 +267,7 @@ fn an_item_swapped_for_another_or_opened_with_another_key_is_refused() {
     ));
     // Another vault's key opens nothing of it.
     let other = MasterKey::generate().unwrap();
-    let refused = open(&root, &other).map_or(true, |store| {
+    let refused = open(Place::shared(&root), &other).map_or(true, |store| {
         store.recall(&me, &MemoryScope::User, &id("b"), 2).is_err()
     });
     assert!(refused, "another vault's key read an item");
@@ -276,7 +276,7 @@ fn an_item_swapped_for_another_or_opened_with_another_key_is_refused() {
 #[test]
 fn the_store_holds_its_spaces_and_their_ids() {
     let (_scratch, key, root) = sealed("index");
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let me = principal();
     let project = MemoryScope::Project(ProjectName::from_str("p").unwrap());
     store
@@ -296,7 +296,7 @@ fn the_store_holds_its_spaces_and_their_ids() {
     store
         .write(&me, &project, &id("b"), "b2", &[], RetentionPolicy::Keep, 2)
         .unwrap();
-    let backing = SealedMemory::new(&root, &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
     let spaces = backing.spaces().unwrap();
     assert_eq!(
         spaces,
@@ -354,7 +354,7 @@ fn a_plaintext_store_moves_into_the_sealed_one_whole_and_leaves_no_word_behind()
         migrate(&root, &key).unwrap(),
         Migrated { moved: 3, left: 0 }
     );
-    let store = open(&root, &key).unwrap();
+    let store = open(Place::shared(&root), &key).unwrap();
     let project = MemoryScope::Project(ProjectName::from_str("notes").unwrap());
     for (n, scope) in [MemoryScope::User, project, MemoryScope::Session]
         .iter()
@@ -393,7 +393,7 @@ fn a_migration_cut_short_finishes_when_run_again_and_doubles_nothing() {
     let files = hatchling_memory::Files::of_this_user(&root);
     let space = Space::new(vec![String::from("user"), String::from("4242")]);
     let bytes = files.get(&space, &id("a")).unwrap().unwrap();
-    SealedMemory::new(&root, &key)
+    SealedMemory::new(Place::shared(&root), &key)
         .unwrap()
         .put(&space, &id("a"), &bytes)
         .unwrap();
@@ -401,7 +401,7 @@ fn a_migration_cut_short_finishes_when_run_again_and_doubles_nothing() {
         migrate(&root, &key).unwrap(),
         Migrated { moved: 3, left: 0 }
     );
-    let backing = SealedMemory::new(&root, &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
     assert_eq!(
         backing.ids(&space).unwrap(),
         vec![id("a")],
@@ -479,8 +479,8 @@ fn every_key_is_a_name_of_its_own() {
 fn a_spaces_recall_index_is_kept_apart() {
     let (_scratch, key, root) = sealed("recall-index");
     // Opened as the broker opens it, its root made.
-    let _store = open(&root, &key).unwrap();
-    let backing = SealedMemory::new(&root, &key).unwrap();
+    let _store = open(Place::shared(&root), &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
     let one = Space::new(vec![String::from("user"), String::from("7")]);
     let other = Space::new(vec![
         String::from("project"),
@@ -535,7 +535,7 @@ fn the_recall_record_has_a_name_of_its_own() {
 #[test]
 fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
     let (_scratch, _key, root) = sealed("forgotten");
-    let store = open_published(&root).unwrap();
+    let store = open_published(Place::shared(&root)).unwrap();
     let me = principal();
     let item = |n: usize| {
         store
@@ -551,9 +551,9 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
             .unwrap()
     };
     let first = item(0);
-    assert!(note_forgotten(&root, &first, 1000).unwrap());
+    assert!(note_forgotten(Place::shared(&root), &first, 1000).unwrap());
     assert_eq!(
-        forgotten(&root, 1000).unwrap(),
+        forgotten(Place::shared(&root), 1000).unwrap(),
         [Forgotten {
             item: first.clone(),
             at_secs: 1000
@@ -561,32 +561,42 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
     );
     {
         // Under its own key in the sealed store.
-        let sealed = published(&root).unwrap();
+        let sealed = published(Place::shared(&root)).unwrap();
         let vault = sealed.vault().unwrap();
         let key = sealed_blobs::key_of(&[b"forgotten"]);
-        assert!(sealed_blobs::read(&vault, &key).unwrap().is_some());
+        assert!(vault.read(&key).unwrap().is_some());
     }
     assert!(store.remove(&me, &MemoryScope::User, &first.id).unwrap());
     for (path, bytes) in every_file(&root) {
         assert!(!holds(&bytes, WORDS.as_bytes()), "{path:?}");
     }
-    assert!(note_forgotten(&root, &first, 1100).unwrap());
-    assert_eq!(forgotten(&root, 1100).unwrap().len(), 1, "once");
+    assert!(note_forgotten(Place::shared(&root), &first, 1100).unwrap());
     assert_eq!(
-        take_forgotten(&root, &first.id, 1200)
+        forgotten(Place::shared(&root), 1100).unwrap().len(),
+        1,
+        "once"
+    );
+    assert_eq!(
+        take_forgotten(Place::shared(&root), &first.id, 1200)
             .unwrap()
             .map(|taken| taken.at_secs),
         Some(1100)
     );
-    assert_eq!(take_forgotten(&root, &first.id, 1200).unwrap(), None);
+    assert_eq!(
+        take_forgotten(Place::shared(&root), &first.id, 1200).unwrap(),
+        None
+    );
     let at = |n: usize| 2000 + u64::try_from(n).unwrap();
     for n in 0..MAX_FORGOTTEN {
-        assert!(note_forgotten(&root, &item(n), at(n)).unwrap(), "{n}");
+        assert!(
+            note_forgotten(Place::shared(&root), &item(n), at(n)).unwrap(),
+            "{n}"
+        );
     }
     // Full: no more is kept, and none is let go before its 30 days.
     let over = item(MAX_FORGOTTEN);
-    assert!(!note_forgotten(&root, &over, at(MAX_FORGOTTEN)).unwrap());
-    let all = forgotten(&root, at(MAX_FORGOTTEN)).unwrap();
+    assert!(!note_forgotten(Place::shared(&root), &over, at(MAX_FORGOTTEN)).unwrap());
+    let all = forgotten(Place::shared(&root), at(MAX_FORGOTTEN)).unwrap();
     assert_eq!(all.len(), MAX_FORGOTTEN, "bounded");
     assert_eq!(
         all.first().map(|kept| &kept.item.id),
@@ -595,19 +605,224 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
     );
     assert!(!all.iter().any(|kept| kept.item.id == over.id));
     // Noted again, one already kept takes no more room.
-    assert!(note_forgotten(&root, &item(3), at(MAX_FORGOTTEN)).unwrap());
+    assert!(note_forgotten(Place::shared(&root), &item(3), at(MAX_FORGOTTEN)).unwrap());
     // Once the oldest's 30 days pass, there's room.
     let first_gone = at(0) + RESTORE_SECS;
-    assert!(note_forgotten(&root, &over, first_gone).unwrap());
-    assert_eq!(forgotten(&root, first_gone).unwrap().len(), MAX_FORGOTTEN);
+    assert!(note_forgotten(Place::shared(&root), &over, first_gone).unwrap());
+    assert_eq!(
+        forgotten(Place::shared(&root), first_gone).unwrap().len(),
+        MAX_FORGOTTEN
+    );
     let last = first_gone;
-    let restorable = forgotten(&root, last + RESTORE_SECS - 1).unwrap();
+    let restorable = forgotten(Place::shared(&root), last + RESTORE_SECS - 1).unwrap();
     assert_eq!(restorable.len(), 1, "only the newest is under 30 days");
-    assert_eq!(forgotten(&root, last + RESTORE_SECS).unwrap(), []);
+    assert_eq!(
+        forgotten(Place::shared(&root), last + RESTORE_SECS).unwrap(),
+        []
+    );
     // Dropped for good: not even at an earlier time.
-    assert_eq!(forgotten(&root, last).unwrap(), []);
-    assert_eq!(take_forgotten(&root, &over.id, last).unwrap(), None);
+    assert_eq!(forgotten(Place::shared(&root), last).unwrap(), []);
+    assert_eq!(
+        take_forgotten(Place::shared(&root), &over.id, last).unwrap(),
+        None
+    );
     assert_eq!(RESTORE_SECS, 30 * 86_400);
+}
+
+/// A side chat's id.
+fn chat(number: u8) -> String {
+    format!("chat-{number:064x}")
+}
+
+/// Every file name in `dir`, in their order.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// What a separate chat keeps is its own (WO-082): the same id in the shared
+/// memory, in one chat and in another is three memories, and what was
+/// forgotten, when it turned, and when each was given are each place's too.
+/// It's all with the conversation, no word of it readable, under names that
+/// say the chat, and the shared memory's store isn't touched.
+#[test]
+fn each_place_keeps_its_own_and_none_reads_anothers() {
+    let (scratch, _key, root) = sealed("places");
+    let talk = scratch.0.join("conversation");
+    let (one, two) = (chat(1), chat(2));
+    let places = [
+        Place::shared(&root),
+        Place::of_chat(&root, &talk, &one),
+        Place::of_chat(&root, &talk, &two),
+    ];
+    let me = principal();
+    let write = |place: Place<'_>, name: &str, words: &str| {
+        let store = open_published(place).unwrap();
+        let (scope, keep) = (MemoryScope::User, RetentionPolicy::Keep);
+        let tags = [tag("recall")];
+        store
+            .write(&me, &scope, &id(name), words, &tags, keep, 10)
+            .unwrap()
+    };
+    let said = |place: Place<'_>| {
+        let store = open_published(place).unwrap();
+        let found = store.recall_by_tag(&me, &MemoryScope::User, &tag("recall"), 11);
+        let found = found.unwrap().into_iter().map(|item| item.content);
+        found.collect::<Vec<_>>()
+    };
+    let shared = write(places[0], "a", WORDS);
+    let before = every_file(&root);
+    assert_eq!(places.map(said), [vec![WORDS.to_owned()], vec![], vec![]]);
+    write(places[1], "a", &format!("{WORDS} one"));
+    let gone = write(places[1], "b", &format!("{WORDS} gone"));
+    let ids = BTreeSet::from([String::from("a")]);
+    note_recalled(places[1], &ids, 20).unwrap();
+    assert!(note_forgotten(places[1], &gone, 20).unwrap());
+    note_turned(places[1], &gone.id, 20_000).unwrap();
+    assert_eq!(
+        places.map(|place| said(place).len()),
+        [1, 2, 0],
+        "only that chat has more"
+    );
+    let kept = |place: Place<'_>| {
+        (
+            recalls_of(place, &ids).unwrap().len(),
+            recording_since(place).unwrap(),
+            forgotten(place, 21).unwrap().len(),
+            turned(place).unwrap().at("b"),
+        )
+    };
+    let nothing = (0, None, 0, None);
+    let noted = (1, Some(20), 1, Some(20_000));
+    assert_eq!(places.map(kept), [nothing, noted, nothing]);
+    assert_eq!(every_file(&root), before, "the shared memory's files");
+    for (path, bytes) in every_file(&talk) {
+        assert!(!holds(&bytes, b"quince"), "{}", path.display());
+    }
+    let named = names_in(&talk);
+    let entries = named.iter().filter(|name| !name.starts_with('.'));
+    for name in entries {
+        assert_eq!(whose_own(name), Some(&*one), "{name}");
+    }
+    // As shared it's as it was.
+    let store = open_published(Place::shared(&root)).unwrap();
+    let read = store.recall(&me, &MemoryScope::User, &id("a"), 11).unwrap();
+    assert_eq!(read.unwrap(), shared);
+}
+
+/// The longest name an own entry has is one the vault takes, and a place that
+/// names what isn't a side chat, the main one among them, opens nothing.
+#[test]
+fn a_chats_own_names_fit_and_only_a_side_chat_has_any() {
+    let (scratch, key, root) = sealed("place-names");
+    let talk = scratch.0.join("conversation");
+    let id = chat(255);
+    let own = own_prefix(&id);
+    let longest = format!("d{own}{}{}99", "f".repeat(OWN_KEY_DIGITS), "f".repeat(16));
+    assert!(longest.parse::<hatchling_vault::SecretName>().is_ok());
+    assert!(longest.len() <= 128, "{}", longest.len());
+    assert_eq!(whose_own(&longest), Some(&*id));
+    for name in ["", "local", "chat-1", "../index", &own] {
+        let place = Place::of_chat(&root, &talk, name);
+        assert!(SealedMemory::new(place, &key).is_err(), "{name:?}");
+    }
+    for name in [
+        format!("h{}", forgotten_key()),
+        format!("{id}-waiting-0"),
+        format!("h{id}-index"),
+        String::from("chats"),
+        String::new(),
+    ] {
+        assert_eq!(whose_own(&name), None, "{name:?}");
+    }
+    assert!(!talk.exists(), "nothing was made");
+}
+
+/// What was refused in a chat and doesn't read refuses everything there
+/// (WO-082), and lifting one doesn't start it over; a new refusal does.
+#[test]
+fn a_lift_never_starts_refusals_that_dont_read_over() {
+    use crate::memory_refused::{lift, refuse, refused};
+    let (scratch, _key, root) = sealed("refusals-unread");
+    let (talk, chat) = (scratch.0.join("conversation"), chat(7));
+    let place = Place::of_chat(&root, &talk, &chat);
+    let off = crate::SchedulerConfig::disabled();
+    refuse(&off, place, "One.").unwrap();
+    let sealed = published(place).unwrap();
+    let vault = sealed.vault().unwrap();
+    vault.write(&refused_key(), b"no list").unwrap();
+    assert!(refused(&off, place, "Anything at all."));
+    assert!(lift(&off, place, "One.").is_err());
+    refuse(&off, place, "Two.").unwrap();
+    let are = ["One.", "Two."].map(|words| refused(&off, place, words));
+    assert_eq!(are, [false, true]);
+}
+
+/// What a gone chat's memory had half written counts as removed with it, and
+/// another chat's stays.
+#[test]
+fn what_was_half_written_counts_as_removed() {
+    let (scratch, _key, root) = sealed("pieces-counted");
+    let (talk, gone, stays) = (scratch.0.join("conversation"), chat(7), chat(8));
+    let own = published(Place::of_chat(&root, &talk, &gone)).unwrap();
+    let vault = own.vault().unwrap();
+    let piece = |id: &str, n: u8| talk.join(format!(".d{}00.77.{n}.tmp", own_prefix(id)));
+    for path in [piece(&gone, 1), piece(&gone, 2), piece(&stays, 1)] {
+        std::fs::write(path, b"cut short").unwrap();
+    }
+    assert_eq!(remove_own(&vault.vault, &talk, |id| id == gone), Ok(2));
+    assert!(piece(&stays, 1).exists());
+}
+
+/// What was refused is kept under a name of its own, which stays the same: by
+/// another, a later version would find nothing refused.
+#[test]
+fn refusals_keep_their_name() {
+    assert_eq!(refused_key(), sealed_blobs::key_of(&[b"refused"]));
+    for other in [
+        registry_key(),
+        recalls_key(),
+        recalls_since_key(),
+        forgotten_key(),
+        turned_key(),
+    ] {
+        assert_ne!(refused_key(), other);
+    }
+}
+
+/// A file is what a cut-short write left by its whole name alone. One that's
+/// gone already is removed, and what can't be is said. With no folder yet no
+/// chat keeps any of its own, and one that can't be read says so.
+#[test]
+fn whats_left_of_a_write_is_known_by_its_whole_name() {
+    for (file, of) in [
+        (".dname.77.3.tmp", Some("dname")),
+        (".d.name.77.3.tmp", Some("d.name")),
+        ("dname.77.3.tmp", None),
+        (".dname.77.3", None),
+        (".dname.x7.3.tmp", None),
+        (".dname.77.x3.tmp", None),
+        (".dname..3.tmp", None),
+        (".77.3.tmp", None),
+        (".tmp", None),
+    ] {
+        assert_eq!(piece_of(file), of, "{file:?}");
+    }
+    let (scratch, _key, _root) = sealed("pieces");
+    let dir = &scratch.0;
+    std::fs::write(dir.join("piece"), b"cut short").unwrap();
+    assert_eq!(remove_piece(dir, "piece"), Ok(()));
+    assert!(!dir.join("piece").exists());
+    assert_eq!(remove_piece(dir, "piece"), Ok(()), "gone already");
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    assert!(remove_piece(dir, "folder").is_err());
+    assert!(with_own(&dir.join("none")).unwrap().is_empty());
+    std::fs::write(dir.join("file"), b"no folder").unwrap();
+    assert!(with_own(&dir.join("file")).is_err());
 }
 
 /// The files of the sealed store in `root` that hold the list of what the
@@ -636,7 +851,7 @@ fn list_files(root: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
     let (_scratch, _key, root) = sealed("forgotten-unreadable");
-    let store = open_published(&root).unwrap();
+    let store = open_published(Place::shared(&root)).unwrap();
     let item = store
         .write(
             &principal(),
@@ -648,7 +863,7 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
             100,
         )
         .unwrap();
-    let sealed = published(&root).unwrap();
+    let sealed = published(Place::shared(&root)).unwrap();
     let vault = sealed.vault().unwrap();
     let list = forgotten_key();
     // A newer build's list: a whole entry, and a field this one doesn't
@@ -664,27 +879,33 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
             serde_json::json!("a later build"),
         );
     }
-    sealed_blobs::write(&vault, &list, &serde_json::to_vec(&newer).unwrap()).unwrap();
+    vault
+        .write(&list, &serde_json::to_vec(&newer).unwrap())
+        .unwrap();
     assert!(!list_files(&root).is_empty());
-    assert_eq!(forgotten(&root, 1000).unwrap(), []);
+    assert_eq!(forgotten(Place::shared(&root), 1000).unwrap(), []);
     assert_eq!(list_files(&root), [], "nothing of it kept");
-    assert!(note_forgotten(&root, &item, 1100).unwrap());
-    assert_eq!(forgotten(&root, 1100).unwrap().len(), 1);
+    assert!(note_forgotten(Place::shared(&root), &item, 1100).unwrap());
+    assert_eq!(forgotten(Place::shared(&root), 1100).unwrap().len(), 1);
     // A head that doesn't parse: its chunks, which no head names now,
     // go with it.
     let head = sealed.root.join(format!("h{list}"));
     let chunks = list_files(&root).len();
     vault
+        .vault
         .store_quietly(
             &format!("h{list}").parse().unwrap(),
             &hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap(),
         )
         .unwrap();
     assert_eq!(list_files(&root).len(), chunks, "chunks behind it");
-    assert_eq!(take_forgotten(&root, &item.id, 1200).unwrap(), None);
+    assert_eq!(
+        take_forgotten(Place::shared(&root), &item.id, 1200).unwrap(),
+        None
+    );
     assert_eq!(list_files(&root), [], "chunks gone too");
-    assert!(note_forgotten(&root, &item, 1300).unwrap());
-    assert_eq!(forgotten(&root, 1300).unwrap().len(), 1);
+    assert!(note_forgotten(Place::shared(&root), &item, 1300).unwrap());
+    assert_eq!(forgotten(Place::shared(&root), 1300).unwrap().len(), 1);
     // A chunk sealed under another key, or damaged.
     let (chunk, mut bytes) = list_files(&root)
         .into_iter()
@@ -697,19 +918,19 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
     // A piece whose seal doesn't open may be under another key, as
     // during a rekey: refused, and left as it is.
     let before = list_files(&root);
-    assert!(forgotten(&root, 1300).is_err());
-    assert!(take_forgotten(&root, &item.id, 1300).is_err());
-    assert!(note_forgotten(&root, &item, 1300).is_err());
+    assert!(forgotten(Place::shared(&root), 1300).is_err());
+    assert!(take_forgotten(Place::shared(&root), &item.id, 1300).is_err());
+    assert!(note_forgotten(Place::shared(&root), &item, 1300).is_err());
     assert_eq!(list_files(&root), before, "left as it is");
     // Another value's head in its place doesn't open: an error, and the
     // list left exactly as it is.
     let other = sealed_blobs::key_of(&[b"other"]);
-    sealed_blobs::write(&vault, &other, b"other").unwrap();
+    vault.write(&other, b"other").unwrap();
     std::fs::copy(sealed.root.join(format!("h{other}")), &head).unwrap();
     let before = list_files(&root);
-    assert!(forgotten(&root, 1400).is_err());
-    assert!(note_forgotten(&root, &item, 1400).is_err());
-    assert!(take_forgotten(&root, &item.id, 1400).is_err());
+    assert!(forgotten(Place::shared(&root), 1400).is_err());
+    assert!(note_forgotten(Place::shared(&root), &item, 1400).is_err());
+    assert!(take_forgotten(Place::shared(&root), &item.id, 1400).is_err());
     assert_eq!(list_files(&root), before, "left as it is");
 }
 
@@ -720,35 +941,39 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
 #[test]
 fn when_memories_turned_is_bounded_and_letting_one_go_never_lets_a_forget_through() {
     let (_scratch, _key, root) = sealed("turned-bounded");
-    open_published(&root).unwrap();
-    assert_eq!(turned(&root).unwrap().at("kept-never"), None);
+    open_published(Place::shared(&root)).unwrap();
+    assert_eq!(turned(Place::shared(&root)).unwrap().at("kept-never"), None);
     let max = i64::try_from(MAX_TURNED).unwrap();
     for n in 0..=max {
-        note_turned(&root, &id(&format!("kept-{n}")), 1000 + n).unwrap();
+        note_turned(Place::shared(&root), &id(&format!("kept-{n}")), 1000 + n).unwrap();
     }
-    let all = turned(&root).unwrap();
+    let all = turned(Place::shared(&root)).unwrap();
     assert_eq!(all.at("kept-never"), Some(1000), "let go: the oldest");
     assert_eq!(all.at("kept-0"), Some(1000));
     assert_eq!(all.at("kept-2"), Some(1002), "kept");
     assert_eq!(all.at(&format!("kept-{max}")), Some(1000 + max));
     // An earlier time doesn't move a later one back.
-    note_turned(&root, &id("kept-2"), 5).unwrap();
-    assert_eq!(turned(&root).unwrap().at("kept-2"), Some(1002));
+    note_turned(Place::shared(&root), &id("kept-2"), 5).unwrap();
+    assert_eq!(
+        turned(Place::shared(&root)).unwrap().at("kept-2"),
+        Some(1002)
+    );
     // One noted earlier than any is let go at once, and counts from the
     // floor, which it doesn't lower.
-    note_turned(&root, &id("kept-late"), 7).unwrap();
-    let all = turned(&root).unwrap();
+    note_turned(Place::shared(&root), &id("kept-late"), 7).unwrap();
+    let all = turned(Place::shared(&root)).unwrap();
     assert_eq!(all.at("kept-late"), Some(1000));
     assert_eq!(all.at("kept-1"), Some(1001));
     // A record that doesn't decode, or whose head doesn't: discarded, and
     // every memory counts as turned when it was.
-    let sealed = published(&root).unwrap();
+    let sealed = published(Place::shared(&root)).unwrap();
     let vault = sealed.vault().unwrap();
     for broken in [true, false] {
         if broken {
-            sealed_blobs::write(&vault, &turned_key(), b"not a record").unwrap();
+            vault.write(&turned_key(), b"not a record").unwrap();
         } else {
             vault
+                .vault
                 .store_quietly(
                     &format!("h{}", turned_key()).parse().unwrap(),
                     &hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap(),
@@ -756,12 +981,16 @@ fn when_memories_turned_is_bounded_and_letting_one_go_never_lets_a_forget_throug
                 .unwrap();
         }
         let before = hatchling_scheduler::Timestamp::now().as_millisecond();
-        let discarded = turned(&root).unwrap();
+        let discarded = turned(Place::shared(&root)).unwrap();
         assert!(
             discarded.at("kept-2").is_some_and(|at| at >= before),
             "{discarded:?}"
         );
         assert!(discarded.at("kept-never").is_some_and(|at| at >= before));
-        assert_eq!(turned(&root).unwrap(), discarded, "its floor is kept");
+        assert_eq!(
+            turned(Place::shared(&root)).unwrap(),
+            discarded,
+            "its floor is kept"
+        );
     }
 }

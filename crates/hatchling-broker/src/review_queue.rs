@@ -17,7 +17,10 @@
 //! **Append-only.** A waiting item is never removed, and a decided one is
 //! kept as it was decided. Only when the queue is full does the oldest
 //! decided item give way. A queue of waiting items alone refuses a new one,
-//! and the loop goes on without it.
+//! and the loop goes on without it. One exception: what a chat asked to be
+//! remembered or forgotten, and still waits, goes when the owner deletes that
+//! chat ([`let_go_of_chat`]). They agreed to none of it. What another chat or
+//! run asked too ([`also_asked`]) waits on, and goes with the last of them.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -36,6 +39,7 @@ use hatchling_core::ui::{
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::{OpensStores, SealedVault};
 
+use crate::memory_keep::ProposedIn;
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -475,6 +479,177 @@ pub fn mark_stale(
     }
     item.state = ReviewState::Stale;
     write_json(&vault, &entry(id), &item)
+}
+
+/// What an item's evidence says when it was asked in the chat `chat`, by the
+/// broker's id for it.
+#[must_use]
+pub fn asked_in(chat: &str) -> String {
+    format!("chat:{chat}")
+}
+
+/// Who asked for an item to be remembered or forgotten, as its `evidence`
+/// says, the first who asked first.
+///
+/// A chat's run is the handle right before its chat's. A run with no chat's
+/// after it is a background run's own.
+#[must_use]
+pub fn askers(evidence: &[String]) -> Vec<ProposedIn> {
+    let mut all: Vec<ProposedIn> = Vec::new();
+    for handle in evidence {
+        if let Some(run) = handle.strip_prefix("run:") {
+            all.push(ProposedIn {
+                run: Some(run.to_owned()),
+                chat: None,
+            });
+        } else if let Some(chat) = handle.strip_prefix("chat:") {
+            let chat = Some(chat.to_owned());
+            match all.last_mut().filter(|last| last.chat.is_none()) {
+                Some(last) => last.chat = chat,
+                None => all.push(ProposedIn { run: None, chat }),
+            }
+        }
+    }
+    all
+}
+
+/// The handles that say who asked: [`askers`] reads them back.
+#[must_use]
+pub fn asked_by(askers: &[ProposedIn]) -> Vec<String> {
+    askers
+        .iter()
+        .flat_map(|from| {
+            [
+                from.run.as_ref().map(|run| format!("run:{run}")),
+                from.chat.as_deref().map(asked_in),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Notes that `from` asked, too, for what the item `id` waits to do (WO-078).
+/// Whether it still waits.
+///
+/// The item goes only once the chats of all who asked are deleted. Each chat
+/// is noted once, and one background run stands for all of them: no chat takes
+/// what it asked along.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn also_asked(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    id: &str,
+    from: &ProposedIn,
+) -> Result<bool, Error> {
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? else {
+        return Ok(false);
+    };
+    if item.state != ReviewState::Waiting {
+        return Ok(false);
+    }
+    if askers(&item.evidence)
+        .iter()
+        .any(|asked| asked.chat == from.chat)
+    {
+        return Ok(true);
+    }
+    item.evidence.extend(asked_by(std::slice::from_ref(from)));
+    write_json(&vault, &entry(id), &item)?;
+    Ok(true)
+}
+
+/// Removes what the chat `chat`, which is being deleted, asked to remember or
+/// forget and still waits for the owner (WO-078).
+///
+/// Nothing was agreed to, and where it was asked is gone. What they decided
+/// stays, as it does of every chat. So does what another chat or a background
+/// run asked too: only this chat's asking goes from it.
+///
+/// Each item goes before what it needs to be applied, and its place in the
+/// index last: what a stop in between leaves is removed the next time. One
+/// that can't be read is logged and stays, and holds up nothing else: whose it
+/// was isn't known, and the next try would read no more of it. Nor would it of
+/// an index that's damaged: that's logged too, and nothing is changed.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn let_go_of_chat(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    chat: &str,
+) -> Result<(), Error> {
+    if !scheduler.enabled() {
+        return Ok(());
+    }
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let index: Vec<String> = match read_json(&vault, INDEX) {
+        Err(error) if crate::schedule_ops::damaged(&error) => {
+            tracing::error!(
+                "the list of what waits on the Memory page is damaged: what a deleted chat asked may still be there"
+            );
+            return Ok(());
+        }
+        index => index?.unwrap_or_default(),
+    };
+    let asked_here = asked_in(chat);
+    let mut stay = Vec::with_capacity(index.len());
+    for id in &index {
+        let mut goes = true;
+        let read = match read_json::<ReviewItem>(&vault, &entry(id)) {
+            // Not why: that may have its words.
+            Err(error) if crate::schedule_ops::damaged(&error) => {
+                tracing::error!(item = %id, "an item on the Memory page can't be read: it stays as a chat is deleted");
+                stay.push(id.as_str());
+                continue;
+            }
+            read => read?,
+        };
+        if let Some(mut item) = read {
+            let asked = item.state == ReviewState::Waiting
+                && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
+                && item.evidence.contains(&asked_here);
+            let mut others = askers(&item.evidence);
+            others.retain(|from| from.chat.as_deref() != Some(chat));
+            goes = asked && others.is_empty();
+            if asked && !goes {
+                // What else it cites stays, as the messages that asked do.
+                let is_asker =
+                    |cites: &str| cites.starts_with("run:") || cites.starts_with("chat:");
+                item.evidence.retain(|cites| !is_asker(cites));
+                item.evidence.splice(..0, asked_by(&others));
+                write_json(&vault, &entry(id), &item)?;
+            }
+        }
+        if goes {
+            for part in [entry(id), detail_entry(id)] {
+                remove(&vault, &part)?;
+            }
+        } else {
+            stay.push(id.as_str());
+        }
+    }
+    if stay.len() < index.len() {
+        write_json(&vault, INDEX, &stay)?;
+    }
+    Ok(())
+}
+
+/// Removes the entry `name`: one already gone is fine.
+fn remove(vault: &SealedVault<'_>, name: &str) -> Result<(), Error> {
+    let name = name.parse().map_err(|error| Error::ScheduleStore {
+        reason: format!("no name for a review item: {error}"),
+    })?;
+    match vault.remove(&name) {
+        Ok(()) | Err(hatchling_vault::Error::NotFound { .. }) => Ok(()),
+        Err(source) => Err(Error::Vault { source }),
+    }
 }
 
 /// Whether the owner rejected forgetting the memory `id` while its words

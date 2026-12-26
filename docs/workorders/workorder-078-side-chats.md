@@ -1,6 +1,6 @@
 # WO-078: Side chats
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-core` (the owner's four actions on chats, and the chat named on events, cards and decisions), `crates/hatchling-channel` (what the chats' queues share), `crates/hatchling-broker` (the list of chats, a conversation for each, one loop for all of them), `frontend/` (the side chat list, and what each chat shows of itself)
 **Issue:** [#735](https://github.com/undergroundrap/hatchling/issues/735), part of [#612](https://github.com/undergroundrap/hatchling/issues/612)
 **Trust boundary:** yes <!-- what a run is given of the owner's words is chosen by which chat it answers, and approval cards name one -->
@@ -46,22 +46,22 @@ This is the first slice. It lets the owner open a second chat, talk in it, switc
 
 Rust tests are in `crates/hatchling-broker/src`, the app's in `frontend/tests`.
 
-- [ ] The owner opens a side chat, talks in it, goes back to the main chat, restarts Hatchling, and finds both, each with its own messages and its own answers to "what did I just ask". Asked just that in each of three chats after a restart, with a stand-in model that repeats what it was given.
-- [ ] A run is given nothing said in another chat: not in its history, what was said earlier, the records it continues, its notes or its joined messages. A marker in each of three chats, over a restart.
-- [ ] A side chat that read from outside is tainted and the main chat isn't, before and after a restart. A chat whose mark can't be read is tainted.
-- [ ] With a run going in one chat, a message in another waits, says for which, and starts when that run ends. Two chats' messages start in the order they were sent.
-- [ ] A message sent while a run works in another chat never reaches that run.
-- [ ] Stop, *Keep going* and *New conversation* in one chat leave every other chat's run, conversation, waiting messages and traces as they were. *New conversation*.
-- [ ] A scheduled answer that arrives while a chat's run works leaves that chat shown as working, with Stop there. Such an answer comes in the main chat, so that's the chat it could be taken for.
-- [ ] A card asked for in a side chat names it, is said in the main chat, and a decision on it decides that request alone. One with no chat to name says the main chat.
-- [ ] A deleted chat is in no list, no search and no replay on any device, and none of its entries or traces is left on disk. The same after a stop that left any number of its entries, and with a run going as it's deleted: what that run says last is shown nowhere. The list and the disk.
-- [ ] An app that was closed while the chat was deleted can't send in it, and says that it's gone.
-- [ ] The main chat can't be deleted or renamed. The 33rd side chat is refused and the 32 stand.
-- [ ] A list that can't be read: the main chat works, nothing is removed, opening one is refused, and the log, the app and `hatchling-broker doctor` say so.
-- [ ] A caller that holds less than the owner can do none of the four, and is sent no title, no message and no event but the activity it's sent today.
-- [ ] No title is in the broker's log, in Activity, or in what any run is given. The log and Activity.
-- [ ] An install from before this one starts with its conversation unchanged, and its entries are the same byte for byte until the next message.
-- [ ] A backup holds every chat and a restore brings them back. `reset conversation` clears them all.
+- [x] The owner opens a side chat, talks in it, goes back to the main chat, restarts Hatchling, and finds both, each with its own messages and its own answers to "what did I just ask". Asked just that in each of three chats after a restart, with a stand-in model that repeats what it was given: `a_run_is_given_only_its_own_chats_words` (`chat_run_sides_tests.rs`). The chats and their messages are there at the next start: `side_chats_are_opened_named_and_found_again`, `what_was_kept_of_a_chat_is_shown_there` (`side_chats_tests.rs`). In the app: `test_each_is_a_conversation_of_its_own_and_a_message_says_what_it_waits_for` (`e2e/test_side_chats.py`).
+- [x] A run is given nothing said in another chat: not in its history, what was said earlier, the records it continues, its notes or its joined messages. A marker in each of three chats, over a restart: `a_run_is_given_only_its_own_chats_words`. The records: `a_run_cut_short_is_its_own_chats`. The notes: `a_file_is_told_of_in_the_main_chat_alone`. What joins: `a_run_is_joined_only_from_its_own_chat` (`chat_run_sides_tests.rs`). On disk: `a_side_chats_entries_are_its_own` (`side_chats_tests.rs`).
+- [x] A side chat that read from outside is tainted and the main chat isn't, before and after a restart. A chat whose mark can't be read is tainted. `a_chats_taint_is_its_own` (`chat_run_sides_tests.rs`), with a run whose reading nobody can tell, which is taken to have read. The mark that can't be read: `the_chat_marks_its_conversation_and_resumes_as_it_was` (`conversation_store.rs`).
+- [x] With a run going in one chat, a message in another waits, says for which, and starts when that run ends. Two chats' messages start in the order they were sent. `one_run_at_a_time_in_the_order_they_were_sent` (`chat_run_sides_tests.rs`), `a_message_says_whose_run_it_waits_for` (`chat_status.rs`), and in the app `test_each_is_a_conversation_of_its_own_and_a_message_says_what_it_waits_for`.
+- [x] A message sent while a run works in another chat never reaches that run. `a_run_is_joined_only_from_its_own_chat`.
+- [x] Stop, *Keep going* and *New conversation* in one chat leave every other chat's run, conversation, waiting messages and traces as they were. *New conversation*: `a_new_conversation_is_one_chats` (`chat_run_sides_tests.rs`), `a_new_conversation_starts_in_the_chat_it_names` and `a_new_conversation_forgets_the_traces_of_its_own_chat` (`chat_ops_tests.rs`). All three in a side chat, with a run in each of three chats and a message waiting in the others: `stopping_and_going_on_in_a_side_chat_leave_the_others_be` (`chat_ops_tests.rs`). The app names the right chat in all three: "stopping, going on and a new conversation are for the chat they were pressed in" (`unit/live-side-chats.test.mjs`).
+- [x] A scheduled answer that arrives while a chat's run works leaves that chat shown as working, with Stop there. Such an answer comes in the main chat, so that's the chat it could be taken for: `a_reply_that_isnt_the_runs_leaves_the_agent_working` (`chat_run.rs`). A side chat's standing is its own: "what the agent does is each chat’s own, with the chat a message waits for" (`unit/live-side-chats.test.mjs`).
+- [x] A card asked for in a side chat names it, is said in the main chat, and a decision on it decides that request alone. One with no chat to name says the main chat. `a_card_is_the_chats_whose_run_asked`, `a_decision_says_which_chat_it_was_asked_in` (`chat_ops_tests.rs`), and in the app `test_what_the_agent_asks_is_answered_in_its_chat_and_said_in_the_others`.
+- [x] A deleted chat is in no list, no search and no replay on any device, and none of its entries or traces is left on disk. The same after a stop that left any number of its entries, and with a run going as it's deleted: what that run says last is shown nowhere. The list and the disk: `a_removed_side_chat_leaves_nothing`; a stop: `a_removal_cut_short_is_finished_at_the_next_start`, `a_removal_that_fails_is_tried_at_the_next_start` (`side_chats_tests.rs`). The replay: `a_deleted_chats_events_go_and_no_more_come` (`api_stream.rs`). The traces: `a_deleted_chats_traces_go_and_no_others`, `a_chat_whose_traces_stay_is_finished_at_a_later_start`; its cards and its queue: `a_deleted_chat_leaves_nothing_to_happen_later` (`chat_ops_tests.rs`). With a run going: `a_chat_removed_as_its_run_works_is_gone_with_it` (`chat_run_sides_tests.rs`). The app searches the messages it holds, and a deleted chat's go: "a chat deleted on another device goes with all that was said in it, and is told once", "what was said in a chat deleted here is let go of then, not only out of sight" (`unit/live-side-chats.test.mjs`).
+- [x] An app that was closed while the chat was deleted can't send in it, and says that it's gone. `a_deleted_chat_takes_nothing_more` (`chat_ops_tests.rs`). In the app: "a chat deleted on another device goes with all that was said in it, and is told once", and its old address leads to the main chat and says why, `test_one_deleted_on_another_device_gives_back_what_was_not_sent`.
+- [x] The main chat can't be deleted or renamed. The 33rd side chat is refused and the 32 stand. `the_main_chat_cant_be_named_or_removed`, `titles_and_the_number_of_side_chats_are_bounded` (`side_chats_tests.rs`), and in the app `test_as_many_as_there_can_be_is_said_and_the_name_is_kept`.
+- [x] A list that can't be read: the main chat works, nothing is removed, opening one is refused, and the log, the app and `hatchling-broker doctor` say so. `a_list_that_cant_be_read_removes_nothing` (`side_chats_tests.rs`), `without_a_list_to_read_the_main_chat_still_works` (`chat_ops_tests.rs`). The log, with no title and no chat's id in what it says: `a_list_that_cant_be_read_is_logged_without_whats_in_it` (`side_chats_tests.rs`). Doctor: `a_list_of_side_chats_that_cant_be_read_is_said` (`doctor.rs`). The app: `test_a_list_that_cannot_be_read_gives_up_no_chat`.
+- [x] A caller that holds less than the owner can do none of the four, and is sent no title, no message and no event but the activity it's sent today. `a_caller_with_less_than_the_owners_grants_does_nothing_with_chats` (`chat_ops_tests.rs`), `an_app_that_doesnt_know_side_chats_is_sent_the_main_chat_alone` (`api.rs`).
+- [x] No title is in the broker's log, in Activity, or in what any run is given. The log and Activity: `a_side_chats_title_is_in_no_activity_and_no_log` (`serve.rs`). A run, in a side chat, in the main one and of a schedule, also once a deleted chat's name was said above that schedule's answer, and after a restart: `a_side_chats_title_is_given_to_no_run` (`chat_run_sides_tests.rs`), which looks through all that a run is asked for with and set up from.
+- [x] An install from before this one starts with its conversation unchanged, and its entries are the same byte for byte until the next message. `a_start_on_an_older_versions_entries_finds_the_main_chat_whole` (`chat_run_sides_tests.rs`) starts the chats' loop on entries in the form the version before wrote, and has the next run given them. It isn't the whole broker: it opens the side chats and the main chat's store with the functions a start does (`SideChats::at_start`, `AtStart::read`). What each start writes itself, as the version before did too, isn't the same: its notes of what waits, and once a stop cut a run short, what the next run goes on from. Nothing done with side chats changes a byte: `the_main_chats_entries_never_change_for_a_side_chat` (`side_chats_tests.rs`).
+- [x] A backup holds every chat and a restore brings them back. `reset conversation` clears them all. `a_reset_clears_every_side_chat_and_a_backup_brings_them_back` (`backup.rs`).
 
 ## Gates
 
@@ -93,6 +93,7 @@ All must pass before the WO closes:
 ## Known limits
 
 - **A message that waits for another chat's run is answered by the model in use when its turn comes,** not the one in use when it was sent. If the owner changes the model meanwhile, to a hosted one too, that one is given the message and what was said in that chat, and what it costs is paid. Settings says so while such a message waits: "What you sent in “Taxes” waits its turn. The model in use then answers it." The chat itself doesn't.
+- **What you wrote in one chat can be found from another.** Your own messages are kept in one list ([WO-081](workorder-081-what-you-said.md)), and a run in any chat is given those its memory search finds, never an answer of the agent's. It's told which were in another chat, not which chat. Deleting a chat deletes those you wrote in it.
 - **A long run in one chat holds up all the others,** for 30 minutes at the most, or until the owner stops it.
 - **What's unread, and what's written and not sent, is kept by the open page alone.** When it's loaded again, the app no longer knows which side chats had something new, and drafts and messages not sent yet are gone. It asks before it's closed with any of the latter.
 - **An app that doesn't know side chats** shows a message in the main chat as working while it waits for another chat's run, and not why. What a side chat's run asks for isn't shown there.
@@ -104,7 +105,7 @@ All must pass before the WO closes:
 
 ## Evidence
 
-None yet: it waits.
+Filled in at close.
 
 ## Notes
 

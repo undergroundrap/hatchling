@@ -26,7 +26,7 @@
 import type { ApprovalAttempt, ApprovalResult, ApprovalStatus, ItemOrigin, TaskApproval, TaskApprovalPort } from '../../session/task-approvals.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
 import type { ConfirmationClosure, ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, GrantScope, UiEvent } from './protocol/generated.js';
-import { MAIN_CHAT, appChat } from './chat.js';
+import { MAIN_CHAT, appChat } from './chat-id.js';
 import { clockTime } from './text.js';
 const REJECTIONS: Readonly<Record<DecisionRejection, string>> = {
     unknown: 'Hatchling no longer has this request, so nothing was decided.',
@@ -164,7 +164,7 @@ export class LiveApprovals implements TaskApprovalPort {
     }
     /** Returns whether they could be read. */
     async #remember(): Promise<boolean> {
-        const reply: Reply = await this.#client.request(this.#nextId(), { action: 'list_decisions' });
+        const reply: Reply = await this.#client.request(this.#nextId(), { action: 'list_decisions', side_chats: true });
         if (reply.kind !== 'answered' || reply.result.result !== 'decisions')
             return false;
         this.#history = new Map(reply.result.decisions.map(record => [record.confirmation_id, record]));
@@ -193,7 +193,7 @@ export class LiveApprovals implements TaskApprovalPort {
         // What was decided before this connection, as it was decided.
         const kept = [...this.#history.values()]
             .filter(record => !this.#seen.has(record.confirmation_id))
-            .map(record => this.#card({ confirmation_id: record.confirmation_id, revision: 0, chat_id: MAIN_CHAT, summary: record.summary, expires_at: null, digest: '', fields: record.fields, grant_key: null, scopes: ['once'] }, record.decided_at, record.decision));
+            .map(record => this.#card({ confirmation_id: record.confirmation_id, revision: 0, chat_id: record.chat_id ?? MAIN_CHAT, summary: record.summary, expires_at: null, digest: '', fields: record.fields, grant_key: null, scopes: ['once'] }, record.decided_at, record.decision));
         return [...live, ...kept];
     }
     subscribe(listener: () => void): () => void {
@@ -315,6 +315,7 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'refused':
                 return rejected(REFUSALS[result.reason]);
             case 'message_accepted':
+            case 'chats':
             case 'conversation_started':
             case 'schedule':
             case 'schedule_change':

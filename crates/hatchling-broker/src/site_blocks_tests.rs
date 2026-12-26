@@ -63,9 +63,10 @@ fn is_blocked(host: &str) -> GrantResult {
 }
 
 /// The settings `config` gives each kind of run, as the broker starts one: a
-/// chat's, a schedule's, a hook's, and a subagent's of the first two.
+/// chat's, a side chat's, a schedule's, a hook's, and a subagent's of the first
+/// three.
 pub(crate) fn runs_under(config: &Config) -> Vec<(&'static str, Config)> {
-    let request = |chat, event| hatchling_scheduler::RunRequest {
+    let request = |chat, side: Option<&str>, event| hatchling_scheduler::RunRequest {
         schedule_id: String::from("sch-1"),
         task: String::from("t"),
         grants: Vec::new(),
@@ -77,28 +78,35 @@ pub(crate) fn runs_under(config: &Config) -> Vec<(&'static str, Config)> {
         space: None,
         feed: None,
         chat,
+        side: side.map(str::to_owned),
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket: hatchling_core::SocketPath =
         "/tmp/hatchling-blocked-run/broker.sock".parse().unwrap();
-    let run = |chat, event| {
-        crate::run_launcher::scoped_config(config, &request(chat, event), "run-1", socket.clone())
+    let run = |chat, side, event| {
+        let request = request(chat, side, event);
+        crate::run_launcher::scoped_config(config, &request, "run-1", socket.clone())
     };
     let helper =
         |parent: &Config| crate::subagent_ops::child_config(parent, &[], "run-2", socket.clone());
     let hook = hatchling_core::HookSource::ChannelMessage {
         channel: String::from("local"),
     };
-    let (chat, schedule) = (run(true, None), run(false, None));
+    let (chat, schedule) = (run(true, None, None), run(false, None, None));
+    let side = run(true, Some("chat-1"), None);
+    assert_eq!(side.scheduler.side_chat.as_deref(), Some("chat-1"));
     vec![
         ("a chat's subagent", helper(&chat)),
+        ("a side chat's subagent", helper(&side)),
         ("a schedule's subagent", helper(&schedule)),
         ("a chat", chat),
+        ("a side chat", side),
         ("a schedule", schedule),
-        ("a hook", run(false, Some(hook))),
+        ("a hook", run(false, None, Some(hook))),
     ]
 }
 

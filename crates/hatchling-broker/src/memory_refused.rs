@@ -15,7 +15,11 @@
 //! - **A digest, never the words.** The owner said no to them, and some
 //!   were forgotten. What's kept is SHA-256 of the words, in the owner's
 //!   directory, where no run can reach.
-//! - **Bounded.** At most [`MAX_REFUSED`], the oldest let go.
+//! - **Where the memory is kept** (WO-082). The words refused in a side chat
+//!   kept separate are among that chat's own entries, sealed, and go with it:
+//!   no other chat can learn from a refusal what was said there, nor it what
+//!   was refused elsewhere.
+//! - **Bounded.** At most [`MAX_REFUSED`] in each place, the oldest let go.
 //! - **Strict when unreadable.** A file that can't be read refuses every
 //!   memory, and the broker's log says why.
 
@@ -28,6 +32,7 @@ use std::sync::{Mutex, PoisonError};
 use sha2::{Digest as _, Sha256};
 
 use crate::SchedulerConfig;
+use crate::memory_sealed::Place;
 
 /// The file the refusals are kept in, in the owner's directory.
 const REFUSED_FILE: &str = "memory-refused.json";
@@ -83,27 +88,62 @@ fn read(dir: &Path) -> Option<Kept> {
     }
 }
 
-/// Whether the owner refused `words`, where `scheduler` keeps their
-/// choices. Nothing is refused here when scheduling keeps nothing, and
-/// everything is when the file doesn't read.
+/// Whether the owner refused to have `words` kept at `place`, where
+/// `scheduler` keeps their choices. Nothing is refused here when scheduling
+/// keeps nothing, and everything is when the refusals don't read.
 #[must_use]
-pub fn refused(scheduler: &SchedulerConfig, words: &str) -> bool {
+pub fn refused(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> bool {
+    let digest = digest(words);
+    if place.is_own() {
+        return match crate::memory_sealed::refused(place) {
+            Ok(digests) => digests.contains(&digest),
+            Err(error) => {
+                tracing::error!(%error, "what the owner refused in a side chat can't be read: every memory is refused there");
+                true
+            }
+        };
+    }
     if !scheduler.enabled() {
         return false;
     }
-    let digest = digest(words);
     read(&scheduler.owner_dir()).is_none_or(|kept| kept.digests.contains(&digest))
 }
 
-/// Keeps that the owner refused `words`, from now on, written whole beside
-/// and put in place. A file that didn't read is started over: its
-/// refusals were already unreadable, and this one is kept.
+/// Adds `digest` to those refused, the oldest let go past [`MAX_REFUSED`]:
+/// whether it wasn't there.
+fn add(digests: &mut Vec<String>, digest: String) -> bool {
+    if digests.contains(&digest) {
+        return false;
+    }
+    digests.push(digest);
+    let over = digests.len().saturating_sub(MAX_REFUSED);
+    digests.drain(..over);
+    true
+}
+
+/// Takes `digest` from those refused: whether it was there.
+fn take(digests: &mut Vec<String>, digest: &str) -> bool {
+    let before = digests.len();
+    digests.retain(|kept| *kept != digest);
+    digests.len() != before
+}
+
+/// Keeps that the owner refused to have `words` kept at `place`, from now
+/// on, written whole beside and put in place.
+///
+/// Refusals that didn't read are started over: they were already unreadable, and this one is kept.
 ///
 /// # Errors
 ///
 /// Why it couldn't be kept: scheduling keeps nothing
 /// ([`std::io::ErrorKind::Unsupported`]), or the write failed.
-pub fn refuse(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<()> {
+pub fn refuse(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std::io::Result<()> {
+    let digest = digest(words);
+    if place.is_own() {
+        return crate::memory_sealed::change_refused(place, true, |kept| add(kept, digest))
+            .map(|_| ())
+            .map_err(std::io::Error::other);
+    }
     if !scheduler.enabled() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -113,26 +153,28 @@ pub fn refuse(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<()> {
     let dir = scheduler.owner_dir();
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = read(&dir).unwrap_or_default();
-    let digest = digest(words);
-    if kept.digests.contains(&digest) {
-        return Ok(());
+    if add(&mut kept.digests, digest) {
+        write(&dir, &kept)?;
     }
-    kept.digests.push(digest);
-    let over = kept.digests.len().saturating_sub(MAX_REFUSED);
-    kept.digests.drain(..over);
-    write(&dir, &kept)
+    Ok(())
 }
 
-/// Lifts the owner's refusal of `words` (WO-068): a memory they restored
-/// may be kept automatically again. Whether one was lifted. A file that
-/// doesn't read is left as it is: every memory stays refused.
+/// Lifts the owner's refusal of `words` at `place` (WO-068): a memory they
+/// restored may be kept automatically again. Whether one was lifted.
+///
+/// Refusals that don't read are left as they are: every memory stays refused.
 ///
 /// # Errors
 ///
 /// Why it couldn't be lifted: scheduling keeps nothing
 /// ([`std::io::ErrorKind::Unsupported`]), the file doesn't read, or the
 /// write failed.
-pub fn lift(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<bool> {
+pub fn lift(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std::io::Result<bool> {
+    let digest = digest(words);
+    if place.is_own() {
+        return crate::memory_sealed::change_refused(place, false, |kept| take(kept, &digest))
+            .map_err(std::io::Error::other);
+    }
     if !scheduler.enabled() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -147,10 +189,7 @@ pub fn lift(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<bool> {
             "the owner's refused memories don't read",
         )
     })?;
-    let digest = digest(words);
-    let before = kept.digests.len();
-    kept.digests.retain(|kept| *kept != digest);
-    if kept.digests.len() == before {
+    if !take(&mut kept.digests, &digest) {
         return Ok(false);
     }
     write(&dir, &kept).map(|()| true)
@@ -172,8 +211,8 @@ fn write(dir: &Path, kept: &Kept) -> std::io::Result<()> {
 
 /// [`refuse`], logged when it fails: the owner's no is still held for this
 /// broker's life, by the approvals ledger.
-pub fn refuse_logged(scheduler: &SchedulerConfig, words: &str) {
-    if let Err(error) = refuse(scheduler, words) {
+pub fn refuse_logged(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) {
+    if let Err(error) = refuse(scheduler, place, words) {
         tracing::error!(%error, "the owner's refusal of a memory wasn't kept past this broker's life");
     }
 }

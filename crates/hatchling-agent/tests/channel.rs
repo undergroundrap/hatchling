@@ -53,6 +53,7 @@ fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
         model_probed: None,
         run_subagent: false,
         run_chat: false,
+        run_apart: false,
         run_history: Vec::new(),
         run_earlier: Vec::new(),
         run_now: None,

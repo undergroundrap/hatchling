@@ -8,6 +8,7 @@ import type { AttentionPort } from '../session/attention.js';
 import type { KeptListsPort } from '../session/kept-lists.js';
 import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
+import type { SideChatsPort } from '../session/side-chats.js';
 import type { UsagePort } from '../session/usage.js';
 import type { ModelPort } from '../session/model.js';
 import type { SetupPort } from '../session/setup.js';
@@ -95,6 +96,8 @@ export interface AppContext {
     readonly agentFiles: AgentFilesPort | undefined;
     /** Where a new conversation is started, when the app is connected to Hatchling (WO-026). */
     readonly conversations: ConversationPort | undefined;
+    /** The owner's side chats, when the app is connected to Hatchling (WO-078). */
+    readonly sideChats: SideChatsPort | undefined;
     /** The model usage the broker counted, when the app is connected to Hatchling. */
     readonly usage: UsagePort | undefined;
     /** The model Hatchling uses, chosen by the owner, when the app is connected to Hatchling. */
@@ -133,12 +136,15 @@ export interface AppContext {
     readonly dock: ArtifactDock;
     render(): void;
     navigate(route: Route, detail?: string): void;
-    run(command: Command, silent?: boolean): Promise<CommandResult>;
+    /** Does `command`, and says what came of it: `silent`, only that it failed. `failed` is told that, where it's given, as in a dialog, over which nothing else is seen. */
+    run(command: Command, silent?: boolean, failed?: (why: string) => void): Promise<CommandResult>;
     toast(message: string, error?: boolean): void;
     /** The owner opens or closes the look `look` in the chat in sight, which changes its length: what they're looking at stays where it is. */
     stayInChat(look: string): void;
     /** The owner says something in the chat in sight: it goes on at its end, whatever held it. */
     endOfChat(): void;
+    /** The chat `chatId` was deleted: what was written in it, and not sent, goes too. Nothing else has it go. */
+    forgetChat(chatId: string): void;
     /** Which part of each chat is drawn. */
     readonly chatParts: ChatParts;
     /** Marks the message `id` of the chat in sight as the one the owner is brought to, and gives its row, which can take the keyboard: drawn if it wasn't, none when the chat doesn't have it. */

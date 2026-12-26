@@ -43,8 +43,14 @@ export function pasted(data: Pick<DataTransfer, 'types' | 'items' | 'getData'> |
     return { files, hasFolder, hasWords: words.trim() !== '' && !areNames(words, files) };
 }
 /** Has files dropped on or pasted into `view` go to `take`, with `words` over it while they're held above it. */
-export function takeDrops(view: HTMLElement, words: string, take: (files: readonly File[]) => void, folder: () => void): void {
+export function takeDrops(view: HTMLElement, words: string, take: ((files: readonly File[]) => void) | null, refuse: () => void): void {
     view.dataset['drop'] = words;
+    const give = (files: readonly File[], hasFolder: boolean): void => {
+        if (hasFolder || (take === null && files.length > 0))
+            refuse();
+        if (files.length > 0)
+            take?.(files);
+    };
     const over = (isOver: boolean): void => { view.classList.toggle('is-dropping', isOver); };
     view.addEventListener('dragover', event => {
         if (!holdsFiles(event) || event.dataTransfer === null)
@@ -64,28 +70,19 @@ export function takeDrops(view: HTMLElement, words: string, take: (files: readon
             return;
         event.preventDefault();
         const { files, hasFolder } = handed(event.dataTransfer);
-        if (hasFolder)
-            folder();
-        if (files.length > 0)
-            take(files);
+        give(files, hasFolder);
     });
     view.addEventListener('paste', event => {
         const { files, hasFolder, hasWords } = pasted(event.clipboardData);
         if (files.length === 0 && !hasFolder)
             return;
-        const give = (): void => {
-            if (hasFolder)
-                folder();
-            if (files.length > 0)
-                take(files);
-        };
         if (hasWords) {
             // The browser puts the words in first: taking the files draws the message box anew.
-            setTimeout(give, 0);
+            setTimeout(() => give(files, hasFolder), 0);
             return;
         }
         event.preventDefault();
-        give();
+        give(files, hasFolder);
     });
 }
 /** Stops a file dropped where none is taken from being opened in the app's place. What this gives ends it. */

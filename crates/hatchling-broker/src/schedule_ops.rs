@@ -52,9 +52,9 @@ use hatchling_core::{
 };
 use hatchling_scheduler::dispatcher::LOST_SCRIPT;
 use hatchling_scheduler::{
-    Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
-    Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport,
-    Timestamp, Timing, WaitNotice, validate, validate_followup, validate_hook,
+    AskedIn, Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook,
+    InFlight, Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store,
+    TickReport, Timestamp, Timing, WaitNotice, validate, validate_followup, validate_hook,
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
@@ -595,6 +595,85 @@ impl<'k> SealedScheduleStore<'k> {
         Ok(held)
     }
 
+    /// The side chat `chat`, for a schedule asked in it now (WO-078): by its
+    /// name when it was deleted, which another schedule asked in it says, as
+    /// the one whose run asks for a follow-up does.
+    fn asked_in(&self, chat: &str) -> AskedIn {
+        let named = || -> Result<Option<AskedIn>, Error> {
+            let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+            let vault = self.vault()?;
+            let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+            for id in &index {
+                let asked = whole(&vault, id)?.and_then(|stored| stored.asked_in);
+                if let Some(asked) = asked.filter(|asked| asked.chat_id == chat) {
+                    return Ok(Some(asked));
+                }
+            }
+            Ok(None)
+        };
+        named()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "the schedules can't be read: one asked in a deleted chat won't say which");
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| AskedIn {
+                chat_id: chat.to_owned(),
+                deleted: None,
+            })
+    }
+
+    /// Keeps that the schedule `id` was asked in the side chat `chat`
+    /// (WO-078). The broker writes that as it creates it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    #[cfg(test)]
+    pub(crate) fn keep_asked_in(&self, id: &str, chat: &str) -> Result<(), Error> {
+        let asked = self.asked_in(chat);
+        self.change_each(|stored| {
+            let it = stored.id == id;
+            if it {
+                stored.asked_in = Some(asked.clone());
+            }
+            it
+        })
+    }
+
+    /// The side chat `chat`, which the owner called `title`, was deleted
+    /// (WO-078): what was asked in it goes on, and says so as it answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure: then not every one may.
+    pub(crate) fn chat_deleted(&self, chat: &str, title: &str) -> Result<(), Error> {
+        self.change_each(|stored| {
+            let asked = stored.asked_in.as_mut();
+            asked
+                .filter(|asked| asked.chat_id == chat && asked.deleted.is_none())
+                .map(|asked| asked.deleted = Some(title.to_owned()))
+                .is_some()
+        })
+    }
+
+    /// Writes each schedule that `change` says it changed. Its next fire and
+    /// the one that's out are left as they are, so its revision is too.
+    fn change_each(&self, mut change: impl FnMut(&mut Schedule) -> bool) -> Result<(), Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        for id in &index {
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
+            if change(&mut stored) {
+                write_json(&vault, &entry_name(id), &stored)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Removes a hook. Returns whether it existed.
     ///
     /// # Errors
@@ -934,16 +1013,22 @@ fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
 
 /// Whether `error`, reading one record, is that record's own: missing, or
 /// not as it was written. Any other may be every record's.
-const fn damaged(error: &Error) -> bool {
+pub(crate) const fn damaged(error: &Error) -> bool {
+    if let Error::Vault { source } = error {
+        return damaged_entry(source);
+    }
+    matches!(error, Error::ScheduleStore { .. })
+}
+
+/// Whether `error`, reading one entry of a vault, is that entry's own: it's
+/// there, and not as it was written.
+pub(crate) const fn damaged_entry(error: &hatchling_vault::Error) -> bool {
     matches!(
         error,
-        Error::ScheduleStore { .. }
-            | Error::Vault {
-                source: hatchling_vault::Error::NotSealed { .. }
-                    | hatchling_vault::Error::Malformed { .. }
-                    | hatchling_vault::Error::DecryptFailed { .. }
-                    | hatchling_vault::Error::TooLarge { .. }
-            }
+        hatchling_vault::Error::NotSealed { .. }
+            | hatchling_vault::Error::Malformed { .. }
+            | hatchling_vault::Error::DecryptFailed { .. }
+            | hatchling_vault::Error::TooLarge { .. }
     )
 }
 
@@ -1299,7 +1384,8 @@ pub fn handle_schedule_op(
             .followup
             .as_ref()
             .map_or(ScheduleResult::Denied, |scope| {
-                request_followup(scope, key, task, *delay_secs, grants, now)
+                let asked_in = config.scheduler.asked_in.as_deref();
+                request_followup((scope, asked_in), key, task, *delay_secs, grants, now)
             }),
         ScheduleOp::List { after } => list_schedules(
             config,
@@ -1694,7 +1780,11 @@ fn create_schedule(
     schedule.creator = creator;
     // The owner's own words, shown back to them in a listing.
     schedule.task_shown = creator == Creator::Owner;
-    match SealedScheduleStore::new(&config.scheduler.root, key).insert(&schedule) {
+    let store = SealedScheduleStore::new(&config.scheduler.root, key);
+    // With it, in the one write: the chat may be deleted right after.
+    let asked_in = config.scheduler.asked_in.as_deref();
+    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
+    match store.insert(&schedule) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {
             reason: ScheduleRefusal::Full,
@@ -1760,9 +1850,10 @@ fn create_feed(
 
 /// A run's one follow-up: validated against the run's own grants and
 /// depth (never the creator's), claimed once per run, and stored as a
-/// one-shot schedule that the dispatcher fires like any other.
-fn request_followup(
-    scope: &FollowupScope,
+/// one-shot schedule that the dispatcher fires like any other. `asked_in` is
+/// the side chat the run was asked in, if it was in one (WO-078).
+pub(crate) fn request_followup(
+    (scope, asked_in): (&FollowupScope, Option<&str>),
     key: &dyn OpensStores,
     task: &str,
     delay_secs: u64,
@@ -1794,12 +1885,14 @@ fn request_followup(
     };
     // Held with the run that asked for it, if that run is stopped.
     schedule.asked_by = Some(scope.run.clone());
+    let store = SealedScheduleStore::new(&scope.root, key);
+    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
     if !claim_followup(&scope.run) {
         return ScheduleResult::Refused {
             reason: ScheduleRefusal::FollowupTaken,
         };
     }
-    let stored = SealedScheduleStore::new(&scope.root, key).insert(&schedule);
+    let stored = store.insert(&schedule);
     if !matches!(stored, Ok(true)) {
         release_followup(&scope.run);
     }
@@ -2159,9 +2252,11 @@ impl Delivery for HubDelivery<'_> {
         } else {
             channel
         };
+        let notice = failure_notice(failure, self.model, reached.as_ref());
+        let asked = failure.asked_in.as_ref();
         self.deliver_notice(
             channel,
-            &failure_notice(failure, self.model, reached.as_ref()),
+            &asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice)),
         )
     }
 
@@ -2602,6 +2697,7 @@ mod tests {
                 task: Some(String::from("Rain check")),
                 started,
                 ending,
+                asked_in: None,
                 lost_script,
                 tries: None,
                 last,
@@ -2639,6 +2735,7 @@ mod tests {
                 task: Some(String::from("Rain check")),
                 started: true,
                 ending: Some(Ending::Exited(RunFailure::ModelBusy.code().into())),
+                asked_in: None,
                 lost_script: false,
                 tries: Some(tries),
                 last,
@@ -2673,6 +2770,7 @@ mod tests {
             task: task.map(str::to_owned),
             started,
             ending,
+            asked_in: None,
             lost_script: false,
             tries: None,
             last: false,
@@ -2822,6 +2920,7 @@ mod tests {
             task: Some(String::from("t")),
             started: true,
             ending: Some(Ending::Exited(RunFailure::ModelUnavailable.code().into())),
+            asked_in: None,
             lost_script: false,
             tries: None,
             last: false,
@@ -2896,6 +2995,7 @@ mod tests {
                 task: Some(String::from(task)),
                 started: true,
                 ending: Some(Ending::TimedOut),
+                asked_in: None,
                 lost_script: false,
                 tries: None,
                 last: false,
@@ -2935,6 +3035,7 @@ mod tests {
             task: Some(String::from("Log in with hunter2-sesame")),
             started: true,
             ending: Some(Ending::Stopped(SentTo::Search)),
+            asked_in: None,
             lost_script: false,
             tries: None,
             last: false,
@@ -2945,6 +3046,22 @@ mod tests {
         }
         let told = "Scheduled work didn't finish. Hatchling stopped this run: it tried to send a saved secret to a search service. It won't run again until you look: it's held, and kept for you to review.";
         assert_eq!(*seen.lock().unwrap(), [told, told]);
+        // Of a chat deleted since, it names that chat first (WO-078).
+        for (deleted, line) in [
+            (None, ""),
+            (Some("Taxes"), "Asked in a chat you deleted, “Taxes”.\n\n"),
+        ] {
+            seen.lock().unwrap().clear();
+            let aside = FailureNotice {
+                asked_in: Some(AskedIn {
+                    chat_id: String::from("chat-1"),
+                    deleted: deleted.map(str::to_owned),
+                }),
+                ..stopped.clone()
+            };
+            delivery.notify_failure("local", &aside).unwrap();
+            assert_eq!(*seen.lock().unwrap(), [format!("{line}{told}")]);
+        }
         // How it ended survives the schedule store.
         let ending = Ending::Stopped(SentTo::Harness);
         let kept = serde_json::to_string(&ending).unwrap();
@@ -3016,6 +3133,7 @@ mod tests {
             memory: crate::MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: crate::ArtifactConfig::disabled(),
             spaces: crate::SpaceConfig::disabled(),
@@ -3045,6 +3163,7 @@ mod tests {
             task_shown: false,
             keeps_running: false,
             asked_by: None,
+            asked_in: None,
             script: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
@@ -3509,18 +3628,18 @@ mod tests {
         };
         let now = Timestamp::now();
         let unheld = hatchling_vault::StoreKeys::unwrap(&master, &[]).unwrap();
-        let failed = request_followup(&scope, &unheld, "check again", 60, &send, now);
-        let created = request_followup(&scope, &master, "check again", 60, &send, now);
-        let taken = request_followup(&scope, &master, "check again", 60, &send, now);
+        let failed = request_followup((&scope, None), &unheld, "check again", 60, &send, now);
+        let created = request_followup((&scope, None), &master, "check again", 60, &send, now);
+        let taken = request_followup((&scope, None), &master, "check again", 60, &send, now);
         release_followup(&scope.run);
         let _ = std::fs::remove_dir_all(&root);
         assert!(
             matches!(failed, ScheduleResult::ScheduleError),
-            "{failed:?}"
+            "a store that fails stores none"
         );
         assert!(
             matches!(created, ScheduleResult::Created { .. }),
-            "{created:?}"
+            "asked for again, it's stored"
         );
         assert!(
             matches!(
@@ -3529,7 +3648,7 @@ mod tests {
                     reason: ScheduleRefusal::FollowupTaken
                 }
             ),
-            "{taken:?}"
+            "a second one is refused"
         );
     }
 
@@ -5611,7 +5730,8 @@ mod tests {
             ask: String::new(),
         };
         let asked_at = Timestamp::from_second(1_790_003_000).unwrap();
-        let created = request_followup(&scope, &master, "check again", 600, &send, asked_at);
+        let created =
+            request_followup((&scope, None), &master, "check again", 600, &send, asked_at);
         release_followup(&run);
         let ScheduleResult::Created { id: held } = created else {
             unreachable!("a follow-up wasn't created");
@@ -5647,6 +5767,55 @@ mod tests {
         assert!(fire(&held).is_none(), "it's theirs");
     }
 
+    /// What a run asks to do later was asked in the chat it was asked in
+    /// itself (WO-078): it keeps which, and what that was called when it was
+    /// deleted since, as the schedule whose run asks does.
+    #[test]
+    fn a_follow_up_is_of_the_chat_its_run_was_asked_in() {
+        let (config, _dir, master) = claimed_then_died("asked-in");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let send = vec![ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }];
+        let asked = |run: &str, asked_in: Option<&str>| {
+            let scope = FollowupScope {
+                root: config.scheduler.root.clone(),
+                run: format!("{run}-{}", std::process::id()),
+                grants: send.clone(),
+                channel: String::from("local"),
+                depth: 0,
+                ask: String::new(),
+            };
+            let created = request_followup(
+                (&scope, asked_in),
+                &master,
+                "check again",
+                600,
+                &send,
+                Timestamp::now(),
+            );
+            release_followup(&scope.run);
+            let ScheduleResult::Created { id } = created else {
+                unreachable!("a follow-up wasn't created");
+            };
+            let mut stored = store.load().unwrap().into_iter();
+            stored.find(|stored| stored.id == id).unwrap().asked_in
+        };
+        assert_eq!(asked("run-of-main", None), None);
+        let mut expected = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: None,
+        };
+        assert_eq!(asked("run-of-side", Some("chat-1")), Some(expected.clone()));
+        store.chat_deleted("chat-1", "Taxes").unwrap();
+        // Told once: a name it had after that isn't it.
+        store.chat_deleted("chat-1", "Other").unwrap();
+        expected.deleted = Some(String::from("Taxes"));
+        assert_eq!(asked("run-after", Some("chat-1")), Some(expected));
+        let other = asked("run-of-another", Some("chat-2")).unwrap();
+        assert_eq!(other.deleted, None);
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -5670,7 +5839,8 @@ mod tests {
                 depth: 0,
                 ask: String::new(),
             };
-            let created = request_followup(&scope, &master, "check again", 600, &send, asked_at);
+            let created =
+                request_followup((&scope, None), &master, "check again", 600, &send, asked_at);
             release_followup(run);
             let ScheduleResult::Created { id } = created else {
                 unreachable!("a follow-up wasn't created");

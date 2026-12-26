@@ -350,10 +350,16 @@ impl World {
         world
     }
 
+    /// The schedule of `taken`, asked for in the main chat.
+    fn made(&self, when: &ScheduleSpec, taken: &ProposedScript) -> hatchling_core::ScheduleResult {
+        let of = ("Rain check", None);
+        script::create((&self.config, &self.key), when, of, taken, at(NOW))
+    }
+
     /// Approves `text`, from the same file, to run as `when` says: its id.
     fn approve(&self, text: &str, when: &ScheduleSpec) -> String {
         let taken = ProposedScript::read("/workspace/rain.py", text.as_bytes().to_vec()).unwrap();
-        let made = script::create(&self.config, &self.key, when, "Rain check", &taken, at(NOW));
+        let made = self.made(when, &taken);
         let hatchling_core::ScheduleResult::Created { id } = made else {
             unreachable!("the schedule wasn't made")
         };
@@ -426,9 +432,11 @@ impl World {
                 feed: None,
                 chat: false,
                 keeps_running: false,
+                side: None,
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),
+                past: hatchling_scheduler::Past::Shared,
             },
         }
     }
@@ -704,6 +712,45 @@ fn a_script_that_prints_nothing_posts_nothing() {
     let after = world.due(&Computer::with(&[SILENT]), &Agents::default(), due);
     assert!(after.posts.is_empty(), "the chat was given something");
     assert_eq!(after.last.map(|ran| ran.end), Some(ScriptEnd::Done));
+}
+
+/// Once the side chat a script was asked in is deleted (WO-078), what it
+/// prints is posted under that chat's name. One that prints nothing posts
+/// nothing then either. "Run again" keeps which chat it was.
+#[test]
+fn a_script_of_a_deleted_chat_says_which_and_a_silent_one_nothing() {
+    let world = World::new("chat-gone");
+    world.store().keep_asked_in(&world.id, "chat-1").unwrap();
+    let agents = Agents::default();
+    let hour = |after: i64| world.stored().next_due.saturating_add(after);
+    let posts = |out: Out, second: i64| {
+        let after = world.due(&Computer::with(&[out]), &agents, second);
+        after.posts
+    };
+    let there = posts(DRY, hour(0));
+    assert!(
+        matches!(&there[..], [one] if !one.contains("Asked in a chat")),
+        "a chat that's there was named"
+    );
+    world.store().chat_deleted("chat-1", "Taxes").unwrap();
+    let named = "Asked in a chat you deleted, \u{201c}Taxes\u{201d}.\n\n";
+    let gone = posts(DRY, hour(0));
+    assert!(
+        matches!(&gone[..], [one] if one.strip_prefix(named) == there.first().map(String::as_str)),
+        "the deleted chat isn't named"
+    );
+    assert!(posts(SILENT, hour(0)).is_empty(), "nothing was said of it");
+    for _ in 0..3 {
+        let failed = posts(FAILS, hour(0));
+        assert!(failed.iter().all(|one| one.starts_with(named)));
+    }
+    let day = hour(86_400);
+    assert!(world.store().retry(&world.id, at(day)).unwrap());
+    let again = posts(DRY, day);
+    assert!(
+        matches!(&again[..], [one] if one.starts_with(named)),
+        "started again, it no longer says which chat"
+    );
 }
 
 /// What the agent did to its file since changes nothing of what runs, and
@@ -1025,20 +1072,29 @@ fn a_brokers_launcher_waits_an_hour_and_asks_every_few_seconds() {
 }
 
 /// While a chat's run is on, a due script isn't claimed; once it's over, it
-/// runs, once.
+/// runs, once. A side chat's run (WO-078) is waited for as the main one's is.
 #[test]
 fn a_due_script_waits_for_the_chats_run() {
-    let world = World::new("chat");
+    waits_for_a_run_in("chat", LocalHub::clone);
+    waits_for_a_run_in("chat-side", LocalHub::beside);
+}
+
+/// A due script waits for a run in the chat that `answers` finds of the main
+/// chat's hub, in a broker named `name`.
+fn waits_for_a_run_in(name: &str, answers: fn(&LocalHub) -> LocalHub) {
+    let world = World::new(name);
     let hub = LocalHub::new(OutputGate::disabled());
+    let answering = answers(&hub);
     let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
     let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
     let due = world.stored().next_due;
-    crate::follow_ups::began("script-waits-for-me", &hub, hub.conversation());
+    let run = format!("script-waits-for-{name}");
+    crate::follow_ups::began(&run, &answering, answering.conversation());
     std::thread::scope(|scope| {
         let launcher = world.launcher(scope, Some(&hub), &computer, &agents);
         let mut dispatcher = Dispatcher::default();
         let report = world.tick(&mut dispatcher, &hub, &launcher, due);
-        let _ = crate::follow_ups::ended("script-waits-for-me");
+        let _ = crate::follow_ups::ended(&run);
         assert!(report.launched.is_empty(), "it started all the same");
         assert_eq!(world.stored().next_due, due, "its time was used up");
         let report = world.tick(&mut dispatcher, &hub, &launcher, due + 60);
@@ -1596,20 +1652,24 @@ impl Run for InACell {
         Some(String::from("server-7"))
     }
 
+    fn apart(&self) -> bool {
+        true
+    }
+
     fn answered(&self) -> bool {
         true
     }
 }
 
 /// Another run's cell and server are said as that run says them, and whether
-/// its model answered: a script's run, which has the computer, has none of
-/// them.
+/// its model answered and its chat is separate: a script's run, which has the
+/// computer, has none of them.
 #[test]
 fn a_runs_cell_and_server_are_its_own() {
     let other = ScriptRun::Other(InACell);
     assert_eq!(other.cell_id().as_deref(), Some("cell-7"));
     assert_eq!(other.server().as_deref(), Some("server-7"));
-    assert!(other.answered());
+    assert!(other.answered() && other.apart());
     let world = World::new("cell");
     let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
     std::thread::scope(|scope| {
@@ -1618,7 +1678,7 @@ fn a_runs_cell_and_server_are_its_own() {
         let run = launcher.launch_script(turn.request, &turn.approved);
         let run = run.unwrap();
         assert_eq!((run.cell_id(), run.server()), (None, None));
-        assert!(!run.answered());
+        assert!(!run.answered() && !run.apart());
     });
 }
 

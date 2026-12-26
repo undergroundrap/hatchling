@@ -1,6 +1,7 @@
 use hatchling_vault::MasterKey;
 
 use super::*;
+use crate::conversation_store::tests::running;
 
 /// 2026-11-26T11:31:00Z.
 const T0: i64 = 1_795_692_660;
@@ -26,6 +27,13 @@ fn store(name: &str) -> (Root, SchedulerConfig) {
     let mut scheduler = SchedulerConfig::disabled();
     scheduler.root = root.clone();
     (Root(root), scheduler)
+}
+
+/// A broker's config with `scheduler`: what it has the keys for.
+fn with(scheduler: &SchedulerConfig) -> Config {
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler = scheduler.clone();
+    config
 }
 
 fn evidence() -> Vec<String> {
@@ -457,4 +465,268 @@ fn only_a_rejected_forget_is_recorded() {
     let no = queue(ReviewKind::Forget, "k-no");
     decide(&scheduler, &key, &no, false, at(T0)).unwrap();
     assert!(rejected("k-no"));
+}
+
+/// Of a chat that's deleted, what it asked to be remembered or forgotten goes
+/// while it waits, and nothing else does: not what the owner decided, nor
+/// another chat's, nor a run's, nor another kind that cites the same chat. No
+/// entry of what went is left, nor of one a stop had half removed.
+#[test]
+fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
+    use ReviewKind::{Forget, Remember, Unresolved};
+    let (root, scheduler) = store("chat-goes");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    let asked_of = std::cell::Cell::new(0);
+    let asks = |kind, cited: &[&str]| {
+        let cited: Vec<String> = cited.iter().map(|one| (*one).to_owned()).collect();
+        let asked = Proposal {
+            kind,
+            ..proposal("tea", &cited)
+        };
+        // Each of a memory of its own.
+        asked_of.set(asked_of.get() + 1);
+        let detail = serde_json::json!({ "id": format!("m{}", asked_of.get()), "content": "tea" });
+        queued(propose_with(&scheduler, &key, &asked, Some(&detail), at(T0)).unwrap())
+    };
+    let in_a = ["run:r", "chat:a"];
+    let (kept, forgets) = (asks(Remember, &in_a), asks(Forget, &in_a));
+    let half = asks(Remember, &in_a);
+    let stays = [
+        asks(Unresolved, &in_a),
+        asks(Remember, &["run:r", "chat:b"]),
+        asks(Forget, &["run:r"]),
+        asks(Remember, &["chat:ab"]),
+        // It says nothing of who asked.
+        asks(Remember, &["message:c1/m1"]),
+        asks(Remember, &in_a),
+        asks(Forget, &in_a),
+    ];
+    let [.., yes, no] = &stays;
+    for (id, approve) in [(yes, true), (no, false)] {
+        let decided = decide(&scheduler, &key, id, approve, at(T0 + 1)).unwrap();
+        assert!(matches!(decided, ReviewResult::Decided { .. }));
+    }
+    let files = || -> Vec<String> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let half_file = files()
+        .into_iter()
+        .find(|name| name.contains(&half) && !name.contains("detail"));
+    std::fs::remove_file(root.0.join(half_file.unwrap())).unwrap();
+    let cites = || -> Vec<(String, Vec<String>)> {
+        let mut items = list(&scheduler, &key).unwrap();
+        items.retain(|item| stays.contains(&item.item_id));
+        items
+            .into_iter()
+            .map(|item| (item.item_id, item.evidence))
+            .collect()
+    };
+    let before = cites();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert!(cites() == before, "what stays cites something else now");
+
+    let ids: Vec<String> = list(&scheduler, &key)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|item| item.item_id)
+        .collect();
+    assert_eq!(ids, stays);
+    for gone in [&kept, &forgets, &half] {
+        assert!(files().iter().all(|name| !name.contains(gone.as_str())));
+        assert_eq!(detail(&scheduler, &key, gone).unwrap(), None);
+    }
+    for id in &stays {
+        assert!(detail(&scheduler, &key, id).unwrap().is_some());
+    }
+    let index: Vec<String> = read_json(&vault(&scheduler, &key).unwrap(), INDEX)
+        .unwrap()
+        .unwrap();
+    assert_eq!(index, stays);
+    // Once more there's nothing to take, so nothing is written.
+    let as_written = || std::fs::read(root.0.join(INDEX)).unwrap();
+    let before = as_written();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert!(as_written() == before, "the list was written for nothing");
+    // With scheduling off there's no page, and none is made.
+    let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
+}
+
+/// An item that can't be read holds up nothing else of a deleted chat's: it
+/// keeps its place, and the log names it by its id alone.
+#[test]
+fn an_item_that_cant_be_read_is_left_and_the_rest_goes() {
+    let (root, scheduler) = store("chat-goes-damaged");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    let asks = |words: &str, chat: &str| {
+        let cited = [format!("chat:{chat}")];
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(words, &cited)
+        };
+        queued(propose(&scheduler, &key, &asked, at(T0)).unwrap())
+    };
+    let first = asks("tea", "a");
+    let damaged = asks("a private thing", "b");
+    let last = asks("milk", "a");
+    let files = || -> Vec<String> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let at_disk = |id: &str| files().into_iter().find(|name| name.contains(id));
+    let spoilt = root.0.join(at_disk(&damaged).unwrap());
+    std::fs::write(&spoilt, b"unread").unwrap();
+    let logged = crate::test_log::captured(|| {
+        let_go_of_chat(&scheduler, &key, "a").unwrap();
+    });
+    assert!(at_disk(&first).is_none() && at_disk(&last).is_none());
+    assert_eq!(std::fs::read(&spoilt).unwrap(), b"unread");
+    let index: Vec<String> = read_json(&vault(&scheduler, &key).unwrap(), INDEX)
+        .unwrap()
+        .unwrap();
+    assert!(
+        index == [damaged.clone()],
+        "the damaged item's place is lost"
+    );
+    assert!(logged.contains(&damaged), "the log doesn't name the item");
+    assert!(!logged.contains("private"), "the log has its words");
+    // One that can't be looked at for now is tried again.
+    std::fs::remove_file(&spoilt).unwrap();
+    std::fs::create_dir(&spoilt).unwrap();
+    assert!(let_go_of_chat(&scheduler, &key, "a").is_err());
+}
+
+/// An index that can't be read holds up no deleted chat, now or later, and
+/// nothing's changed by it: once it's whole again, so is the page.
+#[test]
+fn an_index_that_cant_be_read_holds_up_no_chat_and_loses_nothing() {
+    let (root, scheduler) = store("chat-goes-index");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    for (words, chat) in [("tea", "a"), ("a private thing", "b")] {
+        let cited = [format!("chat:{chat}")];
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(words, &cited)
+        };
+        let _item = queued(propose(&scheduler, &key, &asked, at(T0)).unwrap());
+    }
+    let files = || -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap())
+            .filter(|file| file.file_type().unwrap().is_file())
+            .map(|file| {
+                let name = file.file_name().into_string().unwrap();
+                (name, std::fs::read(file.path()).unwrap())
+            })
+            .collect()
+    };
+    let index = root.0.join(INDEX);
+    let whole = std::fs::read(&index).unwrap();
+    std::fs::write(&index, b"unread").unwrap();
+    let before = files();
+    let logged = crate::test_log::captured(|| {
+        let_go_of_chat(&scheduler, &key, "a").unwrap();
+    });
+    assert!(files() == before, "something was written or removed");
+    assert!(logged.contains("Memory page"), "the log doesn't say so");
+    assert!(!logged.contains("private"), "the log has its words");
+    // One that can't be looked at for now is tried again.
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    assert!(let_go_of_chat(&scheduler, &key, "a").is_err());
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, whole).unwrap();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    let left = list(&scheduler, &key).unwrap();
+    let left: Vec<&str> = left.iter().map(|item| item.change.as_str()).collect();
+    assert!(left == ["a private thing"], "the wrong items are left");
+}
+
+/// Who asked is read from an item's handles as they were written: a chat's
+/// run is the one right before it, and any other is a background run's own.
+/// An item from before there was more than one asker has its one.
+#[test]
+fn who_asked_is_read_back_from_the_handles() {
+    let from = |run: Option<&str>, chat: Option<&str>| ProposedIn {
+        run: run.map(str::to_owned),
+        chat: chat.map(str::to_owned),
+    };
+    let old = ["run:r", "chat:a"].map(String::from);
+    assert_eq!(askers(&old), [from(Some("r"), Some("a"))]);
+    assert_eq!(askers(&evidence()), []);
+    let all = [
+        from(Some("r"), Some("a")),
+        from(Some("s"), None),
+        from(Some("t"), Some("local")),
+    ];
+    let handles = asked_by(&all);
+    assert_eq!(
+        handles,
+        ["run:r", "chat:a", "run:s", "run:t", "chat:local"].map(String::from)
+    );
+    assert_eq!(askers(&handles), all);
+    let chat_alone = [String::from("chat:a"), String::from("chat:b")];
+    assert_eq!(
+        askers(&chat_alone),
+        [from(None, Some("a")), from(None, Some("b"))]
+    );
+}
+
+/// What several asked goes with the last of them alone, each noted once: a
+/// background run's asking stays whichever chats go. One decided, or gone, is
+/// joined by no one.
+#[test]
+fn what_several_asked_goes_with_the_last_of_them() {
+    let (_root, scheduler) = store("several");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    let from = |run: &str, chat: Option<&str>| ProposedIn {
+        run: Some(run.to_owned()),
+        chat: chat.map(str::to_owned),
+    };
+    let asks = |change: &str| {
+        let cited = asked_by(&[from("r", Some("a"))]);
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(change, &cited)
+        };
+        queued(propose(&scheduler, &key, &asked, at(T0)).unwrap())
+    };
+    let joins = |id: &str, from: &ProposedIn| also_asked(&scheduler, &key, id, from).unwrap();
+    let left = || -> Vec<(String, String)> {
+        let items = list(&scheduler, &key).unwrap().into_iter();
+        items
+            .map(|item| (item.change, item.evidence.join(" ")))
+            .collect()
+    };
+    let (both, run, alone) = (asks("both"), asks("run"), asks("alone"));
+    for run in ["s", "again"] {
+        assert!(joins(&both, &from(run, Some("b"))));
+    }
+    for id in ["t", "later"] {
+        assert!(joins(&run, &from(id, None)));
+    }
+    assert!(joins(&alone, &from("r", Some("a"))));
+    let is = |change: &str, by: &str| (change.to_owned(), by.to_owned());
+    assert_eq!(
+        left(),
+        [
+            is("alone", "run:r chat:a"),
+            is("run", "run:r chat:a run:t"),
+            is("both", "run:r chat:a run:s chat:b"),
+        ]
+    );
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert_eq!(left(), [is("run", "run:t"), is("both", "run:s chat:b")]);
+    let_go_of_chat(&scheduler, &key, "b").unwrap();
+    assert_eq!(left(), [is("run", "run:t")]);
+    assert!(!joins(&both, &from("u", Some("c"))), "it's gone");
+    decide(&scheduler, &key, &run, true, at(T0 + 1)).unwrap();
+    assert!(!joins(&run, &from("u", Some("c"))), "it's decided");
+    assert_eq!(left(), [is("run", "run:t")]);
 }

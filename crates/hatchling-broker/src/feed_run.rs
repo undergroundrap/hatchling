@@ -88,13 +88,6 @@ impl<R: Run> Run for FeedRun<R> {
         }
     }
 
-    fn begun(&self) {
-        match self {
-            Self::Ready(_) => (),
-            Self::Other(run) => run.begun(),
-        }
-    }
-
     /// The wrapped run's cell: a schedule's answer is delivered as coming from
     /// it, and its line in the chat opens that run's record (#1482).
     fn cell_id(&self) -> Option<String> {
@@ -108,6 +101,20 @@ impl<R: Run> Run for FeedRun<R> {
         match self {
             Self::Ready(_) => None,
             Self::Other(run) => run.server(),
+        }
+    }
+
+    fn begun(&self) {
+        match self {
+            Self::Ready(_) => {}
+            Self::Other(run) => run.begun(),
+        }
+    }
+
+    fn apart(&self) -> bool {
+        match self {
+            Self::Ready(_) => false,
+            Self::Other(run) => run.apart(),
         }
     }
 
@@ -176,6 +183,10 @@ mod tests {
             Some(String::from("server-7"))
         }
 
+        fn apart(&self) -> bool {
+            self.answered()
+        }
+
         fn answered(&self) -> bool {
             self.0 == hatchling_scheduler::Ending::Exited(69)
         }
@@ -217,12 +228,17 @@ mod tests {
         assert!(wrapped.answered(), "whether its model answered, too");
         assert_eq!(wrapped.cell_id().as_deref(), Some("cell-7"));
         assert_eq!(wrapped.server().as_deref(), Some("server-7"));
+        assert!(
+            wrapped.apart(),
+            "nor is a separate chat's taken for another"
+        );
         let other = FeedRun::Other(Ended(hatchling_scheduler::Ending::Exited(1)));
-        assert!(!other.answered());
+        assert!(!other.answered() && !other.apart());
         let feed = FeedRun::<Ended>::Ready(Some(Ok(String::from("digest"))));
         assert_eq!(feed.ending(), None, "a feed's digest has no run to end");
         assert!(!feed.answered(), "and calls no model");
         assert_eq!((feed.cell_id(), feed.server()), (None, None));
+        assert!(!feed.apart());
     }
 
     /// The methods of [`Run`] have defaults, so a wrapper that leaves one out

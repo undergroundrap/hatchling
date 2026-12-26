@@ -47,11 +47,13 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     if forgot != KeptResult::FORGOTTEN {
         return forgot;
     }
-    let went = crate::said::forget_with(config, key, &words, &[]);
+    // With words that couldn't be read, one that says it may be left.
+    let says = words.as_deref().unwrap_or_default();
+    let went = crate::said::forget_with(config, key, says, &[], &crate::said_finds::Finds::All);
     KeptResult::Forgotten {
         messages: went.messages,
         alike: went.alike,
-        unread: went.unread,
+        unread: went.unread || words.is_none(),
         stayed: crate::said_ops::that_fit(&went.stayed, crate::memory_keep::PAGE_BYTES),
     }
 }
@@ -62,7 +64,9 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
 pub(crate) fn tidied(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     let op = KeptOp::Forget { id: id.to_owned() };
     let forgot = crate::memory_keep::handle_kept_op(config, &op);
-    if forgot == KeptResult::FORGOTTEN {
+    // The loop reads nothing of a separate chat's (WO-082): what's forgotten
+    // in one curates nothing it keeps.
+    if forgot == KeptResult::FORGOTTEN && !crate::memory_keep::is_of_a_chat(id) {
         crate::memory_curated::mark_now(config, key);
     }
     forgot
@@ -79,7 +83,7 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
         | KeptOp::Mode
         | KeptOp::SetMode { .. }
         | KeptOp::Usage
-        | KeptOp::RecentlyForgotten
+        | KeptOp::RecentlyForgotten { .. }
         | KeptOp::Restore { .. }
         | KeptOp::Document => return crate::memory_keep::handle_kept_op(config, op),
         // A forget and a save are the owner curating their memory (#866):

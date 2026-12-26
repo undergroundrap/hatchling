@@ -53,6 +53,12 @@ impl Owner {
     }
 
     pub(crate) fn sends_at(&self, run: &str, text: &str, at: i64) -> String {
+        self.sends_by(&self.key, run, text, at)
+    }
+
+    /// The same, kept with `key`: the process's own, where what a side chat
+    /// remembers for itself is kept beside it (WO-082).
+    pub(crate) fn sends_by(&self, key: &dyn OpensStores, run: &str, text: &str, at: i64) -> String {
         let cell = format!("run-said-{}-{run}", self.name);
         crate::conversation_taint::began(&cell, false, false);
         crate::conversation_taint::given(&cell, text);
@@ -69,9 +75,10 @@ impl Owner {
             to: to.as_deref(),
             at,
             others: false,
+            apart: false,
         };
         let sent_in = self.hub.conversation();
-        keep(&self.config, &self.key, &self.hub, sent_in, &sent);
+        keep(&self.config, key, &self.hub, sent_in, &sent);
         cell
     }
 
@@ -294,10 +301,10 @@ fn words_that_arent_the_owners_are_held_for_the_conversation() {
     let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.marked).collect();
     assert_eq!(marks, [false, true, false]);
     let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-    let held = store.held_words(MAIN).unwrap();
+    let held = store.held_words().unwrap();
     assert!(held.iter().any(|held| held == words));
     owner.new_conversation();
-    assert!(store.held_words(MAIN).unwrap().is_empty());
+    assert!(store.held_words().unwrap().is_empty());
     assert!(owner.hub.held_words(owner.hub.conversation()).is_empty());
 }
 
@@ -357,6 +364,7 @@ fn a_run_has_what_it_was_given() {
         conversation: 0,
         chat: String::new(),
         to: String::new(),
+        apart: false,
         marked: false,
         cut,
         text: text.to_owned(),
@@ -414,7 +422,7 @@ fn what_says_a_forgotten_memory_goes_with_it() {
     let asking = crate::conversation_taint::said(&asking, |run| run.asking()).unwrap();
     assert_eq!(asking.len(), 1);
     let words = [String::from("Their parking spot is B14 on level 3.")];
-    let went = forget_with(&owner.config, &owner.key, &words, &asking);
+    let went = forget_with(&owner.config, &owner.key, &words, &asking, &Finds::All);
     assert_eq!((went.messages, went.alike, went.unread), (2, 1, false));
     let ids: Vec<u64> = went.stayed.iter().map(|message| message.id).collect();
     assert_eq!(ids, [1]);
@@ -423,10 +431,16 @@ fn what_says_a_forgotten_memory_goes_with_it() {
         "The dentist is on Friday."
     ]));
     // A memory with no words of its own takes nothing with it.
-    let went = forget_with(&owner.config, &owner.key, &[String::from("the")], &[]);
+    let went = forget_with(
+        &owner.config,
+        &owner.key,
+        &[String::from("the")],
+        &[],
+        &Finds::All,
+    );
     assert_eq!(went, Went::default());
     owner.plants("said-0", b"{");
-    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
     assert!(went.unread && went.messages == 0);
 }
 
@@ -447,7 +461,7 @@ fn only_a_message_that_says_all_of_a_memory_goes() {
         owner.sends(&run.to_string(), "What likes shade?");
     }
     let words = [String::from("The owner likes tea.")];
-    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
     assert_eq!((went.messages, went.alike), (1, 10));
     let ids: Vec<u64> = owner.kept().iter().map(|message| message.id).collect();
     assert!(ids.len() == 10 && !ids.contains(&2), "only the one");
@@ -506,7 +520,7 @@ fn a_memory_of_few_terms_takes_only_what_says_nothing_else() {
         for (run, text) in goes.iter().chain(stay).enumerate() {
             owner.sends(&run.to_string(), text);
         }
-        let went = forget_with(&owner.config, &owner.key, &[words.to_owned()], &[]);
+        let went = forget_with(&owner.config, &owner.key, &[words.to_owned()], &[], &Finds::All);
         assert_eq!(usize::try_from(went.messages), Ok(goes.len()), "{words}");
         assert_eq!(usize::try_from(went.alike), Ok(stay.len()), "{words}");
         assert_eq!(went.stayed.len(), stay.len(), "{words}");
@@ -635,6 +649,7 @@ fn the_owner_is_told_what_went() {
             messages,
             alike,
             unread,
+            beyond: false,
             stayed: Vec::new(),
         }
         .told()
@@ -645,6 +660,11 @@ fn the_owner_is_told_what_went() {
     assert!(told(0, 1, false).starts_with(" One other mentions it or a part of it"));
     assert!(told(0, 4, false).starts_with(" 4 others mention it or a part of it"));
     assert!(told(0, 0, true).contains("couldn't be read"));
+    let beyond = Went {
+        beyond: true,
+        ..Went::default()
+    };
+    assert_eq!(beyond.told(), NOT_LOOKED_AT);
 }
 
 /// When what says a forgotten memory can't be deleted, it's still kept, and
@@ -656,14 +676,14 @@ fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
     owner.sends("a", "My parking spot is B14.");
     let words = [String::from("Their parking spot is B14.")];
     fail_from(Step::TempWrite, 0, usize::MAX);
-    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
     assert!(fail_no_more(), "nothing failed");
     assert!(owner.has_kept(&["My parking spot is B14."]));
     assert!(
         went.told() == MAY_STAY,
         "the owner isn't told what may stay"
     );
-    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
     assert_eq!(went.told(), " One message of yours went with it, for good.");
 }
 
@@ -676,6 +696,7 @@ fn a_debug_form_says_which_and_never_the_words() {
         text: WORDS,
         to: None,
         at: 0,
+        apart: false,
         others: false,
     };
     let mut run = InRun::default();
@@ -700,14 +721,14 @@ fn no_word_of_a_message_is_logged() {
         let words = format!("Forget the {WORDS} one.");
         keep_more(&owner.config, &owner.key, &cell, &words);
         hold(&owner.config, &owner.key, &cell, &words);
-        let _ = forget_with(&owner.config, &owner.key, &memory, &[1]);
+        let _ = forget_with(&owner.config, &owner.key, &memory, &[1], &Finds::All);
         owner.saves_secret(WORDS);
         keep_more(&owner.config, &owner.key, &cell, &text);
         owner.plants("said-0", text.as_bytes());
         owner.plants("said-list", text.as_bytes());
         owner.plants("held-words", text.as_bytes());
         hold(&owner.config, &owner.key, &cell, &words);
-        let _ = forget_with(&owner.config, &owner.key, &memory, &[]);
+        let _ = forget_with(&owner.config, &owner.key, &memory, &[], &Finds::All);
         keep_more(&owner.config, &owner.key, &cell, "The car is a Fiat.");
         let _ = Said::of(&owner.config, &owner.key).unwrap().read();
     });
@@ -782,6 +803,7 @@ fn a_message_is_found_past_one_that_begins_as_it_does() {
         conversation: 0,
         chat: String::new(),
         to: String::new(),
+        apart: false,
         marked: false,
         cut: None,
         text: text.to_owned(),

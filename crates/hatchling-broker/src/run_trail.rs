@@ -322,7 +322,7 @@ impl Trail {
             } else {
                 None
             };
-            app.step_with(tool, self.tokens(), loading);
+            app.step_with(self.side(), tool, self.tokens(), loading);
         }
         self.step = Some(step);
     }
@@ -398,7 +398,7 @@ impl Trail {
         if self.chat {
             if let Some(app) = &self.app {
                 let wrote = self.rate.get().tokens_in(events);
-                if app.estimate(self.output_tokens.saturating_add(wrote)) {
+                if app.estimate(self.side(), self.output_tokens.saturating_add(wrote)) {
                     self.estimated.set(true);
                 }
             }
@@ -412,9 +412,15 @@ impl Trail {
     pub fn settle(&self) {
         if self.estimated.replace(false) {
             if let Some(app) = &self.app {
-                app.step_with(None, Some(self.output_tokens), None);
+                app.step_with(self.side(), None, Some(self.output_tokens), None);
             }
         }
+    }
+
+    /// The side chat the run answers, when it does one (WO-078).
+    fn side(&self) -> Option<&str> {
+        let main = crate::api_ops::LOCAL_CHAT;
+        self.chat_id.as_deref().filter(|chat| *chat != main)
     }
 
     /// The tokens the run's model has written so far: none before any.
@@ -440,7 +446,7 @@ impl Trail {
             return;
         }
         if let Some(app) = &self.app {
-            app.joined(count);
+            app.joined(self.side(), count);
         }
     }
 
@@ -697,7 +703,7 @@ impl Trail {
                     } else {
                         self.tokens()
                     };
-                    app.step_with(None, tokens, None);
+                    app.step_with(self.side(), None, tokens, None);
                 }
             }
         }
@@ -715,7 +721,7 @@ impl Trail {
     fn turned_away(&mut self) {
         if self.chat {
             if let Some(app) = &self.app {
-                app.busy(self.tokens());
+                app.busy(self.side(), self.tokens());
             }
             self.step = None;
         }
@@ -1628,6 +1634,7 @@ mod tests {
                     loading,
                     estimated: false,
                     busy: false,
+                    chat_id: None,
                 } = event.body
                 {
                     Some((tool, tokens, loading))
@@ -1798,6 +1805,7 @@ mod tests {
                     loading: None,
                     estimated: true,
                     busy: false,
+                    chat_id: None,
                 } = event.body
                 {
                     tokens
@@ -2450,7 +2458,9 @@ mod tests {
             bus.after(None)
                 .into_iter()
                 .filter_map(|event| {
-                    if let hatchling_core::ui::UiEventBody::MessagesJoined { count } = event.body {
+                    if let hatchling_core::ui::UiEventBody::MessagesJoined { count, .. } =
+                        event.body
+                    {
                         Some(count)
                     } else {
                         None
@@ -2480,6 +2490,39 @@ mod tests {
         counted.note(tool_of(&asking), &given);
         assert_eq!(counted.summary(), None, "nothing was used");
         assert!(matches!(ending_of(&given), Ending::Done));
+    }
+
+    /// What a side chat's run does is told as that chat's (WO-078): its
+    /// steps, the messages it took, its tokens and its wait. The main chat's
+    /// names none, so an app that knows no other reads it as it did.
+    #[test]
+    fn a_side_chats_run_names_its_chat_in_all_its_told() {
+        use hatchling_core::ui::UiEventBody;
+        for (chat, named) in [("chat-1", Some(s("chat-1"))), ("local", None)] {
+            let (app, bus) = attached();
+            let mut trail = Trail::new(None, "run", "cell")
+                .of_chat(true)
+                .in_chat(Some(s(chat)))
+                .telling(app);
+            trail.joined(2);
+            trail.starting(Some(ToolUse::GoalsRead));
+            trail.writing(9);
+            trail.settle();
+            let told: Vec<_> = bus
+                .after(None)
+                .into_iter()
+                .map(|event| {
+                    let (UiEventBody::AgentStep { chat_id, .. }
+                    | UiEventBody::MessagesJoined { chat_id, .. }) = event.body
+                    else {
+                        unreachable!("nothing else is told")
+                    };
+                    chat_id
+                })
+                .collect();
+            assert!(told.len() >= 3, "{told:?}");
+            assert!(told.iter().all(|chat| *chat == named), "{told:?}");
+        }
     }
 
     /// Each use is counted by how it ended, under its tool, in the order

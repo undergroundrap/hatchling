@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hatchling_channel::{LocalHub, OutputGate};
 use hatchling_vault::fault::{Step, fail_next, fail_nth};
-use hatchling_vault::{MasterKey, Secret, Store};
+use hatchling_vault::{MasterKey, Secret};
 
 use super::*;
 
@@ -139,7 +139,7 @@ fn what_cant_be_read_is_counted_and_let_go() {
     for text in ["a", "b", "c"] {
         store.hold_unseen(&said(text)).unwrap();
     }
-    let vault = SealedVault::open_in(&dir.0, &key, Store::CONVERSATION).unwrap();
+    let vault = store.install().unwrap();
     let name = |raw: &str| ConversationStore::name(raw).unwrap();
     let garbage = Secret::new(b"not it".to_vec()).unwrap();
     vault.store(&name("unseen-at-0"), &garbage).unwrap();
@@ -165,7 +165,7 @@ fn only_the_owners_new_conversation_removes_them() {
     let (dir, key) = fresh("new");
     let store = ConversationStore::at(&dir.0, &key);
     store.hold_unseen(&said("a")).unwrap();
-    let vault = SealedVault::open_in(&dir.0, &key, Store::CONVERSATION).unwrap();
+    let vault = store.install().unwrap();
     let garbage = Secret::new(b"not it".to_vec()).unwrap();
     vault
         .store(
@@ -249,6 +249,8 @@ fn a_held_message_isnt_pushed_off_the_stream() {
     let idle = || UiEventBody::AgentStatus {
         state: hatchling_core::ui::AgentState::Idle,
         detail: String::new(),
+        chat_id: None,
+        waits_for: None,
     };
     let bus = Bus::starting_at(0);
     bus.push(String::new(), idle());

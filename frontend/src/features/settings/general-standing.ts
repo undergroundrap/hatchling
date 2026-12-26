@@ -5,6 +5,7 @@
 import type { AppContext } from '../../app/context.js';
 import { listFailed } from '../../components/content-state.js';
 import type { ReadRefusal } from '../../session/refusal.js';
+import { waitingChats } from '../chat/side-chats.js';
 import { connectionNote } from '../connection/standing.js';
 import { modelAsked, modelUnsent } from './model-asking.js';
 type Part = 'model' | 'memory' | 'pause' | 'usage';
@@ -70,5 +71,5 @@ export function generalReads(ctx: AppContext): readonly unknown[] {
     const setup = ctx.setup?.current();
     // How full the agent's computer is changes by the minute, and isn't shown here.
     const shown = setup?.kind === 'read' ? { ...setup.setup, roomDisk: null, stopped: null, lastBackup: null } : setup;
-    return [ctx.delivery.connection, ctx.model?.current(), shown, ctx.usage?.current(), ctx.memoryDetails?.mode(), ctx.memoryDetails?.listed(), ctx.memoryDetails?.refused?.(), modelAsked(ctx.model), modelUnsent(ctx.model)];
+    return [ctx.delivery.connection, ctx.model?.current(), shown, ctx.usage?.current(), ctx.memoryDetails?.mode(), ctx.memoryDetails?.listed(), ctx.memoryDetails?.refused?.(), modelAsked(ctx.model), modelUnsent(ctx.model), waitingChats(ctx)];
 }

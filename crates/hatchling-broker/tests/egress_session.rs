@@ -66,6 +66,7 @@ fn spawn_session(
         memory: hatchling_broker::MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),

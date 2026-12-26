@@ -26,6 +26,7 @@
 // recorded them as it answered, so they say what the run really did, whatever
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
+import { MAIN_CHAT, appChat } from './chat-id.js';
 import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
 import { endWords, hasFailed, hasRun } from './scripts.js';
@@ -169,6 +170,8 @@ interface Trail {
     readonly startedAt: string;
     readonly lastAt: string;
     readonly chat: boolean;
+    /** The chat it answered in, when it's a chat's run: one from before it named its chat is the main one's. */
+    readonly chatId: string;
     /** The run's cell: its trace is kept by it (WO-060). */
     readonly cell: string;
     readonly tools: readonly ToolTally[];
@@ -329,7 +332,7 @@ function projectTrail(trail: Trail): ActivityThread {
     const summary = used === 0 ? 'Used no tools: everything in its answer came from the model alone.' : `Used ${count(used, 'tool', 'tools')}, as Hatchling served them: ${trail.tools.map(tally => TOOLS[tally.tool].toLowerCase()).join(', ')}.`;
     return {
         id: trail.id,
-        ...(trail.chat ? { chatId: 'main' } : {}),
+        ...(trail.chat ? { chatId: trail.chatId } : {}),
         name: trail.chat ? 'What the chat run did' : 'What background work did',
         subtitle: `${count(used, 'tool', 'tools')} · ${count(trail.modelCalls, 'model call', 'model calls')}`,
         statusTitle: 'Trail recorded',
@@ -349,6 +352,8 @@ function projectTrail(trail: Trail): ActivityThread {
 interface Task {
     readonly kind: 'task';
     readonly id: string;
+    /** The app's id of the chat it was asked in. */
+    readonly chatId: string;
     readonly startedAt: string;
     lastAt: string;
     readonly ask: string;
@@ -386,10 +391,11 @@ function stepWords(task: Task): string {
     return task.busy ? BUSY : task.loading !== null ? loadingWords(task.loading) : task.step === null ? WORKING : task.step === 'model' ? THINKING : DOING[task.step];
 }
 /** A task, while the agent is at work or, `isIdle`, on nothing: then one with no answer isn't waited for either. */
-function projectTask(task: Task, isIdle: boolean): ActivityThread {
+function projectTask(task: Task, { doing, isWaiting }: Asked): ActivityThread {
+    const isIdle = doing === null;
     const isUnsettled = task.answer === null && (task.isOver || isIdle);
     const done = task.answer !== null || isUnsettled;
-    const open = !isUnsettled ? { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
+    const open = !isUnsettled ? isWaiting ? { title: 'Waiting its turn', summary: 'It starts once the agent has finished in another chat.' } : { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
     const said = task.answer === null ? '' : firstWords(task.answer, TASK_SUMMARY_WORDS);
     // A short answer is still said in a few words of Hatchling's own.
     const summary = task.answer === null ? open.summary : said.split(' ').length < 4 ? `The agent answered: ${said}` : said;
@@ -397,7 +403,7 @@ function projectTask(task: Task, isIdle: boolean): ActivityThread {
     const rows: ActivityRow[] = task.answer === null ? [] : [{ id: `${task.id}:answer`, workId: task.id, laneId, title: 'Answered', subtitle: summary, icon: 'check', report: `The agent answered:\n\n${quoted(task.answer)}`, startedAt: task.startedAt, endedAt: task.lastAt, durationMs: between(task.startedAt, task.lastAt), outputFailed: false, status: 'success', phase: 'action' }];
     return {
         id: task.id,
-        chatId: 'main',
+        chatId: task.chatId,
         name: firstWords(task.ask, TASK_NAME_WORDS),
         subtitle: summary,
         statusTitle: task.answer === null ? open.title : 'Answered',
@@ -491,6 +497,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     manage_suggestions: 'Managed the Ideas page',
     manage_review: 'Managed the Review page',
     manage_runs: 'Read what a run’s model saw',
+    manage_chats: 'Managed your chats',
     manage_goals: 'Managed your goals',
     manage_memory: 'Managed your memory',
     manage_said: 'Managed the messages you wrote',
@@ -837,6 +844,17 @@ function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopp
             return projectScripted(thread);
     }
 }
+/** What was asked in one chat, and what the agent does of it. */
+interface Asked {
+    /** What the agent works on there, as the broker names the message; none while it works on nothing, and not known until the broker says. */
+    doing: string | null | undefined;
+    /** What was asked waits for another chat's run to end. */
+    isWaiting: boolean;
+    /** The task it was done with last, with no answer known: its answer may still come. */
+    left: Task | undefined;
+    /** The tasks the agent isn't done with, oldest first: it takes them in turn. */
+    readonly waiting: Task[];
+}
 /** The activity threads, built from activity events in sequence order. */
 export class ActivityBook {
     readonly #runs = new Map<string, Run>();
@@ -849,8 +867,8 @@ export class ActivityBook {
     readonly #harnessed = new Map<string, Harnessed>();
     readonly #tasks = new Map<string, Task>();
     readonly #trails = new Map<string, Trail>();
-    /** What the agent works on, as the broker names the message; none while it works on nothing, and not known until the broker says. */
-    #doing: string | null | undefined;
+    /** What was asked in each chat, by the app's chat id. */
+    readonly #asked = new Map<string, Asked>();
     /** Whether each run answered the owner, by its cell, as its summary says: any other is background work. */
     readonly #answers = new Map<string, boolean>();
     /** The replies whose run hasn't said yet what it was, by its cell, each with the task it's the answer to if it was the owner's. */
@@ -859,17 +877,29 @@ export class ActivityBook {
         readonly text: string;
         readonly ts: string;
     }>();
-    /** The task it was done with last, with no answer known: its answer may still come. */
-    #left: Task | undefined;
-    /** The tasks the agent isn't done with, oldest first: it takes them in turn. */
-    readonly #waiting: Task[] = [];
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
-    readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail)[] = [];
+    #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail)[] = [];
     /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
     cellOf(threadId: string): string | undefined {
         return this.#trails.get(threadId)?.cell;
+    }
+    #in(chatId: string): Asked {
+        const asked = this.#asked.get(chatId) ?? { doing: undefined, isWaiting: false, left: undefined, waiting: [] };
+        this.#asked.set(chatId, asked);
+        return asked;
+    }
+    /** The chat `chatId` is gone, and what was asked in it goes from here: it's in the owner's words. What its runs did stays, as in the broker's log. */
+    forget(chatId: string): void {
+        this.#asked.delete(chatId);
+        for (const task of this.#tasks.values())
+            if (task.chatId === chatId)
+                this.#tasks.delete(task.id);
+        this.#order = this.#order.filter(thread => thread.kind !== 'task' || thread.chatId !== chatId);
+        for (const [run, { asked }] of this.#unsorted)
+            if (asked.chatId === chatId)
+                this.#unsorted.delete(run);
     }
     /**
      * Apply one event. A subagent's first ending is its ending: a later,
@@ -886,7 +916,7 @@ export class ActivityBook {
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
-                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, cell: event.cell_id, tools: event.tools, given: event.said ?? 0, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
+                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, chatId: appChat(event.chat_id ?? MAIN_CHAT), cell: event.cell_id, tools: event.tools, given: event.said ?? 0, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
             return;
         }
         if (event.event === 'harness_run') {
@@ -962,7 +992,7 @@ export class ActivityBook {
         child.ending = ending(event, child.ordinal);
     }
     /**
-     * Apply one chat message on the main chat: the owner's starts a task, and
+     * Apply one chat message: the owner's starts a task in its chat, and
      * a reply answers one if a run that answered the owner wrote it. The
      * reply names its run, and that run's summary says which kind it was: it
      * may come a moment after the reply, which waits for it. A scheduled
@@ -973,20 +1003,22 @@ export class ActivityBook {
      * replay changes nothing.
      */
     chat(message: ChatMessage, ts: string): void {
-        if (message.chat_id !== 'local' || this.#tasks.has(message.message_id))
+        if (this.#tasks.has(message.message_id))
             return;
+        const chatId = appChat(message.chat_id);
+        const { doing, left, waiting: all } = this.#in(chatId);
         if (message.author === 'user') {
-            this.#waiting.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, startedAt: ts, lastAt: ts, ask: message.text, answer: null, isOver: false, step: null, loading: null, busy: false }));
-            this.#reach(ts, false);
+            all.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, chatId, startedAt: ts, lastAt: ts, ask: message.text, answer: null, isOver: false, step: null, loading: null, busy: false }));
+            this.#reach(chatId, ts, false);
             return;
         }
         // Shown again after a restart, an answer follows what it answers, and what came before that has none here.
-        const waiting = this.#waiting.at(this.#doing === null ? -1 : 0);
+        const waiting = all.at(doing === null ? -1 : 0);
         const run = message.run ?? null;
-        const asked = waiting ?? (run === null ? undefined : this.#left);
+        const asked = waiting ?? (run === null ? undefined : left);
         if (asked === undefined || message.author !== 'agent')
             return;
-        const isAnswer = run === null ? typeof this.#doing !== 'string' : this.#answers.get(run);
+        const isAnswer = run === null ? typeof doing !== 'string' : this.#answers.get(run);
         if (isAnswer === true)
             this.#answer(asked, message.text, ts);
         else if (isAnswer === undefined && run !== null)
@@ -996,51 +1028,58 @@ export class ActivityBook {
     #answer(asked: Task, text: string, ts: string): void {
         if (asked.answer !== null)
             return;
-        this.#pass(this.#waiting.indexOf(asked), ts);
-        if (this.#waiting[0] === asked)
-            this.#waiting.shift();
+        const { waiting } = this.#in(asked.chatId);
+        this.#pass(asked.chatId, waiting.indexOf(asked), ts);
+        if (waiting[0] === asked)
+            waiting.shift();
         asked.isOver = false;
         asked.answer = text;
         asked.lastAt = ts;
     }
-    /** The agent is done with the first `count` that wait, and what came of them isn't known here. */
-    #pass(count: number, ts: string): void {
-        for (const task of this.#waiting.splice(0, Math.max(count, 0))) {
+    /** The agent is done with the first `count` that wait in the chat, and what came of them isn't known here. */
+    #pass(chatId: string, count: number, ts: string): void {
+        const asked = this.#in(chatId);
+        for (const task of asked.waiting.splice(0, Math.max(count, 0))) {
             task.isOver = true;
             task.lastAt = ts;
-            this.#left = task;
+            asked.left = task;
         }
     }
     /** The agent works on the message the broker names: it's done with those before it. The last of several alike, `isNewest`, or the first. */
-    #reach(ts: string, isNewest: boolean): void {
-        const isIt = ({ ask }: Task): boolean => named(ask) === this.#doing;
-        this.#pass(isNewest ? this.#waiting.findLastIndex(isIt) : this.#waiting.findIndex(isIt), ts);
+    #reach(chatId: string, ts: string, isNewest: boolean): void {
+        const { doing, waiting } = this.#in(chatId);
+        const isIt = ({ ask }: Task): boolean => named(ask) === doing;
+        this.#pass(chatId, isNewest ? waiting.findLastIndex(isIt) : waiting.findIndex(isIt), ts);
     }
     /**
-     * What the agent does now, as the broker said: works on the message
+     * What the agent does now in a chat, as the broker said: works on the message
      * `detail` names, until the run that answers it is over, or nothing. It's
      * the last word on a task, however its run ended (#1414).
      */
-    status(state: AgentState, detail: string, ts: string): void {
-        const was = this.#doing;
+    status(state: AgentState, detail: string, ts: string, wire: string | null = null, waitsFor: string | null = null): void {
+        const chatId = appChat(wire ?? MAIN_CHAT);
+        const asked = this.#in(chatId);
+        const was = asked.doing;
+        asked.isWaiting = waitsFor !== null;
         if (state === 'idle') {
-            this.#doing = null;
-            this.#pass(this.#waiting.length, ts);
+            asked.doing = null;
+            this.#pass(chatId, asked.waiting.length, ts);
         }
         else if (state === 'working') {
-            this.#doing = detail;
+            asked.doing = detail;
             // What waited while it did nothing was left by an earlier stop.
-            this.#reach(ts, was === null);
+            this.#reach(chatId, ts, was === null);
         }
     }
     /**
-     * The run answering the oldest waiting task took the owner's next `count`
+     * The run answering a chat's oldest waiting task took the owner's next `count`
      * messages into it: its answer is for them too, so they are no tasks of
      * their own. With none waiting behind it, nothing changes.
      */
-    joined(count: number, ts: string): void {
-        const [asked] = this.#waiting;
-        const taken = this.#waiting.splice(1, count);
+    joined(count: number, ts: string, wire: string | null = null): void {
+        const { waiting } = this.#in(appChat(wire ?? MAIN_CHAT));
+        const [asked] = waiting;
+        const taken = waiting.splice(1, count);
         if (asked === undefined || taken.length === 0)
             return;
         for (const task of taken)
@@ -1048,13 +1087,13 @@ export class ActivityBook {
         asked.lastAt = ts;
     }
     /**
-     * The step the run answering the waiting task just started: a tool, or
+     * The step the run answering a chat's waiting task just started: a tool, or
      * none while it waits for its model; with the model its server is
      * loading (#775), or whether it's busy (#1066), as the broker said.
      * With no task waiting it is nobody's, and changes nothing.
      */
-    step(tool: ToolUse | null, ts: string, loading: string | null = null, busy = false): void {
-        const [asked] = this.#waiting;
+    step(tool: ToolUse | null, ts: string, loading: string | null = null, busy = false, wire: string | null = null): void {
+        const [asked] = this.#in(appChat(wire ?? MAIN_CHAT)).waiting;
         if (asked === undefined)
             return;
         asked.step = tool ?? 'model';
@@ -1068,8 +1107,8 @@ export class ActivityBook {
         this.#order.push(thread);
         return thread;
     }
-    /** Fresh thread objects, newest first. */
-    threads(): ActivityThread[] {
-        return this.#order.filter((thread) => thread.kind !== 'task' || !this.#joined.has(thread)).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#doing === null) : projectAny(thread));
+    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. */
+    threads(hasChat: (chatId: string) => boolean): ActivityThread[] {
+        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId)) : projectAny(thread));
     }
 }

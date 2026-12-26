@@ -85,6 +85,7 @@ fn config(base: &Path) -> Config {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
@@ -207,10 +208,12 @@ fn killed(config: &Config) {
                 space: None,
                 feed: None,
                 chat: false,
+                side: None,
                 keeps_running: false,
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),
+                past: hatchling_scheduler::Past::Shared,
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);

@@ -17,8 +17,8 @@ const FOLDER = { id: 'd1', name: 'site', files: 3, bytes: 4096, keptAt: at(8) };
 const summary = (id, channel = 'local', task = `Do ${id}`) => ({ id, kind: 'task', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, channel, grants: [], next_due: 1790000000, task });
 /** Its sources, each empty but as `given`, with what this browser keeps. */
 function stand(given = {}) {
-    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], named: 'read', fresh: undefined, hasKept: true, ...given };
-    const live = new LiveHappenings({ files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries, named: () => from.named, fresh: () => from.fresh ?? { said: true, files: from.files.kind === 'read', feed: from.feed.kind === 'read' }, hasKept: () => from.hasKept });
+    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], named: 'read', fresh: undefined, hasKept: true, sides: [], ...given };
+    const live = new LiveHappenings({ hasChat: chatId => from.sides.includes(chatId), files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries, named: () => from.named, fresh: () => from.fresh ?? { said: true, files: from.files.kind === 'read', feed: from.feed.kind === 'read' }, hasKept: () => from.hasKept });
     let seq = 0;
     return { from, live, ran: (outcome, schedule_id, when) => { live.scheduled({ outcome, schedule_id, detail: '' }, when, ++seq); } };
 }
@@ -158,10 +158,21 @@ test('an answer that stopped at a limit is a line that leads to it; any other an
     const message = more => ({ chat_id: 'local', message_id: 'm1', author: 'agent', text: 'Half of it.', out_of_steps: true, ...more });
     live.chat(message({ out_of_steps: false }), at(1));
     live.chat(message({ out_of_steps: undefined }), at(1));
-    live.chat(message({ chat_id: 'signal' }), at(1));
     assert.deepEqual(live.items(), []);
     live.chat(message(), at(1));
     assert.deepEqual(live.items(), [{ id: 'm1', at: at(1), kind: 'stopped', title: 'An answer stopped at a limit', detail: 'What you asked may not be finished.', opens: { page: 'chat', item: 'm1' } }]);
+});
+test('one in a side chat leads to that chat, and goes with it', () => {
+    const { from, live } = stand({ sides: ['chat-a'] });
+    live.opened();
+    live.shown();
+    const message = { chat_id: 'chat-a', message_id: 'm1', author: 'agent', text: 'Half of it.', out_of_steps: true };
+    live.chat(message, at(1));
+    assert.deepEqual(live.items().map(({ id, opens }) => [id, opens]), [['m1', { page: 'chat', item: 'm1', chat: 'chat-a' }]]);
+    assert.equal(live.waiting(), true);
+    from.sides = [];
+    assert.deepEqual(live.items(), []);
+    assert.equal(live.waiting(), false, 'nothing new is left of a chat that was deleted');
 });
 test('files, folders and posts come from their lists, the newest first, and one with no time isn’t placed', () => {
     const { from, live } = stand({ files: { kind: 'read', files: [FILE, { ...FILE, id: 'f2', keptAt: 'soon' }], folders: [FOLDER] }, posts: [{ post_id: 'p1', text: 'A title\n\nAnd more.', written_at: at(10) }] });

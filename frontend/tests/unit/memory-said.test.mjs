@@ -55,7 +55,7 @@ const all = (node, wanted, out = []) => {
 };
 const id = (root, wanted) => all(root, node => node.getAttribute('id') === wanted)[0];
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const message = (n, words = `Words ${n}.`, more = {}) => ({ id: `said/${n}`, day: `Nov ${n}, 2026`, words, isPasted: false, isCut: false, isElsewhere: false, ...more });
+const message = (n, words = `Words ${n}.`, more = {}) => ({ id: `said/${n}`, day: `Nov ${n}, 2026`, words, isPasted: false, isCut: false, chatId: 'main', ...more });
 const keeping = (more = {}) => ({ isOn: true, count: 2, since: 'Nov 1, 2026', isFull: false, isSomeUnread: false, ...more });
 const found = (messages, more = {}) => ({ find: '', count: messages.length, messages, hasMore: false, ...more });
 /** A page over a port that says `says`: what's asked of it, what's asked of the owner, and what they're told. */
@@ -75,15 +75,27 @@ function page(says = {}) {
 }
 const rows = root => all(root, node => (node.getAttribute('class') ?? '') === 'said-message');
 test('each message has its day, its words and a way to delete it', () => {
-    const { root } = page({ found: found([message(3, 'Said by me.'), message(2, 'From a page.', { isPasted: true, isCut: true, isElsewhere: true })]) });
+    const { root } = page({ found: found([message(3, 'Said by me.'), message(2, 'From a page.', { isPasted: true, isCut: true, chatId: 'chat-9' })]) });
     assert.equal(text(id(root, SAID_ID)), 'What you’ve said');
-    assert.deepEqual(rows(root).map(text), ['Nov 3, 2026Said by me.Delete', 'Nov 2, 2026 · In another chat · Pasted, so perhaps someone else’s words · Only its start and end are keptFrom a page.Delete']);
+    assert.deepEqual(rows(root).map(text), ['Nov 3, 2026Said by me.Delete', 'Nov 2, 2026 · In a side chat · Pasted, so perhaps someone else’s words · Only its start and end are keptFrom a page.Delete']);
     assert.equal(id(root, 'said-forget-said/3').getAttribute('aria-label'), 'Delete: Said by me.');
     assert.match(text(root), /2 messages, from Nov 1, 2026 on\./u);
     // A name that's long is cut between characters, and what's hidden in it shows.
     const long = page({ found: found([message(1, `${'x'.repeat(59)}🦉 and on\u202e`), message(2, 'a\u202eb\nc')]) }).root;
     assert.equal(id(long, 'said-forget-said/1').getAttribute('aria-label'), `Delete: ${'x'.repeat(59)}🦉…`);
     assert.match(id(long, 'said-forget-said/2').getAttribute('aria-label'), /^Delete: a⟨U\+202E⟩b c$/u);
+});
+test('with side chats, each message says which chat it was sent in, by the name the owner gave it', () => {
+    const made = page({ found: found([message(3, 'c', { chatId: 'chat-2' }), message(2, 'b', { chatId: 'chat-1' }), message(1, 'a')]) });
+    const said = () => rows(made.draw()).map(text);
+    // One chat, as it was: nothing says so. One that can't be named is still not the main one.
+    assert.deepEqual(said(), ['Nov 3, 2026 · In a side chatcDelete', 'Nov 2, 2026 · In a side chatbDelete', 'Nov 1, 2026aDelete']);
+    assert.match(text(made.root), /Your own messages from the chat, kept/u);
+    made.ctx.sideChats = {};
+    made.ctx.state.chats = [{ id: 'main', title: 'Main chat' }, { id: 'chat-1', title: '<b>Taxes</b>' }];
+    assert.deepEqual(said(), ['Nov 3, 2026 · In a side chatcDelete', 'Nov 2, 2026 · In “<b>Taxes</b>”bDelete', 'Nov 1, 2026 · In the main chataDelete']);
+    assert.equal(all(made.draw(), node => node.tagName === 'b').length, 0);
+    assert.match(text(made.draw()), /Your own messages from your chats, kept/u);
 });
 test('what Hatchling sent is only ever text on the page', () => {
     const { root } = page({ found: found([message(1, '<img src=x onerror=alert(1)>')]) });

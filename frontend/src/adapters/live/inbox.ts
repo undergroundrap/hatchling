@@ -11,7 +11,7 @@ import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.
 import type { CommandResult } from '../../protocol/models.js';
 import type { FileSend, FileWord, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
 import { isInboxName, isStoppable } from '../../session/inbox.js';
-import { MAIN_CHAT, appChat, wireChat } from './chat.js';
+import { MAIN_CHAT, appChat, wireChat } from './chat-id.js';
 /** A file the broker put in the inbox, as the stream says. */
 export type FileIn = Extract<UiEventBody, {
     kind: 'file_in';

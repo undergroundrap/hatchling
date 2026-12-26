@@ -1,5 +1,5 @@
 use hatchling_core::subagent::{MAX_REFUSAL_BYTES, ToolUse};
-use hatchling_core::{ActivationProposal, IdeaRef, WebHit};
+use hatchling_core::{ActivationProposal, IdeaRef, RoomResult, WebHit};
 
 use super::*;
 use crate::run_trail::{ending_of, said_of};
@@ -238,7 +238,15 @@ fn every() -> Vec<Vec<SessionResponse>> {
             .into_iter()
             .map(SessionResponse::Artifact)
             .collect(),
+        vec![not_handed_over(crate::hand_over::IN_A_SIDE_CHAT)],
     ]
+}
+
+/// A file the agent was told, as `told`, that it can't give the owner.
+fn not_handed_over(told: &str) -> SessionResponse {
+    SessionResponse::Room(RoomResult::NotHandedOver {
+        reason: String::from(told),
+    })
 }
 
 /// Each way of being refused or failing has words of its own, whole within
@@ -271,7 +279,8 @@ fn every_refusal_has_fixed_words_that_hold_nobodys_own() {
     }
 }
 
-/// A use that was done, or waits for the owner, has none.
+/// A use that was done, or waits for the owner, has none; nor has one whose
+/// reason isn't in the list.
 #[test]
 fn what_was_not_refused_has_no_words() {
     let done = [
@@ -289,6 +298,8 @@ fn what_was_not_refused_has_no_words() {
         SessionResponse::Schedule(ScheduleResult::Proposed { when: theirs() }),
         SessionResponse::Space(SpaceResult::Stored),
         SessionResponse::Artifact(ArtifactResult::UnknownBuild),
+        // One that failed, for a reason that isn't listed.
+        not_handed_over(THEIRS),
     ];
     for response in done {
         assert_eq!(said_of(&response), None, "{response:?}");

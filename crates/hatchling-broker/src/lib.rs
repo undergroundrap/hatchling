@@ -58,7 +58,22 @@ pub mod call_ops;
 pub mod cell;
 pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, SpeechPart, spawn_cell};
 pub mod channel;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_ops;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_reach;
 pub mod chat_run;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_status;
 pub mod cli;
 pub mod conversation_store;
 pub mod conversation_taint;
@@ -228,6 +243,7 @@ mod room_ops;
 )]
 mod room_session;
 pub mod said;
+pub mod said_finds;
 pub mod said_ops;
 pub mod said_rank;
 pub mod said_search;
@@ -310,8 +326,8 @@ pub mod windows_setup;
 pub use config::{
     ArtifactConfig, ChannelAccountSpec, Config, DEFAULT_MAX_CONNECTIONS, EgressAllowlist,
     EgressConfig, FollowupScope, GoalsAction, GoalsConfig, MAX_MAX_CONNECTIONS, MemoryAction,
-    MemoryConfig, MemoryGrant, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig, VaultConfig,
-    WebConfig,
+    MemoryConfig, MemoryGrant, OwnMemory, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig,
+    VaultConfig, WebConfig,
 };
 pub use error::Error;
 pub use goals_ops::{handle_goals_op, handle_query_op};

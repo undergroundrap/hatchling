@@ -12,7 +12,8 @@ import type { AppState, Command, CommandResult, DeepReadonly, ProtocolAdapter, S
 import { keepPreferences, rememberedPreferences } from './preferences.js';
 import { ActivityBook } from './activity.js';
 import { LiveApprovals } from './approvals.js';
-import { ChatBook, FORGET, GOING, KEEP, MAIN_CHAT, wireChat } from './chat.js';
+import { ChatBook, FORGET, GOING, KEEP } from './chat.js';
+import { MAIN_CHAT, appChat, wireChat } from './chat-id.js';
 import { LiveClient, askTheHost } from './client.js';
 import type { Refusal, UiTransport } from './client.js';
 import type { UiEvent } from './protocol/generated.js';
@@ -23,6 +24,7 @@ import type { AttentionPort } from '../../session/attention.js';
 import type { KeptListsPort } from '../../session/kept-lists.js';
 import type { ScheduleEditPort } from '../../session/schedule-edit.js';
 import type { ConversationPort } from '../../session/conversations.js';
+import type { SideChatsPort } from '../../session/side-chats.js';
 import type { UsagePort } from '../../session/usage.js';
 import type { SetupPort } from '../../session/setup.js';
 import type { ModelPort } from '../../session/model.js';
@@ -56,6 +58,7 @@ import { LiveReview } from './review.js';
 import { LiveSaid } from './said.js';
 import { LiveRuns } from './runs.js';
 import { LiveCovered } from './covered.js';
+import { LiveSideChats } from './side-chats.js';
 import { LiveSites } from './sites.js';
 import { LiveSkills } from './skills.js';
 import { Surfaces } from './surfaces.js';
@@ -101,7 +104,10 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly taskApprovals: LiveApprovals;
     readonly #client: LiveClient;
     readonly #activity = new ActivityBook();
-    readonly #chats = new ChatBook();
+    readonly #sides: LiveSideChats;
+    /** The owner's side chats (WO-078): what's known of them. Opening, renaming and deleting one are Commands. */
+    readonly sideChats: SideChatsPort;
+    readonly #chats: ChatBook;
     readonly #surfaces: Surfaces;
     readonly #sites: LiveSites;
     /** The sites the owner blocked for good (WO-077): read, never a Command. */
@@ -172,6 +178,10 @@ export class LiveAdapter implements ProtocolAdapter {
     constructor(transport: UiTransport, name = 'hatchling-frontend', token?: string, sound?: CallSound) {
         this.#client = new LiveClient(transport, name, event => this.#observe(event), token, () => askTheHost().then(state => state === 'locked'));
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, only => this.#letGo(only));
+        const [sides, { work }] = [this.#sides, this.#surfaces];
+        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
+        this.#chats = new ChatBook(sides);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         const sites = this.#sites;
@@ -197,7 +207,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.feed = this.#feed;
         this.#ideas = new LiveIdeas(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`, this.#chats);
         this.ideas = this.#ideas;
-        this.#said = new LiveSaid(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#said = new LiveSaid(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, undefined, () => sides.chats().map(({ chat_id: id, title }) => ({ id, title })));
         this.whatYouSaid = this.#said;
         this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, this.#said);
         this.memoryDetails = this.#memory;
@@ -205,12 +215,12 @@ export class LiveAdapter implements ProtocolAdapter {
         this.review = this.#review;
         this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
-        this.#inbox.mayWork = () => this.#surfaces.mayWork();
+        this.#inbox.mayWork = () => work.mayWork(MAIN_CHAT);
         this.inbox = this.#inbox;
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
         this.agentFiles = this.#agentFiles;
-        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ said: this.#client.caughtUp(), files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }), hasKept: () => this.#client.hasKept() });
+        this.#happenings = new LiveHappenings({ hasChat: chatId => this.#chats.has(chatId), files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ said: this.#client.caughtUp() && sides.fresh(), files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }), hasKept: () => this.#client.hasKept() });
         this.happenings = this.#happenings;
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();
@@ -218,7 +228,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#client.subscribe(() => {
             const isOpen = this.#client.connection().kind === 'ready';
             if (isOpen && !this.#isOpen)
-                this.#surfaces.reopened();
+                work.reopened();
             this.#isOpen = isOpen;
             this.#publish();
         });
@@ -244,7 +254,15 @@ export class LiveAdapter implements ProtocolAdapter {
                 return outcome.state === 'accepted' ? { ok: true, message: 'Sent.' } : { ok: false, message: outcome.detail };
             }
             case 'chat.read':
+                if (this.#chats.read(command.id))
+                    this.#publish();
                 return { ok: true, message: 'Read.' };
+            case 'chat.create':
+                return this.#sides.open(command.title);
+            case 'chat.rename':
+                return this.#sides.rename(command.id, command.title);
+            case 'chat.delete':
+                return this.#sides.delete(command.id);
             case 'artifact.open':
                 return this.#surfaces.open(command.id);
             case 'artifact.download':
@@ -341,7 +359,7 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'job.run':
                 return { ok: false, message: 'A schedule can’t be paused or run early yet. Remove it to stop it.' };
             case 'turn.interrupt':
-                return this.#stop();
+                return this.#stop(MAIN_CHAT);
             case 'demo.scenario':
             case 'demo.advance':
             case 'demo.reset':
@@ -392,9 +410,10 @@ export class LiveAdapter implements ProtocolAdapter {
      * can't send a second message, and is back when the broker didn't take it.
      */
     async #keepGoing(answer: string): Promise<CommandResult> {
+        const chatId = this.#chats.chatOf(answer);
         this.#chats.going(answer, true);
         this.#publish();
-        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'keep_going', chat_id: wireChat(MAIN_CHAT) });
+        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'keep_going', chat_id: wireChat(chatId) });
         if (reply.kind === 'answered' && reply.result.result === 'message_accepted')
             return { ok: true, message: 'Asked the agent to keep going.' };
         // Unanswered, it may have been sent: the offer stays taken, as the
@@ -403,7 +422,7 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: false, message: reply.detail };
         this.#chats.going(answer, false);
         if (reply.kind === 'answered' && reply.result.result === 'nothing_to_continue')
-            this.#chats.settled();
+            this.#chats.settled(chatId);
         this.#publish();
         if (reply.kind === 'unsent')
             return { ok: false, message: reply.detail };
@@ -420,19 +439,20 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: false, message: reply.detail };
         const result = reply.result;
         if (result.result === 'conversation_started') {
-            this.#chats.settled();
+            this.#chats.settled(chatId);
             this.#publish();
-            // A new conversation clears what the last gave and was removed.
-            void this.#agentFiles.refresh();
+            // A new conversation in the main chat clears what the last gave and was removed.
+            if (chatId === MAIN_CHAT)
+                void this.#agentFiles.refresh();
             return { ok: true, message: 'New conversation started.' };
         }
         if (result.result === 'refused')
             return { ok: false, message: forget ? `${NOT_STARTED[result.reason]} ${NOT_FORGOTTEN}` : NOT_STARTED[result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so the new conversation is not confirmed.' };
     }
-    /** Stop the chat's run (WO-051): its whole tree ends at once, nothing it says after is shown, and the broker's notice in the chat says so. */
-    async #stop(): Promise<CommandResult> {
-        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'stop_run', chat_id: wireChat(MAIN_CHAT) });
+    /** Stop the run of the chat `chatId` (WO-051): its whole tree ends at once, nothing it says after is shown, and the broker's notice in the chat says so. */
+    async #stop(chatId: string): Promise<CommandResult> {
+        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'stop_run', chat_id: wireChat(chatId) });
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
         const result = reply.result;
@@ -443,6 +463,17 @@ export class LiveAdapter implements ProtocolAdapter {
         if (result.result === 'refused')
             return { ok: false, message: NOT_STOPPED[result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so the stop is not confirmed.' };
+    }
+    /** Which side chats there are is known anew: what's kept of any other goes, as the owner deleted it. */
+    #letGo(only?: string): void {
+        for (const chatId of new Set([...this.#chats.known(), ...this.#surfaces.work.chats()])) {
+            if (this.#chats.has(chatId) || (only !== undefined && chatId !== only))
+                continue;
+            this.#chats.forget(chatId);
+            this.#surfaces.work.forget(chatId);
+            this.#activity.forget(chatId);
+            this.#usage.forget(chatId);
+        }
     }
     /** Keep the sign-in of a browser the user drives; the list shows it once the broker has kept it. */
     async #keepSignedIn(sessionId: string): Promise<CommandResult> {
@@ -475,9 +506,9 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#happenings.activity(body.event);
                 return undefined;
             case 'chat_message':
-                this.#chats.apply(body, event.ts);
+                this.#chats.apply(body, event.ts, this.chatSession.caughtUp());
                 if (body.author === 'user')
-                    this.#inbox.told(body.chat_id, this.#surfaces.mayWork());
+                    this.#inbox.told(body.chat_id, this.#surfaces.work.mayWork(appChat(body.chat_id)));
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
                 this.#said.observe(event);
@@ -498,6 +529,10 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'confirmation':
             case 'confirmation_decided':
             case 'confirmation_closed':
+                if (body.kind === 'confirmation')
+                    this.#usage.observeAsked(body, event.ts);
+                else
+                    this.#usage.observeAnswered(body.confirmation_id, event.ts);
                 this.taskApprovals.observe(event);
                 this.#sites.observe(event);
                 this.#memory.observe(event);
@@ -512,11 +547,11 @@ export class LiveAdapter implements ProtocolAdapter {
                     });
                 return undefined;
             case 'agent_step':
-                this.#activity.step(body.tool ?? null, event.ts, body.loading ?? null, body.busy ?? false);
+                this.#activity.step(body.tool ?? null, event.ts, body.loading ?? null, body.busy ?? false, body.chat_id ?? null);
                 this.#usage.observeStep(body, event.ts);
                 return undefined;
             case 'messages_joined':
-                this.#activity.joined(body.count, event.ts);
+                this.#activity.joined(body.count, event.ts, body.chat_id ?? null);
                 return undefined;
             case 'file_in':
                 this.#chats.fileIn(body, event.ts);
@@ -537,8 +572,8 @@ export class LiveAdapter implements ProtocolAdapter {
                 void this.#agentFiles.refresh();
                 return undefined;
             case 'agent_status':
-                this.#activity.status(body.state, body.detail, event.ts);
-                this.#usage.observeStatus(body.state, body.detail);
+                this.#activity.status(body.state, body.detail, event.ts, body.chat_id ?? null, body.waits_for ?? null);
+                this.#usage.observeStatus(body.state, body.detail, body.chat_id ?? null);
                 return undefined;
             case 'artifact':
             case 'artifact_listed':
@@ -547,7 +582,10 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'browser_action':
             case 'browser_control':
             case 'browser_code':
-                // Build notices have no view yet; the surfaces took the rest.
+                // Build notices have no view yet: the surfaces took the rest.
+                return undefined;
+            case 'chats_changed':
+                void this.#sides.refresh();
                 return undefined;
         }
     }
@@ -560,7 +598,7 @@ export class LiveAdapter implements ProtocolAdapter {
     }
     #build(): AppState {
         const covered = this.#covered.thread();
-        const threads = [...this.#activity.threads(), ...this.#surfaces.threads(), ...(covered === undefined ? [] : [covered])];
+        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId)), ...this.#surfaces.threads(), ...(covered === undefined ? [] : [covered])];
         return {
             skills: [...this.#skills.skills()],
             websitePermissions: this.#sites.grants().map(grant => ({ host: grant.target, policy: 'allow' as const, grant: { key: grant.key, scope: grant.scope === 'day' ? 'day' as const : 'always' as const, madeAt: grant.made_at, endsAt: grant.ends_at ?? null, covering: grant.state === 'covering' } })),
@@ -569,10 +607,10 @@ export class LiveAdapter implements ProtocolAdapter {
             version: 1,
             mode: 'live',
             revision: this.#revision,
-            turn: this.#surfaces.turn(),
+            turn: this.#surfaces.work.any(chatId => this.#chats.mayHave(chatId)),
             clock: this.#clock,
             chats: this.#chats.chats(),
-            messages: [...this.#chats.messages(), ...this.#surfaces.messages()],
+            messages: [...this.#chats.messages(), ...this.#surfaces.messages().filter(message => this.#chats.has(message.chatId))],
             threads,
             artifacts: this.#surfaces.artifacts(),
             publications: [],

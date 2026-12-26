@@ -69,17 +69,54 @@ pub fn append_within<T: Serialize>(
         let newest = lines
             .get(lines.len().saturating_sub(kept)..)
             .unwrap_or_default();
-        let next = next_path(path);
-        let mut text = newest.join("\n");
-        text.push('\n');
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?
-            .write_all(text.as_bytes())?;
-        std::fs::rename(&next, path)?;
+        replace(path, newest)?;
+    }
+    Ok(())
+}
+
+/// Puts `lines` in place of all the log at `path` has, whole or not at all.
+fn replace(path: &Path, lines: &[String]) -> std::io::Result<()> {
+    let next = next_path(path);
+    let mut text = lines.join("\n");
+    text.push('\n');
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&next)?
+        .write_all(text.as_bytes())?;
+    std::fs::rename(&next, path)
+}
+
+/// Changes the records of the log at `path` by `change`, each for what it
+/// gives in its place: none leaves it as it is, as is a line that doesn't
+/// read. A log that isn't there has none.
+///
+/// # Errors
+///
+/// Returns the error if the log can't be read or written: then it's as it was.
+pub fn change<T: Serialize + DeserializeOwned>(
+    path: &Path,
+    change: impl Fn(&T) -> Option<T>,
+) -> std::io::Result<()> {
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut lines = match lines(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    let mut changed = false;
+    for line in &mut lines {
+        let new = serde_json::from_str(line)
+            .ok()
+            .and_then(|record| change(&record));
+        if let Some(new) = new {
+            *line = serde_json::to_string(&new)?;
+            changed = true;
+        }
+    }
+    if changed {
+        replace(path, &lines)?;
     }
     Ok(())
 }
@@ -170,11 +207,26 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // A line that doesn't read is skipped.
+        // One is changed where it is, and the rest is left as it was.
+        change(&path, |n: &u32| (*n == 1).then_some(7)).unwrap();
+        assert_eq!(list::<u32>(&path), [2, 7]);
+        change(&dir.join("none"), |n: &u32| Some(*n)).unwrap();
+        assert!(!dir.join("none").exists());
+        // A line that doesn't read is skipped, and a change leaves it.
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str("not a number\n");
         std::fs::write(&path, text).unwrap();
-        assert_eq!(list::<u32>(&path), [2, 1]);
+        assert_eq!(list::<u32>(&path), [2, 7]);
+        change(&path, |n: &u32| (*n == 7).then_some(1)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "1\n2\nnot a number\n");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(change(&path, |n: &u32| Some(*n)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -23,28 +23,29 @@
 //!   since.** Then the index isn't the one this entry was written beside:
 //!   which conversation is open is counted anew, past each a message is kept
 //!   of, and what was deleted still is.
+//! - **Each chat has its own** (WO-078), beside its own index: what's deleted
+//!   in one says nothing of another's exchanges, or of which conversation is
+//!   open there.
 //! - **One that's lost closes.** It's lost when it doesn't open or decode,
-//!   or isn't there though something of the owner's messages is. Nobody can
-//!   tell then what they deleted, so no exchange there is by then is read
-//!   ([`Open::shut`]), and no later write makes it "nothing was deleted".
-//!   Those after are read: that ends by itself, with the next write, or
-//!   before the next run is at work ([`ConversationStore::settle_open`]).
+//!   or isn't there though it was once ([`NOTED`]). That a message is kept
+//!   doesn't say so: it may be another chat's. Nobody can tell then what they
+//!   deleted, so no exchange there is by then is read ([`Open::shut`]), and
+//!   no later write makes it "nothing was deleted". Those after are read:
+//!   that ends by itself, with the next write, or before the next run is at
+//!   work ([`ConversationStore::settle_open`]).
 //! - **One that can't be read for now** is an error, and nothing is read.
 //! - **Until a deletion of all is finished** ([`super::going`]), no exchange
 //!   it covers is read, whatever this entry says.
 
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
-use super::going::GOING;
-use super::said::Said;
-use super::{ConversationStore, Index, at_work};
+use super::{ConversationStore, Entries, Index, at_work};
 
 /// The entry. Not one of the pages: it has no number.
-const OPEN: &str = "said-open";
+pub(super) const OPEN: &str = "said-open";
 
-/// What each entry about the owner's messages has its name start with.
-const ABOUT: &str = "said-";
+/// The entry that says this one was ever written: what's in it says nothing.
+pub(super) const NOTED: &str = "said-noted";
 
 /// Which of its chat's conversations the one open is.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +180,7 @@ impl ConversationStore<'_> {
     /// Why it can't be read, when that may pass.
     pub(super) fn open_beside(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
     ) -> Result<Option<Open>, String> {
         let noted = self.noted_beside(vault, index)?;
@@ -188,7 +189,7 @@ impl ConversationStore<'_> {
         };
         let mut open = noted.unwrap_or_else(|| Open::of(index));
         open.shut_below(going.exchanges.unwrap_or(index.next));
-        if let Some(run) = at_work::of(self.root).filter(|run| run.deleted) {
+        if let Some(run) = at_work::of(&self.run_slot()).filter(|run| run.deleted) {
             open.skip_run(&run.id);
         }
         Ok(Some(open))
@@ -198,7 +199,7 @@ impl ConversationStore<'_> {
     /// doc says each time it's read, until it's written again.
     pub(super) fn noted_beside(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
     ) -> Result<Option<Open>, String> {
         self.noted_or_lost(vault, index).map(|(open, _)| open)
@@ -213,7 +214,7 @@ impl ConversationStore<'_> {
     ///
     /// One that can't be is logged: the run's exchange isn't read then.
     pub(super) fn settle_open(&self, run: &str) {
-        if at_work::of(self.root).is_some_and(|at_work| at_work.id == run) {
+        if at_work::of(&self.run_slot()).is_some_and(|at_work| at_work.id == run) {
             return;
         }
         let settled = self.vault().and_then(|vault| {
@@ -231,12 +232,12 @@ impl ConversationStore<'_> {
     /// [`Self::noted_beside`], and whether the entry is lost.
     fn noted_or_lost(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
     ) -> Result<(Option<Open>, bool), String> {
         let error = match Self::read_json::<Open>(vault, OPEN)? {
             Some(Ok(open)) => return Ok((Some(open.beside(index)), false)),
-            None if !self.ever_noted()? => return Ok((None, false)),
+            None if !self.ever_noted(vault)? => return Ok((None, false)),
             None => String::from("it isn't there"),
             Some(Err(error)) => error,
         };
@@ -244,20 +245,17 @@ impl ConversationStore<'_> {
         let closed = Open {
             shut: Some(index.next),
             // Nor can it for the exchange a run at work will make.
-            run: at_work::of(self.root).map(|run| run.id),
+            run: at_work::of(&self.run_slot()).map(|run| run.id),
             ..Open::of(index)
         };
         Ok((Some(closed), true))
     }
 
-    /// Whether anything about the owner's messages was ever written: their
-    /// pages or list, one of which is there before this entry first is. That
-    /// all of them are to go is noted without either.
-    fn ever_noted(&self) -> Result<bool, String> {
+    /// Whether anything was ever noted of the chat's conversations.
+    fn ever_noted(&self, vault: &Entries<'_>) -> Result<bool, String> {
         let names = crate::vault_access::stored_names(self.root)
             .map_err(|_| String::from("the conversation's entries can't be listed"))?;
-        let about = |name: &String| name.starts_with(ABOUT) && name != GOING;
-        Ok(names.iter().any(about))
+        Ok(names.contains(&vault.raw(NOTED)))
     }
 
     /// The number past every one it names: 0 when it isn't there, or never
@@ -266,7 +264,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be read, when that may pass.
-    pub(super) fn past_those_noted(vault: &SealedVault<'_>) -> Result<u64, String> {
+    pub(super) fn past_those_noted(vault: &Entries<'_>) -> Result<u64, String> {
         let Some(Ok(open)) = Self::read_json::<Open>(vault, OPEN)? else {
             return Ok(0);
         };
@@ -280,10 +278,10 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be.
-    pub(super) fn write_open(&self, vault: &SealedVault<'_>, open: &Open) -> Result<(), String> {
+    pub(super) fn write_open(&self, vault: &Entries<'_>, open: &Open) -> Result<(), String> {
         // First, so that this entry gone later is known to be lost.
-        if !self.ever_noted()? {
-            Said::write_first_list(vault)?;
+        if !self.ever_noted(vault)? {
+            Self::write(vault, NOTED, b"noted".to_vec())?;
         }
         Self::write_json(vault, OPEN, open)
     }
@@ -298,7 +296,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't: `open` is then as it was.
-    pub(super) fn drop_deleted(vault: &SealedVault<'_>, open: &mut Open) -> Result<(), String> {
+    pub(super) fn drop_deleted(vault: &Entries<'_>, open: &mut Open) -> Result<(), String> {
         if open.gone.is_empty() {
             return Ok(());
         }

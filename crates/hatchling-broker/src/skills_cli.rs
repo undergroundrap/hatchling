@@ -98,6 +98,7 @@ pub fn ask(stream: &UnixStream, op: SkillsOp) -> Result<SkillsResult, String> {
         schema_version: UI_SCHEMA_VERSION,
         client: String::from("hatchling-broker skills"),
         token: None,
+        side_chats: false,
     })?;
     match receive()? {
         UiResponse::Welcome { .. } => {}

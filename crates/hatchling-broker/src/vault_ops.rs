@@ -54,9 +54,13 @@ pub fn validate_sealed_vault(vault_config: &VaultConfig, key: &MasterKey) -> Res
 ///
 /// The secrets always; the schedules when scheduling is on; the
 /// artifacts, the spaces, the web's stores, the conversation, the
-/// Library, the skills' enablements, memory and goals when each is on (a store
-/// that is off has no root); the raw text of redaction records when there
-/// is an output gate (`redaction`).
+/// Library, the skills' enablements, the runs' traces, memory and goals when each is on (a store
+/// that is off has no root); the raw text of redaction records when there is
+/// an output gate (`redaction`).
+///
+/// Every store listed must open: a start and a rekey stop at one whose key
+/// doesn't. So one a setting turned off is never listed, whatever is left of
+/// it: with tracing off, what was traced is removed instead, unopened.
 #[must_use]
 pub fn sealed_stores(
     config: &Config,
@@ -518,6 +522,13 @@ mod tests {
                 .and_then(|vault| vault.fetch(&"team-7".parse().unwrap()))
                 .is_err()
         );
+        // Runs' traces, off here, are none, though some were kept once.
+        let traces = dir.0.join("schedules.trace");
+        std::fs::create_dir(&traces).unwrap();
+        let kept: Vec<_> = sealed_stores(&config, None);
+        assert!(kept.iter().all(|(store, _)| *store != Store::TRACE));
+        config.scheduler.trace = traces.clone();
+        assert!(sealed_stores(&config, None).contains(&(Store::TRACE, traces)));
         // Scheduling off and no output gate: those two aren't kept.
         config.scheduler = crate::SchedulerConfig::disabled();
         let labels: Vec<_> = sealed_stores(&config, None)
@@ -525,6 +536,156 @@ mod tests {
             .map(|(store, _)| store.label())
             .collect();
         assert_eq!(labels, ["secrets", "artifacts", "spaces"]);
+    }
+
+    /// Every setting that keeps a store, with where it is under a folder.
+    const STORES: [(&str, &str); 11] = [
+        ("HATCHLING_SCHEDULER_DIR", "schedules"),
+        ("HATCHLING_ARTIFACT_DIR", "artifacts"),
+        ("HATCHLING_SPACE_DIR", "spaces"),
+        ("HATCHLING_WEB_GRANTS_DIR", "sites"),
+        ("HATCHLING_BROWSER_PROFILES_DIR", "profiles"),
+        ("HATCHLING_BROWSER_CREDENTIALS_DIR", "sign-ins"),
+        ("HATCHLING_CONVERSATION_DIR", "conversation"),
+        ("HATCHLING_LIBRARY_DIR", "library"),
+        ("HATCHLING_SKILLS_DIR", "skills"),
+        ("HATCHLING_MEMORY_DIR", "memory"),
+        ("HATCHLING_GOALS_DIR", "goals"),
+    ];
+
+    /// What an install under `dir` keeps with every setting on but `off`: its
+    /// configuration, and its stores. The output gate is on unless it's `off`.
+    fn install(dir: &Path, off: &str) -> (Config, Vec<(Store, PathBuf)>) {
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let mut vars: std::collections::BTreeMap<&str, String> = STORES
+            .into_iter()
+            .map(|(setting, name)| (setting, at(name)))
+            .collect();
+        vars.insert("HATCHLING_BROKER_SOCKET", at("run/broker.sock"));
+        vars.insert("HATCHLING_AGENT_UID", String::from("1000"));
+        vars.insert("HATCHLING_VAULT_DIR", at("vault"));
+        vars.insert("HATCHLING_SKILL_TRUST_ROOTS", at("trust-roots"));
+        vars.insert("HATCHLING_SKILL_ENABLEMENTS_DIR", at("skills-enabled"));
+        if off == "HATCHLING_TRACE" {
+            vars.insert(off, String::from("off"));
+        } else {
+            vars.remove(off);
+        }
+        // These two are kept beside the schedules, and not without them.
+        if off == "HATCHLING_SCHEDULER_DIR" {
+            vars.remove("HATCHLING_CONVERSATION_DIR");
+            vars.remove("HATCHLING_LIBRARY_DIR");
+        }
+        let config = Config::parse(|key| vars.get(key).cloned()).unwrap();
+        let redaction = (off != "the output gate").then(|| RedactionConfig {
+            enabled: true,
+            dir: dir.join("red"),
+            keep_raw: true,
+            timeout: std::time::Duration::from_secs(1),
+            builtins: crate::output_gate::Builtins::ALL,
+        });
+        let stores = sealed_stores(&config, redaction.as_ref());
+        (config, stores)
+    }
+
+    /// What may have become of a store nothing looked after since its setting
+    /// was turned off.
+    #[derive(Debug, Clone, Copy)]
+    enum Damage {
+        OlderKey,
+        ShortKey,
+        NoKey,
+        Link,
+        Open,
+    }
+
+    /// Does `damage` to the store at `root`, whose key was `store`'s.
+    fn damaged(root: &Path, store: Store, damage: Damage) {
+        let key = root.join(".store-key");
+        match damage {
+            Damage::OlderKey => {
+                std::fs::remove_dir_all(root).unwrap();
+                let older = MasterKey::generate().unwrap();
+                SealedVault::open_in(root, &older, store).unwrap();
+            }
+            Damage::ShortKey => std::fs::write(&key, b"short").unwrap(),
+            Damage::NoKey => std::fs::remove_file(&key).unwrap(),
+            Damage::Link => {
+                let mut aside = root.as_os_str().to_owned();
+                aside.push(".aside");
+                std::fs::rename(root, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, root).unwrap();
+            }
+            Damage::Open => {
+                let open = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(root, open).unwrap();
+            }
+        }
+    }
+
+    /// Whichever store a setting turns off, and whatever became of its folder
+    /// since, a start opens every other store, and a rekey moves every other.
+    /// So a store must not be listed for being there: only while its setting
+    /// is on. A store added later must be in one of these settings.
+    #[test]
+    fn a_damaged_store_that_is_off_stops_no_start_and_no_rekey() {
+        let name: SecretName = "record".parse().unwrap();
+        let mut tried = std::collections::BTreeSet::from(["secrets"]);
+        let settings = STORES
+            .map(|(setting, _)| setting)
+            .into_iter()
+            .chain(["HATCHLING_TRACE", "the output gate"]);
+        for (at, setting) in settings.enumerate() {
+            for damage in [
+                Damage::OlderKey,
+                Damage::ShortKey,
+                Damage::NoKey,
+                Damage::Link,
+                Damage::Open,
+            ] {
+                let dir = crate::api_auth::tests::scratch(&format!("vault-ops-off-{at}"));
+                let (_, all) = install(&dir.0, "");
+                assert_eq!(all.len(), Store::ALL.len(), "each store is on");
+                let key = MasterKey::generate().unwrap();
+                for (store, root) in &all {
+                    std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+                    let held = Secret::new(store.label().as_bytes().to_vec()).unwrap();
+                    SealedVault::open_in(root, &key, *store)
+                        .unwrap()
+                        .store(&name, &held)
+                        .unwrap();
+                }
+                let (config, on) = install(&dir.0, setting);
+                let off = all.iter().filter(|store| !on.contains(store));
+                let mut turned_off = 0;
+                for (store, root) in off {
+                    damaged(root, *store, damage);
+                    tried.insert(store.label());
+                    turned_off += 1;
+                }
+                assert!(turned_off > 0, "{setting} turns no store off");
+                let case = format!("{setting} off, {damage:?}");
+                // A start: every store's check, then its key.
+                assert!(check_sealed_stores(&on).is_ok(), "{case}");
+                let roots: Vec<_> = on.iter().map(|(it, root)| (*it, root.as_path())).collect();
+                assert!(StoreKeys::unwrap(&key, &roots).is_ok(), "{case}");
+                // A rekey, with it still there.
+                let new = MasterKey::generate().unwrap();
+                let moved = reseal_stores(&on, &key, &new);
+                assert_eq!(moved.map(|it| it.len()).ok(), Some(on.len()), "{case}");
+                for (store, root) in &on {
+                    let read = SealedVault::open_in(root, &new, *store)
+                        .and_then(|vault| vault.fetch(&name));
+                    let held = read.map(|held| held.as_bytes() == store.label().as_bytes());
+                    assert!(matches!(held, Ok(true)), "{case}: {}", store.label());
+                }
+                // And what a start does of its own with what tracing left.
+                let left = crate::trace_store::remove_left(&config);
+                assert!(left.is_ok(), "{case}");
+            }
+        }
+        let every = Store::ALL.map(Store::label);
+        assert_eq!(tried, std::collections::BTreeSet::from(every));
     }
 
     #[test]

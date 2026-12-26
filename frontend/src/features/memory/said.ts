@@ -8,8 +8,9 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, toggle } from '../../components/ui.js';
 import type { SaidAlike, SaidFound, SaidKeeping, SaidMessage, SaidPort } from '../../session/said.js';
-import { messagesOf } from '../../session/said.js';
+import { messagesOf, sentIn } from '../../session/said.js';
 import { revealedText, revealedValue } from '../approvals/fields.js';
+import { homeChat } from '../chat/side-chats.js';
 import { isConnected, listStanding } from '../connection/standing.js';
 /** The section's heading, for what leads to it and for the keyboard once a message is gone. */
 export const SAID_ID = 'memory-said';
@@ -102,7 +103,8 @@ function row(ctx: AppContext, port: SaidPort, message: SaidMessage, find: string
         ctx.render();
     }, { variant: 'link', id: `said-more-${where}${message.id}` });
     more?.setAttribute('aria-expanded', String(isOpen));
-    const about = [message.day, message.isElsewhere ? 'In another chat' : '', message.isPasted ? 'Pasted, so perhaps someone else’s words' : '', message.isCut ? 'Only its start and end are kept' : ''].filter(words => words !== '').join(' · ');
+    const chat = sentIn(ctx.state.chats, message.chatId);
+    const about = [message.day, `${chat.slice(0, 1).toUpperCase()}${chat.slice(1)}`, message.isPasted ? 'Pasted, so perhaps someone else’s words' : '', message.isCut ? 'Only its start and end are kept' : ''].filter(words => words !== '').join(' · ');
     return h('li', { class: 'said-message', 'data-motion': `said-${where}${message.id}` }, h('div', { class: 'said-words' }, h('p', { class: 'tiny muted' }, about), h('p', {}, revealedValue(isOpen ? message.words : short)), more), remove);
 }
 /** The field that looks for words. What's typed is looked for once the owner pauses. */
@@ -165,7 +167,7 @@ export function appendSaid(ctx: AppContext, page: HTMLElement): void {
     const port = ctx.whatYouSaid;
     if (!port)
         return;
-    const section = h('section', { class: 'memory-said', 'aria-labelledby': SAID_ID }, h('h2', { class: 'idea-section-title', id: SAID_ID, tabindex: -1, 'data-motion': 'head-said' }, 'What you’ve said'), h('p', { class: 'muted' }, 'Your own messages from the chat, kept on this computer, encrypted. The agent’s answers and what’s in your files aren’t here. A password you typed can be, unless it was saved in Hatchling before: if you see one, delete it.'));
+    const section = h('section', { class: 'memory-said', 'aria-labelledby': SAID_ID }, h('h2', { class: 'idea-section-title', id: SAID_ID, tabindex: -1, 'data-motion': 'head-said' }, 'What you’ve said'), h('p', { class: 'muted' }, `Your own messages from ${homeChat(ctx) === 'the chat' ? 'the chat' : 'your chats'}, kept on this computer, encrypted. The agent’s answers and what’s in your files aren’t here. A password you typed can be, unless it was saved in Hatchling before: if you see one, delete it.`));
     page.append(section);
     const listed = port.listed(), keeping = port.keeping(), found = port.found();
     if (listed === 'off') {

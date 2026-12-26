@@ -339,10 +339,16 @@ fn left_words(left: usize) -> Option<String> {
 /// Says `text` in the owner's chat, as Hatchling. Whether an app could be
 /// told.
 pub(crate) fn tell(config: &Config, text: &str) -> bool {
+    tell_in(config, None, text)
+}
+
+/// [`tell`], in the side chat `chat` it's about: in the main one with none.
+/// Nobody is told of one that was deleted.
+pub(crate) fn tell_in(config: &Config, chat: Option<&str>, text: &str) -> bool {
     match crate::approval::random_hex("held-") {
         Ok(message_id) => {
             crate::app_stream::stream(config).event(UiEventBody::ChatMessage(ChatMessage {
-                chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+                chat_id: String::from(chat.unwrap_or(crate::api_ops::LOCAL_CHAT)),
                 message_id,
                 author: ChatAuthor::System,
                 run: None,

@@ -310,6 +310,7 @@ mod tests {
             memory: crate::MemoryConfig {
                 root: std::path::PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: crate::ArtifactConfig::disabled(),
             spaces: crate::SpaceConfig::disabled(),

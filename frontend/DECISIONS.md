@@ -4,6 +4,8 @@ The references inform layout and interaction, not user data. Comfortable is inte
 
 Main chat is a durable domain identity (`main`), not a magic title. Side chats have their own drafts, scroll and unread state. The header is a location cue; Back explicitly returns to Main. Search opens over the current workspace. Chat-list pinning, visibility, resizing and section collapse are separate states.
 
+Connected, Hatchling keeps the list of side chats, and the app shows what it lists (WO-078). Only a list that was read says a chat is gone: while it can't be read, a chat in the address stays, with what was being written in it. What a chat is at (working, waiting its turn, waiting for the owner) is said per chat, and a request made elsewhere is said over the message box of the open one, with the way there. What only the main chat can do keeps its button in a side chat, which says so and leads there. A delete names what goes and what stays before it's done. Pinning and archiving are the demo's alone for now.
+
 The optional right panel separates Activity, Approvals, Schedule and Identity with a persistent sliding selection pill. Trust-related controls remain accessible there. The portrait can collapse to the conversation center without pausing work. A stable profile prevents animation restart on unrelated snapshots; only changed words transition. Reduced motion is immediate and cancels pending text/portrait motion.
 
 Activity uses independently scrolling timeline and Markdown evidence panes, resizable split/window geometry, explicit pending rows, retained failures and child-lane ownership. Missing times are not inferred. Completed work opens its summary; following live is optional and reading an older step does not lose selection.

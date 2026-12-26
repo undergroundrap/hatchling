@@ -220,6 +220,7 @@ fn checked(
         ("decisions", decisions_said(lookup)),
         ("schedules", check_held(lookup)),
         ("blocked sites", check_blocked(lookup)),
+        ("side chats", check_side_chats(lookup)),
         ("ideas", ideas::check(lookup)),
         ("room disk", check_room_disk(lookup)),
         ("the Room", check_room(cgroup.is_some())),
@@ -1131,6 +1132,33 @@ fn decisions_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
             ),
             fix: String::from("Set HATCHLING_SCHEDULER_DIR (docs/install.md)"),
         }
+    }
+}
+
+/// Whether the broker could read the list of the owner's side chats when it
+/// last started (WO-078). The main chat works without it, so it's no problem
+/// that would stop an update.
+fn check_side_chats(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
+    let root = lookup(env::HATCHLING_SCHEDULER_DIR.name).filter(|root| !root.trim().is_empty());
+    let Some(root) = root.filter(|_| is_set(lookup(env::HATCHLING_CONVERSATION_DIR.name))) else {
+        return Finding::Fine(String::from(
+            "no conversation is kept: there's the main chat",
+        ));
+    };
+    let dir = crate::config::owner_dir_of(Path::new(&root));
+    match crate::conversation_store::side::unread_in(&dir) {
+        Ok(false) => Finding::Fine(String::from("the list of them reads")),
+        Ok(true) => Finding::Waits {
+            what: String::from(
+                "the list of your side chats can't be read: none is shown, opened or deleted, and nothing of theirs was removed. The main chat works",
+            ),
+            fix: String::from(
+                "The service's log says why (journalctl -u hatchling). If the disk was at fault, mend it and restart the service. A damaged list doesn't mend itself: if you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then",
+            ),
+        },
+        Err(error) => Finding::Unchecked(format!(
+            "whether the list of them reads isn't known: {error}"
+        )),
     }
 }
 
@@ -3334,6 +3362,35 @@ mod tests {
                 assert!(fix.contains(part), "{fix}");
             }
         }
+    }
+
+    /// A list of side chats the broker couldn't read waits for the owner, and
+    /// is no problem that would stop an update (WO-078): the main chat works.
+    #[test]
+    fn a_list_of_side_chats_that_cant_be_read_is_said() {
+        let dir = scratch("chats-unread");
+        let root = dir.join("schedules").display().to_string();
+        let owner = crate::config::owner_dir_of(Path::new(&root));
+        std::fs::create_dir_all(&owner).unwrap();
+        let fine = Finding::Fine(String::from("the list of them reads"));
+        assert_eq!(check_side_chats(&|_| Some(root.clone())), fine);
+        std::fs::write(owner.join("chats-unread"), "").unwrap();
+        let found = check_side_chats(&|_| Some(root.clone()));
+        let (text, problems) = rendered("here", &[("side chats", found)]);
+        assert_eq!(problems, 0);
+        assert!(
+            text.contains("WAITING  side chats     the list of your side chats can't be read"),
+            "{text}"
+        );
+        assert!(text.contains("The main chat works"), "{text}");
+        for unset in [
+            env::HATCHLING_SCHEDULER_DIR.name,
+            env::HATCHLING_CONVERSATION_DIR.name,
+        ] {
+            let found = check_side_chats(&|name| (name != unset).then(|| root.clone()));
+            assert!(matches!(found, Finding::Fine(_)), "{found:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Doctor reads the count the broker keeps, where the broker keeps it.

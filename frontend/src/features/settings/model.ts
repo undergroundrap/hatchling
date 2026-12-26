@@ -8,6 +8,7 @@ import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { chosenLine, field, selectField } from '../../components/ui.js';
 import { hostOf, onThisMachine, REASONING, THINKING, whereShort, whoAnswers } from '../../session/model.js';
+import { chatName, waitingChats } from '../chat/side-chats.js';
 import { applied, buttonWords, chosenIn, choiceForm, quieten, unsentBeside } from './choice.js';
 import type { Choice, Unapplied, Waiting } from './choice.js';
 import { NOT_READ } from './general-standing.js';
@@ -44,6 +45,13 @@ export function whereLine(model: ModelView): string {
     if (model.endpoint === null)
         return 'No server is set for it.';
     return onThisMachine(model.endpoint) ? 'It answers on this machine: your words stay here.' : `It answers at ${hostOf(model.endpoint)}: your words go to its provider.`;
+}
+/** Which model answers what the owner has sent already, where that waits for another chat's run (WO-078): Hatchling looks as its turn comes, not as it was sent. */
+export function waitingLine(ctx: Pick<AppContext, 'state' | 'sideChats'>): string | null {
+    const [first, ...others] = waitingChats(ctx);
+    if (first === undefined)
+        return null;
+    return others.length === 0 ? `What you sent in ${chatName(ctx, first)} waits its turn. The model in use then answers it.` : `What you sent in ${others.length + 1} chats waits its turn. The model in use then answers it.`;
 }
 /** How hard the model in use thinks, and whose setting that is, in a sentence (WO-063). */
 export function thinkingLine(model: ModelView): string {
@@ -205,9 +213,10 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
     }
     else {
         const model = state.model;
+        const waiting = waitingLine(ctx);
         const choice: Choice = { key: `model ${model.server ?? ''} ${state.model.endpoint}`, current: inUse(model), unapplied };
         const who = h('details', { class: 'more-said', id: 'model-address' }, h('summary', { 'data-tooltip': 'Its full address' }, whoAnswers(model), h('span', { class: 'sr-only' }, ', its full address')), addressLine(ctx, state.model.endpoint));
-        group.append(h('span', { class: 'row-title' }, inUse(model) ?? 'No model is set'), who, h('p', { class: 'model-facts' }, inUse(model) === null ? whereLine(model) : `${sourceLine(model)} ${whereLine(model)} ${fitLine(model)}`), chooser(ctx, port, model, refresh, choice));
+        group.append(h('span', { class: 'row-title' }, inUse(model) ?? 'No model is set'), who, h('p', { class: 'model-facts' }, inUse(model) === null ? whereLine(model) : `${sourceLine(model)} ${whereLine(model)} ${fitLine(model)}`), ...(waiting === null ? [] : [h('p', { class: 'model-facts', id: 'model-waits' }, waiting)]), chooser(ctx, port, model, refresh, choice));
         const hint = h('p', { class: 'model-hint' }, model.available === null
             ? 'Its server doesn’t list its models here: type the id it gives the model.'
             : 'These are the models on its server. To add one, fetch it there (for Ollama, ollama pull), then refresh.');

@@ -9,14 +9,14 @@
 //!
 //! A memory use's reasons are [`crate::memory_keep::said_of`]'s. A message, a
 //! skill, a goal, a query, a hook, an idea and the agent's computer have none
-//! here yet.
+//! here yet, but for a file that a side chat's run can't give the owner.
 
 use hatchling_core::browser::BrowserFailure;
 use hatchling_core::subagent::{SubagentRefusal, SubagentResult};
 use hatchling_core::{
     ApprovalRefusal, ArtifactResult, BrowserResult, BuildFailure, DeliveryRefusal, EgressResult,
-    IdeaRefusal, ScheduleRefusal, ScheduleResult, SessionResponse, SpaceRefusal, SpaceResult,
-    WebResult,
+    IdeaRefusal, RoomResult, ScheduleRefusal, ScheduleResult, SessionResponse, SpaceRefusal,
+    SpaceResult, WebResult,
 };
 
 /// What's said when the broker couldn't do it.
@@ -36,6 +36,7 @@ pub(crate) fn of(response: &SessionResponse) -> Option<&'static str> {
         SessionResponse::Space(result) => space(result),
         SessionResponse::Subagent(result) => subagent(result),
         SessionResponse::Artifact(result) => artifact(result),
+        SessionResponse::Room(result) => room(result),
         SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)
@@ -43,7 +44,6 @@ pub(crate) fn of(response: &SessionResponse) -> Option<&'static str> {
         | SessionResponse::Query(_)
         | SessionResponse::Hook(_)
         | SessionResponse::Suggest(_)
-        | SessionResponse::Room(_)
         | SessionResponse::Chat(_) => None,
     }
 }
@@ -292,6 +292,16 @@ const fn artifact(result: &ArtifactResult) -> Option<&'static str> {
         | ArtifactResult::Ideas { .. }
         | ArtifactResult::ActivationProposed { .. } => None,
     }
+}
+
+/// Of what the agent's computer does, only a file or a folder that a side
+/// chat's run was to give the owner (WO-078).
+fn room(result: &RoomResult) -> Option<&'static str> {
+    let RoomResult::NotHandedOver { reason } = result else {
+        return None;
+    };
+    (reason == crate::hand_over::IN_A_SIDE_CHAT)
+        .then_some("a side chat's run can't give the owner files: only the main chat's can")
 }
 
 const fn delivery(reason: DeliveryRefusal) -> &'static str {

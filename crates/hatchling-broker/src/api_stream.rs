@@ -7,22 +7,31 @@
 //! record), and the agent's replies on the local channel, pushed as chat
 //! messages when they arrive.
 //!
+//! What's said, done or asked in a side chat is known as that chat's
+//! (WO-078), so it isn't sent to a client that doesn't know side chats, and
+//! it goes, and none more comes, once the chat is deleted. When events make
+//! room, each chat keeps its newest messages: a busy one doesn't push a
+//! quiet one out.
+//!
 //! Sequence numbers start from the broker's start time, in microseconds,
 //! so a number from a later broker is always larger than any from an
 //! earlier one: a client resuming across a restart misses nothing, and
 //! at worst sees the retained activity again (each activity event carries
 //! its own `event_id`, which is how a client tells a repeat).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hatchling_channel::LocalHub;
+use hatchling_channel::{LocalHub, Now as Answered};
 use hatchling_core::subagent::ActivityEvent;
 use hatchling_core::ui::{UiEvent, UiEventBody, activity_state};
+use hatchling_scheduler::Timestamp;
+
+use crate::chat_status::Statuses;
 
 /// Most events the bus retains. Past it what an app can best do without is
 /// dropped first ([`Kind`]): a client resuming from before what's held
@@ -43,6 +52,14 @@ pub const PASSING_LEAST: usize = 64;
 /// whole log is read onto the bus when the broker starts.
 pub const ACTIVITY_LEAST: usize = 1024;
 
+/// How many of a chat's newest messages stay while there's anything else to
+/// drop (WO-078): 33 chats' are a little more than half of all that's held.
+pub const MESSAGES_LEAST: usize = 64;
+
+/// The most cards and browsers of side chats known by the chat they're of:
+/// past it the oldest is known no more, long after anything is said of it.
+const MOST_THINGS: usize = 1024;
+
 /// How often the follower looks for new activity.
 pub const FOLLOW_POLL: Duration = Duration::from_millis(250);
 
@@ -50,8 +67,7 @@ pub const FOLLOW_POLL: Duration = Duration::from_millis(250);
 #[derive(Debug)]
 struct Retained {
     next: u64,
-    /// Each event, and what it's worth to an app that opens later.
-    events: VecDeque<(Kind, UiEvent)>,
+    events: VecDeque<Kept>,
     /// The events that stand for a message held until a client was sent it
     /// (#1354): each one's number here, and what it's held under.
     held: BTreeMap<u64, u64>,
@@ -62,6 +78,48 @@ struct Retained {
     /// The events that say how something is now, by their numbers: the next
     /// one that says so takes the place, and this one has passed.
     now: BTreeMap<Now, u64>,
+    /// How many messages are held of each chat: a side chat's by its id.
+    messages: BTreeMap<Option<String>, usize>,
+    /// Which side chat each card and browser is of, by its id, the oldest
+    /// first: most of what's said of one names no chat.
+    things: VecDeque<(String, String)>,
+    /// The side chats deleted: nothing of one is taken in any more.
+    gone: BTreeSet<String>,
+}
+
+/// An event held.
+#[derive(Debug)]
+struct Kept {
+    /// What it's worth to an app that opens later.
+    kind: Kind,
+    /// The side chat it's of, when it's of one.
+    side: Option<String>,
+    event: UiEvent,
+}
+
+impl Kept {
+    /// Whether it's a message in a chat.
+    const fn is_message(&self) -> bool {
+        matches!(self.event.body, UiEventBody::ChatMessage(_))
+    }
+
+    /// It, as a client may be sent it.
+    fn told(&self) -> Told {
+        Told {
+            event: self.event.clone(),
+            side: self.side.is_some() || matches!(self.event.body, UiEventBody::ChatsChanged {}),
+        }
+    }
+}
+
+/// An event a client may be sent.
+#[derive(Debug, Clone)]
+pub(crate) struct Told {
+    /// It.
+    pub(crate) event: UiEvent,
+    /// Whether it's of a side chat, or of their list: only for a client that
+    /// knows them (WO-078).
+    pub(crate) side: bool,
 }
 
 /// What an event is to an app that opens later.
@@ -80,8 +138,8 @@ enum Kind {
 /// What an event says the present state of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Now {
-    /// What the agent is doing.
-    Agent,
+    /// What the agent is doing in a chat: the main one, or a side chat.
+    Agent(Option<String>),
     /// That there's a browser: the first event held of it. An app passes
     /// over whatever else it's told of a browser it doesn't know.
     Browser(String),
@@ -92,10 +150,10 @@ enum Now {
 }
 
 impl Retained {
-    /// Holds `event` as the newest.
-    fn hold(&mut self, event: UiEvent) {
+    /// Holds `event`, of the side chat `side` if it's of one, as the newest.
+    fn hold(&mut self, event: UiEvent, side: Option<String>) {
         let now = if matches!(event.body, UiEventBody::AgentStatus { .. }) {
-            Some(Now::Agent)
+            Some(Now::Agent(side.clone()))
         } else if let UiEventBody::BrowserFrame(frame) = &event.body {
             Some(Now::BrowserPage(frame.session_id.clone()))
         } else if let UiEventBody::BrowserSession(session) = &event.body {
@@ -122,14 +180,53 @@ impl Retained {
             Kind::Said
         };
         self.count(kind, usize::saturating_add);
-        self.events.push_back((kind, event));
+        let kept = Kept { kind, side, event };
+        if kept.is_message() {
+            let of = self.messages.entry(kept.side.clone()).or_default();
+            *of = of.saturating_add(1);
+        }
+        self.events.push_back(kept);
+    }
+
+    /// The card or browser `thing` is of the side chat `chat`.
+    fn know(&mut self, thing: &str, chat: &str) {
+        self.things.retain(|(known, _)| known != thing);
+        if self.things.len() >= MOST_THINGS {
+            self.things.pop_front();
+        }
+        self.things.push_back((thing.to_owned(), chat.to_owned()));
+    }
+
+    /// The side chat `body` is of, if it's of one. A card's and a browser's
+    /// is known from then on, as what's said of them next doesn't name it.
+    fn side_of(&mut self, body: &UiEventBody) -> Option<String> {
+        let (named, thing) = names(body);
+        if let Some(chat) = named {
+            if let Some(thing) = thing {
+                self.know(thing, chat);
+            }
+            return Some(chat.to_owned());
+        }
+        let thing = thing?;
+        self.things
+            .iter()
+            .find(|(known, _)| known == thing)
+            .map(|(_, chat)| chat.clone())
+    }
+
+    /// Whether `body`, of the chat `side`, is taken in: nothing of a chat
+    /// that's gone is, but that a card of its closed, which an app may still
+    /// show.
+    fn takes(&self, body: &UiEventBody, side: Option<&String>) -> bool {
+        side.is_none_or(|side| !self.gone.contains(side))
+            || matches!(body, UiEventBody::ConfirmationClosed { .. })
     }
 
     /// The event numbered `seq` is old from now on.
     fn pass(&mut self, seq: u64) {
-        let at = self.events.partition_point(|(_, event)| event.seq < seq);
-        if let Some((kind, _)) = self.events.get_mut(at) {
-            *kind = Kind::Passing;
+        let at = self.events.partition_point(|kept| kept.event.seq < seq);
+        if let Some(kept) = self.events.get_mut(at) {
+            kept.kind = Kind::Passing;
             self.count(Kind::Passing, usize::saturating_add);
         }
     }
@@ -145,18 +242,38 @@ impl Retained {
 
     /// Lets go of the event at `at`.
     fn let_go(&mut self, at: usize) {
-        let Some((kind, gone)) = self.events.remove(at) else {
+        let Some(gone) = self.events.remove(at) else {
             return;
         };
-        self.held.remove(&gone.seq);
-        self.now.retain(|_, seq| *seq != gone.seq);
-        self.count(kind, usize::saturating_sub);
+        self.held.remove(&gone.event.seq);
+        self.now.retain(|_, seq| *seq != gone.event.seq);
+        self.count(gone.kind, usize::saturating_sub);
+        if gone.is_message() {
+            if let Some(of) = self.messages.get_mut(&gone.side) {
+                *of = of.saturating_sub(1);
+            }
+        }
+    }
+
+    /// The oldest event that isn't one of its chat's newest messages
+    /// ([`MESSAGES_LEAST`]), nor stands for a held one.
+    fn oldest_spare(&self) -> Option<usize> {
+        let mut left = self.messages.clone();
+        self.events.iter().position(|kept| {
+            let newest = kept.is_message()
+                && left.get_mut(&kept.side).is_some_and(|left| {
+                    let newest = *left <= MESSAGES_LEAST;
+                    *left = left.saturating_sub(1);
+                    newest
+                });
+            !newest && !self.held.contains_key(&kept.event.seq)
+        })
     }
 
     /// Drops one event to stay within the bound: the oldest that has passed,
     /// or the oldest activity, while there's more of it than its least, or
-    /// else the oldest of all. One that stands for a held message goes only
-    /// when there's nothing else.
+    /// else the oldest of all but each chat's newest messages. One that
+    /// stands for a held message goes only when there's nothing else.
     fn drop_one(&mut self) {
         let first = if self.passing > PASSING_LEAST {
             Some(Kind::Passing)
@@ -165,11 +282,61 @@ impl Retained {
         } else {
             None
         };
-        let oldest = self.events.iter().position(|(kind, event)| {
-            !self.held.contains_key(&event.seq) && first.is_none_or(|first| *kind == first)
-        });
+        let oldest = match first {
+            Some(first) => self
+                .events
+                .iter()
+                .position(|kept| kept.kind == first && !self.held.contains_key(&kept.event.seq)),
+            None => self.oldest_spare(),
+        };
         self.let_go(oldest.unwrap_or(0));
     }
+}
+
+/// `id` when it's a side chat's: the main one has two names, as cards had
+/// one of their own.
+fn side(id: &str) -> Option<&str> {
+    (id != crate::api_ops::LOCAL_CHAT && id != "main").then_some(id)
+}
+
+/// The side chat `body` names, if it names one, and the card or the browser
+/// it's of, if it's of one.
+fn names(body: &UiEventBody) -> (Option<&str>, Option<&str>) {
+    let (chat, thing) = match body {
+        UiEventBody::ChatMessage(message) => (Some(message.chat_id.as_str()), None),
+        UiEventBody::Attachment { chat_id, .. } => (Some(chat_id.as_str()), None),
+        UiEventBody::FileIn(file) => (Some(file.chat_id.as_str()), None),
+        UiEventBody::FileOffered(file) => (Some(file.chat_id.as_str()), None),
+        UiEventBody::FileWithheld(file) => (Some(file.chat_id.as_str()), None),
+        UiEventBody::FolderOffered(folder) => (Some(folder.chat_id.as_str()), None),
+        UiEventBody::AgentStatus { chat_id, .. }
+        | UiEventBody::AgentStep { chat_id, .. }
+        | UiEventBody::MessagesJoined { chat_id, .. } => (chat_id.as_deref(), None),
+        UiEventBody::Confirmation(card) => {
+            (card.chat_id.as_deref(), Some(card.confirmation_id.as_str()))
+        }
+        UiEventBody::ConfirmationDecided {
+            confirmation_id, ..
+        }
+        | UiEventBody::ConfirmationClosed {
+            confirmation_id, ..
+        } => (None, Some(confirmation_id.as_str())),
+        UiEventBody::BrowserSession(session) => (
+            session.chat_id.as_deref(),
+            Some(session.session_id.as_str()),
+        ),
+        UiEventBody::BrowserFrame(frame) => (None, Some(frame.session_id.as_str())),
+        UiEventBody::BrowserAction(done) => (None, Some(done.session_id.as_str())),
+        UiEventBody::BrowserControl { session_id, .. }
+        | UiEventBody::BrowserCode { session_id, .. } => (None, Some(session_id.as_str())),
+        UiEventBody::Activity { .. }
+        | UiEventBody::Artifact(_)
+        | UiEventBody::Schedule(_)
+        | UiEventBody::ChatsChanged {}
+        | UiEventBody::ArtifactListed(_)
+        | UiEventBody::LibraryChanged {} => (None, None),
+    };
+    (chat.and_then(side), thing)
 }
 
 /// The API's event stream.
@@ -179,6 +346,9 @@ pub struct Bus {
     arrived: Condvar,
     /// What's told that a held message was sent to a client.
     hub: OnceLock<LocalHub>,
+    /// What each chat was said to be doing. Taken before `state`, never
+    /// while it's held.
+    statuses: Statuses,
 }
 
 impl Bus {
@@ -193,9 +363,13 @@ impl Bus {
                 activity: 0,
                 passing: 0,
                 now: BTreeMap::new(),
+                messages: BTreeMap::new(),
+                things: VecDeque::new(),
+                gone: BTreeSet::new(),
             }),
             arrived: Condvar::new(),
             hub: OnceLock::new(),
+            statuses: Statuses::new(),
         }
     }
 
@@ -246,20 +420,27 @@ impl Bus {
     /// [`Self::push`], the event standing for the message held as `held`, if
     /// it does. One no client was sent yet isn't pushed out by newer events:
     /// one that stands for none goes instead.
+    ///
+    /// What's said of a side chat that was deleted isn't held or sent
+    /// (WO-078): its number is that of the event before it.
     pub fn push_kept(&self, ts: String, body: UiEventBody, held: Option<u64>) -> u64 {
         let mut state = self.state();
+        let side = state.side_of(&body);
+        if !state.takes(&body, side.as_ref()) {
+            return state.next.saturating_sub(1);
+        }
         if is_estimate(&body)
             && state
                 .events
                 .back()
-                .is_some_and(|(_, last)| is_estimate(&last.body))
+                .is_some_and(|last| is_estimate(&last.event.body) && last.side == side)
         {
             let last = state.events.len().saturating_sub(1);
             state.let_go(last);
         }
         let seq = state.next;
         state.next = seq.saturating_add(1);
-        state.hold(UiEvent { seq, ts, body });
+        state.hold(UiEvent { seq, ts, body }, side);
         if let Some(held) = held {
             state.held.insert(seq, held);
         }
@@ -271,6 +452,46 @@ impl Bus {
         seq
     }
 
+    /// The browser `session_id` begins in the chat `chat_id`: what's said of
+    /// it is of that chat from the first, which names none (WO-078).
+    pub(crate) fn browser_in(&self, session_id: &str, chat_id: &str) {
+        if let Some(chat) = side(chat_id) {
+            self.state().know(session_id, chat);
+        }
+    }
+
+    /// The chat `id` is watched from now on: what it does is told, first as
+    /// it is now, by [`Self::answering`].
+    pub(crate) fn watched(&self, id: &str) {
+        self.statuses.watched(id);
+    }
+
+    /// The chat `id` answers `now`, by its hub's word: each chat whose status
+    /// that changes is told of.
+    pub(crate) fn answering(&self, id: &str, now: Option<Answered<'_>>) {
+        self.statuses.tell(id, now, |body| {
+            self.push(Timestamp::now().to_string(), body);
+        });
+    }
+
+    /// The side chat `id` was deleted (WO-078): what's held of it goes, and
+    /// nothing more of it is held or sent.
+    pub(crate) fn forget_chat(&self, id: &str) {
+        let mut state = self.state();
+        state.gone.insert(id.to_owned());
+        for at in (0..state.events.len()).rev() {
+            let its = |kept: &Kept| kept.side.as_deref() == Some(id);
+            if state.events.get(at).is_some_and(its) {
+                state.let_go(at);
+            }
+        }
+        state.messages.remove(&Some(id.to_owned()));
+        drop(state);
+        self.statuses.forget(id, |body| {
+            self.push(Timestamp::now().to_string(), body);
+        });
+    }
+
     /// Adds `event` as activity, with its feed state.
     pub fn push_activity(&self, event: ActivityEvent) -> u64 {
         let state = activity_state(&event.kind);
@@ -280,12 +501,19 @@ impl Bus {
     /// The retained events numbered after `seq` (all of them for `None`).
     #[must_use]
     pub fn after(&self, seq: Option<u64>) -> Vec<UiEvent> {
+        self.told_after(seq)
+            .into_iter()
+            .map(|told| told.event)
+            .collect()
+    }
+
+    /// [`Self::after`], each with whether it's of a side chat.
+    fn told_after(&self, seq: Option<u64>) -> Vec<Told> {
         self.state()
             .events
             .iter()
-            .map(|(_, event)| event)
-            .filter(|event| seq.is_none_or(|seq| event.seq > seq))
-            .cloned()
+            .filter(|kept| seq.is_none_or(|seq| kept.event.seq > seq))
+            .map(Kept::told)
             .collect()
     }
 
@@ -293,26 +521,32 @@ impl Bus {
     /// is sent: what a client that has it, or a later one, waits no
     /// longer for. None when there is none.
     #[must_use]
-    pub fn newest(&self, sent: impl Fn(&UiEvent) -> bool) -> Option<u64> {
+    pub(crate) fn newest(&self, sent: impl Fn(Told) -> bool) -> Option<u64> {
         self.state()
             .events
             .iter()
             .rev()
-            .find(|(_, event)| sent(event))
-            .map(|(_, event)| event.seq)
+            .find(|kept| sent(kept.told()))
+            .map(|kept| kept.event.seq)
     }
 
     /// The events after `seq`, waiting up to `wait` for one to arrive
     /// when there are none yet.
     #[must_use]
     pub fn wait_after(&self, seq: Option<u64>, wait: Duration) -> Vec<UiEvent> {
+        let told = self.wait_told(seq, wait);
+        told.into_iter().map(|told| told.event).collect()
+    }
+
+    /// [`Self::wait_after`], each with whether it's of a side chat.
+    pub(crate) fn wait_told(&self, seq: Option<u64>, wait: Duration) -> Vec<Told> {
         // Waits while nothing is held after the mark.
         let waiting = |state: &mut Retained| match seq {
-            Some(seq) => state.events.back().is_none_or(|(_, last)| last.seq <= seq),
+            Some(seq) => state.events.back().is_none_or(|last| last.event.seq <= seq),
             None => state.events.is_empty(),
         };
         drop(self.arrived.wait_timeout_while(self.state(), wait, waiting));
-        self.after(seq)
+        self.told_after(seq)
     }
 }
 
@@ -575,7 +809,7 @@ mod tests {
         bus.state()
             .events
             .iter()
-            .filter(|(kind, _)| *kind == of)
+            .filter(|kept| kept.kind == of)
             .count()
     }
 
@@ -586,6 +820,7 @@ mod tests {
             loading: None,
             busy: false,
             estimated,
+            chat_id: None,
         }
     }
 
@@ -626,6 +861,8 @@ mod tests {
         let working = || UiEventBody::AgentStatus {
             state: hatchling_core::ui::AgentState::Working,
             detail: String::new(),
+            chat_id: None,
+            waits_for: None,
         };
         many(&bus, 2, working);
         for _ in 0..10_000 {
@@ -725,6 +962,302 @@ mod tests {
             count(&bus, Kind::Activity),
             MAX_RETAINED - 100 - PASSING_LEAST - 6
         );
+    }
+
+    /// `body` said in the chat `id`.
+    fn chat_in(id: &str, text: &str) -> UiEventBody {
+        let mut body = chat(text);
+        if let UiEventBody::ChatMessage(message) = &mut body {
+            message.chat_id = id.to_owned();
+        }
+        body
+    }
+
+    /// What's held, by the chat each event is of: only its messages' words.
+    fn said_in(bus: &Bus, id: &str) -> Vec<String> {
+        bus.after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::ChatMessage(message) = event.body {
+                    (message.chat_id == id).then_some(message.text)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// A busy chat doesn't push a quiet one out: each keeps its newest
+    /// messages, whichever is busy, and the busy one is held to the rest
+    /// (WO-078).
+    #[test]
+    fn a_busy_chat_doesnt_push_a_quiet_one_off_the_bus() {
+        let count = |bus: &Bus, id: &str| said_in(bus, id).len();
+        for (quiet, busy) in [("local", "chat-1"), ("chat-1", "local")] {
+            let bus = Bus::starting_at(1);
+            for number in 0..MESSAGES_LEAST + 10 {
+                bus.push(String::new(), chat_in(quiet, &number.to_string()));
+            }
+            for _ in 0..2 * MAX_RETAINED {
+                bus.push(String::new(), chat_in(busy, "said"));
+            }
+            assert_eq!(bus.after(None).len(), MAX_RETAINED);
+            assert_eq!(count(&bus, quiet), MESSAGES_LEAST);
+            assert_eq!(
+                said_in(&bus, quiet).first().map(String::as_str),
+                Some("10"),
+                "its newest"
+            );
+            assert_eq!(count(&bus, busy), MAX_RETAINED - MESSAGES_LEAST);
+        }
+        // As many chats as there may be, each busy in its turn.
+        let bus = Bus::starting_at(1);
+        for chat in 0..=crate::conversation_store::side::MOST {
+            for _ in 0..200 {
+                bus.push(String::new(), chat_in(&format!("chat-{chat}"), "said"));
+            }
+        }
+        for chat in 0..=crate::conversation_store::side::MOST {
+            // Bound first: clippy 1.85 takes it for a mistake inside `assert!`.
+            let id = format!("chat-{chat}");
+            assert!(count(&bus, &id) >= MESSAGES_LEAST);
+        }
+        assert_eq!(bus.after(None).len(), MAX_RETAINED);
+    }
+
+    /// What else is said in a chat doesn't stand for its messages: a quiet
+    /// chat's one message stays, whatever came after it.
+    #[test]
+    fn files_take_the_place_of_no_message() {
+        let bus = Bus::starting_at(1);
+        bus.push(String::new(), chat_in("local", "said"));
+        many(&bus, 2 * MESSAGES_LEAST, || files_in("local"));
+        many(&bus, 2 * MAX_RETAINED, || chat_in("chat-1", "busy"));
+        assert_eq!(said_in(&bus, "local"), ["said"]);
+    }
+
+    /// Each of a side chat's cards is known to be its, however many were
+    /// asked after it, until there are too many: then the one asked longest
+    /// ago is known no more.
+    #[test]
+    fn each_card_is_known_by_its_chat_until_there_are_too_many() {
+        let bus = Bus::starting_at(1);
+        let ask = |id: &str| {
+            bus.push(String::new(), card(id, Some("chat-1")));
+        };
+        let known = |id: &str| {
+            bus.push(String::new(), decided(id));
+            let told = bus.wait_told(None, Duration::ZERO);
+            told.last().is_some_and(|told| told.side)
+        };
+        for number in 0..MOST_THINGS {
+            ask(&format!("card-{number}"));
+        }
+        assert!(known("card-0"));
+        // Asked again, it's the newest; and then one too many.
+        ask("card-0");
+        ask("one-more");
+        assert!(known("card-0"));
+        assert!(!known("card-1"));
+        assert!(known("card-2"));
+    }
+
+    fn card(id: &str, chat: Option<&str>) -> UiEventBody {
+        UiEventBody::Confirmation(hatchling_core::ui::ConfirmationRequest {
+            confirmation_id: id.to_owned(),
+            revision: 1,
+            chat_id: chat.map(str::to_owned),
+            summary: String::new(),
+            expires_at: None,
+            digest: String::new(),
+            fields: Vec::new(),
+            grant_key: None,
+            scopes: Vec::new(),
+            approve: None,
+            items: Vec::new(),
+        })
+    }
+
+    fn decided(id: &str) -> UiEventBody {
+        UiEventBody::ConfirmationDecided {
+            confirmation_id: id.to_owned(),
+            revision: 1,
+            decision: hatchling_core::ui::Decision::Deny,
+        }
+    }
+
+    fn closed(id: &str) -> UiEventBody {
+        UiEventBody::ConfirmationClosed {
+            confirmation_id: id.to_owned(),
+            revision: 1,
+            reason: hatchling_core::ui::ConfirmationClosure::Withdrawn,
+        }
+    }
+
+    fn browser(id: &str, chat: Option<&str>) -> [UiEventBody; 3] {
+        [
+            UiEventBody::BrowserSession(BrowserSession {
+                session_id: id.to_owned(),
+                chat_id: chat.map(str::to_owned),
+                title: String::new(),
+                site: String::new(),
+                state: BrowserState::Running,
+                step: String::new(),
+                last_confirmed: String::new(),
+            }),
+            UiEventBody::BrowserFrame(BrowserFrame {
+                session_id: id.to_owned(),
+                sequence: 1,
+                captured_at: String::new(),
+                title: String::new(),
+                image: None,
+            }),
+            UiEventBody::BrowserAction(BrowserAction {
+                session_id: id.to_owned(),
+                by: Actor::Agent,
+                narration: String::new(),
+            }),
+        ]
+    }
+
+    fn files_in(chat_id: &str) -> UiEventBody {
+        UiEventBody::Attachment {
+            chat_id: chat_id.to_owned(),
+            message_id: String::new(),
+            author: ChatAuthor::Agent,
+            artifact_id: String::new(),
+            revision: 1,
+            text: String::new(),
+        }
+    }
+
+    /// Everything said, done or asked in `chat`, or in the main one, whose
+    /// cards go by either of its names.
+    fn all_of(chat: Option<&str>, main: &str) -> Vec<UiEventBody> {
+        let tag = chat.unwrap_or(main);
+        let mut all = vec![
+            chat_in(tag, "said"),
+            files_in(tag),
+            UiEventBody::AgentStatus {
+                state: hatchling_core::ui::AgentState::Working,
+                detail: String::new(),
+                chat_id: chat.map(str::to_owned),
+                waits_for: None,
+            },
+            UiEventBody::AgentStep {
+                tool: None,
+                tokens: None,
+                loading: None,
+                estimated: false,
+                busy: false,
+                chat_id: chat.map(str::to_owned),
+            },
+            UiEventBody::MessagesJoined {
+                count: 1,
+                chat_id: chat.map(str::to_owned),
+            },
+            card(&format!("card-{tag}"), Some(tag)),
+            decided(&format!("card-{tag}")),
+            closed(&format!("card-{tag}")),
+        ];
+        all.extend(browser(&format!("web-{tag}"), Some(tag)));
+        all
+    }
+
+    /// Each event of a side chat is known to be, those that name only a card
+    /// or a browser too, and none of the main chat's is, by either of its
+    /// names (WO-078).
+    #[test]
+    fn an_event_is_known_by_the_chat_its_of() {
+        let bus = Bus::starting_at(1);
+        for main in ["local", "main"] {
+            for body in all_of(None, main) {
+                bus.push(String::new(), body);
+            }
+        }
+        bus.push(String::new(), card("card-none", None));
+        let sides = |bus: &Bus| -> Vec<bool> {
+            let told = bus.wait_told(None, Duration::ZERO);
+            told.iter().map(|told| told.side).collect()
+        };
+        assert_eq!(sides(&bus), [false; 23]);
+        let bus = Bus::starting_at(1);
+        for body in all_of(Some("chat-1"), "local") {
+            bus.push(String::new(), body);
+        }
+        bus.push(String::new(), UiEventBody::ChatsChanged {});
+        assert_eq!(sides(&bus), [true; 12]);
+    }
+
+    /// A deleted chat's events go, those that name only its card or its
+    /// browser too, and none of its comes any more but that a card of its
+    /// was closed: an app may still show it. The others' stay (WO-078).
+    #[test]
+    fn a_deleted_chats_events_go_and_no_more_come() {
+        let bus = Bus::starting_at(1);
+        let chats = [None, Some("chat-1"), Some("chat-2")];
+        for chat in chats {
+            for body in all_of(chat, "local") {
+                bus.push(String::new(), body);
+            }
+        }
+        let before = bus.after(None);
+        assert_eq!(before.len(), 33);
+        bus.forget_chat("chat-1");
+        let kept = bus.after(None);
+        let rest: Vec<UiEvent> = before
+            .into_iter()
+            .filter(|event| !(12..=22).contains(&event.seq))
+            .collect();
+        assert_eq!(kept, rest);
+        for body in all_of(Some("chat-1"), "local") {
+            bus.push(String::new(), body);
+        }
+        let late = bus.after(kept.last().map(|event| event.seq));
+        let late: Vec<UiEventBody> = late.into_iter().map(|event| event.body).collect();
+        assert_eq!(late, [closed("card-chat-1")]);
+        bus.push(String::new(), chat_in("chat-2", "goes on"));
+        assert_eq!(said_in(&bus, "chat-2"), ["said", "goes on"]);
+        // Nothing it left is counted any more: the bus holds as many as it
+        // may, and each chat its newest.
+        many(&bus, MAX_RETAINED, || chat_in("chat-2", "said"));
+        assert_eq!(bus.after(None).len(), MAX_RETAINED);
+        assert_eq!(said_in(&bus, "local"), ["said"]);
+    }
+
+    /// An estimate takes the place of one of the same chat's run alone.
+    #[test]
+    fn an_estimate_takes_no_other_chats_place() {
+        let of = |chat: Option<&str>| UiEventBody::AgentStep {
+            tool: None,
+            tokens: Some(1),
+            loading: None,
+            estimated: true,
+            busy: false,
+            chat_id: chat.map(str::to_owned),
+        };
+        let bus = Bus::starting_at(1);
+        for chat in [None, None, Some("chat-1"), Some("chat-1"), None] {
+            bus.push(String::new(), of(chat));
+        }
+        assert_eq!(seqs(&bus.after(None)), [2, 4, 5]);
+    }
+
+    /// What one chat does now is held though another's is told after it.
+    #[test]
+    fn each_chat_says_what_it_does_now() {
+        let bus = Bus::starting_at(1);
+        for chat in [None, Some("chat-1"), None, Some("chat-1")] {
+            for body in all_of(chat, "local").drain(2..3) {
+                bus.push(String::new(), body);
+            }
+        }
+        assert_eq!(count(&bus, Kind::Said), 2);
+        assert_eq!(count(&bus, Kind::Passing), 2);
+        bus.push(String::new(), chat("x"));
+        many(&bus, MAX_RETAINED, || step(None, false));
+        let kept = seqs(&bus.after(None));
+        assert_eq!(kept.get(..3), Some(&[3, 4, 5][..]));
     }
 
     /// Months of a schedule's comings and goings leave the chat where it is.

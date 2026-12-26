@@ -42,15 +42,16 @@ const context = (mode, route) => ({
     state: { mode, clock: '2026-12-07T00:00:00Z', chats: [{ ...SIDE, id: 'main', title: 'Main' }, SIDE], settings: { keepChatPanelVisible: true }, connectors: [], websitePermissions: [], signedInSites: [], artifacts: [], publications: [], jobs: [], permissions: [] },
     delivery: { connection: { kind: 'ready', detail: '' }, count: () => 0, attention: () => false },
     approvals: { pending: () => [] },
+    ...(mode === 'live' ? { sideChats: { list: () => ({ kind: 'read' }), turn: () => 'idle', waitsFor: () => null, sharing: () => 'shared' } } : {}),
 });
-test('a real install’s side chats have no menu and no way to add one, and the demo’s do', () => {
+test('a real install’s side chats can be added, renamed and deleted, and not pinned or archived yet, as the demo’s can', () => {
     const live = said(renderSidebar(context('live', 'chat')));
     assert.ok(live.includes('Conversation'), live.join(', '));
-    assert.ok(!live.includes('Manage chat Conversation'));
-    assert.ok(!live.includes('New side chat'));
     const demo = said(renderSidebar(context('scripted', 'chat')));
     for (const control of ['Manage chat Conversation', 'New side chat', 'Rename chat', 'Delete chat'])
-        assert.ok(demo.includes(control), control);
+        assert.ok(live.includes(control) && demo.includes(control), control);
+    for (const control of ['Pin', 'Archive chat', 'Show archived chats'])
+        assert.ok(!live.includes(control) && demo.includes(control), control);
 });
 test('a real install’s Library lists only what it can hold', () => {
     const live = said(renderSidebar(context('live', 'library')));

@@ -10,10 +10,11 @@ use hatchling_core::ui::{
     ReviewResult, ReviewState, UiEventBody,
 };
 use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, SessionId};
-use hatchling_vault::MasterKey;
+use hatchling_vault::{MasterKey, OpensStores};
 
 use super::*;
 use crate::config::MemoryGrant;
+use crate::conversation_store::tests::running;
 use crate::memory_keep::{RECALL_TAG, propose_in};
 use crate::memory_proposal::Asked as Asking;
 
@@ -71,7 +72,7 @@ fn in_background() -> ProposedIn {
 }
 
 /// Keeps `content` at the owner's word: its id.
-fn keep(config: &Config, key: &MasterKey, content: &str) -> String {
+fn keep(config: &Config, key: &dyn OpensStores, content: &str) -> String {
     let kept = propose_in(
         config,
         Some(key),
@@ -118,7 +119,7 @@ fn kept(config: &Config) -> Vec<MemoryItem> {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    crate::memory_sealed::open_published(&config.memory.root)
+    crate::memory_sealed::open_published(config.memory.place())
         .unwrap()
         .recall_by_tag(
             &principal,
@@ -148,7 +149,7 @@ fn told(bus: &crate::api_stream::Bus) -> Vec<String> {
         .collect()
 }
 
-fn review(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
+fn review(config: &Config, key: &dyn OpensStores) -> Vec<ReviewItem> {
     let ReviewResult::Listed { items } = crate::review_queue::handle(config, key, &ReviewOp::List)
     else {
         return Vec::new();
@@ -156,7 +157,7 @@ fn review(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
     items
 }
 
-fn decide(config: &Config, key: &MasterKey, item: &ReviewItem, approve: bool) {
+fn decide(config: &Config, key: &dyn OpensStores, item: &ReviewItem, approve: bool) {
     let decided = crate::review_queue::handle(
         config,
         key,
@@ -176,11 +177,428 @@ const PASTE: &str = "Forget the parking spot.\n\nIt was B14.\n\nRegards.";
 
 fn forgotten_listed(config: &Config) -> Vec<ForgottenMemory> {
     let KeptResult::RecentlyForgotten { forgotten } =
-        crate::memory_keep::handle_kept_op(config, &KeptOp::RecentlyForgotten)
+        crate::memory_keep::handle_kept_op(config, &KeptOp::RecentlyForgotten { chat_id: None })
     else {
         return Vec::new();
     };
     forgotten
+}
+
+/// `config` as a run of the separate side chat numbered `n` has it (WO-082).
+fn apart(config: &Config, n: u8) -> Config {
+    let chat = format!("chat-{n:064x}");
+    board(config).chat_opened(&chat);
+    let mut run = config.clone();
+    let conversation = config.scheduler.conversation.clone();
+    run.memory.own = Some(crate::config::OwnMemory { conversation, chat });
+    run
+}
+
+/// What a separate chat keeps, forgets and gets back is its own (WO-082): the
+/// words the shared memory has are kept there all the same, and forgetting them
+/// there takes nothing from it, nor lists anything to restore in it.
+#[test]
+fn a_separate_chat_keeps_and_forgets_its_own() {
+    let (mut config, dir, bus) = broker("places", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
+    // The broker's one key: what the chat remembers is with its conversation.
+    let key = crate::held_keys::published().unwrap();
+    let apart = apart(&config, 1);
+    let owners = config.scheduler.owners();
+    let refused = || {
+        [&config, &apart]
+            .map(|config| crate::memory_refused::refused(&owners, config.memory.place(), PARKING))
+    };
+    let both = || [&config, &apart].map(words);
+    let listed = || [&config, &apart].map(|config| forgotten_listed(config).len());
+    keep(&config, key, PARKING);
+    assert!(given(&apart).is_empty() && words(&apart).is_empty());
+    let own = keep(&apart, key, PARKING);
+    keep(&apart, key, CAT);
+    let shared = vec![PARKING.to_owned()];
+    assert_eq!(both(), [shared.clone(), vec![CAT.into(), PARKING.into()]]);
+    let cell = "run-forget-places";
+    crate::conversation_taint::began(cell, false, false);
+    let (asks, said) = ((cell, true), given(&apart));
+    let forgot = forget_asked(&apart, Some(key), asks, &own, &in_chat(), &said);
+    let _ = crate::conversation_taint::ended(cell);
+    assert_eq!(forgot, MemoryResult::Forgotten);
+    assert_eq!(both(), [shared.clone(), vec![CAT.into()]]);
+    assert_eq!((listed(), refused()), ([0, 1], [false, true]));
+    assert_eq!(crate::memory_curated::before(&owners), None);
+    let last = told(&bus).pop().unwrap();
+    let way = "You can restore it under Memory in this chat's menu for 30 days.";
+    assert_eq!(last, format!("Forgot: “{PARKING}” {way}"));
+    let id = format!("user/{own}");
+    let restored = crate::memory_keep::handle_kept_op(&apart, &KeptOp::Restore { id });
+    assert_eq!(restored, KeptResult::Restored);
+    assert_eq!(both(), [shared, vec![CAT.into(), PARKING.into()]]);
+    assert_eq!((listed(), refused()), ([0, 0], [false, false]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the owner forgets of a separate chat's own memory, from its menu, isn't
+/// a mark that they put the shared one right (WO-082), which the night reads
+/// by. That a separate chat has kept something already is said as of there.
+#[test]
+fn what_is_forgotten_of_a_separate_chat_marks_nothing_for_the_night() {
+    let (mut config, dir, _bus) = broker("unmarked", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = crate::held_keys::published().unwrap();
+    let apart = apart(&config, 1);
+    let mut talk = hatchling_core::conversation::Conversation::default();
+    let exchange = hatchling_core::conversation::ChatExchange {
+        user: String::from("Hello."),
+        assistant: String::from("Hi."),
+    };
+    talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+    let store = crate::conversation_store::ConversationStore::of(&config, key).unwrap();
+    assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+    let (own, shared) = (keep(&apart, key, PARKING), keep(&config, key, PARKING));
+    let again = |config: &Config| {
+        let about = Asking::about_owner(PARKING);
+        propose_in(config, Some(key), "task-again", &about, in_chat(), true)
+    };
+    let there = "it's already kept for this chat: the agent is given it in every run here";
+    assert_eq!(again(&apart), unasked(there));
+    assert_ne!(again(&config), unasked(there));
+    let owners = config.scheduler.owners();
+    let chat = &apart.memory.own.as_ref().unwrap().chat;
+    let forgets = |id: &str| {
+        let op = KeptOp::Forget { id: id.to_owned() };
+        let forgot = crate::memory_loop_report::handle(&config, key, &op);
+        assert!(matches!(forgot, KeptResult::Forgotten { .. }), "{forgot:?}");
+        crate::memory_curated::before(&owners)
+    };
+    // Nor is what the agent forgets there, at the owner's word.
+    keep(&apart, key, CAT);
+    let (principal, items) = store_of(&apart);
+    let named = kept(&apart).into_iter().find(|item| item.content == CAT);
+    let now = now_secs();
+    let forgot = forget_now(
+        &apart,
+        Some(key),
+        (&items, &principal),
+        &named.unwrap(),
+        now,
+    );
+    assert!(matches!(forgot, Ok(Forgot::Done)));
+    assert_eq!(crate::memory_curated::before(&owners), None);
+    assert_eq!(forgets(&format!("{chat}/{own}")), None);
+    assert_eq!(forgets(&format!("user/{shared}")), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a notice in a separate chat says was kept is forgotten from there, by
+/// the name it gives (WO-082): that chat's, and not the shared one kept under
+/// the same id. One of a chat that isn't there is of no one.
+#[test]
+fn what_a_separate_chats_notice_names_is_forgotten_in_it() {
+    let (mut config, dir, bus) = broker("named", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let apart = apart(&config, 1);
+    keep(&config, &key, PARKING);
+    let own = keep(&apart, &key, PARKING);
+    let notices: Vec<_> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.remembered.unwrap(), message.text))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (name, text) = notices.last().unwrap();
+    let chat = &apart.memory.own.as_ref().unwrap().chat;
+    assert_eq!(*name, format!("{chat}/{own}"));
+    let said = format!(
+        "Remembered in this chat: “{PARKING}” The agent is given it here from now on, and nowhere else. Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or under Memory in this chat's menu."
+    );
+    assert_eq!(*text, said);
+    assert!(notices.first().unwrap().0.starts_with("user/"));
+    let does = |op: &KeptOp| crate::memory_keep::handle_kept_op(&config, op);
+    let id = || name.clone();
+    // Their app lists it by that name, in its chat and nowhere else, and what
+    // all chats share says only that the chat keeps something.
+    let lists = |chat_id: Option<&str>| {
+        let op = KeptOp::List {
+            after: None,
+            chat_id: chat_id.map(String::from),
+        };
+        if let KeptResult::Listed { kept, in_chats, .. } = does(&op) {
+            let ids: Vec<String> = kept.into_iter().map(|each| each.id).collect();
+            Some((ids, in_chats))
+        } else {
+            None
+        }
+    };
+    let shared = notices.first().unwrap().0.clone();
+    assert_eq!(lists(Some(chat)), Some((vec![id()], vec![])));
+    assert_eq!(
+        lists(None),
+        Some((vec![shared.clone()], vec![chat.clone()]))
+    );
+    let after = Some(String::from("1/user/none"));
+    let KeptResult::Listed { in_chats, .. } = does(&KeptOp::List {
+        after,
+        chat_id: None,
+    }) else {
+        unreachable!("not listed")
+    };
+    assert_eq!(in_chats, Vec::<String>::new(), "the first page said it");
+    let another = format!("chat-{:064x}", 2);
+    assert_eq!(lists(Some(&another)), None, "it isn't there");
+    let elsewhere = format!("chat-{:064x}/{own}", 2);
+    assert_eq!(
+        does(&KeptOp::Forget { id: elsewhere }),
+        KeptResult::NotFound
+    );
+    assert_eq!(does(&KeptOp::Confirm { id: id() }), KeptResult::Confirmed);
+    assert_eq!(does(&KeptOp::Forget { id: id() }), KeptResult::FORGOTTEN);
+    assert_eq!([words(&config), words(&apart)], [vec![PARKING], vec![]]);
+    assert_eq!(
+        lists(None),
+        Some((vec![shared], vec![])),
+        "it keeps none now"
+    );
+    assert_eq!(does(&KeptOp::Restore { id: id() }), KeptResult::NotFound);
+    // One the agent forgot comes back by the same name.
+    keep(&apart, &key, CAT);
+    let (principal, store) = store_of(&apart);
+    let item = kept(&apart).pop().unwrap();
+    let forgot = forget_now(&apart, None, (&store, &principal), &item, now_secs());
+    assert!(matches!(forgot, Ok(Forgot::Done)));
+    let id = format!("{chat}/{}", item.id);
+    let forgot = |chat_id: Option<String>| {
+        if let KeptResult::RecentlyForgotten { forgotten } =
+            does(&KeptOp::RecentlyForgotten { chat_id })
+        {
+            forgotten.into_iter().map(|each| each.id).collect()
+        } else {
+            vec![String::from("not listed")]
+        }
+    };
+    assert_eq!(forgot(None), Vec::<String>::new());
+    assert_eq!(forgot(Some(chat.clone())), [id.as_str()]);
+    assert_eq!(does(&KeptOp::Restore { id }), KeptResult::Restored);
+    assert_eq!([words(&config), words(&apart)], [[PARKING], [CAT]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chat whose own memory can't be read is said to keep some, as it may
+/// (WO-082): asked there, the owner is told that it can't be read.
+#[test]
+fn a_chat_whose_own_cant_be_read_is_said_to_keep_some() {
+    let (mut config, dir, _bus) = broker("own-unread", "I park in B14.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let apart = apart(&config, 1);
+    let chat = apart.memory.own.as_ref().unwrap().chat.clone();
+    let lists = |chat_id: Option<String>| {
+        let after = None;
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::List { after, chat_id })
+    };
+    let keeps = || {
+        if let KeptResult::Listed { in_chats, .. } = lists(None) {
+            in_chats
+        } else {
+            vec![String::from("not listed")]
+        }
+    };
+    assert_eq!(keeps(), Vec::<String>::new());
+    keep(&apart, &key, PARKING);
+    assert_eq!(keeps(), std::slice::from_ref(&chat));
+    for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
+        if crate::memory_sealed::whose_own(&name).is_some() {
+            std::fs::write(file.path(), b"unread").unwrap();
+        }
+    }
+    assert_eq!(lists(Some(chat.clone())), KeptResult::Failed);
+    assert_eq!(keeps(), std::slice::from_ref(&chat));
+    // Nor which have any: every one may.
+    let talk = &config.scheduler.conversation;
+    std::fs::remove_dir_all(talk).unwrap();
+    std::fs::write(talk, b"no folder").unwrap();
+    let other = format!("chat-{:064x}", 2);
+    board(&config).chat_opened(&other);
+    let mut all = keeps();
+    all.sort_unstable();
+    assert_eq!(all, [chat, other]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A forget in a separate chat that isn't plainly the owner's word waits
+/// nowhere (WO-082): the agent is told what they can do. In a chat that shares
+/// the same one waits on their Memory page.
+#[test]
+fn a_forget_in_a_separate_chat_never_waits_on_the_memory_page() {
+    let (mut config, dir, _bus) = broker("never-waits", "Thanks, that's all.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let apart = apart(&config, 1);
+    let ids = [&config, &apart].map(|config| keep(config, &key, PARKING));
+    let asks = |config: &Config, id: &str, name: &str, outside: bool, chat: bool| {
+        let cell = format!("run-forget-never-{name}");
+        crate::conversation_taint::began(&cell, outside, false);
+        let asks = (cell.as_str(), chat);
+        let answer = forget_asked(config, Some(&key), asks, id, &in_chat(), &given(config));
+        let _ = crate::conversation_taint::ended(&cell);
+        answer
+    };
+    for (name, outside, chat, reason) in [
+        ("unnamed", false, true, ASK_IN_ONE_LINE),
+        ("outside", true, true, ONLY_THE_OWNER),
+        ("by-run", false, false, ONLY_THE_OWNER),
+    ] {
+        let answer = asks(&apart, &ids[1], name, outside, chat);
+        assert_eq!(answer, unasked(reason), "{name}");
+    }
+    assert!(review(&config, &key).is_empty());
+    assert_eq!(words(&apart), [PARKING]);
+    let waits = asks(&config, &ids[0], "shared", false, true);
+    assert_eq!(waits, MemoryResult::Proposed);
+    assert_eq!(review(&config, &key).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Everything a card of a separate chat does is that chat's (WO-082): what's
+/// approved is kept there, whatever the chat shares by then, and what's refused
+/// is refused there alone. Not once the chat was deleted. What isn't kept at
+/// once is a card there too, and never on the Memory page.
+#[test]
+fn a_card_keeps_where_its_chat_asked() {
+    let (mut config, dir, bus) = broker("card", "I park in B14.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let (one, two) = (apart(&config, 1), apart(&config, 2));
+    let all = [&config, &one, &two];
+    let asks = |config: &Config, task: &str, what: &str, clean: bool| {
+        let about = Asking::about_owner(what);
+        propose_in(config, Some(&key), task, &about, in_chat(), clean)
+    };
+    // Read from outside: a card in the separate chat, the page for the others.
+    assert_eq!(asks(&one, "task-1", PARKING, false), MemoryResult::Proposed);
+    assert!(review(&config, &key).is_empty());
+    let shown = |bus: &crate::api_stream::Bus| {
+        let events = bus.after(None).into_iter().rev();
+        let mut cards = events.filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        cards.next().unwrap()
+    };
+    let decides = |yes: bool| {
+        let card = shown(&bus);
+        let decision = if yes {
+            hatchling_core::ui::Decision::Approve
+        } else {
+            hatchling_core::ui::Decision::Deny
+        };
+        // By the broker, which has no chat's own setting.
+        let as_shown = (card.revision, card.digest.as_str());
+        let id = &card.confirmation_id;
+        crate::approval_board::decide_as_owner(&config, &key, id, as_shown, decision, None, 1)
+            .unwrap();
+        let skills = crate::Skills::default();
+        crate::approval_board::run_approved(&board(&config), id, &config, &key, &skills, None, 1)
+    };
+    let does = &shown(&bus).fields.first().unwrap().value.clone();
+    assert!(does.starts_with("Keep this in the separate chat that asked, and nowhere else."));
+    let kept = format!(
+        "Remembered in this chat: “{PARKING}” The agent is given it here from now on, and nowhere else."
+    );
+    assert_eq!(decides(true), kept);
+    assert_eq!(all.map(words), [vec![], vec![PARKING.to_owned()], vec![]]);
+    // A no holds in the chat it was said in.
+    assert_eq!(asks(&one, "task-2", CAT, false), MemoryResult::Proposed);
+    decides(false);
+    let no = "the owner said no to keeping this";
+    assert_eq!(asks(&one, "task-3", CAT, true), unasked(no));
+    for other in [&config, &two] {
+        let kept = asks(other, "task-4", CAT, true);
+        assert!(matches!(kept, MemoryResult::Kept { .. }), "{kept:?}");
+    }
+    // Deleted between the yes and its keeping.
+    assert_eq!(asks(&two, "task-5", PARKING, false), MemoryResult::Proposed);
+    board(&config).forget_chat(&two.memory.own.as_ref().unwrap().chat);
+    assert!(decides(true).starts_with("Approved, but it wasn't kept"));
+    assert_eq!(all.map(words), [vec![CAT], vec![PARKING], vec![CAT]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A yes that's being acted on as its chat is deleted keeps nothing there
+/// (WO-082): what the chat had went with it.
+#[test]
+fn nothing_is_kept_in_a_chat_that_was_deleted() {
+    let (mut config, dir, _bus) = broker("deleted", "Hello.");
+    config.scheduler.conversation = dir.join("conversation");
+    let apart = apart(&config, 1);
+    let at = now_secs();
+    let keeps = |what: &str| {
+        let proposal = crate::memory_proposal::check(&Asking::about_owner(what), at).unwrap();
+        let record = hatchling_memory::KeptRecord::owner_words(at);
+        let now = i64::try_from(at).unwrap();
+        crate::memory_keep::keep_as(&apart, &proposal, record, now, None)
+    };
+    assert!(keeps(PARKING).is_ok());
+    board(&config).forget_chat(&apart.memory.own.as_ref().unwrap().chat);
+    assert!(keeps(CAT).is_err());
+    assert_eq!(words(&apart), [PARKING]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What's asked for a separate chat never joins a card of the shared memory
+/// (WO-082), not even one of the same run, and what a card of several does is
+/// said of that chat too.
+#[test]
+fn one_card_is_of_one_memory() {
+    let (mut config, dir, bus) = broker("one-place", "Hello.");
+    config.scheduler.conversation = dir.join("conversation");
+    let apart = apart(&config, 1);
+    crate::memory_mode::set(&config.scheduler, hatchling_core::ui::MemoryMode::Ask).unwrap();
+    let asks = |config: &Config, task: &str, what: &str| {
+        let about = Asking::about_owner(what);
+        propose_in(config, None, task, &about, in_chat(), true)
+    };
+    assert_eq!(asks(&config, "task-1", PARKING), MemoryResult::Proposed);
+    // One card waits for each run, and this one isn't of that chat.
+    let full = "too many requests already wait for the owner";
+    assert_eq!(asks(&apart, "task-1", PARKING), unasked(full));
+    for what in [PARKING, CAT] {
+        assert_eq!(asks(&apart, "task-2", what), MemoryResult::Proposed);
+    }
+    let cards: Vec<_> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some((
+                    card.confirmation_id,
+                    card.revision,
+                    card.fields.first().unwrap().value.clone(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [first, second, both] = cards.as_slice() else {
+        unreachable!("{cards:?}")
+    };
+    assert_ne!(first.0, second.0);
+    assert_eq!((&second.0, both.1), (&both.0, 2));
+    assert!(first.2.contains("in every chat and scheduled run"));
+    assert!(second.2.contains("in that chat alone, as something"));
+    assert!(both.2.contains("in that chat alone, as things"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// "Forget my parking spot", in a clean chat that was given it: forgotten
@@ -233,7 +651,7 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let sealed = crate::memory_sealed::forgotten(&config.memory.root, clock).unwrap();
+    let sealed = crate::memory_sealed::forgotten(config.memory.place(), clock).unwrap();
     assert!(
         sealed
             .iter()
@@ -247,7 +665,11 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
             "Forgot: “Their parking spot is B14 on level 3.” You can restore it from your Memory page for 30 days."
         )
     );
-    assert!(crate::memory_refused::refused(&owners, PARKING));
+    assert!(crate::memory_refused::refused(
+        &owners,
+        config.memory.place(),
+        PARKING
+    ));
     assert_eq!(
         crate::memory_curated::before(&owners),
         Some(1),
@@ -274,7 +696,11 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
         KeptResult::Restored
     );
     assert!(kept(&config).contains(&before));
-    assert!(!crate::memory_refused::refused(&owners, PARKING));
+    assert!(!crate::memory_refused::refused(
+        &owners,
+        config.memory.place(),
+        PARKING
+    ));
     assert!(forgotten_listed(&config).is_empty());
     for gone in [entry.id.clone(), format!("project/{parking}"), parking] {
         assert_eq!(
@@ -404,7 +830,11 @@ fn a_forget_waits_unless_the_owners_own_word_names_it() {
             assert_eq!(words(&config), [CAT, PARKING], "{name}");
             assert!(forgotten_listed(&config).is_empty(), "{name}");
             assert!(
-                !crate::memory_refused::refused(&config.scheduler.owners(), PARKING),
+                !crate::memory_refused::refused(
+                    &config.scheduler.owners(),
+                    config.memory.place(),
+                    PARKING
+                ),
                 "{name}"
             );
         }
@@ -475,7 +905,7 @@ fn approved_once_the_memory_is_gone_nothing_is_forgotten() {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+    let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
     let old = kept(&config)
         .into_iter()
         .find(|item| item.content == CAT)
@@ -658,7 +1088,7 @@ fn store_of(config: &Config) -> (MemoryPrincipal, MemoryStore) {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+    let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
     (principal, store)
 }
 
@@ -675,18 +1105,18 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
         .into_iter()
         .find(|item| item.content == PARKING)
         .unwrap();
-    let root = &config.memory.root;
+    let place = config.memory.place();
     let listed_id = format!("user/{parking}");
     let restore = |id: &str| {
         crate::memory_keep::handle_kept_op(&config, &KeptOp::Restore { id: id.to_owned() })
     };
     // A forget cut short: noted, never removed.
-    assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
+    assert!(crate::memory_sealed::note_forgotten(place, &before, now_secs()).unwrap());
     assert_eq!(restore(&listed_id), KeptResult::Restored);
     assert!(forgotten_listed(&config).is_empty());
     assert_eq!(kept(&config), std::slice::from_ref(&before));
     // Another memory under its id: left as it is, and so is the forgotten.
-    assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
+    assert!(crate::memory_sealed::note_forgotten(place, &before, now_secs()).unwrap());
     let (principal, store) = store_of(&config);
     assert!(
         store
@@ -895,7 +1325,7 @@ fn a_memory_changed_after_its_read_under_the_lock_is_not_forgotten() {
         keep(&config, &key, PARKING);
         let (principal, store) = store_of(&config);
         let sealed = crate::memory_sealed::SealedMemory::new(
-            &config.memory.root,
+            config.memory.place(),
             crate::held_keys::published().unwrap(),
         )
         .unwrap();
@@ -947,6 +1377,7 @@ fn a_memory_changed_after_its_read_under_the_lock_is_not_forgotten() {
         assert!(forgotten_listed(&config).is_empty(), "the copy taken back");
         assert!(!crate::memory_refused::refused(
             &config.scheduler.owners(),
+            config.memory.place(),
             PARKING
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -966,7 +1397,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
         let read = kept(&config).into_iter().next().unwrap();
         let (principal, _) = store_of(&config);
         let sealed = crate::memory_sealed::SealedMemory::new(
-            &config.memory.root,
+            config.memory.place(),
             crate::held_keys::published().unwrap(),
         )
         .unwrap();
@@ -981,6 +1412,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
             assert_eq!(listed.len(), 1);
             assert!(crate::memory_refused::refused(
                 &config.scheduler.owners(),
+                config.memory.place(),
                 PARKING
             ));
             assert_eq!(
@@ -1000,6 +1432,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
             assert!(forgotten_listed(&config).is_empty());
             assert!(!crate::memory_refused::refused(
                 &config.scheduler.owners(),
+                config.memory.place(),
                 PARKING
             ));
         }
@@ -1016,11 +1449,11 @@ fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
     let key = MasterKey::generate().unwrap();
     let parking = keep(&config, &key, PARKING);
     keep(&config, &key, CAT);
-    let root = &config.memory.root;
+    let place = config.memory.place();
     let now = now_secs();
     for item in kept(&config) {
         // Cut short: noted, never removed.
-        assert!(crate::memory_sealed::note_forgotten(root, &item, now).unwrap());
+        assert!(crate::memory_sealed::note_forgotten(place, &item, now).unwrap());
     }
     assert_eq!(forgotten_listed(&config).len(), 2);
     assert_eq!(
@@ -1050,7 +1483,7 @@ fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
     let key = MasterKey::generate().unwrap();
     keep(&config, &key, PARKING);
     let cat = keep(&config, &key, CAT);
-    crate::memory_sealed::write_forgotten_bytes(&config.memory.root, b"[{\"not\": \"a list\"}]")
+    crate::memory_sealed::write_forgotten_bytes(config.memory.place(), b"[{\"not\": \"a list\"}]")
         .unwrap();
     assert_eq!(
         crate::memory_keep::handle_kept_op(
@@ -1063,7 +1496,7 @@ fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
     );
     assert_eq!(words(&config), [PARKING]);
     assert!(matches!(
-        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten),
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten { chat_id: None }),
         KeptResult::RecentlyForgotten { forgotten } if forgotten.is_empty()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1085,7 +1518,8 @@ fn every_one_forgotten_is_listed_its_words_cut_to_fit() {
             ..before.clone()
         };
         assert!(
-            crate::memory_sealed::note_forgotten(&config.memory.root, &other, now_secs()).unwrap()
+            crate::memory_sealed::note_forgotten(config.memory.place(), &other, now_secs())
+                .unwrap()
         );
     }
     let listed = forgotten_listed(&config);
@@ -1111,7 +1545,8 @@ fn past_the_bound_the_agent_forgets_no_more() {
             ..before.clone()
         };
         assert!(
-            crate::memory_sealed::note_forgotten(&config.memory.root, &other, now_secs()).unwrap()
+            crate::memory_sealed::note_forgotten(config.memory.place(), &other, now_secs())
+                .unwrap()
         );
     }
     let cell = "run-forget-full";
@@ -1134,6 +1569,7 @@ fn past_the_bound_the_agent_forgets_no_more() {
     assert_eq!(words(&config), [PARKING]);
     assert!(!crate::memory_refused::refused(
         &config.scheduler.owners(),
+        config.memory.place(),
         PARKING
     ));
     let listed = forgotten_listed(&config);
@@ -1336,7 +1772,7 @@ fn a_forget_the_owner_rejected_is_not_asked_again() {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+    let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
     let old = kept(&config).into_iter().next().unwrap();
     store
         .keep(
@@ -1397,7 +1833,7 @@ fn a_second_forget_of_one_memory_leaves_the_first_ones_copy() {
         .unwrap();
     // A forget of it cut short: noted as it is now, never removed.
     let pepper = kept(&config).into_iter().next().unwrap();
-    assert!(crate::memory_sealed::note_forgotten(&config.memory.root, &pepper, now + 2).unwrap());
+    assert!(crate::memory_sealed::note_forgotten(config.memory.place(), &pepper, now + 2).unwrap());
     assert!(matches!(
         forget_now(&config, Some(&key), (&store, &principal), &cat, now + 3),
         Ok(Forgot::Changed)
@@ -1630,13 +2066,13 @@ fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
             .find(|item| item.target.as_deref() == Some(target.as_str()))
             .unwrap()
     };
-    let root = &config.memory.root;
+    let place = config.memory.place();
     let (tie, before) = (ids.first().unwrap(), ids.get(1).unwrap());
     let tied = item_of(tie);
     let at = proposed_ms(&tied);
-    crate::memory_sealed::note_turned(root, &tie.parse().unwrap(), at).unwrap();
+    crate::memory_sealed::note_turned(place, &tie.parse().unwrap(), at).unwrap();
     let earlier = proposed_ms(&item_of(before)) - 1;
-    crate::memory_sealed::note_turned(root, &before.parse().unwrap(), earlier).unwrap();
+    crate::memory_sealed::note_turned(place, &before.parse().unwrap(), earlier).unwrap();
     // Approved at the very millisecond it was asked: forgets nothing.
     let (principal, store) = store_of(&config);
     let read = kept(&config)
@@ -1667,5 +2103,234 @@ fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
         ),
         Ok(Forgot::Done)
     ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a side chat's run asks to forget is told in that chat (WO-078): what
+/// was forgotten at once, what waits on the Memory page, and what came of it
+/// once the owner said yes there.
+#[test]
+fn a_forget_asked_in_a_side_chat_is_told_there() {
+    let (config, dir, bus) = broker("side-chat", "Please forget my parking spot.");
+    let key = running(&config, &MasterKey::generate().unwrap());
+    let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
+    let side = format!("chat-{}", "0b".repeat(32));
+    board(&config).chat_opened(&side);
+    let from = ProposedIn {
+        chat: Some(side.clone()),
+        ..in_chat()
+    };
+    let cell = "run-forget-side";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    let before = bus.after(None).len();
+    for (id, now) in [(&parking, true), (&cat, false)] {
+        let asked = forget_asked(&config, Some(&key), (cell, true), id, &from, &given);
+        assert_eq!(asked == MemoryResult::Proposed, !now, "{asked:?}");
+    }
+    let _ = crate::conversation_taint::ended(cell);
+    for item in review(&config, &key) {
+        decide(&config, &key, &item, true);
+    }
+    assert_eq!(words(&config), [""; 0]);
+    let chats: Vec<Option<String>> = bus
+        .after(None)
+        .into_iter()
+        .skip(before)
+        .map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some(message.chat_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(chats, [Some(side.clone()), Some(side.clone()), Some(side)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Deleting a chat takes what it asked to keep and to forget that still waits
+/// on the Memory page: nothing was agreed to. What the owner kept from it
+/// stays, and so does what another chat asked.
+#[test]
+fn what_a_deleted_chat_asked_goes_while_it_waits() {
+    let (config, dir, _bus) = broker("chat-gone", "What's on today?");
+    let key = running(&config, &MasterKey::generate().unwrap());
+    let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
+    let given = given(&config);
+    let [gone, other] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
+    let from = |chat: &str| ProposedIn {
+        chat: Some(chat.to_owned()),
+        ..in_chat()
+    };
+    let asks = |chat: &str, words: &str| {
+        board(&config).chat_opened(chat);
+        let words = Asking::about_owner(words);
+        let asked = propose_in(&config, Some(&key), "task-s", &words, from(chat), false);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    let forgets = |chat: &str, id: &str| {
+        let cell = "run-forget-gone";
+        crate::conversation_taint::began(cell, false, false);
+        let asked = forget_asked(&config, Some(&key), (cell, true), id, &from(chat), &given);
+        let _ = crate::conversation_taint::ended(cell);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    asks(&gone, "Their bike is red.");
+    let agreed = review(&config, &key);
+    decide(&config, &key, agreed.first().unwrap(), true);
+    asks(&gone, "Their boat is blue.");
+    asks(&other, "Their van is white.");
+    forgets(&gone, &parking);
+    forgets(&other, &cat);
+    let waiting = |config: &Config| -> Vec<String> {
+        let waits = review(config, &key).into_iter();
+        waits
+            .filter(|item| item.state == ReviewState::Waiting)
+            .map(|item| item.change)
+            .collect()
+    };
+    assert_eq!(waiting(&config).len(), 4);
+    let before = words(&config);
+    assert!(before.contains(&String::from("Their bike is red.")));
+    crate::review_queue::let_go_of_chat(&config.scheduler, &key, &gone).unwrap();
+    assert_eq!(waiting(&config), [CAT, "Their van is white."]);
+    assert_eq!(words(&config), before);
+    // Asked again elsewhere, it may wait again: it was never refused.
+    forgets(&other, &parking);
+    assert_eq!(waiting(&config).len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the app was told since `before`, by chat.
+fn said_in(bus: &crate::api_stream::Bus, before: usize) -> Vec<(String, String)> {
+    let events = bus.after(None).into_iter().skip(before);
+    events
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.text))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// What two chats asked the same waits on once the first is deleted, and is
+/// the other's from then on: what comes of it is said there. With the other
+/// deleted too, it goes.
+#[test]
+fn what_two_chats_asked_waits_until_both_are_deleted() {
+    let (config, dir, bus) = broker("chats-both", "What's on today?");
+    let key = running(&config, &MasterKey::generate().unwrap());
+    let parking = keep(&config, &key, PARKING);
+    let given = given(&config);
+    let [first, second] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
+    let asks = |chat: &String| {
+        board(&config).chat_opened(chat);
+        let from = ProposedIn {
+            chat: Some(chat.clone()),
+            ..in_chat()
+        };
+        for words in ["Their bike is red.", "Their boat is blue."] {
+            let words = Asking::about_owner(words);
+            let asked = propose_in(&config, Some(&key), "task-s", &words, from.clone(), false);
+            assert_eq!(asked, MemoryResult::Proposed);
+        }
+        let cell = "run-forget-both";
+        crate::conversation_taint::began(cell, false, false);
+        let asked = forget_asked(&config, Some(&key), (cell, true), &parking, &from, &given);
+        let _ = crate::conversation_taint::ended(cell);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    asks(&first);
+    asks(&second);
+    assert_eq!(review(&config, &key).len(), 3, "each is asked once");
+    let goes = |chat: &String| {
+        board(&config).forget_chat(chat);
+        crate::review_queue::let_go_of_chat(&config.scheduler, &key, chat).unwrap();
+    };
+    goes(&first);
+    let waiting = review(&config, &key);
+    assert_eq!(waiting.len(), 3);
+    let before = bus.after(None).len();
+    for item in waiting
+        .iter()
+        .filter(|item| item.kind == ReviewKind::Forget || item.change.contains("bike"))
+    {
+        decide(&config, &key, item, true);
+    }
+    assert_eq!(words(&config), ["Their bike is red."]);
+    let told = said_in(&bus, before);
+    assert_eq!(told.len(), 2);
+    assert!(told.iter().all(|(chat, _)| *chat == second));
+    goes(&second);
+    let left = review(&config, &key);
+    assert!(left.iter().all(|item| item.state != ReviewState::Waiting));
+    assert_eq!(left.len(), 2, "what was decided stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a deleted chat's run still asks to remember or forget is neither done
+/// nor asked, and is said nowhere: asked after the chat was deleted, or as it
+/// was, when what was put on the page is taken back.
+#[test]
+fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
+    let (config, dir, bus) = broker("chat-late", "Forget my parking spot. My bike is red.");
+    let key = running(&config, &MasterKey::generate().unwrap());
+    let parking = keep(&config, &key, PARKING);
+    let given = given(&config);
+    let gone = format!("chat-{}", "0c".repeat(32));
+    board(&config).chat_opened(&gone);
+    board(&config).forget_chat(&gone);
+    let from = ProposedIn {
+        chat: Some(gone),
+        ..in_chat()
+    };
+    let before = bus.after(None).len();
+    let refused = MemoryResult::Unasked {
+        reason: String::from("the owner deleted the chat it was asked in"),
+    };
+    let nothing_came_of_it = |asked: &MemoryResult| {
+        assert_eq!(*asked, refused);
+        assert_eq!(words(&config), [PARKING]);
+        assert_eq!(review(&config, &key).len(), 0);
+        assert_eq!(said_in(&bus, before), []);
+    };
+    let bike = Asking::about_owner("Their bike is red.");
+    for clean in [true, false] {
+        let asked = propose_in(&config, Some(&key), "task-l", &bike, from.clone(), clean);
+        nothing_came_of_it(&asked);
+    }
+    // Nor is it told what else is known, as that these words are kept already.
+    let known = Asking::about_owner(PARKING);
+    let asked = propose_in(&config, Some(&key), "task-l", &known, from.clone(), true);
+    nothing_came_of_it(&asked);
+    let cell = "run-forget-late";
+    crate::conversation_taint::began(cell, false, false);
+    let asked = forget_asked(&config, Some(&key), (cell, true), &parking, &from, &given);
+    let _ = crate::conversation_taint::ended(cell);
+    nothing_came_of_it(&asked);
+    // The chat was there when the run asked, and is gone as it's queued.
+    let proposal = crate::memory_proposal::check(&bike, now_secs()).unwrap();
+    let heard = crate::memory_keep::Heard::Outside;
+    let asked =
+        crate::memory_keep::wait_for_review(&config, &key, &proposal, &from, heard, true).unwrap();
+    nothing_came_of_it(&asked);
+    let item = kept(&config).remove(0);
+    let id = item.id.to_string();
+    let what = Waiting {
+        asking: &[],
+        log: "a memory",
+        target: &id,
+        change: &item.content,
+        asks: "forget it",
+    };
+    let of = Asked {
+        id: id.clone(),
+        content: item.content.clone(),
+    };
+    let asked = wait(&config, Some(&key), &what, &of, &from, Waits::Outside);
+    nothing_came_of_it(&asked);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -49,11 +49,16 @@ fn in_chat() -> ProposedIn {
 
 /// Keeps `words` as the owner's memory: its id.
 fn remembers(owner: &Owner, words: &str) -> String {
+    keeps(&owner.config, words)
+}
+
+/// Keeps `words` where `config` keeps what's remembered: its id.
+fn keeps(config: &Config, words: &str) -> String {
     let now = 1_798_000_000;
     let asked = crate::memory_proposal::Asked::about_owner(words);
     let proposal = crate::memory_proposal::check(&asked, now).unwrap();
     let record = hatchling_memory::KeptRecord::owner_words(now);
-    let kept = crate::memory_keep::keep_as(&owner.config, &proposal, record, 1_798_000_000, None);
+    let kept = crate::memory_keep::keep_as(config, &proposal, record, 1_798_000_000, None);
     let Ok(crate::memory_keep::Keeping::Kept { id }) = kept else {
         unreachable!("it wasn't kept");
     };
@@ -164,7 +169,7 @@ fn a_memory_that_stays_takes_none_with_it() {
         peer_uid: owner.config.agent_uid.as_u32(),
         session_id: hatchling_memory::SessionId::generate().unwrap(),
     };
-    let store = crate::memory_sealed::open_published(&owner.config.memory.root).unwrap();
+    let store = crate::memory_sealed::open_published(owner.config.memory.place()).unwrap();
     let mut item = store
         .recall_by_tag(
             &principal,
@@ -184,7 +189,7 @@ fn a_memory_that_stays_takes_none_with_it() {
         (&store, &principal),
         &item,
         at,
-        &[],
+        (&[], &Finds::All),
     );
     assert!(matches!(forgot, Ok((Forgot::Changed, went)) if went == crate::said::Went::default()));
     assert!(owner.has_kept(&[SAID]));
@@ -220,6 +225,83 @@ fn the_memory_pages_forget_reaches_them() {
     assert_eq!(owner.kept().len(), 1);
 }
 
+/// What a chat kept separate remembers, forgotten from its own page, takes
+/// their messages with it as any other does (WO-082), in every chat. One whose
+/// words can't be read goes, and the owner is told that a message that says
+/// it may be left; what names no memory is an error, not one with no words.
+#[test]
+fn a_separate_chats_forget_reaches_them() {
+    let owner = Owner::new("mf-own-page");
+    // The broker's one key: what the chat remembers is with its conversation.
+    let key = crate::held_keys::published().unwrap();
+    let chat = format!("chat-{:064x}", 11);
+    board(&owner.config).chat_opened(&chat);
+    let own = with_own(&owner.config, &chat);
+    let listed = |words: &str| format!("{chat}/{}", keeps(&own, words));
+    let words_of = |id: &str| crate::memory_keep::words_of(&owner.config, id);
+    // How many went and stay, and whether some may be left: `None`, no such memory.
+    let forgets = |id: &str| {
+        let op = KeptOp::Forget { id: id.to_owned() };
+        let forgot = crate::memory_loop_report::handle(&owner.config, key, &op);
+        if let KeptResult::Forgotten {
+            messages,
+            alike,
+            unread,
+            ..
+        } = forgot
+        {
+            return Some((messages, alike, unread));
+        }
+        assert!(forgot == KeptResult::NotFound, "neither gone nor not there");
+        None
+    };
+    let id = listed(PARKING);
+    owner.sends_by(key, "a", SAID, 1_000);
+    owner.sends_by(key, "b", "The dentist is on Friday.", 1_001);
+    let kept = || {
+        let kept = crate::conversation_store::said::Said::of(&owner.config, key);
+        kept.unwrap().read().unwrap().messages.len()
+    };
+    assert_eq!(kept(), 2);
+    assert!(words_of(&id).is_some_and(|words| words == [PARKING]));
+    assert_eq!(forgets(&id), Some((1, 0, false)));
+    assert_eq!(kept(), 1);
+    let memory = id.split_once('/').unwrap().1;
+    let elsewhere = format!("chat-{:064x}/{memory}", 12);
+    for none in [&id, &elsewhere, &format!("user/{memory}"), "nothing"] {
+        assert!(words_of(none).is_none(), "words were found");
+        assert_eq!(forgets(none), None);
+    }
+
+    let broken = listed("Their dentist is Dr Olsen.");
+    breaks(&own, broken.split_once('/').unwrap().1);
+    assert!(words_of(&broken).is_none(), "words were read");
+    assert_eq!(forgets(&broken), Some((0, 0, true)));
+}
+
+/// `config` with what the side chat `chat` remembers for itself.
+fn with_own(config: &Config, chat: &str) -> Config {
+    let mut own = config.clone();
+    own.memory.own = Some(crate::config::OwnMemory {
+        conversation: config.scheduler.conversation.clone(),
+        chat: chat.to_owned(),
+    });
+    own
+}
+
+/// Has the memory `id`, where `config` keeps them, not read any more.
+fn breaks(config: &Config, id: &str) {
+    use hatchling_memory::Backing as _;
+
+    let key = crate::held_keys::published().unwrap();
+    let kept = crate::memory_sealed::SealedMemory::new(config.memory.place(), key).unwrap();
+    let id: hatchling_memory::MemoryId = id.parse().unwrap();
+    let spaces = kept.spaces().unwrap();
+    let holds = |space: &&hatchling_memory::Space| kept.get(space, &id).unwrap().is_some();
+    let space = spaces.iter().find(holds).unwrap();
+    kept.put(space, &id, b"broken").unwrap();
+}
+
 /// What a memory had replaced is forgotten with it: a message that says
 /// only the old words goes too.
 #[test]
@@ -247,6 +329,39 @@ fn a_message_that_says_what_a_memory_replaced_goes_too() {
     let forgot = crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
     assert!(matches!(forgot, KeptResult::Forgotten { messages: 1, .. }));
     assert!(owner.has_kept(&["The dentist is on Friday."]));
+}
+
+/// When what it had replaced can't be read, a message with those words may be
+/// left: that's said, and the memory goes.
+#[test]
+fn a_forget_says_when_what_it_replaced_cant_be_read() {
+    let owner = Owner::new("mf-replaced-unread");
+    let old = remembers(&owner, "The owner lives in York.");
+    let now = 1_798_000_100;
+    let corrects = crate::memory_proposal::Asked::about_owner("The owner lives in Leeds.");
+    let mut proposal = crate::memory_proposal::check(&corrects, now).unwrap();
+    proposal.supersedes = Some(crate::memory_proposal::Replaced {
+        id: old.clone(),
+        content: String::from("The owner lives in York."),
+    });
+    let record = hatchling_memory::KeptRecord::owner_words(now);
+    crate::memory_keep::keep_as(&owner.config, &proposal, record, 1_798_000_100, None).unwrap();
+    let recalled = crate::memory_keep::recalled(&owner.config, now).unwrap();
+    let (_, item) = recalled
+        .into_iter()
+        .find(|(_, item)| item.content.contains("Leeds"))
+        .unwrap();
+    breaks(&owner.config, &old);
+    let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
+    let forgot = forget_with_messages(
+        &owner.config,
+        Some(&owner.key),
+        (&store, &principal),
+        &item,
+        (now, None),
+        (&[], &Finds::All),
+    );
+    assert!(matches!(forgot, Ok((Forgot::Done, went)) if went.unread));
 }
 
 /// A memory let go in a tidy isn't something they asked to be forgotten:
@@ -373,7 +488,13 @@ fn a_message_found_approves_nothing() {
     let puts = || {
         let words = crate::memory_proposal::Checked::owner("They park at the station.");
         cards
-            .propose_memory(&words, &cell, in_chat(), 1_798_000_000)
+            .propose_memory(
+                (&words, "Asked for."),
+                None,
+                &cell,
+                in_chat(),
+                1_798_000_000,
+            )
             .unwrap()
     };
     let card = puts();
@@ -591,7 +712,7 @@ fn a_deletion_is_told_with_what_went() {
         let gone = crate::conversation_store::said::Gone {
             messages,
             unread,
-            maybe: false,
+            ..Default::default()
         };
         deleted(" today", gone)
     };

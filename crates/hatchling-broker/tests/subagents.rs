@@ -113,6 +113,7 @@ fn config(base: &Path) -> Config {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
@@ -943,6 +944,7 @@ fn agent_parent(
         model_probed: None,
         run_subagent: false,
         run_chat: false,
+        run_apart: false,
         run_history: Vec::new(),
         run_earlier: Vec::new(),
         run_now: None,

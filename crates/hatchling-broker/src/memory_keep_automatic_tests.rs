@@ -57,7 +57,7 @@ fn recalled(config: &Config, tag: &str) -> Vec<hatchling_memory::MemoryItem> {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    crate::memory_sealed::open_published(&config.memory.root)
+    crate::memory_sealed::open_published(config.memory.place())
         .unwrap()
         .recall_by_tag(
             &principal,
@@ -101,7 +101,13 @@ const FIRST: &str = " Memory is now automatic: what you tell the agent about you
 
 /// What the owner's list says is kept.
 fn listed(config: &Config) -> Vec<Kept> {
-    if let KeptResult::Listed { kept, .. } = handle_kept_op(config, &KeptOp::List { after: None }) {
+    if let KeptResult::Listed { kept, .. } = handle_kept_op(
+        config,
+        &KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
+    ) {
         Some(kept)
     } else {
         None
@@ -142,6 +148,74 @@ fn kept_before(config: &Config, count: usize, record: &KeptRecord, tag: &str) {
             )
             .unwrap();
     }
+}
+
+/// The owner is told of a memory in the side chat it was kept from, with the
+/// link to forget it (WO-078). Once that chat is deleted, what its run still
+/// proposes isn't kept, and nothing is told, in the main chat either.
+#[test]
+fn a_memory_kept_in_a_side_chat_is_told_there() {
+    let (config, dir) = broker("side-chat");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    let board = board(&config);
+    board.attach(Arc::clone(&bus));
+    let id = format!("chat-{}", "0a".repeat(32));
+    board.chat_opened(&id);
+    let from = || ProposedIn {
+        chat: Some(id.clone()),
+        ..in_chat()
+    };
+    let keep = |words: &str| {
+        let asked = Asked::about_owner(words);
+        propose_in(&config, None, "task-a", &asked, from(), true)
+    };
+    let first = kept_as(&keep("They live in Bath."));
+    board.forget_chat(&id);
+    assert!(matches!(
+        keep("Their cat is Pip."),
+        MemoryResult::Unasked { .. }
+    ));
+    assert_eq!(listed(&config).len(), 1);
+    let told: Vec<_> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.remembered))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(told, [(id, Some(format!("user/{first}")))]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chat deleted while its run's memory was looked at, after the first look
+/// at whether it's there: nothing is kept, and nothing told.
+#[test]
+fn a_chat_deleted_right_before_the_write_keeps_nothing() {
+    let (config, dir) = broker("side-chat-late");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    let board = board(&config);
+    board.attach(Arc::clone(&bus));
+    let id = format!("chat-{}", "0b".repeat(32));
+    board.chat_opened(&id);
+    let from = ProposedIn {
+        chat: Some(id.clone()),
+        ..in_chat()
+    };
+    let words = Asked::about_owner("Their cat is Pip.");
+    let checked = crate::memory_proposal::check(&words, now()).unwrap();
+    board.forget_chat(&id);
+    let late = super::keep_at_once(&config, &checked, &from, now());
+    assert!(
+        matches!(&late, MemoryResult::Unasked { reason } if reason == super::CHAT_DELETED),
+        "the run isn't told that its chat is gone"
+    );
+    assert!(listed(&config).is_empty(), "it was kept");
+    assert_eq!(told(&bus), [""; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A memory kept automatically with a description: the owner is told what
@@ -329,6 +403,76 @@ fn a_conversation_that_read_from_outside_or_ask_me_puts_it_on_a_card() {
         MemoryResult::Proposed
     );
     assert!(recalled(&config, RECALL_TAG).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each card says why its memory waits, in the broker's words (WO-082): that
+/// it was read from outside, that the owner has it ask first, that they said
+/// no to it before, or that as many as may be were kept that day.
+#[test]
+fn a_card_says_why_its_memory_waits() {
+    use super::{Heard, asks_because, waits_because};
+    let whys = [
+        asks_because((true, false), true, Heard::Pasted),
+        asks_because((true, true), true, Heard::Outside),
+        asks_because((true, true), true, Heard::Clean),
+        asks_because((false, true), true, Heard::Clean),
+        asks_because((false, false), true, Heard::Clean),
+        asks_because((false, true), true, Heard::Pasted),
+        asks_because((false, true), true, Heard::Outside),
+        asks_because((false, true), false, Heard::Clean),
+    ];
+    let distinct: std::collections::BTreeSet<_> = whys.into_iter().collect();
+    assert_eq!(distinct.len(), whys.len());
+    let [
+        no_pasted,
+        no_outside,
+        said_no,
+        asks,
+        full,
+        pasted,
+        outside,
+        later,
+    ] = whys;
+    let no = "You said no to keeping these words before, and they're asked ";
+    assert!(no_pasted.starts_with(no) && no_pasted.contains("from words you pasted"));
+    assert!(no_outside.starts_with(no) && no_outside.contains("that read from outside"));
+    assert!(said_no.starts_with("You said no to keeping these words before"));
+    assert!(asks.starts_with("You have Hatchling ask before it keeps anything"));
+    assert!(full.starts_with("As many memories as may be were kept"));
+    assert_eq!(pasted, waits_because(true, Heard::Pasted));
+    assert_eq!(outside, waits_because(true, Heard::Outside));
+    assert_eq!(later, waits_because(false, Heard::Clean));
+    let (config, dir) = broker("card-why");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    board(&config).attach(Arc::clone(&bus));
+    let puts = |task: &str, what: &str, clean: bool| {
+        let asked = propose_in(
+            &config,
+            None,
+            task,
+            &Asked::about_owner(what),
+            in_chat(),
+            clean,
+        );
+        assert_eq!(asked, MemoryResult::Proposed);
+        let last = bus.after(None).into_iter().rev().find_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card.fields)
+            } else {
+                None
+            }
+        });
+        let fields = last.unwrap().into_iter();
+        let mut why = fields.filter(|field| field.label == "Why it waits");
+        why.next().unwrap().value
+    };
+    assert_eq!(puts("task-1", "They live in Bath.", false), outside);
+    let recent = KeptRecord::automatic(None, Some(String::from("local")), now() - 60);
+    kept_before(&config, MAX_AUTOMATIC_PER_DAY, &recent, RECALL_TAG);
+    assert_eq!(puts("task-2", "They cycle to work.", true), full);
+    crate::memory_mode::set(&config.scheduler, Mode::Ask).unwrap();
+    assert_eq!(puts("task-3", "They like tea.", true), asks);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -770,7 +914,11 @@ fn a_forgotten_memorys_words_are_never_kept_again_without_the_owner() {
         ),
         KeptResult::FORGOTTEN
     );
-    let refused = crate::memory_refused::refused(&config.scheduler.owners(), "Pepper is a cat.");
+    let refused = crate::memory_refused::refused(
+        &config.scheduler.owners(),
+        config.memory.place(),
+        "Pepper is a cat.",
+    );
     let again = propose_in(&config, None, "task-f2", &asked, in_chat(), true);
     let kept = recalled(&config, RECALL_TAG);
     let _ = std::fs::remove_dir_all(&dir);
@@ -825,7 +973,8 @@ fn a_denied_or_skipped_cards_words_are_refused_past_a_restart() {
         Decision::Approve,
         Some(&[0]),
     );
-    let refused = |words: &str| crate::memory_refused::refused(&owners, words);
+    let refused =
+        |words: &str| crate::memory_refused::refused(&owners, config.memory.place(), words);
     let found = [
         refused("They hate mornings."),
         refused("They like tea."),
@@ -1016,4 +1165,22 @@ fn the_runs_trail_says_unsaid_words_without_them() {
         }),
         Some(most)
     );
+}
+
+/// What a side chat's run is told of its chat alone is fixed text too, and
+/// goes into its trail whole.
+#[test]
+fn the_runs_trail_says_a_side_chats_reasons_whole() {
+    for reason in [
+        super::CHAT_DELETED,
+        super::ALREADY_KEPT_HERE,
+        crate::memory_forget::ASK_IN_ONE_LINE,
+        crate::memory_forget::ONLY_THE_OWNER,
+    ] {
+        let unasked = hatchling_core::SessionResponse::Memory(MemoryResult::Unasked {
+            reason: reason.to_owned(),
+        });
+        let said = crate::run_trail::said_of(&unasked);
+        assert_eq!(said.as_deref(), Some(reason));
+    }
 }

@@ -53,10 +53,14 @@ const open = async (...answers) => {
 const system = { seq: 1, ts: '', body: { kind: 'chat_message', chat_id: 'local', message_id: 'n', author: 'system', text: 'Deleted the message you wrote.' } };
 const words = live => live.found().messages.map(message => message.words);
 test('a message reads as the page shows it, and as the file has it', () => {
-    assert.deepEqual(messageOf(kept(7, 'Anselm has the wrench.')), { id: 'said/7', day: 'Nov 3, 2026', words: 'Anselm has the wrench.', isPasted: false, isCut: false, isElsewhere: false });
-    assert.deepEqual(messageOf(kept(7, 'x', { chat_id: 'chat-2', pasted: true, cut: true })), { id: 'said/7', day: 'Nov 3, 2026', words: 'x', isPasted: true, isCut: true, isElsewhere: true });
+    assert.deepEqual(messageOf(kept(7, 'Anselm has the wrench.')), { id: 'said/7', day: 'Nov 3, 2026', words: 'Anselm has the wrench.', isPasted: false, isCut: false, chatId: 'main' });
+    assert.deepEqual(messageOf(kept(7, 'x', { chat_id: 'chat-2', pasted: true, cut: true })), { id: 'said/7', day: 'Nov 3, 2026', words: 'x', isPasted: true, isCut: true, chatId: 'chat-2' });
     assert.match(writtenOf(kept(7, 'Two\nlines.')), /^\n---- Nov 3, 2026, 12:00\sPM\n\nTwo\nlines\.\n$/u);
-    assert.match(writtenOf(kept(7, 'x', { chat_id: 'chat-2', pasted: true, cut: true })), /PM · in another chat · pasted, so perhaps someone else’s words · only its start and end were kept\n/u);
+    assert.match(writtenOf(kept(7, 'x', { chat_id: 'chat-2', pasted: true, cut: true })), /PM · in a side chat · pasted, so perhaps someone else’s words · only its start and end were kept\n/u);
+    // With more than one chat, each says its own, by the name the owner gave it.
+    const chats = [{ id: 'chat-2', title: 'Taxes' }];
+    assert.match(writtenOf(kept(7, 'x', { chat_id: 'chat-2' }), chats), /PM · in “Taxes”\n/u);
+    assert.match(writtenOf(kept(7, 'x'), chats), /PM · in the main chat\n/u);
 });
 test('nothing is read until the page opens, and only while there’s a connection', async () => {
     const { live, client, asked } = surface([first([kept(2, 'b'), kept(1, 'a')])]);
@@ -284,6 +288,14 @@ test('a download is all of them, page after page, in one file', async () => {
     const [name, text] = files[0];
     assert.equal(name, 'hatchling-what-you-said-2026-11-03.txt');
     assert.match(text, /^What you’ve said to Hatchling: 3 messages, the newest first, as of Nov 3, 2026, 12:00\sPM\.\n\n---- [^\n]+\n\nÜnï\n\n---- [^\n]+\n\nb\n\n---- [^\n]+\n\na\n$/u);
+});
+test('the file says of each message which chat it was sent in, once there’s more than one', async () => {
+    const parts = [];
+    const client = new FakeClient([first([kept(2, 'b', { chat_id: 'chat-2' }), kept(1, 'a')])]);
+    const live = new LiveSaid(client, () => { }, () => 'r', all => parts.push(...all), () => AT, () => [{ id: 'chat-2', title: 'Taxes' }]);
+    assert.equal((await live.download()).ok, true);
+    const file = parts.map(part => new TextDecoder().decode(part)).join('');
+    assert.match(file, /· in “Taxes”\n\nb\n\n---- [^\n]+ · in the main chat\n\na\n$/u);
 });
 test('the file is named by the day it’s saved on', async () => {
     const names = [];

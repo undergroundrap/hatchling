@@ -1,5 +1,5 @@
 use hatchling_core::conversation::{Bounds, Conversation, MAX_EXCHANGES};
-use hatchling_vault::{MasterKey, Secret, Store};
+use hatchling_vault::{MasterKey, SealedVault, Secret, Store};
 
 use super::*;
 use crate::Config;
@@ -12,8 +12,10 @@ fn kept(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
     (config, scratch, MasterKey::generate().unwrap())
 }
 
-fn vault<'k>(config: &'k Config, key: &'k MasterKey) -> SealedVault<'k> {
-    SealedVault::open_in(&config.scheduler.conversation, key, Store::CONVERSATION).unwrap()
+fn vault<'k>(config: &'k Config, key: &'k MasterKey) -> Entries<'k> {
+    SealedVault::open_in(&config.scheduler.conversation, key, Store::CONVERSATION)
+        .unwrap()
+        .into()
 }
 
 fn said(at: u64) -> ChatExchange {
@@ -57,7 +59,7 @@ fn numbers(from: u64, to: u64, tainted: bool) -> Vec<(u64, bool)> {
     (from..to).map(|number| (number, tainted)).collect()
 }
 
-fn plant(vault: &SealedVault<'_>, name: &str, bytes: &[u8]) {
+fn plant(vault: &Entries<'_>, name: &str, bytes: &[u8]) {
     vault
         .store(
             &name.parse().unwrap(),
@@ -66,7 +68,7 @@ fn plant(vault: &SealedVault<'_>, name: &str, bytes: &[u8]) {
         .unwrap();
 }
 
-fn exists(vault: &SealedVault<'_>, name: &str) -> bool {
+fn exists(vault: &Entries<'_>, name: &str) -> bool {
     vault.exists(&name.parse().unwrap())
 }
 

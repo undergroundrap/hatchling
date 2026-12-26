@@ -417,6 +417,9 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
         .followup
         .as_ref()
         .filter(|run| run.channel == "local" || run.channel == IDEAS_PAGE)
+        // Not from a side chat yet (WO-078), nor from what one asked to have
+        // done later: the page is read by the main chat's runs.
+        .filter(|_| config.scheduler.asked_in.is_none())
     else {
         return unasked("Only a chat, or a run for the Ideas page, may suggest ideas.");
     };
@@ -1512,6 +1515,7 @@ pub(crate) mod tests {
 
     /// A run that doesn't speak to the owner can't fill their page: a
     /// scheduled run for the chat's feed page, a hook's, or no run at all.
+    /// Nor can a side chat's run yet (WO-078).
     #[test]
     fn only_a_run_that_speaks_to_the_owner_may_suggest() {
         let dir = scratch("speaks");
@@ -1521,6 +1525,14 @@ pub(crate) mod tests {
                 reason(&result).starts_with("Only a chat"),
                 "{channel:?}: {result:?}"
             );
+        }
+        // Nor from what one asked to have done later, for the chat or for the
+        // page (WO-082).
+        for channel in ["local", IDEAS_PAGE] {
+            let mut beside = config(&dir, Some(channel));
+            beside.scheduler.asked_in = Some(String::from("chat-1"));
+            let result = suggest(&beside, &idea("A run plan"));
+            assert!(reason(&result).starts_with("Only a chat"), "{result:?}");
         }
         assert!(listed(&config(&dir, None)).is_empty());
         let mut off = config(&dir, Some("local"));

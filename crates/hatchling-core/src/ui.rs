@@ -208,7 +208,15 @@ pub use surfaces::{
 /// `tell_of_file`, answered `told_of_file` (#612). `manage_grants`'s
 /// `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
 /// `blocked_sites`, `blocks_full`, `not_a_site` and `store_shut`, and the
-/// refusal of the owner's input to a browser, `site_blocked` (WO-077). A
+/// refusal of the owner's input to a browser, `site_blocked` (WO-077). Side
+/// chats (WO-078), each with what it shares (WO-082): the action
+/// `manage_chats`, answered `chats`;
+/// `hello` with `side_chats`, without which a client is sent nothing of
+/// one; the event `chats_changed`; the chat an `agent_status`, an
+/// `agent_step` and a `messages_joined` are of, and the one a status waits
+/// for; `list_decisions` with `side_chats`, and the chat a decision was asked
+/// in; the refusals `no_such_chat` and `main_chat_only`; and what a chat was
+/// shown to share as a message was sent, `memory`, refused `chat_shares`. A
 /// schedule that is an approved script's says so, with how its last run
 /// went, `script`; a confirmation's field that is a program's text, `code`;
 /// the action `read_schedule_script`, answered `schedule_script`; and the
@@ -250,6 +258,13 @@ pub enum UiRequest {
         /// local API identifies its callers by their socket and ignores
         /// it; a UI sends `null`.
         token: Option<ApiToken>,
+        /// Whether the client knows side chats (v50, WO-078): for as long
+        /// as the connection lasts. One that doesn't say so is sent what
+        /// it would be if there were none: nothing said, done or asked in
+        /// one, nor that the list of them changed, and a `kept_to` that
+        /// counts none of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side_chats: bool,
     },
     /// Start the event stream, or resume it after a reconnect.
     Subscribe {
@@ -405,6 +420,14 @@ pub enum UiEventBody {
         state: AgentState,
         /// What it is about, in the user's words. Untrusted text.
         detail: String,
+        /// The side chat it is said of (v50, WO-078): none is the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+        /// The chat whose run this one's message waits for, while it does
+        /// (v50, WO-078): the owner's chats have one run at a time, and the
+        /// message sent first goes first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits_for: Option<String>,
     },
     /// The step a working agent just started, as the broker serves it
     /// (v23). The next [`Self::AgentStatus`] ends it. It says what kind of
@@ -438,6 +461,9 @@ pub enum UiEventBody {
         /// more.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         busy: bool,
+        /// The side chat its run answers (v50, WO-078): none is the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
     /// The run answering the owner took more of their messages into it
     /// (v24): the oldest `count` of those sent since the one it was
@@ -446,7 +472,14 @@ pub enum UiEventBody {
     MessagesJoined {
         /// How many.
         count: u32,
+        /// The side chat they were sent in (v50, WO-078): none is the main
+        /// one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
+    /// The owner's side chats changed: one was opened, renamed or deleted
+    /// (v50, WO-078). The list is read again. It says none of their titles.
+    ChatsChanged {},
     /// An artifact was listed or changed: its whole record (v2).
     ArtifactListed(UiArtifact),
     /// The owner put a file in the Room's inbox (v5).
@@ -1179,6 +1212,10 @@ pub struct FeedPost {
 pub struct DecisionRecord {
     /// The confirmation.
     pub confirmation_id: String,
+    /// The side chat it was asked in: none for the main one, as in every
+    /// record from before there were others (WO-078).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
     /// What was asked, the broker's words.
     pub summary: String,
     /// Its fields, in review order, each labelled with who stated it.
@@ -1187,6 +1224,10 @@ pub struct DecisionRecord {
     pub decision: Decision,
     /// When, RFC 3339.
     pub decided_at: String,
+    /// Whether that chat was kept separate as it asked (WO-082): what was
+    /// asked, the summary and the fields, goes when the chat is deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 /// One field of what a confirmation asks.
@@ -1922,6 +1963,141 @@ pub enum GoalOp {
     },
 }
 
+/// What a side chat shares of what's remembered and said (v50, WO-082).
+///
+/// An app or a broker that doesn't know a word here takes it for
+/// [`Self::Separate`]: that never says of a chat that it shares what it
+/// doesn't, or gives it what it isn't to have.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMemory {
+    /// It's given what Hatchling remembers, and what the owner writes in it
+    /// can be found from their other shared chats.
+    Shared,
+    /// It's given nothing from outside it, and nothing of it is found,
+    /// remembered or learned elsewhere.
+    Separate,
+}
+
+/// An operation on the owner's side chats, from their app (v50, WO-078).
+///
+/// The main chat, `local`, is always there: it's in no list, and can't be
+/// renamed or deleted. A message is sent to a side chat as to the main one,
+/// by its id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SideChatOp {
+    /// List them, in the order they were opened.
+    List,
+    /// Open one.
+    Open {
+        /// What the owner calls it: one line of 1 to 60 characters.
+        title: String,
+        /// What it shares.
+        memory: ChatMemory,
+    },
+    /// Call one something else.
+    Rename {
+        /// The side chat.
+        chat_id: String,
+        /// What the owner calls it from now on.
+        title: String,
+    },
+    /// Change what one shares, from its next message on (WO-082): its run
+    /// stops, when it has one. What was read already isn't taken back.
+    SetMemory {
+        /// The side chat.
+        chat_id: String,
+        /// What it shares from now on.
+        memory: ChatMemory,
+    },
+    /// Delete one: its run stops, what it asked is withdrawn, and what was
+    /// said in it is removed.
+    Delete {
+        /// The side chat.
+        chat_id: String,
+    },
+}
+
+/// One of the owner's side chats.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SideChatView {
+    /// Its id: what a message to it names, and its events do.
+    pub chat_id: String,
+    /// What the owner calls it.
+    pub title: String,
+    /// When it was opened, Unix seconds.
+    pub opened_at: u64,
+    /// What it shares (WO-082), a [`ChatMemory`]. The schema says only that
+    /// it's a word: an app that checks what it's sent by it can still read
+    /// the list with a word of a later version in it.
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub memory: ChatMemory,
+}
+
+/// Why a [`SideChatOp`] wasn't done. Nothing changed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SideChatRefusal {
+    /// The title is empty, too long, or more than one line.
+    Title,
+    /// There are as many side chats as there may be.
+    Full,
+    /// There's no such side chat: it was deleted, or never was.
+    Unknown,
+    /// It's the main chat, which is always there.
+    MainChat,
+    /// The list of side chats can't be read, so none is changed.
+    Unreadable,
+    /// This broker keeps no side chats.
+    Off,
+    /// It couldn't be done: the broker's log says why.
+    Failed,
+}
+
+/// The result of a [`SideChatOp`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SideChatResult {
+    /// The side chats, in the order they were opened.
+    Listed {
+        /// Them.
+        chats: Vec<SideChatView>,
+    },
+    /// It was opened.
+    Opened {
+        /// The new one.
+        chat: SideChatView,
+    },
+    /// It was renamed.
+    Renamed {
+        /// It, as it's called now.
+        chat: SideChatView,
+    },
+    /// What it shares was set.
+    MemorySet {
+        /// It, as it is now.
+        chat: SideChatView,
+    },
+    /// It was deleted.
+    Deleted {
+        /// Which it was.
+        chat_id: String,
+    },
+    /// It wasn't done.
+    Refused {
+        /// Why.
+        reason: SideChatRefusal,
+        /// Why, in plain words for the owner.
+        said: String,
+    },
+}
+
 /// Where a goal stands.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2117,6 +2293,10 @@ pub enum KeptOp {
         /// none for the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
+        /// The side chat whose own to list (v50, WO-082); none for what all
+        /// chats share.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
     /// Forget one: later runs aren't given it.
     Forget {
@@ -2176,7 +2356,12 @@ pub enum KeptOp {
     Usage,
     /// List what the agent forgot in the last 30 days (v41, WO-068), the
     /// newest first: at the owner's word, or with their approval.
-    RecentlyForgotten,
+    RecentlyForgotten {
+        /// The side chat whose own to list (v50, WO-082); none for what all
+        /// chats share.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+    },
     /// Keep one of those again, as it was (v41): the agent is given it
     /// from the next run, and its words may be kept automatically again.
     /// The owner's alone.
@@ -2472,6 +2657,10 @@ pub enum KeptResult {
         /// (v37, #863); none on the last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// The side chats that keep some of their own, by id, with the first
+        /// page of what all chats share (v50, WO-082): never what they keep.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        in_chats: Vec<String>,
     },
     /// It was forgotten, and with it, for good, what the owner had written
     /// in their chats that says it (v50, WO-081).
@@ -3007,6 +3196,12 @@ pub enum UiAction {
         chat_id: String,
         /// Plain text.
         text: String,
+        /// What the chat was shown to share as the owner sent it (v50,
+        /// WO-082): words written while it was kept separate are refused in
+        /// one that shares ([`ActionRefusal::ChatShares`]). Left out, it's
+        /// sent to the chat as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<ChatMemory>,
     },
     /// Start a new conversation in a chat (WO-026): the agent is given
     /// nothing said before it.
@@ -3170,6 +3365,12 @@ pub enum UiAction {
         /// The operation.
         op: SignInOp,
     },
+    /// List, open, rename or delete the owner's side chats (v50, WO-078): the
+    /// owner's alone.
+    ManageChats {
+        /// The operation.
+        op: SideChatOp,
+    },
     /// List, set, change or close the owner's goals: the owner's alone.
     ManageGoals {
         /// The operation.
@@ -3195,7 +3396,12 @@ pub enum UiAction {
     },
     /// List the decisions the owner made, the newest first: the owner's
     /// alone.
-    ListDecisions {},
+    ListDecisions {
+        /// Whether the client knows side chats: without it, it's given those
+        /// made in the main chat alone (WO-078).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side_chats: bool,
+    },
     /// List the requests the owner's standing grants covered, the newest
     /// first (WO-036): the owner's alone.
     ListCovered {},
@@ -3565,6 +3771,11 @@ pub enum UiActionResult {
         /// The result.
         outcome: SignInResult,
     },
+    /// A side chat operation's result (v50, WO-078).
+    Chats {
+        /// The result.
+        outcome: SideChatResult,
+    },
     /// A goal operation's result.
     Goals {
         /// The result.
@@ -3879,6 +4090,13 @@ pub enum ActionRefusal {
     NotGranted,
     /// Its answer is too long to send (v37, #863). It may have been done.
     TooBig,
+    /// The side chat it names isn't there: it was deleted (v50, WO-078).
+    NoSuchChat,
+    /// What it asks for is done in the main chat only (v50, WO-078).
+    MainChatOnly,
+    /// The message was written while its chat was kept separate, and that
+    /// shares what's remembered now (v50, WO-082). Nothing of it is kept.
+    ChatShares,
 }
 
 /// The sentence for a version mismatch: the newer side's template,
@@ -4800,6 +5018,7 @@ mod tests {
                 schema_version: 1,
                 client: String::from("web"),
                 token: None,
+                side_chats: false,
             },
             &json!({"type": "hello", "schema_version": 1, "client": "web", "token": null}),
         );
@@ -4808,6 +5027,7 @@ mod tests {
                 schema_version: 3,
                 client: String::from("cli"),
                 token: Some(ApiToken::new(String::from("t"))),
+                side_chats: false,
             },
             &json!({"type": "hello", "schema_version": 3, "client": "cli", "token": "t"}),
         );
@@ -4821,6 +5041,7 @@ mod tests {
                 schema_version: 3,
                 client: String::from("web"),
                 token: None,
+                side_chats: false,
             }
         );
         pinned(
@@ -5067,6 +5288,7 @@ mod tests {
             &UiAction::SendMessage {
                 chat_id: String::from("main"),
                 text: String::from("hello"),
+                memory: None,
             },
             &json!({"action": "send_message", "chat_id": "main", "text": "hello"}),
         );
@@ -5341,6 +5563,8 @@ mod tests {
             &UiEventBody::AgentStatus {
                 state: AgentState::AwaitingApproval,
                 detail: s("Post the summary?"),
+                chat_id: None,
+                waits_for: None,
             },
             &json!({"kind": "agent_status", "state": "awaiting_approval", "detail": "Post the summary?"}),
         );
@@ -6465,6 +6689,192 @@ mod tests {
         );
     }
 
+    /// The four things the owner does with side chats, and every answer
+    /// (WO-078).
+    #[test]
+    fn side_chats_travel_as_their_ops_and_results() {
+        let title = || s("Trip");
+        let id = || s("chat-1");
+        for (op, wire) in [
+            (SideChatOp::List, json!({"op": "list"})),
+            (
+                SideChatOp::Open {
+                    title: title(),
+                    memory: ChatMemory::Shared,
+                },
+                json!({"op": "open", "title": "Trip", "memory": "shared"}),
+            ),
+            (
+                SideChatOp::Rename {
+                    chat_id: id(),
+                    title: title(),
+                },
+                json!({"op": "rename", "chat_id": "chat-1", "title": "Trip"}),
+            ),
+            (
+                SideChatOp::SetMemory {
+                    chat_id: id(),
+                    memory: ChatMemory::Separate,
+                },
+                json!({"op": "set_memory", "chat_id": "chat-1", "memory": "separate"}),
+            ),
+            (
+                SideChatOp::Delete { chat_id: id() },
+                json!({"op": "delete", "chat_id": "chat-1"}),
+            ),
+        ] {
+            pinned(
+                &UiAction::ManageChats { op },
+                &json!({"action": "manage_chats", "op": wire}),
+            );
+        }
+        let chat = || SideChatView {
+            chat_id: id(),
+            title: title(),
+            opened_at: 5,
+            memory: ChatMemory::Shared,
+        };
+        let view =
+            json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5, "memory": "shared"});
+        for (outcome, wire) in [
+            (
+                SideChatResult::Listed {
+                    chats: vec![chat()],
+                },
+                json!({"result": "listed", "chats": [view]}),
+            ),
+            (
+                SideChatResult::Opened { chat: chat() },
+                json!({"result": "opened", "chat": view}),
+            ),
+            (
+                SideChatResult::Renamed { chat: chat() },
+                json!({"result": "renamed", "chat": view}),
+            ),
+            (
+                SideChatResult::MemorySet { chat: chat() },
+                json!({"result": "memory_set", "chat": view}),
+            ),
+            (
+                SideChatResult::Deleted { chat_id: id() },
+                json!({"result": "deleted", "chat_id": "chat-1"}),
+            ),
+        ] {
+            pinned(
+                &UiActionResult::Chats { outcome },
+                &json!({"result": "chats", "outcome": wire}),
+            );
+        }
+        for (reason, name) in [
+            (SideChatRefusal::Title, "title"),
+            (SideChatRefusal::Full, "full"),
+            (SideChatRefusal::Unknown, "unknown"),
+            (SideChatRefusal::MainChat, "main_chat"),
+            (SideChatRefusal::Unreadable, "unreadable"),
+            (SideChatRefusal::Off, "off"),
+            (SideChatRefusal::Failed, "failed"),
+        ] {
+            pinned(
+                &SideChatResult::Refused {
+                    reason,
+                    said: s("why"),
+                },
+                &json!({"result": "refused", "reason": name, "said": "why"}),
+            );
+        }
+        for (reason, name) in [
+            (ActionRefusal::NoSuchChat, "no_such_chat"),
+            (ActionRefusal::MainChatOnly, "main_chat_only"),
+            (ActionRefusal::ChatShares, "chat_shares"),
+        ] {
+            pinned(
+                &UiActionResult::Refused { reason },
+                &json!({"result": "refused", "reason": name}),
+            );
+        }
+    }
+
+    /// A message says what its chat was shown to share as it was sent (WO-082),
+    /// in the words the chats' list has.
+    #[test]
+    fn a_message_says_what_its_chat_was_shown_to_share() {
+        for (memory, name) in [
+            (ChatMemory::Shared, "shared"),
+            (ChatMemory::Separate, "separate"),
+        ] {
+            pinned(
+                &UiAction::SendMessage {
+                    chat_id: s("chat-1"),
+                    text: s("hello"),
+                    memory: Some(memory),
+                },
+                &json!({"action": "send_message", "chat_id": "chat-1", "text": "hello", "memory": name}),
+            );
+        }
+    }
+
+    /// What says it of a side chat names it, and what says it of the main
+    /// one is what it was before there were others (WO-078). A client that
+    /// says nothing of side chats is one that doesn't know them.
+    #[test]
+    fn an_event_of_a_side_chat_names_it_and_the_main_chats_is_as_it_was() {
+        let id = || Some(s("chat-1"));
+        let status =
+            |chat_id: Option<String>, waits_for: Option<String>| UiEventBody::AgentStatus {
+                state: AgentState::Working,
+                detail: s("hi"),
+                chat_id,
+                waits_for,
+            };
+        pinned(
+            &status(None, None),
+            &json!({"kind": "agent_status", "state": "working", "detail": "hi"}),
+        );
+        pinned(
+            &status(id(), Some(s("local"))),
+            &json!({"kind": "agent_status", "state": "working", "detail": "hi", "chat_id": "chat-1", "waits_for": "local"}),
+        );
+        let step = |chat_id: Option<String>| UiEventBody::AgentStep {
+            tool: None,
+            tokens: None,
+            loading: None,
+            estimated: false,
+            busy: false,
+            chat_id,
+        };
+        pinned(
+            &step(id()),
+            &json!({"kind": "agent_step", "tool": null, "chat_id": "chat-1"}),
+        );
+        pinned(
+            &UiEventBody::MessagesJoined {
+                count: 2,
+                chat_id: None,
+            },
+            &json!({"kind": "messages_joined", "count": 2}),
+        );
+        pinned(
+            &UiEventBody::MessagesJoined {
+                count: 2,
+                chat_id: id(),
+            },
+            &json!({"kind": "messages_joined", "count": 2, "chat_id": "chat-1"}),
+        );
+        pinned(
+            &UiEventBody::ChatsChanged {},
+            &json!({"kind": "chats_changed"}),
+        );
+        pinned(
+            &UiRequest::Hello {
+                schema_version: 50,
+                client: String::from("web"),
+                token: None,
+                side_chats: true,
+            },
+            &json!({"type": "hello", "schema_version": 50, "client": "web", "token": null, "side_chats": true}),
+        );
+    }
+
     #[test]
     fn goals_travel_as_their_ops_and_results() {
         pinned(
@@ -6955,6 +7365,7 @@ mod tests {
             &UiAction::ManageMemory {
                 op: KeptOp::List {
                     after: Some(s("10/user/kept-1")),
+                    chat_id: None,
                 },
             },
             &json!({"action": "manage_memory", "op": {"op": "list", "after": "10/user/kept-1"}}),
@@ -6964,9 +7375,10 @@ mod tests {
                 outcome: KeptResult::Listed {
                     kept: Vec::new(),
                     next: Some(s("10/user/kept-1")),
+                    in_chats: vec![s("chat-1")],
                 },
             },
-            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1"}}),
+            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1", "in_chats": ["chat-1"]}}),
         );
         pinned(
             &UiActionResult::Refused {
@@ -6980,7 +7392,10 @@ mod tests {
     fn what_is_kept_travels_as_its_ops_and_results() {
         pinned(
             &UiAction::ManageMemory {
-                op: KeptOp::List { after: None },
+                op: KeptOp::List {
+                    after: None,
+                    chat_id: None,
+                },
             },
             &json!({"action": "manage_memory", "op": {"op": "list"}}),
         );
@@ -7031,6 +7446,7 @@ mod tests {
                 outcome: KeptResult::Listed {
                     kept: vec![old, recorded],
                     next: None,
+                    in_chats: Vec::new(),
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "listed", "kept": [
@@ -7073,9 +7489,17 @@ mod tests {
     fn what_the_agent_forgot_is_on_the_wire() {
         pinned(
             &UiAction::ManageMemory {
-                op: KeptOp::RecentlyForgotten,
+                op: KeptOp::RecentlyForgotten { chat_id: None },
             },
             &json!({"action": "manage_memory", "op": {"op": "recently_forgotten"}}),
+        );
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::RecentlyForgotten {
+                    chat_id: Some(s("chat-1")),
+                },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "recently_forgotten", "chat_id": "chat-1"}}),
         );
         pinned(
             &UiAction::ManageMemory {
@@ -7352,6 +7776,7 @@ mod tests {
                 loading: Some(s("gemma4:12b")),
                 estimated: false,
                 busy: false,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2100, "loading": "gemma4:12b"}),
         );
@@ -7364,6 +7789,7 @@ mod tests {
                 loading: None,
                 estimated: true,
                 busy: false,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2140, "estimated": true}),
         );
@@ -7375,6 +7801,7 @@ mod tests {
                 loading: None,
                 estimated: false,
                 busy: true,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "busy": true}),
         );
@@ -7388,6 +7815,7 @@ mod tests {
                 loading: None,
                 estimated: false,
                 busy: false,
+                chat_id: None,
             }
         );
         assert_eq!(
@@ -7444,14 +7872,27 @@ mod tests {
 
     #[test]
     fn decisions_are_listed_as_kept() {
-        pinned(
-            &UiAction::ListDecisions {},
-            &json!({"action": "list_decisions"}),
-        );
+        for (side_chats, wire) in [
+            (false, json!({"action": "list_decisions"})),
+            (
+                true,
+                json!({"action": "list_decisions", "side_chats": true}),
+            ),
+        ] {
+            pinned(&UiAction::ListDecisions { side_chats }, &wire);
+        }
+        let aside: DecisionRecord = serde_json::from_value(json!({
+            "confirmation_id": "req-2", "chat_id": "chat-1", "summary": "s",
+            "fields": [], "decision": "deny", "decided_at": "t",
+        }))
+        .unwrap();
+        assert_eq!(aside.chat_id.as_deref(), Some("chat-1"));
+        assert!(!aside.apart);
         pinned(
             &UiActionResult::Decisions {
                 decisions: vec![DecisionRecord {
                     confirmation_id: s("req-1"),
+                    chat_id: None,
                     summary: s("Remember this about you?"),
                     fields: vec![ConfirmationField {
                         label: s("What it would remember"),
@@ -7461,6 +7902,7 @@ mod tests {
                     }],
                     decision: Decision::Approve,
                     decided_at: s("2026-11-03T12:00:00Z"),
+                    apart: false,
                 }],
             },
             &json!({"result": "decisions", "decisions": [{

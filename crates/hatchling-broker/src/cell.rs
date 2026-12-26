@@ -641,6 +641,10 @@ pub struct ScheduledRun {
     /// its agent then speaks with the chat prompt.
     #[serde(default)]
     pub chat: bool,
+    /// For a side chat's own run, that its chat is kept separate (WO-082),
+    /// which its agent is told. None for any other: it shares.
+    #[serde(default)]
+    pub chat_memory: Option<hatchling_core::ui::ChatMemory>,
     /// For a chat run, the conversation's last exchanges, oldest first
     /// (WO-026): the broker's record, never a cell's.
     #[serde(default)]
@@ -757,6 +761,9 @@ impl ScheduledRun {
         }
         let mut env = Vec::new();
         env.push(("HATCHLING_RUN_CHAT", String::from("1")));
+        if self.chat_memory == Some(hatchling_core::ui::ChatMemory::Separate) {
+            env.push(("HATCHLING_RUN_APART", String::from("1")));
+        }
         // Typed, and bounded by the chat that recorded it. Strings
         // always encode, so nothing is ever dropped here.
         if !self.history.is_empty() {
@@ -2994,6 +3001,7 @@ mod run_cell_tests {
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -3322,6 +3330,26 @@ mod run_cell_tests {
         };
         assert_eq!(given(&worker), None, "only a chat turn is given one");
         assert_eq!(said(&worker), None, "only a chat turn is given it");
+    }
+
+    /// Only a separate chat's own run is told that its chat is one (WO-082).
+    #[test]
+    fn only_a_separate_chats_run_is_told_it_is_one() {
+        use hatchling_core::ui::ChatMemory::{Separate, Shared};
+        let told = |chat, chat_memory| {
+            let run = ScheduledRun {
+                chat,
+                chat_memory,
+                ..run()
+            };
+            let mut env = run.env().into_iter();
+            env.find(|(name, _)| *name == "HATCHLING_RUN_APART")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(told(true, Some(Separate)).as_deref(), Some("1"));
+        for (chat, memory) in [(true, Some(Shared)), (true, None), (false, Some(Separate))] {
+            assert_eq!(told(chat, memory), None);
+        }
     }
 
     /// WO-032: a chat run is told the operator's builders, as the list

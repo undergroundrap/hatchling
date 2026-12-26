@@ -289,7 +289,12 @@ fn the_loop_refuses_what_the_owner_refused_before_a_restart() {
     config.scheduler.root = scratch.0.join("schedules");
     let proposal = crate::memory_proposal::Checked::owner("Pepper is a cat.");
     let before = refused_now(&config, &proposal);
-    crate::memory_refused::refuse(&config.scheduler.owners(), "Pepper is a cat.").unwrap();
+    crate::memory_refused::refuse(
+        &config.scheduler.owners(),
+        config.memory.place(),
+        "Pepper is a cat.",
+    )
+    .unwrap();
     let after = refused_now(&config, &proposal);
     let other = refused_now(
         &config,
@@ -469,7 +474,7 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
     };
     assert_eq!(judges(vec![(0, true), (1, true)]), Ok(1));
     let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
         .unwrap();
     let came = judges(vec![(0, true), (1, true)]);
     assert_eq!(came, Err(NothingCame::Deleted));
@@ -537,7 +542,7 @@ fn deleting_the_newest_it_read_has_nothing_read_again() {
     };
     assert_eq!(read(), (Some(2), Vec::new()));
     let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
         .unwrap();
     assert_eq!(read(), (Some(2), Vec::new()));
     // The next is new.

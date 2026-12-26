@@ -15,6 +15,10 @@
 //!   loop reads no exchange it covers ([`ConversationStore::open_beside`]),
 //!   and no search gives a message it covers
 //!   ([`super::said::Said::still_wanted`]).
+//! - **Each chat has its own** (WO-078), beside its index, as each numbers its
+//!   exchanges by itself. They're all written before anything of any chat
+//!   goes. The messages are one list, so the main chat's says how far it
+//!   reaches in that.
 //! - **It goes last,** once all the rest went. Until then the owner's page
 //!   says that some may be left, past a reload and a restart, and offers to
 //!   delete it ([`super::said::Said::leaves_some`]).
@@ -27,10 +31,9 @@
 //!   has no number yet, so it's known by the run ([`super::at_work`]), and one
 //!   that makes none takes nothing from the next.
 
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Index, at_work};
+use super::{ConversationStore, Entries, at_work};
 
 /// The entry. Not one of the pages: it has no number.
 pub(super) const GOING: &str = "said-going";
@@ -61,7 +64,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be told.
-    pub(super) fn going(vault: &SealedVault<'_>) -> Result<Option<Going>, String> {
+    pub(super) fn going(vault: &Entries<'_>) -> Result<Option<Going>, String> {
         let going = Self::read_json::<Going>(vault, GOING)?;
         Ok(going.map(|going| {
             going.unwrap_or_else(|error| {
@@ -72,8 +75,9 @@ impl ConversationStore<'_> {
     }
 
     /// Gives a deletion of all that isn't finished, and doesn't say how far
-    /// it reaches, its end: `index`, whose next number is about to be given,
-    /// and past each message there is, as `messages` tells. Called with the
+    /// it reaches, its end in the entries of one chat: the number its next
+    /// exchange will have, as `exchanges` tells, and one past each message
+    /// there is, as `messages` does. Called with the
     /// store locked before a message or an exchange is kept: those come after
     /// it. Where `messages` can't tell, the next message kept gives their
     /// end. A new conversation gives no number, so it needs none.
@@ -83,15 +87,18 @@ impl ConversationStore<'_> {
     /// Why it can't be read, or written: what comes would be covered too, so
     /// it isn't kept.
     pub(super) fn bound_going(
-        vault: &SealedVault<'_>,
-        index: &Index,
+        vault: &Entries<'_>,
+        exchanges: impl FnOnce() -> Result<u64, String>,
         messages: impl FnOnce() -> Result<Option<u64>, String>,
     ) -> Result<(), String> {
         let Some(going) = Self::going(vault)? else {
             return Ok(());
         };
         let bounded = Going {
-            exchanges: going.exchanges.or(Some(index.next)),
+            exchanges: match going.exchanges {
+                Some(end) => Some(end),
+                None => Some(exchanges()?),
+            },
             messages: match going.messages {
                 Some(end) => Some(end),
                 None => messages()?,
@@ -104,21 +111,21 @@ impl ConversationStore<'_> {
     }
 
     /// Everything rests on it: one write that failed is tried again.
-    fn write_going(vault: &SealedVault<'_>, going: &Going) -> Result<(), String> {
+    fn write_going(vault: &Entries<'_>, going: &Going) -> Result<(), String> {
         let write = || Self::write_json(vault, GOING, going);
         write().or_else(|_| write())
     }
 
-    /// Notes that all the owner wrote is to go: each message numbered below
-    /// `messages`, when that's known, and each exchange there is, that of a
-    /// run at work too.
+    /// Notes in the entries of one chat that all the owner wrote is to go:
+    /// each message numbered below `messages`, when that's known, and each
+    /// exchange there is of that chat, that of a run at work too.
     ///
     /// # Errors
     ///
     /// Why it can't be noted: then nothing may be deleted.
     pub(super) fn begin_going(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         messages: Option<u64>,
     ) -> Result<(), String> {
         let going = Going {
@@ -130,7 +137,7 @@ impl ConversationStore<'_> {
             messages,
         };
         Self::write_going(vault, &going)?;
-        at_work::all_deleted(self.root);
+        at_work::all_deleted(&self.run_slot());
         Ok(())
     }
 
@@ -139,7 +146,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be: then it still counts as unfinished.
-    pub(super) fn end_going(vault: &SealedVault<'_>) -> Result<(), String> {
+    pub(super) fn end_going(vault: &Entries<'_>) -> Result<(), String> {
         Self::remove(vault, GOING)
     }
 
@@ -148,7 +155,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be told.
-    pub(super) fn next_known(vault: &SealedVault<'_>) -> Result<u64, String> {
+    pub(super) fn next_known(vault: &Entries<'_>) -> Result<u64, String> {
         Self::index_unless_lost(vault)?
             .map_or_else(|| Self::past_all(vault), |index| Ok(index.next))
     }

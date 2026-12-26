@@ -235,15 +235,19 @@ export class FileTray {
     mayMiss(chatId: string): boolean {
         return this.stage(chatId) === 'secret' && this.#held(chatId).some(({ file }) => file === null);
     }
+    /** The chat whose files matter to a run in the chat `chatId`: the one that takes files. A run in another isn't told of them, but they're in the agent's own computer, which it uses too (WO-078). */
+    #home(chatId: string): string {
+        return this.#needs.inbox.takes(chatId) ? chatId : this.#needs.chats()[0] ?? chatId;
+    }
     /** Why nothing may start the agent in the chat now, if there's a reason. */
     waits(chatId: string): TrayHold | null {
         this.#look();
         // Until what was missed is in, a file told again may have been told to the agent long ago.
         if (!this.#needs.caughtUp())
             return 'history';
-        if (this.#held(chatId).length > 0)
+        if (this.#held(this.#home(chatId)).length > 0)
             return 'secret';
-        if (this.#unanswered(chatId).length > 0)
+        if (this.#unanswered(this.#home(chatId)).length > 0)
             return 'telling';
         return this.sends(chatId).some(isGoing) ? 'files' : null;
     }
@@ -255,13 +259,16 @@ export class FileTray {
     stops(chatId: string, isSound: boolean): TrayHold | null {
         const why = this.waits(chatId);
         if (isSound)
-            return this.#held(chatId).length > 0 ? 'secret' : this.#unanswered(chatId).length > 0 ? 'telling' : null;
+            return this.#held(this.#home(chatId)).length > 0 ? 'secret' : this.#unanswered(this.#home(chatId)).length > 0 ? 'telling' : null;
         if (why === 'secret' && this.#batch === null)
-            this.#question(chatId, 'press');
+            this.#question(this.#home(chatId), 'press');
         return why;
     }
     /** Sends the chat's files, then `text`: false when nothing is waited for, and the message is to go by itself. */
     send(chatId: string, text: string): boolean {
+        // One in a chat that takes no files waits in the outbox, if it has to.
+        if (!this.#needs.inbox.takes(chatId))
+            return false;
         if (this.holdsBox(chatId))
             return true;
         this.#stops.delete(chatId);

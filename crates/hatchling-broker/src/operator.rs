@@ -473,6 +473,7 @@ mod tests {
             action: UiAction::SendMessage {
                 chat_id: String::from("local"),
                 text: String::from("hi"),
+                memory: None,
             },
         };
         let subscribe = UiRequest::Subscribe { after_seq: None };
@@ -697,6 +698,7 @@ mod tests {
             token_budget: None,
             subagent: false,
             chat: false,
+            chat_memory: None,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -717,10 +719,12 @@ mod tests {
             space: None,
             feed: None,
             chat: false,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: hatchling_scheduler::Past::Shared,
         };
         (run, request)
     }

@@ -163,9 +163,14 @@ const fn refusal(command: Command, reason: ActionRefusal) -> &'static str {
         (Command::Pause, ActionRefusal::Unavailable) => {
             "Hatchling couldn't keep the pause, so don't count on one: `hatchling-broker paused` says whether one is on. Any scheduled work that was running is stopped. Scheduling may be off, or its log says why"
         }
-        (_, ActionRefusal::TooBig | ActionRefusal::BadRequest) => {
-            "the broker couldn't take that, so nothing changed"
-        }
+        (
+            _,
+            ActionRefusal::TooBig
+            | ActionRefusal::BadRequest
+            | ActionRefusal::NoSuchChat
+            | ActionRefusal::MainChatOnly
+            | ActionRefusal::ChatShares,
+        ) => "the broker couldn't take that, so nothing changed",
     }
 }
 

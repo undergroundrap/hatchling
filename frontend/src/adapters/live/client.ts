@@ -34,8 +34,12 @@ export interface UiTransport {
 export type CallFrame = Extract<UiResponse, {
     type: 'call';
 }>;
-/** Why Hatchling refused an action. An answer too long to send is a `Reply` of `unknown` instead. */
-export type Refusal = Exclude<ActionRefusal, 'too_big'>;
+/**
+ * Why Hatchling refused an action. An answer too long to send is a `Reply` of
+ * `unknown` instead, and one a side chat can't take (WO-078, WO-082) is `unsent`, with
+ * why in words: nothing was done, whatever it was.
+ */
+export type Refusal = Exclude<ActionRefusal, 'too_big' | 'no_such_chat' | 'main_chat_only' | 'chat_shares'>;
 /** What Hatchling answered an action with. */
 export type Answer = Exclude<UiActionResult, {
     readonly result: 'refused';
@@ -52,6 +56,8 @@ export type Reply = {
     readonly detail: string;
     /** The app held it back, for what `detail` says: till the owner's word on a file, or for a choice of a model that wasn't taken. */
     readonly held?: 'file' | 'choice';
+    /** It was sent as in a separate chat, and the chat shares now (WO-082). */
+    readonly isShared?: true;
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
@@ -88,12 +94,20 @@ const UNANSWERED = 'The connection closed before Hatchling answered. It may stil
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
 const NOT_CHOSEN = 'Nothing was started, as your change of model wasn’t confirmed. Check the model, then try again.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
+/** What the owner is told of an action for a side chat that was deleted, and of one only the main chat takes (WO-078). */
+const NO_SUCH_CHAT = 'This chat was deleted, so nothing was done.';
+const MAIN_CHAT_ONLY = 'Only the main chat can do this, so nothing was done. Open it and try again there.';
+const CHAT_SHARES = 'This chat shares its memory now, so nothing was sent.';
 /** `result`, as the app reads it: an answer too long to send says nothing of whether it was done (#863). */
 function reply(result: UiActionResult): Reply {
     if (result.result !== 'refused')
         return { kind: 'answered', result };
     if (result.reason === 'too_big')
         return { kind: 'unknown', detail: TOO_BIG, tooLong: true };
+    if (result.reason === 'chat_shares')
+        return { kind: 'unsent', detail: CHAT_SHARES, isShared: true };
+    if (result.reason === 'no_such_chat' || result.reason === 'main_chat_only')
+        return { kind: 'unsent', detail: result.reason === 'no_such_chat' ? NO_SUCH_CHAT : MAIN_CHAT_ONLY };
     return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
 }
 /** What waits for a choice of a model to be settled, as it was asked for. */

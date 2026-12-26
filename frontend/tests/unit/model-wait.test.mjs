@@ -16,15 +16,17 @@ const settle = async () => {
 };
 /** The actions that change the model, start the agent, or are a call's. */
 const LOOKED_AT = /^(read_model|set_model|set_model_reasoning|switch_model_server|send_message|keep_going|start_call|call_sound|end_call|new_conversation)$/u;
-async function connected(t) {
+async function connected(t, ...sides) {
     let handlers, seq = 0, told = 0;
-    const asked = [], toasts = [], back = [];
+    const asked = [], toasts = [], back = [], drafts = new Map();
     const transport = {
         connect: given => { handlers = given; }, close() { }, wait: () => () => undefined,
         send: (text) => {
             const frame = JSON.parse(text);
             if (frame.type === 'action' && LOOKED_AT.test(frame.action.action))
                 asked.push(frame);
+            else if (frame.action?.action === 'manage_chats')
+                queueMicrotask(() => handlers.received(JSON.stringify({ type: 'action_result', request_id: frame.request_id, result: { result: 'chats', outcome: { result: 'listed', chats: sides.map(chat_id => ({ chat_id, title: chat_id.slice(5), opened_at: 1790000000, memory: 'shared' })) } } })));
         },
     };
     const sound = { open: heard => { sound.heard = heard; return Promise.resolve('open'); }, close() { }, play() { }, mute() { }, unmute: () => Promise.resolve('open'), hush() { }, level: () => 0 };
@@ -38,12 +40,14 @@ async function connected(t) {
         await settle();
     };
     open();
+    await settle();
     await answer('read_model', model());
     const delivery = new ChatDelivery(adapter, () => { });
     const ui = { route: 'chat', chatId: 'main', draft: '', attachmentNames: [] };
     const ctx = { adapter, delivery, ui, model: adapter.model, toast: (message, isFailed) => { toasts.push([message, isFailed]); }, render() { }, openSettings() { }, dialogs: { confirm: (title, description, confirmed) => { confirmed(); } },
         recoverComposer: (chatId, text, files) => {
             back.push([chatId, text, files]);
+            drafts.set(chatId, text);
             if (chatId === ui.chatId) {
                 ui.draft = text;
                 ui.attachmentNames = files;
@@ -55,11 +59,13 @@ async function connected(t) {
     const stop = waitForModel(ctx, said, () => { draws++; });
     t.after(() => { stop(); delivery.dispose(); adapter.dispose(); });
     return {
-        adapter, delivery, ui, ctx, toasts, back, answer, said, event,
-        started: () => event({ kind: 'chat_message', chat_id: 'local', message_id: `new-${told}`, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }), sound, open, draws: () => draws,
+        adapter, delivery, ui, ctx, toasts, back, answer, said, event, sides, drafts,
+        changed: (...now) => { sides.splice(0, sides.length, ...now); return event({ kind: 'chats_changed' }); },
+        started: (chat_id = 'local') => event({ kind: 'chat_message', chat_id, message_id: `new-${told}`, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }), sound, open, draws: () => draws,
         pick: label => chipChoices(ctx, adapter.model, adapter.model.current().model, 'gemma4:12b').find(row => row.label === label).action(),
         send: (text) => { assert.equal(delivery.enqueue(ui.chatId, text, []), true); ui.draft = ''; return settle(); },
         drop: async () => { asked.length = 0; handlers.closed('The network went away.'); await settle(); },
+        went: () => asked.filter(({ action }) => action.action === 'send_message').map(({ action }) => [action.chat_id, action.text]),
         sent: () => asked.map(({ action }) => action.text ?? action.name ?? action.action),
         accept: () => answer('send_message', { result: 'message_accepted', message_id: `m-${++seq}` }),
     };
@@ -223,7 +229,7 @@ test('a call asked for meanwhile waits too; one that\'s on keeps every word said
     assert.deepEqual(sent(), ['qwen3.5:9b', 'end_call']);
 });
 test('what comes back is each chat\'s own, words, files and why', async (t) => {
-    const { pick, answer, back, ctx, ui, event, delivery, toasts } = await connected(t);
+    const { pick, answer, back, ctx, ui, event, delivery, toasts } = await connected(t, 'chat-1');
     await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
     pick('qwen3.5:9b');
     assert.equal(delivery.enqueue('main', 'For main', ['art-1', 'art-2']), true);
@@ -257,7 +263,7 @@ test('what comes back is each chat\'s own, words, files and why', async (t) => {
 const ELSEWHERE = 'Your message is back here, unsent: the chat may be in another conversation now than when you sent it.';
 const MOVED = 'Your message is back here, unsent: a new conversation was asked for before it went.';
 test('a message that waits as a new conversation is asked for is back in its box, and doesn\'t go into it', async (t) => {
-    const { pick, send, sent, answer, back, ctx, ui, adapter, delivery, toasts, event, started, accept } = await connected(t);
+    const { pick, send, sent, answer, back, ctx, ui, adapter, delivery, toasts, event, started, accept } = await connected(t, 'chat-1');
     await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
     const stops = [];
     ctx.tray = { newAsked: (chatId) => {
@@ -459,4 +465,97 @@ test('why a message is back stays until its words are changed or sent, whatever 
     assert.equal(whySentBack(ctx), null);
     ui.draft = 'For the old one';
     assert.equal(whySentBack(ctx), null, 'once gone, it stays gone');
+});
+const TAXES = 'chat-taxes', GARDEN = 'chat-garden', FAILED = /^Your message is back here, unsent: your change of model wasn’t confirmed\. /u;
+/** Why the box of `chatId` has its message again. */
+const whyIn = (one, chatId) => whySentBack({ delivery: one.delivery, ui: { chatId, draft: one.drafts.get(chatId) ?? '', attachmentNames: [] } });
+/** Two side chats and the main one, each with a message that waits for a choice on its way. */
+async function three(t) {
+    const one = await connected(t, TAXES, GARDEN);
+    one.pick('qwen3.5:9b');
+    for (const [chatId, text] of [[TAXES, 'Sum these'], ['main', 'Plan the week'], [GARDEN, 'What to sow'], [TAXES, 'And last year']])
+        assert.equal(one.delivery.enqueue(chatId, text, []), true);
+    await settle();
+    assert.deepEqual([one.went(), one.delivery.count(TAXES), one.delivery.count(GARDEN)], [[], 2, 1], 'every chat waits');
+    return one;
+}
+test('messages in several chats that wait for one choice each go to their own chat, in its order, once', async (t) => {
+    const one = await three(t);
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual(one.went(), [[TAXES, 'Sum these'], ['local', 'Plan the week'], [GARDEN, 'What to sow']]);
+    await one.accept();
+    await one.accept();
+    await one.accept();
+    assert.deepEqual(one.went(), [[TAXES, 'And last year']]);
+    await one.accept();
+    one.delivery.sync();
+    await settle();
+    assert.deepEqual([one.went(), one.back, one.delivery.hasUnsent], [[], [], false]);
+});
+test('not taken, unanswered or cut off, each chat has its own words back, with why, and nothing goes', async (t) => {
+    for (const how of ['refused', 'late', 'lost', 'lost as it was asked why']) {
+        if (how === 'late')
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+        const one = await three(t);
+        if (how === 'refused')
+            await one.answer('set_model', NOT_KEPT);
+        else if (how === 'late') {
+            t.mock.timers.tick(SETTLED_MS);
+            await settle();
+            t.mock.timers.reset();
+        }
+        else {
+            if (how === 'lost as it was asked why')
+                await one.answer('set_model', REFUSED);
+            await one.drop();
+        }
+        assert.deepEqual(one.back, [[TAXES, 'Sum these\n\nAnd last year', []], ['main', 'Plan the week', []], [GARDEN, 'What to sow', []]], how);
+        for (const chatId of [TAXES, 'main', GARDEN])
+            assert.match(whyIn(one, chatId), FAILED);
+        assert.equal(whyIn(one, 'chat-other'), null);
+        if (how.startsWith('lost')) {
+            await one.delivery.reconnect();
+            one.open();
+            await settle();
+        }
+        assert.deepEqual([one.went(), one.delivery.hasUnsent, one.back.length], [[], false, 3], how);
+    }
+});
+test('New in one side chat takes back what waits there, and leaves what waits in the others', async (t) => {
+    const one = await three(t);
+    void conversationsFor(one.ctx, one.adapter.conversations).start(TAXES);
+    await settle();
+    assert.deepEqual(one.back, [[TAXES, 'Sum these\n\nAnd last year', []]]);
+    assert.equal(whyIn(one, TAXES), MOVED);
+    // What's sent there now is for the one it makes; a start there is none in the others.
+    assert.equal(one.delivery.enqueue(TAXES, 'For the new one', []), true);
+    await one.answer('new_conversation', { result: 'conversation_started', chat_id: TAXES }, true);
+    await one.started(TAXES);
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.went(), one.back.length], [[['local', 'Plan the week'], [GARDEN, 'What to sow'], [TAXES, 'For the new one']], 1]);
+});
+test('a conversation started in a side chat from somewhere else brings back what waits there alone', async (t) => {
+    const one = await three(t);
+    await one.started(GARDEN);
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.went(), one.back], [[[TAXES, 'Sum these'], ['local', 'Plan the week']], [[GARDEN, 'What to sow', []]]]);
+    assert.equal(whyIn(one, GARDEN), ELSEWHERE);
+});
+test('a message for a side chat that\'s deleted as it waits goes nowhere, and stays till the app gives it to the owner', async (t) => {
+    for (const isTaken of [true, false]) {
+        const one = await three(t);
+        await one.changed(GARDEN);
+        assert.deepEqual(one.adapter.getSnapshot().chats.map(chat => chat.id), ['main', GARDEN]);
+        await one.answer('set_model', isTaken ? TAKEN : NOT_KEPT);
+        assert.deepEqual([one.went(), one.back], isTaken ? [[['local', 'Plan the week'], [GARDEN, 'What to sow']], []] : [[], [['main', 'Plan the week', []], [GARDEN, 'What to sow', []]]]);
+        const kept = one.delivery.entries(TAXES);
+        assert.deepEqual(kept.map(item => [item.command.text, item.phase]), [['Sum these', isTaken ? 'queued' : 'failed'], ['And last year', isTaken ? 'queued' : 'failed']]);
+        assert.match(kept[0].detail, isTaken ? /^$/u : /^Unsent: your change of model wasn’t confirmed\. /u);
+        assert.deepEqual(one.delivery.edit(kept[0].id), [], 'it has no box to be changed in');
+        assert.equal(one.delivery.count(TAXES), 2);
+        // As the app does once it's let go of the chat: nothing of it goes to another.
+        one.delivery.drop(TAXES);
+        await settle();
+        assert.equal(one.went().some(([chatId]) => chatId === TAXES), false);
+    }
 });

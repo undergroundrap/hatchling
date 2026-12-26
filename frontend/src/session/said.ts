@@ -4,6 +4,7 @@
 // owner's own click on the page does it, so no automation can.
 import type { CommandResult } from '../protocol/models.js';
 import type { ListView } from './kept-lists.js';
+import { calledChat } from './side-chats.js';
 /** One message of the owner's, as the page shows it. */
 export interface SaidMessage {
     readonly id: string;
@@ -14,8 +15,8 @@ export interface SaidMessage {
     readonly isPasted: boolean;
     /** Whether only its start and its end are kept. */
     readonly isCut: boolean;
-    /** Whether it was sent in another chat than Main. */
-    readonly isElsewhere: boolean;
+    /** The chat it was sent in, by the app's id. */
+    readonly chatId: string;
 }
 /** What's said of all of them, whatever was looked for. */
 export interface SaidKeeping {
@@ -83,3 +84,7 @@ export interface SaidPort {
 }
 /** How many messages, in words. */
 export const messagesOf = (count: number): string => count === 1 ? '1 message' : `${count} messages`;
+/** Where a message was sent, in words: nothing while the main chat is the only one there is, as `chats` has them. */
+export function sentIn(chats: Parameters<typeof calledChat>[0], chatId: string): string {
+    return chatId === 'main' && !chats.some(chat => chat.id !== 'main') ? '' : `in ${calledChat(chats, chatId)}`;
+}

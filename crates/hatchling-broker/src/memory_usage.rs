@@ -93,7 +93,7 @@ fn measure(
         .iter()
         .map(|(_, item)| item.id.as_str().to_owned())
         .collect();
-    let recalls = crate::memory_sealed::recalls_of(&config.memory.root, &ids)
+    let recalls = crate::memory_sealed::recalls_of(config.memory.place(), &ids)
         .map_err(|error| error.to_string())?;
     let from = sources(store, principal, now);
     let mut by_source: Vec<UsageBySource> = Vec::new();

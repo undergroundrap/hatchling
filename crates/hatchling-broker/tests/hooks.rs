@@ -92,6 +92,7 @@ fn config(base: &Base, ingress: bool) -> Config {
         memory: MemoryConfig {
             root: PathBuf::from("/nonexistent/hatchling-memory"),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),
@@ -219,10 +220,12 @@ fn run_request(grants: Vec<ScheduleGrant>, depth: u32) -> RunRequest {
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 

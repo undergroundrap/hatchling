@@ -7,16 +7,15 @@
 // but Stop. The user's own input goes only to a browser they drive. The broker
 // checks once more and has the last word. Nothing changes
 // here until the broker answers; a lost answer is unknown, never a success.
-import type { ActivityThread, Artifact, ArtifactFormat, BrowserTask, CommandResult, Message, TurnState } from '../../protocol/models.js';
+import type { ActivityThread, Artifact, ArtifactFormat, BrowserTask, CommandResult, Message } from '../../protocol/models.js';
 import { ArtifactShelf, fileFormat, imageFromUrl } from './artifacts.js';
 import { BrowserDesk } from './browser.js';
+import { ChatWork } from './chat-work.js';
 import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import { switching } from './control.js';
 import { siteShown } from '../../session/site.js';
 import { PROFILES_FAILED, PROFILES_OFF } from './profiles.js';
-import type { AgentState, ArtifactRefusal, BrowserFailure, CodeRefusal, ControlRefusal, DeliveryRefusal, FileContent, OwnerInput, UiAction, UiEventBody } from './protocol/generated.js';
-/** The avatar and the status line show exactly what the broker reported. */
-const TURNS: Readonly<Record<AgentState, TurnState>> = { idle: 'idle', working: 'working', awaiting_approval: 'awaiting', paused: 'interrupted', stalled: 'stalled' };
+import type { ArtifactRefusal, BrowserFailure, CodeRefusal, ControlRefusal, DeliveryRefusal, FileContent, OwnerInput, UiAction, UiEventBody } from './protocol/generated.js';
 const ACTION_REFUSALS: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so nothing happened.',
     bad_request: 'Hatchling could not read the request, so nothing happened.',
@@ -69,14 +68,11 @@ const failed = (message: string): CommandResult => ({ ok: false, message });
 export class Surfaces {
     readonly shelf = new ArtifactShelf();
     readonly desk = new BrowserDesk();
+    /** What the agent does in each chat. */
+    readonly work = new ChatWork();
     readonly #client: LiveClient;
     readonly #changed: () => void;
     readonly #nextId: () => string;
-    #agent: AgentState = 'idle';
-    /** The connection was opened again since the agent was last said to be doing anything. */
-    #isUnsure = false;
-    /** It may have been working before that, and may be still. One that was idle is, till a status says otherwise: none is missed. */
-    #mightWork = false;
     /** `changed` publishes a new snapshot; `nextId` names each request sent. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -87,14 +83,10 @@ export class Surfaces {
     observe(body: UiEventBody, at: string): string | undefined {
         switch (body.kind) {
             case 'agent_status':
-                this.#agent = body.state;
-                this.#isUnsure = false;
+                this.work.status(body.chat_id ?? null, body.state, body.waits_for ?? null);
                 return undefined;
             case 'agent_step':
-                // It's at work still: a step is only ever one of a run that is.
-                if (this.#isUnsure)
-                    this.#agent = 'working';
-                this.#isUnsure = false;
+                this.work.step(body.chat_id ?? null);
                 return undefined;
             case 'artifact_listed':
                 this.shelf.list(body);
@@ -127,21 +119,9 @@ export class Surfaces {
             case 'folder_offered':
             case 'file_withheld':
             case 'library_changed':
+            case 'chats_changed':
                 return undefined;
         }
-    }
-    /** The connection is open again: what the agent was doing is taken from what's heard from now on, as a broker that started again since says nothing of a run it stopped. */
-    reopened(): void {
-        this.#mightWork = this.mayWork();
-        this.#agent = 'idle';
-        this.#isUnsure = true;
-    }
-    /** Whether a run may be on: one is, or was when the connection was lost, and nothing is heard of it since. */
-    mayWork(): boolean {
-        return this.turn() !== 'idle' || (this.#isUnsure && this.#mightWork);
-    }
-    turn(): TurnState {
-        return TURNS[this.#agent];
     }
     artifacts(): Artifact[] {
         return this.shelf.artifacts();

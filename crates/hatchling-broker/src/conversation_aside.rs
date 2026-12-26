@@ -42,11 +42,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hatchling_core::conversation::ChatExchange;
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
-use super::{ConversationStore, IN_FLIGHT, Index, STORE, at_work, slot};
+use super::{ConversationStore, Entries, IN_FLIGHT, Index, STORE, at_work, slot};
 use crate::in_flight::Note;
 
 /// The slots exchanges are set aside in: four conversations at the most.
@@ -153,7 +152,7 @@ impl ConversationStore<'_> {
     }
 
     /// Removes aside slot `at`'s sides, every part.
-    fn clear_aside(vault: &SealedVault<'_>, at: u64) -> Result<(), String> {
+    fn clear_aside(vault: &Entries<'_>, at: u64) -> Result<(), String> {
         Self::remove_all(vault, Self::aside_entries(at))
     }
 
@@ -167,7 +166,7 @@ impl ConversationStore<'_> {
     ///
     /// Why the store couldn't read the list.
     pub(super) fn aside_unnamed(
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
     ) -> Result<impl Iterator<Item = String>, String> {
         let held: BTreeSet<u64> = match Self::read_aside(vault)? {
             Listed::Read(aside) => aside.held.iter().map(Held::at).collect(),
@@ -183,8 +182,8 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why the store couldn't read its entry.
-    fn read_aside(vault: &SealedVault<'_>) -> Result<Listed, String> {
-        let secret = match vault.fetch(&Self::name(ASIDE)?) {
+    fn read_aside(vault: &Entries<'_>) -> Result<Listed, String> {
+        let secret = match vault.fetch(&vault.name(ASIDE)?) {
             Ok(secret) => secret,
             Err(hatchling_vault::Error::NotFound { .. }) => {
                 return Ok(Listed::Read(Aside::default()));
@@ -216,7 +215,7 @@ impl ConversationStore<'_> {
         Ok(Listed::Read(aside))
     }
 
-    fn write_aside(vault: &SealedVault<'_>, aside: &Aside) -> Result<(), String> {
+    fn write_aside(vault: &Entries<'_>, aside: &Aside) -> Result<(), String> {
         let bytes = serde_json::to_vec(aside)
             .map_err(|error| format!("the exchanges set aside don't encode: {error}"))?;
         Self::write(vault, ASIDE, bytes)
@@ -228,7 +227,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why the store couldn't read it, or start over.
-    fn aside_or_over(vault: &SealedVault<'_>) -> Result<Aside, String> {
+    fn aside_or_over(vault: &Entries<'_>) -> Result<Aside, String> {
         match Self::read_aside(vault)? {
             Listed::Read(aside) => Ok(aside),
             Listed::Corrupt(reason) => {
@@ -249,7 +248,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why the store couldn't read the list.
-    pub(super) fn past_those_set_aside(vault: &SealedVault<'_>) -> Result<u64, String> {
+    pub(super) fn past_those_set_aside(vault: &Entries<'_>) -> Result<u64, String> {
         let Listed::Read(aside) = Self::read_aside(vault)? else {
             return Ok(0);
         };
@@ -272,7 +271,7 @@ impl ConversationStore<'_> {
     /// Why they couldn't be: the store's failure.
     pub(super) fn set_aside(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
         numbers: std::ops::Range<u64>,
     ) -> Result<(), String> {
@@ -347,7 +346,7 @@ impl ConversationStore<'_> {
     /// goes on.
     pub(super) fn set_aside_logged(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
         numbers: std::ops::Range<u64>,
     ) {
@@ -465,25 +464,21 @@ impl ConversationStore<'_> {
         Self::write_aside(&vault, &aside)
     }
 
-    /// Lets go of the exchanges set aside of the conversation of `chat` that
-    /// began at number `from`, unread: the owner deleted what they wrote in
-    /// it (WO-081). When `from` isn't known, of those from `open` on, which
-    /// the conversation still holds. Whether any is left that may be of it.
+    /// Lets go of the exchanges set aside of the conversation that began at
+    /// number `from`, unread: the owner deleted what they wrote in it
+    /// (WO-081). When `from` isn't known, of those from `open` on, which the
+    /// conversation still holds. Whether any is left that may be of it.
     ///
-    /// The loop reads the main chat alone: nothing is set aside of another.
+    /// The loop reads the main chat alone: a side chat has none set aside.
     ///
     /// # Errors
     ///
     /// Why it can't: the store's failure.
     pub(super) fn forget_aside_from(
-        vault: &SealedVault<'_>,
-        chat: &str,
+        vault: &Entries<'_>,
         from: Option<u64>,
         open: u64,
     ) -> Result<bool, String> {
-        if chat != super::said::MAIN {
-            return Ok(false);
-        }
         let first = from.unwrap_or(open);
         Self::let_go_aside(vault, |held, _| held.number >= first)?;
         let left = !Self::aside_or_over(vault)?.held.is_empty();
@@ -494,7 +489,7 @@ impl ConversationStore<'_> {
     /// the owner said in each: none when that doesn't read. One that won't go
     /// stays named, and keeps no other.
     pub(super) fn let_go_aside(
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         goes: impl Fn(&Held, Option<&str>) -> bool,
     ) -> Result<(), String> {
         let mut aside = Self::aside_or_over(vault)?;
@@ -534,7 +529,7 @@ impl ConversationStore<'_> {
     /// Why it can't be: the store's failure.
     pub(super) fn forget_exchanges(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         goes: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         // Noted first: one set aside that then won't go isn't read either.
@@ -553,7 +548,7 @@ impl ConversationStore<'_> {
     /// Why it can't be told of one, or noted: what could be told is noted.
     pub(super) fn pass_over(
         &self,
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         goes: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let index = Self::index_unless_lost(vault)?.map_or_else(|| Self::new_index(vault), Ok)?;
@@ -586,7 +581,7 @@ impl ConversationStore<'_> {
         }
         // Before the run's exchange is kept, only its note says what it's of.
         let note = Self::read_json::<Note>(vault, IN_FLIGHT);
-        if let Some(run) = at_work::of(self.root) {
+        if let Some(run) = at_work::of(&self.run_slot()) {
             let told = match &note {
                 Ok(Some(Ok(note))) if note.run == run.id && !run.untold => Some(note),
                 _ => None,

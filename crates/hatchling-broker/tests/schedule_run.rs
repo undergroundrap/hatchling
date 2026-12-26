@@ -92,6 +92,7 @@ fn config(base: &Path, goals: &[GoalsAction]) -> Config {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
@@ -373,6 +374,7 @@ fn a_stored_schedule_naming_a_vault_grant_runs_without_it() {
         task_shown: false,
         keeps_running: false,
         asked_by: None,
+        asked_in: None,
         script: None,
         ledger: hatchling_scheduler::Ledger::default(),
     };
@@ -463,10 +465,12 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
         space: None,
         feed: None,
         chat,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
@@ -551,10 +555,12 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
         space: None,
         feed: None,
         chat,
+        side: None,
         keeps_running: kept,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let now = ts("2026-09-21T12:02:00Z");
     std::thread::scope(|scope| {
@@ -692,10 +698,12 @@ fn run_to_end(launcher: &CellLauncher<'_, '_>, task: &str) -> Result<String, Str
             space: None,
             feed: None,
             chat: false,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: hatchling_scheduler::Past::Shared,
         })
         .unwrap();
     let deadline = Instant::now() + RUN_DEADLINE;
@@ -946,7 +954,7 @@ fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun
 /// day, as an approved one is kept. Written straight to the store: keeping
 /// one as the broker does reads every one before it, a minute for hundreds.
 fn keep_due(config: &Config, due: usize) {
-    let store = hatchling_broker::memory_sealed::open_published(&config.memory.root).unwrap();
+    let store = hatchling_broker::memory_sealed::open_published(config.memory.place()).unwrap();
     let principal = hatchling_memory::MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: hatchling_memory::SessionId::generate().unwrap(),
@@ -1593,10 +1601,12 @@ fn one_run_cannot_reach_another_run_s_socket() {
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
@@ -1760,10 +1770,12 @@ fn scheduled(id: &str, task: String, due: Timestamp) -> RunRequest {
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     }
 }
 
@@ -1898,10 +1910,12 @@ fn dropping_a_running_cell_cancels_it_and_cleans_its_resources() {
                 space: None,
                 feed: None,
                 chat: false,
+                side: None,
                 keeps_running: false,
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),
+                past: hatchling_scheduler::Past::Shared,
             })
             .unwrap();
         assert_eq!(run_dirs(&config.scheduler.run_root()).len(), 1);

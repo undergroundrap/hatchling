@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
 use hatchling_core::ui::{Suggestion, SuggestionSource, SuggestionState};
 use hatchling_scheduler::background::{Launcher as _, Run as _};
-use hatchling_vault::MasterKey;
 use serde_json::json;
 
 use super::*;
@@ -25,7 +24,7 @@ const WAITS: Verdict = Verdict::Wait(Waits::ReadFromOutside);
 /// An install, and the owner's chat on it.
 struct Owner {
     config: Config,
-    key: MasterKey,
+    key: &'static dyn OpensStores,
     chat: Conversation,
     /// Last: removed once the rest is gone.
     _scratch: crate::api_auth::tests::Scratch,
@@ -42,7 +41,7 @@ impl Owner {
         config.scheduler.model_endpoint = Some(format!("http://{LOCAL}/v1"));
         Self {
             config,
-            key: MasterKey::generate().unwrap(),
+            key: crate::held_keys::published().unwrap(),
             chat: Conversation::default(),
             _scratch: scratch,
         }
@@ -54,7 +53,7 @@ impl Owner {
     }
 
     fn store(&self) -> ConversationStore<'_> {
-        ConversationStore::of(&self.config, &self.key).unwrap()
+        ConversationStore::of(&self.config, self.key).unwrap()
     }
 
     /// The owner says `user` to a model at `server`, and is answered.
@@ -92,7 +91,7 @@ impl Owner {
             context_window: window,
             ..crate::model_choice::server(&self.config.scheduler)
         };
-        begun(&self.config, &self.key, &model).unwrap()
+        begun(&self.config, self.key, &model).unwrap()
     }
 
     fn run(&self) -> MemoryRun<'_, '_> {
@@ -100,13 +99,13 @@ impl Owner {
     }
 
     fn state(&self) -> LoopState {
-        crate::memory_apply::state(&self.config.scheduler, &self.key).unwrap()
+        crate::memory_apply::state(&self.config.scheduler, self.key).unwrap()
     }
 
     /// The owner deletes what they said that has `word` in it.
     fn forgets(&self, word: &str) {
-        let said = crate::conversation_store::said::Said::of(&self.config, &self.key).unwrap();
-        said.forget_what_says(|_| false, &|said| said.contains(word))
+        let said = crate::conversation_store::said::Said::of(&self.config, self.key).unwrap();
+        said.forget_what_says(|_| false, &|said| said.contains(word), &|_| true)
             .unwrap();
     }
 
@@ -275,6 +274,53 @@ fn a_clean_conversation_is_kept_from_though_another_read_from_outside() {
     }
 }
 
+/// A night reads the main chat and what every chat shares, and nothing that's
+/// said or remembered in a chat kept separate (WO-082).
+#[test]
+fn a_night_reads_nothing_of_a_separate_chat() {
+    let mut main = Owner::new("apart");
+    main.says("My marker is medlar.");
+    main.has("Their marker is quince.", "owner");
+    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let sides = crate::conversation_store::side::SideChats::at_start(&main.config, main.key, &hub);
+    let id = sides.open("Trip").unwrap().id;
+    let separate = hatchling_core::ui::ChatMemory::Separate;
+    sides.set_memory(&id, separate).unwrap();
+    let mut config = main.config();
+    config.scheduler.side_chat = Some(id.clone());
+    config.memory.own = Some(crate::config::OwnMemory {
+        conversation: config.scheduler.conversation.clone(),
+        chat: id,
+    });
+    let store = ConversationStore::of(&config, main.key).unwrap();
+    let mut chat = Conversation::default();
+    let exchange = ChatExchange {
+        user: String::from("My marker is sorrel."),
+        assistant: String::from("Noted."),
+    };
+    chat.push(exchange, &Bounds::MOST);
+    assert!(
+        store
+            .keep_if(|| true, &chat, None, None, Some(LOCAL))
+            .unwrap()
+    );
+    assert_eq!(store.for_loop().unwrap().len(), 1, "it's there to be read");
+    let asked = crate::memory_proposal::Asked::about_owner("Their marker is damson.");
+    let now = 1_795_000_000;
+    let proposal = crate::memory_proposal::check(&asked, now).unwrap();
+    let record = hatchling_memory::KeptRecord::owner_words(now);
+    crate::memory_keep::keep_as(&config, &proposal, record, 1_795_000_000, None).unwrap();
+    let run = main.run();
+    let read: String = run
+        .reads
+        .snapshot
+        .records()
+        .map(|record| record.text.as_str())
+        .collect();
+    let there = ["medlar", "quince", "sorrel", "damson"].map(|marker| read.contains(marker));
+    assert_eq!(there, [true, true, false, false]);
+}
+
 /// The handle of the memory `run` is given that says `words`.
 fn memory_that_says(run: &MemoryRun<'_, '_>, words: &str) -> String {
     run.reads
@@ -347,7 +393,7 @@ fn nothing_a_marked_run_finds_is_done_without_the_owner() {
             assert_eq!((applied.dropped, applied.reasons.tidying), (2, 2));
             assert!(recalled() == before, "a memory changed");
             let cards =
-                crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key).unwrap();
+                crate::review_queue::list(&owner.config.scheduler.owners(), owner.key).unwrap();
             assert_eq!(cards.len(), 2);
             let says_whose = |why: &str| why.contains("They may be somebody else's");
             assert!(cards.iter().all(|card| says_whose(&card.why)));
@@ -386,7 +432,7 @@ fn only_what_a_run_read_makes_its_finds_wait() {
     let run = spoiled.run();
     let vault = hatchling_vault::SealedVault::open_in(
         &spoiled.config.scheduler.conversation,
-        &spoiled.key,
+        spoiled.key,
         hatchling_vault::Store::CONVERSATION,
     )
     .unwrap();
@@ -453,8 +499,7 @@ fn deleting_all_that_fails_half_way_teaches_the_night_nothing() {
             let mut reading = owner.run();
             assert_eq!(handles(&reading), both_sides(1));
             fail_from(step, nth, times);
-            let said =
-                crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+            let said = crate::conversation_store::said::Said::of(&owner.config, owner.key).unwrap();
             let is_done = said.clear().is_ok();
             if !fail_no_more() {
                 assert!(is_done);
@@ -512,11 +557,12 @@ fn what_was_said_is_found_after_a_night_and_a_restart() {
         chat: "",
         at: 1_797_500_000,
         to: Some(LOCAL),
+        apart: false,
         marked: false,
         cut: None,
         text: passing,
     };
-    let said = Said::of(&owner.config, &owner.key).unwrap();
+    let said = Said::of(&owner.config, owner.key).unwrap();
     said.keep(&sent, || true, || 0).unwrap();
     owner.says(passing);
     owner.new_conversation();
@@ -532,8 +578,8 @@ fn what_was_said_is_found_after_a_night_and_a_restart() {
     crate::conversation_taint::given(cell, "When does Ines train?");
     let asks = crate::said_search::Asks { cell, own: true };
     let now = hatchling_scheduler::Timestamp::from_second(1_798_113_600).unwrap();
-    let found = crate::said_search::search(&owner.config, &owner.key, asks, "Ines gymnastics", now)
-        .unwrap();
+    let found =
+        crate::said_search::search(&owner.config, owner.key, asks, "Ines gymnastics", now).unwrap();
     assert_eq!(found.own.len(), 1);
     let hit = found.own.first().unwrap();
     assert!(hit.text == passing && hit.day.contains("days ago"));
@@ -586,9 +632,9 @@ fn a_night_of_pastes_alone_starts_no_cell() {
         };
         std::thread::scope(|scope| {
             MemoryLauncher::new(
-                CellLauncher::new(scope, &owner.config, &owner.key, env),
+                CellLauncher::new(scope, &owner.config, owner.key, env),
                 &owner.config,
-                &owner.key,
+                owner.key,
             )
             .start(LOOP, false)
             .map(|mut run| (run.poll(), run.more()))
@@ -629,9 +675,9 @@ fn a_run_on_its_last_try_is_known_as_one() {
             chat_timeout: std::time::Duration::from_secs(5),
         };
         let launcher = MemoryLauncher::new(
-            CellLauncher::new(scope, &owner.config, &owner.key, env),
+            CellLauncher::new(scope, &owner.config, owner.key, env),
             &owner.config,
-            &owner.key,
+            owner.key,
         );
         for last in [false, true] {
             let run = if last {
@@ -753,7 +799,7 @@ fn each_exchange_is_read_once_whatever_happens_to_the_runs() {
                 reads: std::mem::take(&mut run.reads),
                 state: run.state.clone(),
                 config: &full,
-                key: &broken.key,
+                key: broken.key,
                 stopped: false,
                 more: false,
                 tally: None,
@@ -817,7 +863,7 @@ fn a_crash_after_what_was_found_is_written_writes_nothing_twice() {
             let (snapshot, given) = (&run.reads.snapshot, &run.reads.given);
             let applied = crate::memory_apply::apply(
                 &owner.config,
-                &owner.key,
+                owner.key,
                 &judged,
                 snapshot,
                 given,
@@ -827,7 +873,7 @@ fn a_crash_after_what_was_found_is_written_writes_nothing_twice() {
             (judged, applied)
         };
         let has = || {
-            let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key);
+            let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), owner.key);
             let kept = crate::memory_keep::recalled(&owner.config, NOW).unwrap();
             (kept.len(), waiting.unwrap().len())
         };
@@ -1352,7 +1398,7 @@ fn ideas_that_cannot_be_read_are_said_and_hold_what_is_found() {
     let mut run = owner.run();
     let (judged, _) = run.judge_said(&line(&rook(0)), NOW).unwrap();
     run.done(&judged, false, "run-1");
-    let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key);
+    let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), owner.key);
     let whys: Vec<String> = waiting.unwrap().into_iter().map(|item| item.why).collect();
     assert_eq!(whys.len(), 1);
     let why = whys.concat();
@@ -1647,7 +1693,7 @@ fn what_is_left_out_is_counted_by_why() {
     for config in [&owner.config, &nowhere] {
         let applied = crate::memory_apply::apply(
             config,
-            &owner.key,
+            owner.key,
             &judged,
             &Snapshot::default(),
             &Given::default(),
@@ -1687,7 +1733,7 @@ fn what_is_left_out_is_counted_by_why() {
             };
             let applied = crate::memory_apply::apply(
                 config,
-                &owner.key,
+                owner.key,
                 &[merge],
                 &Snapshot::default(),
                 &Given::default(),

@@ -115,6 +115,14 @@ test('a row for each thing kept says its use, how it goes, and leads to where it
         assert.ok(text(computer).includes(words), words);
     assert.ok(!text(computer).includes(ON_WINDOWS));
 });
+test('with side chats, the conversation’s row says how long each is kept', (t) => {
+    const says = list => {
+        const made = install();
+        made.ctx.sideChats = list && { list: () => list };
+        return /Each side chat keeps its own, until you start a new conversation there or delete the chat\./u.test(text(row(shown(t, made), 'Your conversation')));
+    };
+    assert.deepEqual([{ kind: 'read' }, { kind: 'none', why: '' }, undefined].map(list => { const said = says(list); t.mock.timers.reset(); return said; }), [true, false, false]);
+});
 test('what they’ve said is counted, said to stay after a new conversation, and leads to where it’s deleted (WO-081)', (t) => {
     const said = (listed, keeping = null, detail = '') => ({ listed: () => listed, keeping: () => keeping, detail: () => detail, measure: () => Promise.resolve() });
     const keeping = (more = {}) => ({ isOn: true, count: 40, since: 'Nov 1, 2026', isFull: false, isSomeUnread: false, ...more });
@@ -328,7 +336,7 @@ test('each reset says what it clears, that it can’t be undone, that it asks, a
     const said = at(install(), 'data-reset');
     assert.match(said, /A reset can’t be undone\. Each one asks you to confirm and makes a backup first\./u);
     assert.match(said, /doesn’t hold the files in your agent’s computer/u);
-    for (const words of ['sudo hatchling-broker reset conversation', 'sudo hatchling-broker reset agent', 'sudo hatchling-broker reset everything', 'the Library, and everything in its computer: the files you gave it too', 'your sign-ins and what opens your vault'])
+    for (const words of ['Clears the main chat and every side chat, what you wrote in earlier conversations, and the records of what the model was sent', 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals', 'sudo hatchling-broker reset conversation', 'sudo hatchling-broker reset agent', 'sudo hatchling-broker reset everything', 'the Library, and everything in its computer: the files you gave it too', 'your sign-ins and what opens your vault'])
         assert.ok(said.includes(words), words);
     assert.match(at(install({ windows: true }), 'data-reset'), /open PowerShell from the Start menu yourself.*wsl -d hatchling-wsl -u root -- hatchling-broker reset agent/u);
 });

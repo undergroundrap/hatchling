@@ -99,6 +99,10 @@ pub fn note(run_tools: Option<&BTreeSet<ToolGroup>>) -> String {
     lines.join("\n")
 }
 
+/// What the model is told in a chat the owner keeps separate (WO-082), whose
+/// run the broker gives nothing from outside it.
+pub const APART: &str = "This chat is kept separate from the owner's others. You're given what was kept in this chat, and nothing the owner told you elsewhere, nor their goals. What you remember here stays here, and other chats aren't given it. If they ask about something from another chat, say that you can't see it from this one. Work you ask to schedule runs without this chat's memory, so its task has to say all it needs.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

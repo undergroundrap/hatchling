@@ -5,9 +5,10 @@
 import type { CommandResult } from '../../protocol/models.js';
 import type { ListView } from '../../session/kept-lists.js';
 import type { SaidAlike, SaidFound, SaidKeeping, SaidMessage, SaidPort } from '../../session/said.js';
-import { messagesOf } from '../../session/said.js';
+import { messagesOf, sentIn } from '../../session/said.js';
 import type { Saver } from './agent-files.js';
 import { saveBytes } from './agent-files.js';
+import { appChat } from './chat-id.js';
 import type { LiveClient } from './client.js';
 import { sizeOf } from './memory.js';
 import type { SaidKept, SaidOp, SaidResult, UiEvent } from './protocol/generated.js';
@@ -37,12 +38,12 @@ const dayOf = (secs: number): string => new Date(secs * 1000).toLocaleDateString
 const timeOf = (secs: number): string => new Date(secs * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 /** A message as the page shows it. */
 export function messageOf(kept: SaidKept): SaidMessage {
-    return { id: kept.id, day: dayOf(kept.at), words: kept.text, isPasted: kept.pasted === true, isCut: kept.cut === true, isElsewhere: kept.chat_id !== 'local' };
+    return { id: kept.id, day: dayOf(kept.at), words: kept.text, isPasted: kept.pasted === true, isCut: kept.cut === true, chatId: appChat(kept.chat_id) };
 }
-/** A message as the file of all of them has it. */
-export function writtenOf(kept: SaidKept): string {
-    const { isPasted, isCut, isElsewhere } = messageOf(kept);
-    const said = [timeOf(kept.at), isElsewhere ? 'in another chat' : '', isPasted ? 'pasted, so perhaps someone else’s words' : '', isCut ? 'only its start and end were kept' : ''].filter(words => words !== '').join(' · ');
+/** A message as the file of all of them has it: `chats` are those there are, for the name of the one it was sent in. */
+export function writtenOf(kept: SaidKept, chats: Parameters<typeof sentIn>[0] = []): string {
+    const { isPasted, isCut, chatId } = messageOf(kept);
+    const said = [timeOf(kept.at), sentIn(chats, chatId), isPasted ? 'pasted, so perhaps someone else’s words' : '', isCut ? 'only its start and end were kept' : ''].filter(words => words !== '').join(' · ');
     return `\n---- ${said}\n\n${kept.text}\n`;
 }
 export class LiveSaid implements SaidPort {
@@ -51,6 +52,7 @@ export class LiveSaid implements SaidPort {
     readonly #nextId: () => string;
     readonly #save: Saver;
     readonly #now: () => number;
+    readonly #chats: () => Parameters<typeof sentIn>[0];
     #listed: ListView = 'unread';
     #detail = '';
     #keeping: SaidKeeping | null = null;
@@ -66,12 +68,13 @@ export class LiveSaid implements SaidPort {
     /** Whether the page that lists them is open. */
     #isOpen = false;
     #isReady = false;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, save: Saver = saveBytes, now: () => number = () => Date.now() / 1000) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, save: Saver = saveBytes, now: () => number = () => Date.now() / 1000, chats: () => Parameters<typeof sentIn>[0] = () => []) {
         this.#client = client;
         this.#changed = changed;
         this.#nextId = nextId;
         this.#save = save;
         this.#now = now;
+        this.#chats = chats;
         client.subscribe(() => this.#watch());
     }
     listed(): ListView {
@@ -228,7 +231,7 @@ export class LiveSaid implements SaidPort {
     }
     /** All of them, a page after the other, in one file. One page that can't be read, and nothing is saved: a file with a part of them would pass for all. */
     async #downloaded(): Promise<CommandResult> {
-        const encoder = new TextEncoder();
+        const encoder = new TextEncoder(), chats = this.#chats();
         const parts: Uint8Array[] = [];
         let count = 0, size = 0, isSomeUnread = false;
         let after: string | null = null;
@@ -240,7 +243,7 @@ export class LiveSaid implements SaidPort {
             // More are said to come, and none did: it would never end.
             if (next !== null && (page.messages.length === 0 || next === after))
                 return { ok: false, message: `${UNEXPECTED} ${NOTHING_SAVED}` };
-            const part = encoder.encode(page.messages.map(writtenOf).join(''));
+            const part = encoder.encode(page.messages.map(kept => writtenOf(kept, chats)).join(''));
             parts.push(part);
             size += part.length;
             count += page.messages.length;

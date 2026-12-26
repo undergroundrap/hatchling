@@ -212,10 +212,15 @@ fn brief_bytes() -> usize {
 
 /// Whether the owner refused `proposal`'s words: on a card, a skip or the
 /// Review page in this broker's life, or past it, or by forgetting them
-/// (#803, #824).
-fn refused_now(config: &Config, proposal: &crate::memory_proposal::Checked) -> bool {
-    crate::approval_board::board(config).refuses_memory(proposal)
-        || crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content)
+/// (#803, #824). Asked of where `config` keeps: a side chat's own refusals are
+/// its own (WO-082).
+pub(crate) fn refused_now(config: &Config, proposal: &crate::memory_proposal::Checked) -> bool {
+    crate::approval_board::board(config).refuses_memory(proposal, config.memory.own.as_ref())
+        || crate::memory_refused::refused(
+            &config.scheduler.owners(),
+            config.memory.place(),
+            &proposal.content,
+        )
 }
 
 /// Lets go of the exchanges set aside for the loop that it read, as its
