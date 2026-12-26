@@ -2,6 +2,8 @@ import type { TaskApproval } from '../../session/task-approvals.js';
 import type { ConnectionState } from '../../session/chat-session.js';
 import type { AppState, DeepReadonly, IconName } from '../../protocol/models.js';
 import type { PauseView } from '../../session/setup.js';
+import type { AppContext } from '../../app/context.js';
+import { pauseOf } from '../../app/pause-note.js';
 export interface AgentStatus {
     label: string;
     detail: string;
@@ -10,7 +12,7 @@ export interface AgentStatus {
     threadId: string | null;
 }
 /** Status is derived from active adapter work, never a cosmetic clock or random rotating phrase. */
-export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = [], paused: PauseView | null = null, isWaiting: (chatId: string) => boolean = () => false): AgentStatus {
+export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = [], paused: PauseView | null = null, isWaiting: (chatId: string) => boolean = () => false, isUnheard: (chatId: string) => boolean = () => false): AgentStatus {
     if (connection && connection.kind !== 'ready') {
         const labels = { offline: 'Offline', reconnecting: 'Reconnecting', restarting: 'Workspace restarting', unavailable: 'Service unavailable', 'sign-in-required': 'Session needs attention', locked: 'Locked' };
         return { label: labels[connection.kind], detail: connection.detail, kind: 'waiting', icon: ['reconnecting', 'restarting'].includes(connection.kind) ? 'refresh' : 'warning', threadId: null };
@@ -32,10 +34,18 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
     const browser = state.browserTasks.find((task) => task.state === 'running' || task.state === 'parked');
     if (browser)
         return { label: browser.controller === 'user' ? 'Waiting for you' : browser.state === 'parked' ? 'Waiting for confirmation' : browser.statusTitle, detail: browser.step, kind: browser.controller === 'user' || browser.state === 'parked' ? 'waiting' : 'working', icon: 'browser', threadId: null };
+    // Work that went on as the connection ended, and wasn't heard of since: it may go on still, so nothing says that none does.
+    const unheard = state.threads.find(thread => thread.state === 'interrupted' && !thread.endedAt && isUnheard(thread.chatId ?? ''));
+    if (unheard)
+        return { label: unheard.statusTitle, detail: unheard.subtitle, kind: 'waiting', icon: 'refresh', threadId: unheard.id };
     if (state.turn === 'working')
         return { label: 'Working on it', detail: 'Waiting for the first concrete activity update.', kind: 'working', icon: 'run', threadId: null };
     // The owner's pause (WO-070) holds back only what runs without them: what's theirs is said first.
     if (paused !== null)
         return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Only schedules you marked to keep running run until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
     return { label: 'Connected', detail: state.mode === 'scripted' ? 'Connected to the local scripted adapter. No live agent.' : 'Ready. Nothing is running.', kind: 'connected', icon: 'connected', threadId: null };
+}
+/** The agent's status as the app knows it now. */
+export function agentStatusNow(ctx: AppContext): AgentStatus {
+    return agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending(), pauseOf(ctx), chatId => (ctx.sideChats?.waitsFor(chatId) ?? null) !== null, chatId => (ctx.sideChats?.missed(chatId) ?? null) !== null);
 }

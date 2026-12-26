@@ -435,7 +435,10 @@ fn remove_left_within(config: &crate::Config, limit: Duration) -> Result<(), Str
 /// broker serves all the same.
 ///
 /// A removal going on there is waited for, which ends within its own limit.
-pub(crate) fn hold(config: &crate::Config, keys: &dyn OpensStores) -> Option<std::fs::File> {
+pub(crate) fn hold(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+) -> Option<hatchling_sys::HeldLock> {
     let store = TraceStore::of(config, keys)?;
     held(&store)
         .inspect_err(|error| {
@@ -446,15 +449,15 @@ pub(crate) fn hold(config: &crate::Config, keys: &dyn OpensStores) -> Option<std
 
 /// The directory of `store`, held. When it was removed while this waited for
 /// it, what's held isn't at that path any more, so it's made and held again.
-fn held(store: &TraceStore<'_>) -> Result<std::fs::File, String> {
+fn held(store: &TraceStore<'_>) -> Result<hatchling_sys::HeldLock, String> {
     for _ in 0..3 {
         drop(store.vault()?);
         let hold = || {
             let dir = std::fs::File::open(store.root)?;
-            hatchling_sys::flock_shared(&dir)?;
             let held = dir.metadata()?.ino();
+            let lock = hatchling_sys::HeldLock::shared(dir)?;
             let there = std::fs::metadata(store.root).is_ok_and(|there| there.ino() == held);
-            Ok::<_, std::io::Error>(there.then_some(dir))
+            Ok::<_, std::io::Error>(there.then_some(lock))
         };
         if let Some(dir) = hold().map_err(|error| format!("it can't be held: {error}"))? {
             return Ok(dir);

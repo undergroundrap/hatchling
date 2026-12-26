@@ -390,12 +390,12 @@ function named(text: string): string {
 function stepWords(task: Task): string {
     return task.busy ? BUSY : task.loading !== null ? loadingWords(task.loading) : task.step === null ? WORKING : task.step === 'model' ? THINKING : DOING[task.step];
 }
-/** A task, while the agent is at work or, `isIdle`, on nothing: then one with no answer isn't waited for either. */
-function projectTask(task: Task, { doing, isWaiting }: Asked): ActivityThread {
+/** A task, while the agent is at work or, `isIdle`, on nothing: then one with no answer isn't waited for either. What it does of one isn't known while the app hears nothing of it, `isUnheard`. */
+function projectTask(task: Task, { doing, isWaiting }: Asked, isUnheard: boolean): ActivityThread {
     const isIdle = doing === null;
     const isUnsettled = task.answer === null && (task.isOver || isIdle);
     const done = task.answer !== null || isUnsettled;
-    const open = !isUnsettled ? isWaiting ? { title: 'Waiting its turn', summary: 'It starts once the agent has finished in another chat.' } : { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
+    const open = !isUnsettled ? isUnheard ? { title: 'Not known now', summary: 'Nothing heard of it since the connection was lost.' } : isWaiting ? { title: 'Waiting its turn', summary: 'It starts once the agent has finished in another chat.' } : { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
     const said = task.answer === null ? '' : firstWords(task.answer, TASK_SUMMARY_WORDS);
     // A short answer is still said in a few words of Hatchling's own.
     const summary = task.answer === null ? open.summary : said.split(' ').length < 4 ? `The agent answered: ${said}` : said;
@@ -408,7 +408,8 @@ function projectTask(task: Task, { doing, isWaiting }: Asked): ActivityThread {
         subtitle: summary,
         statusTitle: task.answer === null ? open.title : 'Answered',
         // Nothing says that it was completed: the app shows its title then.
-        state: isUnsettled ? 'interrupted' : done ? 'completed' : 'running',
+        // One nothing is heard of isn't said to be going on either.
+        state: isUnsettled || (!done && isUnheard) ? 'interrupted' : done ? 'completed' : 'running',
         verdict: null,
         summary,
         finishMessage: summary,
@@ -1107,8 +1108,8 @@ export class ActivityBook {
         this.#order.push(thread);
         return thread;
     }
-    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. */
-    threads(hasChat: (chatId: string) => boolean): ActivityThread[] {
-        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId)) : projectAny(thread));
+    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. What the agent does in one the app hears nothing of, as `isUnheard` says, isn't said. */
+    threads(hasChat: (chatId: string) => boolean, isUnheard: (chatId: string) => boolean): ActivityThread[] {
+        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId), isUnheard(thread.chatId)) : projectAny(thread));
     }
 }
