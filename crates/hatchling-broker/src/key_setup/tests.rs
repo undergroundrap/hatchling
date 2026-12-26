@@ -419,7 +419,8 @@ fn a_held_key_taken_out_late_still_gets_the_port_hint() {
     assert!(matches!(&run.done, Err(Error::Usage { reason }) if reason.contains("no key arrived")));
     // Out for a shorter time than that, it's only said to be missing.
     bench.held_for = Cell::new(HINT_AFTER + 1);
-    let run = run_with(&vault, &config, &mut bench, &[], &nothing[..looks * 2 - 2]);
+    let nothing: Vec<&[usize]> = vec![&[]; looks * 2 - 2];
+    let run = run_with(&vault, &config, &mut bench, &[], &nothing);
     let text = run.said.text();
     assert!(text.contains("Plug in a security key.") && !text.contains(not_seen(false)));
 }
@@ -431,14 +432,15 @@ fn a_key_left_in_a_while_brings_no_hint_as_its_taken_out() {
     let (_scratch, vault, config) = vault("setup-left-in");
     let mut bench = Bench::new_keys(2, &[0]);
     let looks = usize::try_from(HINT_AFTER).unwrap();
+    let out: &[usize] = &[];
     let mut swaps: Vec<&[usize]> = vec![&[0]; looks + 5];
-    swaps.extend(vec![&[] as &[usize]; looks - 5]);
+    swaps.extend(vec![out; looks - 5]);
     let answers = ["", "yes", "one key"];
     let run = run_with(&vault, &config, &mut bench, &answers, &swaps);
     let text = run.said.text();
     assert_eq!(text.matches("Plug in a security key.").count(), 1);
     assert!(!text.contains(not_seen(false)) && !text.contains(NO_KEY));
-    swaps.extend(vec![&[] as &[usize]; 10]);
+    swaps.extend(vec![out; 10]);
     bench.plugged.replace(vec![0]);
     let run = run_with(&vault, &config, &mut bench, &answers, &swaps);
     let text = run.said.text();
