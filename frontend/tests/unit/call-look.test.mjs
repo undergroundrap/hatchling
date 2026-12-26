@@ -60,7 +60,7 @@ function call(first = {}, route = 'chat', app = ctx => ctx) {
     const ctx = app({
         call: { current: () => made.view, takes: () => true, level: () => { made.reads++; return made.loud; } },
         ui: { route, chatId: 'main', contextOpen: false }, dock: { isOpen: false }, render: () => { made.renders++; },
-        state: { settings: { avatar: '', name: 'Hatchling' }, tasks: [], goals: [], threads: [], browserTasks: [], messages: [] },
+        state: { settings: { avatar: '', name: 'Hatchling' }, tasks: [], goals: [], chats: [{ id: 'main' }], threads: [], browserTasks: [], messages: [] },
         delivery: { connection: { kind: 'ready' } }, approvals: { pending: () => [] },
     });
     const draw = (fields = {}) => {

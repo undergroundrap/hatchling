@@ -231,6 +231,8 @@ export class LiveAdapter implements ProtocolAdapter {
             const isOpen = this.#client.connection().kind === 'ready';
             if (isOpen && !this.#isOpen)
                 work.reopened();
+            if (!isOpen && this.#isOpen)
+                this.#surfaces.desk.lost();
             this.#isOpen = isOpen;
             this.#publish();
         });
@@ -494,7 +496,11 @@ export class LiveAdapter implements ProtocolAdapter {
         if (result.result === 'run_stopped')
             return { ok: true, message: 'Stopped.' };
         if (result.result === 'nothing_to_stop') {
-            this.#surfaces.work.nothingOn(chatId);
+            const { work } = this.#surfaces;
+            // Its end wasn't heard: what it did last isn't shown as going on again.
+            if (work.isUnheard(chatId))
+                this.#activity.status('idle', '', this.#clock, wireChat(chatId));
+            work.nothingOn(chatId);
             this.#publish();
             return { ok: true, message: 'The agent had already finished.' };
         }
@@ -636,7 +642,10 @@ export class LiveAdapter implements ProtocolAdapter {
     }
     #build(): AppState {
         const covered = this.#covered.thread();
-        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId)), ...this.#surfaces.threads(), ...(covered === undefined ? [] : [covered])];
+        const { work } = this.#surfaces;
+        // Work that names no chat may be any chat's, and in the background none may be at work.
+        const isUnheard = (chatId: string | null): boolean => chatId === null ? !this.#isOpen || work.chats().some(isUnheard) : this.#missed(chatId) !== null;
+        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), isUnheard), ...this.#surfaces.threads(chatId => !this.#isOpen || isUnheard(chatId)), ...(covered === undefined ? [] : [covered])];
         return {
             skills: [...this.#skills.skills()],
             websitePermissions: this.#sites.grants().map(grant => ({ host: grant.target, policy: 'allow' as const, grant: { key: grant.key, scope: grant.scope === 'day' ? 'day' as const : 'always' as const, madeAt: grant.made_at, endsAt: grant.ends_at ?? null, covering: grant.state === 'covering' } })),

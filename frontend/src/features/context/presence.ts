@@ -1,8 +1,7 @@
 import { profileReturn, profileVisibility } from './profile-motion.js';
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
-import { agentStatus } from './agent-status.js';
-import { pauseOf } from '../../app/pause-note.js';
+import { agentStatusNow } from './agent-status.js';
 let flight: Animation | null = null;
 let ghost: HTMLElement | null = null;
 /** Local view transition; neither pausing the agent nor altering its work. */
@@ -68,7 +67,7 @@ export function offersAgent(ctx: AppContext): boolean {
     return ['chat', 'search'].includes(ctx.ui.route) && ((!ctx.ui.contextOpen && !ctx.dock.isOpen) || document.body.classList.contains('has-browser-session'));
 }
 export function floatingAgent(ctx: AppContext, source = ctx.state.settings.avatar || './media/rail-avatar.png'): HTMLElement {
-    const status = agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending(), pauseOf(ctx), chatId => (ctx.sideChats?.waitsFor(chatId) ?? null) !== null);
+    const status = agentStatusNow(ctx);
     const control = h('button', { type: 'button', class: `floating-agent-toggle ${status.kind}`, 'aria-label': 'Show agent status', 'aria-expanded': 'false', 'aria-description': status.label, 'data-tooltip': `${ctx.state.settings.name}
 ${status.label}` }, h('img', { src: source, alt: '', width: 54, height: 54 }));
     control.addEventListener('click', () => {

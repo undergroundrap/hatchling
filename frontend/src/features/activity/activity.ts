@@ -137,6 +137,9 @@ export function openActivity(ctx: AppContext, id: string): void {
         const allRows = groups.flatMap((group) => group.rows);
         if (!['started', 'summary'].includes(view.selected) && !allRows.some((row) => row.id === view.selected) && !thread.pendingSteps?.some(step => step.id === view.selected))
             view.selected = 'summary';
+        // One that goes on again has no last entry: the keyboard needs one that's there.
+        if (view.selected === 'summary' && thread.state === 'running')
+            view.selected = 'started';
         // Live, nothing goes on from where it was interrupted: its own title says how it stands.
         const stopped = ctx.state.mode === 'live' && thread.state === 'interrupted' ? thread.statusTitle : null;
         const badge = thread.state === 'completed' ? 'Complete' : thread.state === 'failed' ? 'Failed' : thread.state === 'interrupted' ? stopped ?? 'Paused' : 'In Progress';
