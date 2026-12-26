@@ -987,6 +987,32 @@ test('files alone go on though a new conversation is asked for: they start nothi
     await flush();
     assert.deepEqual(one.order, ['begin a.txt', 'placed a.txt']);
 });
+test('words that waited for the connection aren’t sent into another conversation (#1497)', async () => {
+    // Sent as it was still there, but not gone yet, they waited for it just the same.
+    const early = app({ isHeld: action => action.action === 'send_message' });
+    early.delivery.enqueue('main', 'First', []);
+    await flush();
+    early.delivery.enqueue('main', 'Second', []);
+    early.drop();
+    await flush();
+    assert.deepEqual(early.delivery.entries('main').map(item => [item.command.text, item.phase, item.hasWaited]), [['First', 'unconfirmed', false], ['Second', 'queued', true]]);
+    for (const isAnother of [true, false]) {
+        const one = app();
+        const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');
+        start('n1');
+        await flush();
+        one.drop();
+        await flush();
+        one.delivery.enqueue('main', 'Look', []);
+        // It’s known at once: the next that’s heard may be that the app is in again.
+        assert.equal(one.delivery.entries('main')[0].hasWaited, true);
+        one.reconnect(isAnother ? 1 : undefined);
+        if (isAnother)
+            start('n2');
+        await flush();
+        assert.deepEqual([one.order, whySentBack(one.context) !== null], isAnother ? [[], true] : [['message Look'], false]);
+    }
+});
 test('a message with a file isn’t sent when the chat may be in another conversation after the connection was lost', async () => {
     const one = app();
     const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');

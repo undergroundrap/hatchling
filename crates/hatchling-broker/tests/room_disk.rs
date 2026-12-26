@@ -2010,9 +2010,10 @@ fn check_room_pages(spawner: &Spawner) -> Result<(), Failed> {
         refused("/workspace/foreground-file", 2)?,
         "the file's last line is line 1"
     );
-    assert_eq!(
-        refused("/workspace/absent", 1)?,
-        "the Room has no such file"
+    let absent = refused("/workspace/absent", 1)?;
+    assert!(
+        absent.starts_with("the Room has no such file. "),
+        "{absent}"
     );
     let directory = refused("/workspace", 1)?;
     assert!(directory.contains("directory"), "{directory}");
@@ -2043,9 +2044,10 @@ fn check_room_search(spawner: &Spawner) -> Result<(), Failed> {
             .err()
             .ok_or_else(|| format!("a search of {path} found something"))?)
     };
-    assert_eq!(
-        refused("/workspace/absent")?,
-        "the Room has nothing at that path"
+    let absent = refused("/workspace/absent")?;
+    assert!(
+        absent.starts_with("the Room has nothing at that path. "),
+        "{absent}"
     );
     assert_eq!(refused("/workspace")?, "the Room couldn't run the search");
     let relative = refused("workspace")?;

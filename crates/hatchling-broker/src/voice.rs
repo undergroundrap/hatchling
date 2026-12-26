@@ -14,7 +14,7 @@ use std::io::{IsTerminal as _, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use crate::doctor::{SERVICE_SETTINGS, is_program, service_cell_cgroup};
+use crate::doctor::{SERVICE_SETTINGS, is_program, service_cell_cgroup, systemctl};
 use crate::environment as env;
 use crate::service_settings::read_trusted;
 use crate::speech_cell::speech_program;
@@ -61,7 +61,7 @@ pub fn voice_main(args: &[String]) -> ExitCode {
                 &|key| std::env::var(key).ok(),
                 Path::new(SERVICE_SETTINGS),
                 hatchling_sys::euid(),
-                &service_cell_cgroup,
+                &|| service_cell_cgroup(systemctl),
             )
         })
         .and_then(|()| files.run(word, &mut fetch, live, &mut out));

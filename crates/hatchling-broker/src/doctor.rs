@@ -181,7 +181,7 @@ fn checked(
     let cells = cells(lookup);
     let closed = close();
     let service = matches!(source, Source::File(path) if path == Path::new(SERVICE_SETTINGS));
-    let cgroup = lookup(env::HATCHLING_CELL_CGROUP.name).or_else(service_cell_cgroup);
+    let cgroup = lookup(env::HATCHLING_CELL_CGROUP.name).or_else(|| service_cell_cgroup(systemctl));
     let checks = [
         ("settings", check_settings(lookup)),
         (
@@ -515,13 +515,16 @@ fn cell_cgroup_in(environment: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The cgroup the service's unit gives its cells, if it does.
-pub(crate) fn service_cell_cgroup() -> Option<String> {
-    let shown = std::process::Command::new("systemctl")
-        .args(["show", "hatchling", "-p", "Environment", "--value"])
-        .output()
-        .ok()?;
-    cell_cgroup_in(&String::from_utf8_lossy(&shown.stdout))
+/// The cgroup the service's unit gives its cells, if it does: `ask` asks
+/// systemd ([`systemctl`]).
+pub(crate) fn service_cell_cgroup(ask: impl FnOnce(&[&str]) -> Option<Vec<u8>>) -> Option<String> {
+    let shown = ask(&["show", "hatchling", "-p", "Environment", "--value"])?;
+    cell_cgroup_in(&String::from_utf8_lossy(&shown))
+}
+
+/// What `systemctl` printed for `arguments`, if it ended well in time.
+pub(crate) fn systemctl(arguments: &[&str]) -> Option<Vec<u8>> {
+    answered("systemctl", arguments, ANSWER_WITHIN)
 }
 
 /// What's wrong with the delegated cgroup at `parent`, if anything, and
@@ -609,9 +612,10 @@ const REAPPLIED_PAUSE: Duration = Duration::from_millis(100);
 /// The unit asks for those controllers itself, so having systemd apply
 /// its settings again gives them back, and nothing is restarted.
 ///
-/// Only `unlock` calls this, as root, at its owner's word. `doctor` only
-/// looks. A cgroup that another Hatchling holds isn't touched: systemd here
-/// would take that one's controllers.
+/// `unlock` calls this, at its owner's word, and the service itself as it
+/// starts ([`cell_limits_at_start`]), both as root. `doctor` only looks. A
+/// cgroup that another Hatchling holds isn't touched: systemd here would
+/// take that one's controllers.
 pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let Some(parent) = parent else {
         return CellLimits::Fine;
@@ -622,7 +626,9 @@ pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let look = || hatchling_sys::cgroup::delegation_problem(Path::new(parent));
     let (left, back) = restored(
         look(),
-        || ran("systemctl", "daemon-reload"),
+        || {
+            ran("systemctl", "daemon-reload");
+        },
         || {
             settled(
                 look,
@@ -632,6 +638,54 @@ pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
         },
     );
     became(parent, left, back)
+}
+
+/// The service's cgroup put right as it starts, where that can be, and
+/// said in its log. After Windows restarts, the distros start in any order:
+/// one that came first has taken the controller already, and without this
+/// the service would stop at every start until its owner ran a command.
+///
+/// Only as root (`uid` 0), which the service starts as, and only where
+/// something is wrong with the cgroup its own unit gives it: any other isn't
+/// systemd's to give back. What can't be put right is said with its fix, and
+/// the spawner stops the broker over it once the vault is open.
+pub(crate) fn cell_limits_at_start(parent: Option<&str>, uid: u32) {
+    if uid == 0 {
+        started_with(&right_at_start(
+            cell_limits_seen(parent),
+            parent,
+            || service_cell_cgroup(systemctl),
+            || cell_limits_restored(parent),
+        ));
+    }
+}
+
+/// What becomes of the limits `seen` as the broker starts: `restored`, where
+/// something is wrong with them and `parent` is the cgroup the service's
+/// unit gives (`own`).
+fn right_at_start(
+    seen: CellLimits,
+    parent: Option<&str>,
+    own: impl FnOnce() -> Option<String>,
+    restored: impl FnOnce() -> CellLimits,
+) -> CellLimits {
+    if matches!(seen, CellLimits::Problem(..)) && own().as_deref() == parent {
+        restored()
+    } else {
+        seen
+    }
+}
+
+/// Says in the log what became of the cell limits at a start.
+fn started_with(limits: &CellLimits) {
+    match limits {
+        CellLimits::Fine => {}
+        CellLimits::Restored(controllers) => tracing::info!(
+            controllers = %controllers.join(", "),
+            "the service's cgroup had lost a controller cells need, and has it back"
+        ),
+        CellLimits::Problem(what, fix) => tracing::error!("cells can't be limited: {what}. {fix}"),
+    }
 }
 
 /// What became of the cgroup at `parent`: `left` is what is wrong with
@@ -656,10 +710,11 @@ fn became(
 ///
 /// Only a cgroup that is there and lacks a controller is tried: `reapply`
 /// has systemd apply the unit's settings again, and `again` looks after
-/// it. Any other problem is left as it was found, and nothing is run.
+/// it, however that ended: a systemd that's slow to say so may do it yet.
+/// Any other problem is left as it was found, and nothing is run.
 fn restored(
     first: Option<hatchling_sys::cgroup::DelegationProblem>,
-    reapply: impl FnOnce() -> bool,
+    reapply: impl FnOnce(),
     again: impl FnOnce() -> Option<hatchling_sys::cgroup::DelegationProblem>,
 ) -> (
     Option<hatchling_sys::cgroup::DelegationProblem>,
@@ -668,9 +723,7 @@ fn restored(
     use hatchling_sys::cgroup::DelegationProblem;
     match first {
         Some(DelegationProblem::ParentLacks(missing)) => {
-            if !reapply() {
-                return (Some(DelegationProblem::ParentLacks(missing)), Vec::new());
-            }
+            reapply();
             match again() {
                 None => (None, missing),
                 still => (still, Vec::new()),
@@ -698,15 +751,45 @@ fn settled<P>(
     found
 }
 
+/// How long a program asked here may take. A systemd that doesn't answer
+/// must not hold up the service's start, which nobody could unlock then.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long between two looks at whether it's done.
+const ANSWER_PAUSE: Duration = Duration::from_millis(20);
+
 /// Runs `program` with the one argument, and says whether it ended well.
 fn ran(program: &str, argument: &str) -> bool {
-    std::process::Command::new(program)
-        .arg(argument)
+    answered(program, &[argument], ANSWER_WITHIN).is_some()
+}
+
+/// What `program` printed, if it ended well `within` that time: a few lines,
+/// as one that prints more than a pipe holds never ends. Not done by then, it
+/// is ended.
+fn answered(program: &str, arguments: &[&str], within: Duration) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut child = std::process::Command::new(program)
+        .args(arguments)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn()
+        .ok()?;
+    let begun = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if begun.elapsed() < within => std::thread::sleep(ANSWER_PAUSE),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut said = Vec::new();
+    child.stdout.take()?.read_to_end(&mut said).ok()?;
+    status.success().then_some(said)
 }
 
 /// What's said of `problem` with the cell cgroup at `parent`, and the fix.
@@ -3619,13 +3702,7 @@ mod tests {
         let lacks = || Some(ParentLacks(vec!["cpu"]));
         // Put right: nothing is left, and what came back is named.
         let (reapplied, looked) = (Cell::new(0), Cell::new(0));
-        let reapply = |ok: bool| {
-            let reapplied = &reapplied;
-            move || {
-                reapplied.set(reapplied.get() + 1);
-                ok
-            }
-        };
+        let reapply = || reapplied.set(reapplied.get() + 1);
         let again = |found: Option<hatchling_sys::cgroup::DelegationProblem>| {
             let looked = &looked;
             move || {
@@ -3633,32 +3710,23 @@ mod tests {
                 found
             }
         };
-        assert_eq!(
-            restored(lacks(), reapply(true), again(None)),
-            (None, vec!["cpu"])
-        );
+        assert_eq!(restored(lacks(), reapply, again(None)), (None, vec!["cpu"]));
         assert_eq!((reapplied.get(), looked.get()), (1, 1));
-        // systemd couldn't be asked: it is as it was, and isn't looked at.
-        assert_eq!(
-            restored(lacks(), reapply(false), again(None)),
-            (lacks(), Vec::new())
-        );
-        assert_eq!((reapplied.get(), looked.get()), (2, 1));
         // Asked, and still short: what the second look found is left.
         let still = Some(ParentLacks(vec!["cpu", "memory"]));
         assert_eq!(
-            restored(lacks(), reapply(true), again(still.clone())),
+            restored(lacks(), reapply, again(still.clone())),
             (still, Vec::new())
         );
-        assert_eq!((reapplied.get(), looked.get()), (3, 2));
+        assert_eq!((reapplied.get(), looked.get()), (2, 2));
         // Nothing wrong, or something a reload can't give: nothing is run.
         for other in [None, Some(NotCgroup2), Some(TreeLacks(vec!["cpu"]))] {
             assert_eq!(
-                restored(other.clone(), reapply(true), again(None)),
+                restored(other.clone(), reapply, again(None)),
                 (other, Vec::new())
             );
         }
-        assert_eq!((reapplied.get(), looked.get()), (3, 2));
+        assert_eq!((reapplied.get(), looked.get()), (2, 2));
     }
 
     /// After systemd is asked, the cgroup is looked at until nothing is
@@ -3723,6 +3791,114 @@ mod tests {
             cell_limits_seen(Some("/proc/not-a-cgroup")),
             CellLimits::Problem(what, fix)
         );
+    }
+
+    /// At a start, what was given back is said, and what can't be is said
+    /// with its fix; nothing wrong says nothing. Only root looks.
+    #[test]
+    fn a_start_says_what_became_of_the_cell_limits() {
+        let said = |limits| crate::test_log::captured(|| started_with(&limits));
+        assert!(said(CellLimits::Fine).is_empty());
+        let back = said(CellLimits::Restored(vec!["cpu", "pids"]));
+        assert!(
+            back.contains("INFO") && back.contains("controllers=cpu, pids"),
+            "{back}"
+        );
+        let left = said(CellLimits::Problem(String::from("no cpu"), CELL_LIMITS_FIX));
+        assert!(
+            left.contains("ERROR") && left.contains("no cpu. Run `sudo systemctl"),
+            "{left}"
+        );
+        let at = |uid| {
+            crate::test_log::captured(|| cell_limits_at_start(Some("/proc/not-a-cgroup"), uid))
+        };
+        assert!(at(0).contains("ERROR"));
+        assert!(at(1000).is_empty(), "only root can put it right");
+        assert!(crate::test_log::captured(|| cell_limits_at_start(None, 0)).is_empty());
+    }
+
+    /// Only what's wrong with the service's own cgroup is put right as it
+    /// starts, and where nothing is wrong, nothing is asked of systemd.
+    #[test]
+    fn a_start_puts_right_only_the_services_own_cgroup() {
+        let asked = std::cell::Cell::new(0);
+        let start = |seen: CellLimits, own: Option<&str>| {
+            asked.set(0);
+            right_at_start(
+                seen,
+                Some("/c"),
+                || {
+                    asked.set(asked.get() + 1);
+                    own.map(String::from)
+                },
+                || CellLimits::Restored(vec!["cpu"]),
+            )
+        };
+        let wrong = || CellLimits::Problem(String::from("no cpu"), CELL_LIMITS_FIX);
+        assert_eq!(start(CellLimits::Fine, Some("/c")), CellLimits::Fine);
+        assert_eq!(asked.get(), 0, "systemd is asked nothing");
+        assert_eq!(start(wrong(), Some("/d")), wrong(), "one made by hand");
+        assert_eq!(start(wrong(), None), wrong(), "the unit gives none");
+        assert_eq!(
+            start(wrong(), Some("/c")),
+            CellLimits::Restored(vec!["cpu"])
+        );
+    }
+
+    /// The service's cgroup is what systemd says of the unit, and none
+    /// where it says nothing of one, or doesn't answer.
+    #[test]
+    fn the_services_cgroup_is_asked_of_systemd() {
+        let told = |says: Option<&str>| {
+            service_cell_cgroup(|asked| {
+                assert_eq!(asked.first(), Some(&"show"), "only looked at");
+                assert!(asked.contains(&"hatchling") && asked.contains(&"Environment"));
+                says.map(|says| says.as_bytes().to_vec())
+            })
+        };
+        assert_eq!(
+            told(Some("A=1 HATCHLING_CELL_CGROUP=/c\n")).as_deref(),
+            Some("/c")
+        );
+        assert_eq!(told(Some("A=1\n")), None);
+        assert_eq!(told(None), None);
+        // Asked as any program is; one that isn't there gives nothing.
+        assert_eq!(
+            systemctl(&["--version"]),
+            answered("systemctl", &["--version"], ANSWER_WITHIN)
+        );
+    }
+
+    /// A program that doesn't end is waited for only so long, and ended.
+    #[test]
+    fn a_program_that_never_answers_holds_nothing_up() {
+        let soon = Duration::from_millis(100);
+        let begun = std::time::Instant::now();
+        assert_eq!(answered("sleep", &["60"], soon), None);
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        assert_eq!(
+            answered("echo", &["cpu"], ANSWER_WITHIN),
+            Some(b"cpu\n".to_vec())
+        );
+        assert_eq!(answered("false", &[], ANSWER_WITHIN), None);
+        assert_eq!(answered("/no/such/program", &[], ANSWER_WITHIN), None);
+    }
+
+    /// The broker's start puts its cgroup right before the vault keeper
+    /// starts, so while it has no key, and before the spawner, which stops
+    /// it when a controller is missing.
+    #[test]
+    fn the_start_puts_the_cgroup_right_before_it_has_a_key() {
+        let start = crate::test_source::shipped(include_str!("serve.rs"));
+        let at = |step: &str| start.find(step).unwrap();
+        let right = at("doctor::cell_limits_at_start(");
+        assert!(
+            at("sweep::take_lock(config)") < right,
+            "one broker at a time"
+        );
+        assert!(right < at("broker_user::act_for_broker(config)"), "as root");
+        assert!(right < at("keeper::start()"));
+        assert!(right < at("spawner::start(spawners)"));
     }
 
     /// With no cgroup set, or one that has nothing wrong, nothing is done;
