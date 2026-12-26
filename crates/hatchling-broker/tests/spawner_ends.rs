@@ -80,6 +80,15 @@ fn child_of(broker: u32, subcommand: &str) -> Option<u32> {
         .map(|process| process.pid)
 }
 
+/// Waits until this process's spawner can be seen. A program's arguments
+/// aren't in `/proc` until a moment after its start is told: not at the
+/// first look in one try of three.
+fn own_spawner_seen() -> Result<(), String> {
+    until("the spawner's arguments", || {
+        child_of(std::process::id(), SPAWNER_SUBCOMMAND).map(|_| ())
+    })
+}
+
 /// What the owner said: the run hangs on its first word, and the rest is
 /// found anywhere in an argument, inside a spec or after a flag too.
 const SAID: &str = "hang only-mine-to-read";
@@ -243,11 +252,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         .stdout(Stdio::null());
     let started = Spawner::start_with(program, None).map_err(|e| e.to_string())?;
     hatchling_broker::spawner::install(started).map_err(|e| e.to_string())?;
-    // A program's arguments aren't in /proc until a moment after its start
-    // is told: not at the first look in one try of three.
-    let _ = until("the spawner's arguments", || {
-        child_of(std::process::id(), SPAWNER_SUBCOMMAND)
-    })?;
+    own_spawner_seen()?;
     // This process's only spawner: the other test's is its broker's child.
     let spawner = child_of(std::process::id(), SPAWNER_SUBCOMMAND).ok_or("no spawner")?;
 
