@@ -609,7 +609,7 @@ export class LiveAdapter implements ProtocolAdapter {
     }
     #build(): AppState {
         const covered = this.#covered.thread();
-        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId)), ...this.#surfaces.threads(), ...(covered === undefined ? [] : [covered])];
+        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), chatId => this.#missed(chatId) !== null), ...this.#surfaces.threads(), ...(covered === undefined ? [] : [covered])];
         return {
             skills: [...this.#skills.skills()],
             websitePermissions: this.#sites.grants().map(grant => ({ host: grant.target, policy: 'allow' as const, grant: { key: grant.key, scope: grant.scope === 'day' ? 'day' as const : 'always' as const, madeAt: grant.made_at, endsAt: grant.ends_at ?? null, covering: grant.state === 'covering' } })),

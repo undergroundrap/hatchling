@@ -1,0 +1,1 @@
+- **The Activity panel doesn't say what the agent does while it can't know** ([#1497](https://github.com/undergroundrap/hatchling/issues/1497)). When the app lost its connection, the panel at the side went on saying "Using its computer". Now it says that this isn't known until the app hears of it again.

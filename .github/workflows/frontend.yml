@@ -21,51 +21,16 @@ defaults:
   run:
     working-directory: frontend
 jobs:
-  validate:
+  # Two machines beside each other: on one, the accessibility tests took 10
+  # of its 25 minutes, after all the rest.
+  app:
     runs-on: ubuntu-26.04
-    # The e2e suite takes 20 to 28 minutes, going by the machine; apt has taken 8 more.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+      - uses: ./.github/actions/app-browser
       - run: npm run check
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -r tests/e2e/requirements.txt
-      # The system libraries, from apt: kept from an earlier run of this
-      # image where they can be, as the mirror has taken 8 minutes and more
-      # (#990). Then the browser: its download has hung for 20 minutes at a
-      # time, so each try is bounded, killed outright if it lingers, and a
-      # stuck one is tried again.
-      - name: Keep the browser's packages
-        uses: ./.github/actions/browser-debs
-        with:
-          targets: chromium
-      - run: |
-          bash ../scripts/ci-browser-debs.sh python chromium
-          for attempt in 1 2 3; do
-            timeout -k 10 300 python -m playwright install chromium && break
-            [ "$attempt" = 3 ] && exit 1
-            sleep 15
-          done
-      - name: Keep the browser's packages for the next run
-        uses: ./.github/actions/browser-debs-save
-      # Every browser suite runs on Playwright's own pinned Chromium. The
-      # suites honour CHROMIUM_PATH first; without it they would pick up the
-      # runner's system chromium, a different build that closed during the
-      # sandboxed-preview tests.
-      - name: Use Playwright's Chromium
-        run: |
-          path="$(python -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); print(p.chromium.executable_path); p.stop()')"
-          echo "browser suites use $path"
-          echo "CHROMIUM_PATH=$path" >> "$GITHUB_ENV"
-      - run: npm run test:e2e
+      - run: npm run test:e2e:app
       - run: npm run test:smoke
       - run: npm run test:agent
       - run: npm run screenshots
@@ -74,3 +39,28 @@ jobs:
         with:
           name: frontend-browser-evidence
           path: frontend/artifacts/
+  accessibility:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/app-browser
+      - run: npm run build
+      - run: npm run test:e2e:accessibility
+  # The one that main requires, by this name. It passes only when both did:
+  # one that was skipped, stopped or never started is no pass.
+  validate:
+    if: always()
+    needs: [app, accessibility]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - env:
+          APP: ${{ needs.app.result }}
+          ACCESSIBILITY: ${{ needs.accessibility.result }}
+        run: |
+          echo "app: $APP, accessibility: $ACCESSIBILITY"
+          [ "$APP" = success ] && [ "$ACCESSIBILITY" = success ]
