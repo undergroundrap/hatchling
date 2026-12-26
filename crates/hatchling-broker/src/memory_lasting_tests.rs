@@ -45,10 +45,26 @@ fn a_wish_for_a_time_isnt_lasting() {
             "The week I'm in Rome answer in Italian.",
             "Answer briefly the day I travel.",
             "The day of the exam answer briefly.",
-            "The day John arrives answer briefly.",
             "Answer briefly for 5 min.",
             "This fall answer in French.",
+            "In fall answer in French.",
+            "By fall answer in French.",
+            "Answer in French through the fall.",
+            "After Thanksgiving answer briefly.",
+            "After moving house write to the new address.",
+            "After you finish the thesis answer briefly.",
+            "Answer briefly before you hear from Ana.",
+            "Answer briefly after you send it.",
+            "While coding use tabs.",
+            "Once you're done, tell me.",
+            "Use the metric system with the current car.",
+            "Use the metric system in my current job.",
+            "Always use the current prices.",
+            "On the current trip answer briefly.",
             "Answer briefly at lunch.",
+            "The day John arrives answer briefly.",
+            "The week in Rome answer in Italian.",
+            "From now on, the week Ana visits, answer in Spanish.",
         ],
         false,
     );
@@ -76,6 +92,8 @@ fn a_wish_that_starts_on_a_day_isnt_lasting() {
             "Write prices in euros by late 2027.",
             "2026-12-31 on, write prices in euros.",
             "Write prices in euros on 1.5.",
+            "1.5 on, write prices in euros.",
+            "2027 on, write prices in euros.",
             "Never call me on Monday.",
             "Never call me on Mondays.",
         ],
@@ -105,9 +123,9 @@ fn a_wish_with_no_time_in_it_is_lasting() {
             "Ask me before you delete anything.",
             "Always ask me before any change.",
             "After each change run the tests.",
-            "Once you're done, tell me.",
-            "While coding use tabs.",
+            "Once every test is green, tell me.",
             "Always use the current version.",
+            "Always ask for the current version.",
             "Keep answers within three sentences.",
             "Keep replies under 2000 words.",
             "Keep replies under 2048 words.",
@@ -116,6 +134,19 @@ fn a_wish_with_no_time_in_it_is_lasting() {
             "Give me a summary every Monday.",
             "Always be polite. Sign emails as Ocean.",
             "Write times as 6 pm, not 18:00.",
+            "Please change 6 pm to 18:00.",
+            "Write the month in letters.",
+            "Write the month in words.",
+            "Write the year in full.",
+            "Put the month in capitals.",
+            "The day goes first in dates.",
+            "The month comes first in dates.",
+            "The day first, then the month.",
+            "Write times in 24h format.",
+            "Write times in 12h format.",
+            "Don't fall back to English.",
+            "Never suggest fall colours.",
+            "Write phone numbers as 555-12-34.",
             "From now on 19:30, please, like on a station clock.",
             "Write 19:30, please, like on a station clock. That goes for everything you write me: am and pm only mix me up.",
             "No am and pm for me, ever, they only mix me up. 19:30, like on a station clock.",
@@ -196,6 +227,12 @@ fn the_lists_of_words_are_sorted_and_said_once() {
         &SPANS[..],
         &MEASURES[..],
         &WHICH[..],
+        &PLACED[..],
+        &ANY[..],
+        &ACTS[..],
+        &FALL[..],
+        &CURRENT[..],
+        &ONLY[..],
         &TELLS[..],
         &WHEN[..],
         &EACH[..],
@@ -228,6 +265,10 @@ fn an_hour_of_the_day_bounds_a_wish() {
             "Answer briefly from 5 to 7 pm.",
             "Answer briefly by 17.30.",
             "Answer briefly for 48h.",
+            "Answer briefly for 24h.",
+            "Answer briefly up to 6 pm.",
+            "Never answer past 6 pm.",
+            "Answer briefly through 6 pm.",
         ],
         false,
     );
@@ -240,4 +281,63 @@ fn an_hour_of_the_day_bounds_a_wish() {
         ],
         true,
     );
+}
+
+/// What the agent does itself isn't a time, and nothing else after "you" is.
+#[test]
+fn only_what_the_agent_does_goes_after_before_you() {
+    for act in ACTS {
+        let said = format!("Ask me before you {act} anything.");
+        assert!(is_lasting(&said), "one of them");
+        let said = format!("Always ask, after you {act} it.");
+        assert!(!is_lasting(&said), "only with before");
+    }
+    all_are(
+        &[
+            "Always ask before you leave.",
+            "Tell me before they send anything.",
+            "Always ask before you.",
+        ],
+        false,
+    );
+}
+
+/// The sentence just before or after says how long a wish holds, when it's short
+/// or starts so.
+#[test]
+fn a_time_in_the_sentence_beside_it_bounds_a_wish() {
+    let wish = "From now on write prices in euros.";
+    for (at, (before, after, bounds)) in [
+        ("", " Only until Friday.", true),
+        ("", "\n\nOnly until Friday, please, as I said to you.", true),
+        ("", " But this is for the two weeks that I'm in Rome.", true),
+        ("", " Just while we are all away on our trip to Rome.", true),
+        ("", " Until Friday, that is, when we all get home.", true),
+        ("", " Till Friday, that is, when we all get home.", true),
+        ("", " For the two weeks that I'm in Rome, I mean.", true),
+        ("", " This week, please.", true),
+        ("This week. ", "", true),
+        ("Only until Friday, when we all get home again: ", "", true),
+        ("", " We fly to Rome on Friday morning.", false),
+        ("We fly to Rome on Friday morning. ", "", false),
+        ("", " Only prices.", false),
+        ("Good morning! ", "", false),
+        ("Good evening, Rook. ", "", false),
+        ("Good day until Friday. ", "", true),
+        ("Good for this week. ", "", true),
+        ("", " Thanks for this.", false),
+        ("", " Thank you for today!", false),
+        ("", " Thanks, till Friday.", true),
+        ("", " Thank you, until Friday.", true),
+        ("", " Thanks, only this week.", true),
+        ("", " The hall is free. Only until Friday.", false),
+        ("Only until Friday. The hall is free. ", "", false),
+        ("", "", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let message = format!("{before}{wish}{after}");
+        assert_eq!(has_a_time_beside(&message, wish), bounds, "case {at}");
+    }
 }

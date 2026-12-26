@@ -604,7 +604,8 @@ fn the_memory_seat_is_sent_back_once_for_a_message_it_left_out() {
         (json!({"messages": answers(&[])}), false),
         (left_out, false),
         (both, true),
-        (json!({"messages": answers(&["The hall is free."])}), true),
+        // A wish more is no claim more.
+        (json!({"messages": answers(&["The hall is free."])}), false),
     ] {
         let (ending, _) = ends(vec![claims.clone(), repair.clone()]);
         let output = if better { repair } else { claims.clone() }.to_string();
@@ -698,5 +699,61 @@ fn a_repair_that_answers_for_fewer_messages_isnt_taken() {
         let ending = run(&model, &packet, &snapshot, (&memory, &schema), 10);
         let output = if repaired { repair } else { first }.to_string();
         assert_eq!(ending, Ending::Finished { output, repaired });
+    }
+}
+
+/// A wish in other words than the owner's, and an answer that names no message or
+/// one twice, stand for nothing: a repair without them is no poorer. One with a
+/// real wish fewer is.
+#[test]
+fn a_repair_is_held_to_what_holds_of_the_first_output() {
+    let record = |number: u32, text: &str| PacketRecord {
+        handle: format!("message:chat/{number}-owner"),
+        fingerprint: String::from("fp"),
+        origin: Origin::Owner,
+        text: text.to_owned(),
+    };
+    let packet = Packet {
+        records: vec![record(4, "Use tables."), record(5, "Use lists.")],
+        ..packet()
+    };
+    let snapshot = packet.snapshot().unwrap();
+    let schema = json!({"type": "object"});
+    let one = |number: u32, wishes: &[&str]| json!({"message": format!("message:chat/{number}-owner"), "from_now_on": wishes, "why": "nothing"});
+    let other = json!({"message": "message:chat/4-owner", "from_now_on": ["Always use tables."]});
+    let output = |answers: &[Value]| json!({ "messages": answers });
+    let reworded = output(std::slice::from_ref(&other));
+    for (at, (first, repair, taken)) in [
+        (reworded.clone(), output(&[one(4, &[]), one(5, &[])]), true),
+        (
+            reworded.clone(),
+            output(&[one(4, &[]), one(5, &["Use lists."])]),
+            true,
+        ),
+        (reworded, output(&[one(5, &[])]), true),
+        (output(&[other, one(5, &[])]), output(&[one(4, &[])]), true),
+        (
+            output(&[one(4, &[]), one(4, &[]), one(9, &[])]),
+            output(&[one(5, &[])]),
+            true,
+        ),
+        (
+            output(&[one(4, &["Use tables."])]),
+            output(&[one(4, &[]), one(5, &[])]),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let model = FakeModel::new(vec![
+            call("finish", first.clone()),
+            call("finish", repair.clone()),
+            done(),
+        ]);
+        let ending = run(&model, &packet, &snapshot, (&memory, &schema), 10);
+        let output = if taken { repair } else { first }.to_string();
+        let repaired = taken;
+        assert_eq!(ending, Ending::Finished { output, repaired }, "case {at}");
     }
 }

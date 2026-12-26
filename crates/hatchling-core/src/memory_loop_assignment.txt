@@ -10,7 +10,7 @@ Each claim cites the records it came from: {"handle": "...", "quote": "..."}, th
 Then answer for every message of the owner's, one entry each in messages:
 
 - {"message": "its handle", "from_now_on": [], "why": "nothing"}
-- from_now_on holds what the owner wants from now on, whenever it comes up: "From now on write prices as 40 euros.", "Never call me before nine." Look for one beside another request too: "Book the table for two. Always ask for the window." holds one. Copy its whole sentences exactly as they stand: it's kept in those words, so don't make a keep of it as well. A wish for one mail, one file or one day isn't one: then it's [].
+- from_now_on holds what the owner wants from now on, whenever it comes up: "From now on write prices as 40 euros.", "Never use emojis." Look for one beside another request too: "Book the table for two. Always ask for the window." holds one. Copy its whole sentences exactly as they stand: it's kept in those words, so don't make a keep of it as well. A wish for one mail, one file or one day isn't one: then it's [].
 - When the owner's wish changes one you were given, so that both can't be meant, add "replaces": "that memory's handle". "Answer in English" replaces "Answer in German". Two that go together don't replace each other.
 - why says why nothing was kept of it: "already_kept" with "memory": "the memory's handle", "only_that_day" when it won't matter later, "guess" when you'd have to guess what they meant, "not_theirs" when the words are someone else's, or "nothing" when there's nothing to remember.
 

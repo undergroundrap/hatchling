@@ -90,7 +90,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 
 **Every message is answered for.** The nightly run hands back, beside what it proposes, one line for each of the owner's messages it was given: the lasting wishes in it, word for word, or why nothing was kept. One left out is sent back once with those missing named. What's still missing costs nothing else: the rest counts, and the message is read once more the next night, not by the run right after. Passed over again, it's "not answered for". A run reads at most 40 exchanges; the run right after reads the rest. One exception: a message shaped like a paste, and so three or more sent in one go, isn't read as the owner's words and has no answer of its own. The Memory page says how many there were.
 
-**A missing answer costs no claim.** When the first output's claims stand by themselves and only an answer is missing, that output is held. A repair that's refused, that doesn't come (out of steps, time or money), that finds less than it (fewer claims and wishes), or that answers for fewer messages, leaves the step with it.
+**A missing answer costs no claim.** When the first output's claims stand by themselves and only an answer is missing, that output is held. A repair that's refused, that doesn't come (out of steps, time or money), that has fewer claims than it, or fewer wishes, or that answers for fewer messages, leaves the step with it. Only wishes in the owner's exact words and answers that hold are counted.
 
 **What it left out is shown** on the Memory page: how many for each reason, and the newest 40 with their day, each a press away from what was said. Neither the report, the loop's own state nor a log holds a word of it.
 
@@ -100,13 +100,13 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 2. The words are the owner's, exactly: whole sentences of one message.
 3. The message isn't marked, and holds no secret.
 4. It goes against no guidance the owner approved; else it waits.
-5. It's one of the day's 20, and the chat says so, with Forget.
+5. It's one of the day's 20, and the chat says so, with Forget. Wishes take their places first, before corrections and other memories.
 
-What the run makes of a wish in its own words waits when the wish would. And once a wish is kept, a card that still asks for the same words is taken off the Memory page.
+Guidance the run puts in its own words waits when a wish of its message waits, when its sentence or a short one beside it has a time in it, or when it may have been taken back. When the run names no wish, it isn't compared with what the owner approved. And once a wish is kept, a card that still asks for the same words moves to "Decided" on the Memory page.
 
 **A newer wish takes an older one's place without asking** (the maintainer decided on 2026-12-24) when both were kept by this rule, the newer was said later, the run named the older one, and code sees that they may not go together. The older one is set aside, not deleted, and one press brings it back. Any doubt keeps both, and the notice names the other ([the conditions](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words)). "From today on" isn't a day that makes a wish wait, and two wishes that both say it don't share a word by that.
 
-**Stricter than that,** each only making a wish wait: one message of the run's that may hold another's words, a wish in quote marks, no kept message to compare it with (keeping them turned off), a second reading, any day, date, hour or span in it but "from now on" and "from today on" (what comes again and again, as "every morning" and "after each change", is no such time), a language code can't read, a sentence just before it that may turn it, and anything the owner said since that the run wasn't given and that may change it.
+**Stricter than that,** each only making a wish wait: one message of the run's that may hold another's words, a wish in quote marks, no kept message to compare it with (keeping them turned off), a second reading, any day, date, hour or span in it, or in a short sentence beside it, but "from now on" and "from today on" ([a short list](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words) says what's lasting all the same, as "every morning" and "after each change"), a language code can't read, a sentence just before it that may turn it, and anything the owner said since that the run wasn't given and that may change it.
 
 **An exchange's number is given once.** What was said is told apart by numbers, so a lost index must not begin them anew (`conversation_numbers.rs`).
 

@@ -767,8 +767,8 @@ fn a_wish_that_the_sentence_before_may_turn_waits() {
     }
     for own in [
         "The hall is free. Use tables.",
-        "We meet at 19:30 there. Use tables.",
-        "Don't do this.\n\nUse tables.",
+        "We all meet at 19:30 there. Use tables.",
+        "Don't do that.\n\nUse tables.",
         "Don't write long answers. Use tables.",
         "Don't do this. I like charts too. Use tables.",
         "Use tables. Don't forget the milk.",
@@ -911,4 +911,109 @@ fn guidance_that_waits_leaves_its_place_in_the_day() {
     let judged = crate::memory_loop::judge(checked, &[], &said.snapshot, &facts);
     let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
     assert_eq!(verdicts, [Verdict::Wait(Waits::Dated), Verdict::Apply]);
+}
+
+/// What the seat is told to look for is what code keeps: each example of a wish
+/// in its assignment is one, and the pair of which one replaces the other is.
+#[test]
+fn the_examples_a_run_is_given_are_judged_as_they_say() {
+    let told = hatchling_core::memory_loop::assignment();
+    let quoted = |start: &str| -> Vec<String> {
+        let line = told.lines().find(|line| line.starts_with(start)).unwrap();
+        let odd = line.split('"').skip(1).step_by(2);
+        odd.map(str::to_owned).collect()
+    };
+    let examples = quoted("- from_now_on holds");
+    assert_eq!(examples.len(), 3);
+    for (at, message) in examples.iter().enumerate() {
+        // The last one stands beside another request.
+        let wish = message.split_inclusive(". ").last().unwrap();
+        assert_eq!(wish != message, at == 2);
+        let said = said(&[message]);
+        assert!(whole_sentences(message, wish));
+        assert_eq!(ruled(&said, &said.facts(), 10, wish), Verdict::Apply);
+    }
+    let opposed = quoted("- When the owner's wish changes one");
+    let mut pair = opposed.iter().rev();
+    let (older, newer) = (pair.next().unwrap(), pair.next().unwrap());
+    assert!(may_oppose(newer, older));
+}
+
+/// What's kept of the message is looked at too: what the run was given may be
+/// cut.
+#[test]
+fn a_time_beside_a_wish_is_seen_in_what_is_kept() {
+    let mut said = said(&[WISH]);
+    said.kept(10).text = format!("{WISH} Only until Friday.");
+    assert_eq!(first(&said), Verdict::Wait(Waits::Dated));
+    let whole = self::said(&[&format!("{WISH} Only until Friday.")]);
+    assert_eq!(first(&whole), Verdict::Wait(Waits::Dated));
+}
+
+/// The verdicts on `claims` and `wishes`, of a clean run that was given `text`
+/// and one memory it kept itself, with `left` of the day.
+fn beside_a_correction(
+    text: &str,
+    corrected: (&str, &str),
+    wish: &str,
+    (approved, left): (Option<&str>, usize),
+) -> Vec<Verdict> {
+    let mut said = said(&[text]);
+    let mut record = KeptRecord::automatic(None, None, 100);
+    record.why = Some(String::from("They said so."));
+    record.how_to_apply = Some(String::from("In what it writes."));
+    let dollars = guidance("The owner wants prices in dollars.", record);
+    let handle = "memory:user/kept-1";
+    said.given.memories.insert(
+        handle.parse().unwrap(),
+        (String::from("user/kept-1"), dollars),
+    );
+    said.wishes.guidance = Some(approved.map(approved_guidance).into_iter().collect());
+    let facts = Facts {
+        tainted: false,
+        keeps_left: left,
+        ..said.facts()
+    };
+    let (words, quote) = corrected;
+    let checked = hatchling_core::seat::Checked {
+        grounded: vec![LoopClaim::Correct {
+            memory: handle.to_owned(),
+            words: words.to_owned(),
+            cites: vec![Cited {
+                handle: String::from("message:chat/10-owner"),
+                quote: Some(quote.to_owned()),
+            }],
+        }],
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let judged = crate::memory_loop::judge(checked, &[found(10, wish)], &said.snapshot, &facts);
+    judged.into_iter().map(|each| each.verdict).collect()
+}
+
+/// A correction of guidance waits as the wish of its message does, though it's
+/// quoted from another sentence. It's listed first, and judged after.
+#[test]
+fn a_correction_waits_with_the_wish_of_its_message() {
+    let like = (
+        "The owner likes euros for prices.",
+        "I like euros for prices.",
+    );
+    let until = "From now on write prices in euros until Friday.";
+    let good = "From now on write prices in euros.";
+    let text = |wish: &str| format!("{} {wish}", like.1);
+    let waits = |why| [Verdict::Wait(why), Verdict::Wait(why)];
+    let of = |wish, known| beside_a_correction(&text(wish), like, wish, known);
+    assert_eq!(of(until, (None, 20)), waits(Waits::Dated));
+    let sign = Some("Never write prices with the sign.");
+    assert_eq!(of(good, (sign, 20)), waits(Waits::AgainstGuidance));
+    assert_eq!(of(good, (None, 20)), [Verdict::Apply, Verdict::Apply]);
+    // The day's last place is the wish's.
+    let full = [Verdict::Wait(Waits::DayFull), Verdict::Apply];
+    assert_eq!(of(good, (None, 1)), full);
+    // One that's dropped still has the wish of its message wait (#852).
+    let unsaid = ("The owner likes yen for prices.", like.1);
+    let judged = beside_a_correction(&text(good), unsaid, good, (None, 20));
+    let contested = Verdict::Wait(Waits::Contested);
+    assert_eq!(judged, [Verdict::Drop(Dropped::Unsupported), contested]);
 }

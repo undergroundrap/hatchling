@@ -26,7 +26,8 @@
 //!     and a merge and a check are dropped, for the next clean run to do;
 //!   - a keep past the day's automatic keeps waits;
 //!   - a lasting wish in the owner's exact words is judged by a rule of its
-//!     own ([`crate::memory_wish`], WO-081), before the keeps: it's the one
+//!     own ([`crate::memory_wish`], WO-081), before the corrections and the
+//!     keeps: it's the one
 //!     thing such a run may keep without asking;
 //!   - a check applies otherwise: it only sets the day to ask, and its
 //!     reason holds no secret the vault holds.
@@ -1246,8 +1247,8 @@ struct Judging<'a> {
     keeps_left: usize,
     merges: usize,
     checks: usize,
-    /// The owner's messages a dropped correction cited (#852). Corrections
-    /// are judged before keeps, so a keep of the same words is known.
+    /// The owner's messages a dropped correction cited (#852), worked out before
+    /// anything is judged ([`contested`]).
     contested: std::collections::BTreeSet<String>,
     /// The lasting wishes that aren't dropped (WO-081).
     wished: Vec<String>,
@@ -1273,9 +1274,6 @@ impl Judging<'_> {
         let (mut verdict, proposal) =
             judge_one(&claim, self.snapshot, facts, &beside, &mut self.keeps_left);
         match (&claim, verdict) {
-            (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
-                self.contested.extend(messages(cites));
-            }
             // Its own words say it, and stand already.
             (LoopClaim::Keep { words, .. }, Verdict::Apply | Verdict::Wait(_))
                 if self.wished.iter().any(|wish| says_already(wish, words)) =>
@@ -1384,11 +1382,36 @@ impl Judging<'_> {
     }
 }
 
+/// The owner's messages that a correction among `claims` cites and that's
+/// dropped (#852). What's left of the day has no part in that.
+fn contested(
+    claims: &[LoopClaim],
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> std::collections::BTreeSet<String> {
+    let mut contested = std::collections::BTreeSet::new();
+    for claim in claims {
+        if let LoopClaim::Correct {
+            memory: said,
+            words,
+            cites,
+        } = claim
+        {
+            let (verdict, _) = judge_correct(said, words, cites, snapshot, facts, &mut 0);
+            if matches!(verdict, Verdict::Drop(_)) {
+                contested.extend(messages(cites));
+            }
+        }
+    }
+    contested
+}
+
 /// The rule for each claim in `checked` and each lasting wish of `wishes`.
 ///
 /// They're in the order apply takes them: merges, corrections, wishes, keeps,
-/// then checks; those outside only last. So no keep takes a wish's place in the
-/// day's.
+/// then checks; those outside only last. The wishes are judged first: so no
+/// other takes a wish's place in the day's, and a correction waits when a wish
+/// of its message does.
 #[must_use]
 pub fn judge(
     checked: Checked<LoopClaim>,
@@ -1411,15 +1434,16 @@ pub fn judge(
         keeps_left: facts.keeps_left,
         merges: facts.before.merged,
         checks: facts.before.asked,
-        contested: std::collections::BTreeSet::new(),
+        contested: contested(&grounded, snapshot, facts),
         wished: Vec::new(),
         waiting: Vec::new(),
         unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),
         beside: std::cell::OnceCell::new(),
     };
+    let first: Vec<Judged> = wishes.iter().map(|wish| judging.wish(wish)).collect();
     let mut judged = Vec::new();
     judged.extend(grounded.into_iter().map(|claim| judging.claim(claim)));
-    judged.extend(wishes.iter().map(|wish| judging.wish(wish)));
+    judged.extend(first);
     judged.extend(after.into_iter().map(|claim| judging.claim(claim)));
     judged.extend(checked.outside_only.into_iter().map(|claim| Judged {
         claim,

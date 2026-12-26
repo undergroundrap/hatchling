@@ -5,8 +5,12 @@
 //! on" say when a wish starts and leave it lasting ([`with_no_start`]). Any
 //! other day, date or hour in one, and any word that bounds it ("for now",
 //! "until"), has it wait for the owner: they know whether they meant it for
-//! good, and code can't tell. What comes again and again is lasting: "every
-//! morning", "after each change", "before you delete anything", "while coding".
+//! good, and code can't tell.
+//!
+//! What's lasting beside a word of time is a short closed list: what comes
+//! again and again ("every morning", "after each change"), what the agent does
+//! itself ("before you delete anything", [`ACTS`]), "the current version", and
+//! how a time is written ("in 24h format", "the month in letters").
 //!
 //! **In doubt it waits.** So does "Never call me on a Monday", which names a
 //! day and is lasting all the same. And so does a wish in a language whose
@@ -14,10 +18,9 @@
 //! a word that's English and hardly anything else ([`ENGLISH`]). "Do piątku
 //! krótko" has none.
 //!
-//! What isn't seen: a time with no such word in it ("for the exam"), an hour
-//! that's only a number ("at 6"), a time told by what somebody does then ("while
-//! travelling", "once you're back"), and, in an English sentence, one in a
-//! language that [`ELSEWHERE`] doesn't have.
+//! What isn't seen: a time with no such word in it ("for the exam", "the day
+//! John arrives"), an hour that's only a number ("at 6"), and, in an English
+//! sentence, one in a language that [`ELSEWHERE`] doesn't have.
 
 /// What says that a wish holds from when it's said, or for good, though it has
 /// a word of the lists below.
@@ -63,16 +66,25 @@ const BOUNDS: [&str; 26] = [
     "upcoming",
 ];
 
-/// Words that bound a wish too, but for what comes again and again: "after each
-/// change", "before you delete anything", "while coding".
+/// Words that bound a wish too, but before one of [`ANY`]: "after each change".
+/// And "before you" doesn't, before one of [`ACTS`].
 const WHEN: [&str; 5] = ["after", "before", "once", "while", "whilst"];
+
+/// What comes again and again after a word of [`WHEN`].
+const ANY: [&str; 3] = ["any", "each", "every"];
+
+/// What the agent does itself, whenever it does: "before you delete anything".
+const ACTS: [&str; 12] = [
+    "answer", "book", "buy", "change", "commit", "delete", "post", "reply", "run", "send", "start",
+    "write",
+];
 
 /// What every one of is meant with: "every morning" is lasting.
 const EACH: [&str; 3] = ["each", "every", "per"];
 
 /// Days, months and times of the day or the year, and what they're cut to.
 /// Each with an s after it too.
-const DAYS: [&str; 65] = [
+const DAYS: [&str; 64] = [
     "afternoon",
     "apr",
     "april",
@@ -86,7 +98,6 @@ const DAYS: [&str; 65] = [
     "dusk",
     "easter",
     "evening",
-    "fall",
     "feb",
     "february",
     "fri",
@@ -181,20 +192,32 @@ const MEASURES: [&str; 15] = [
 ];
 
 /// Words that say which day or week it is: "the week I'm in Rome".
-const WHICH: [&str; 15] = [
-    "after", "before", "he", "i", "in", "it", "my", "of", "our", "she", "that", "the", "they",
-    "we", "when",
+const WHICH: [&str; 14] = [
+    "after", "before", "he", "i", "it", "my", "of", "our", "she", "that", "the", "they", "we",
+    "when",
 ];
+
+/// Words after "the day" at the start of a sentence that leave it no time: "The
+/// day goes first." With any other it's one: "The day John arrives".
+const PLACED: [&str; 3] = ["comes", "first", "goes"];
+
+/// Before these, "fall" is the season. "This", "next" and "until" bound a wish
+/// by themselves.
+const FALL: [&str; 3] = ["by", "in", "the"];
+
+/// After these, what's current is so for a time: "for the current trip". "This"
+/// and "during" bound a wish by themselves.
+const CURRENT: [&str; 5] = ["for", "in", "on", "the", "with"];
 
 /// How many words before a span are looked at.
 const NEAR: usize = 4;
 
 /// Words that make a year, an hour, or a number like 1.5 a time, when one of
 /// them is among the [`TOLD`] words before it: "by 2027", "from 17:00", "until
-/// 1.5".
-const TELLS: [&str; 15] = [
-    "after", "around", "at", "before", "between", "by", "for", "from", "in", "of", "on", "since",
-    "starting", "till", "until",
+/// 1.5". So is "up to" just before it.
+const TELLS: [&str; 17] = [
+    "after", "around", "at", "before", "between", "by", "for", "from", "in", "of", "on", "past",
+    "since", "starting", "through", "till", "until",
 ];
 
 /// How many words before a number are looked at.
@@ -207,6 +230,14 @@ const COMMON: [&str; 34] = [
     "in", "is", "just", "me", "my", "not", "of", "on", "or", "our", "out", "some", "that", "there",
     "to", "was", "we", "were", "will", "you",
 ];
+
+/// Words that start what says how long the sentence beside it holds: "Only until
+/// Friday."
+const ONLY: [&str; 6] = ["but", "for", "just", "only", "till", "until"];
+
+/// A sentence with a time in it, and fewer words than these, says so too: "This
+/// week, please."
+const SHORT: usize = 6;
 
 /// Fewer words than these say too little to take a wish back unseen.
 const FEW: usize = 4;
@@ -462,13 +493,57 @@ const ENGLISH: [&str; 134] = [
 /// Whether the wish `words` says nothing that bounds it, in words that code can
 /// tell.
 pub(crate) fn is_lasting(words: &str) -> bool {
+    !has_a_time(words)
+        && is_english(words)
+        && pieces(words)
+            .all(|piece| crate::memory_loop::words(piece).len() < 2 || is_english(piece))
+}
+
+/// Whether `words` have a time in them that code can tell, or a word that
+/// bounds them.
+pub(crate) fn has_a_time(words: &str) -> bool {
     let words = with_no_start(words);
-    !is_dated(&words)
-        && is_english(&words)
-        && pieces(&words).all(|piece| {
-            let said = crate::memory_loop::words(piece);
-            (said.len() < 2 || is_english(piece)) && !is_bounded(&said)
-        })
+    is_dated(&words) || pieces(&words).any(|piece| is_bounded(&crate::memory_loop::words(piece)))
+}
+
+/// Whether the sentence of `message` just before `words`, or just after, says
+/// how long they hold: "Only until Friday."
+///
+/// That's when it has a time in it, and is short ([`SHORT`]) or starts with one
+/// of [`ONLY`]. A greeting or a thank-you says nothing of it ([`is_polite`]).
+pub(crate) fn has_a_time_beside(message: &str, words: &str) -> bool {
+    let bounds = |piece: &str| {
+        let said = crate::memory_loop::words(piece);
+        let only = said
+            .first()
+            .is_some_and(|first| ONLY.contains(&first.as_str()));
+        let short = piece.split_whitespace().count() < SHORT && !is_polite(&said);
+        (only || short) && has_a_time(piece)
+    };
+    let says = |piece: &&str| piece.contains(char::is_alphanumeric);
+    message.match_indices(words).any(|(at, words)| {
+        let (before, rest) = message.split_at_checked(at).unwrap_or_default();
+        let after = rest.strip_prefix(words).unwrap_or_default();
+        pieces(before).filter(says).last().is_some_and(bounds)
+            || pieces(after).find(says).is_some_and(bounds)
+    })
+}
+
+/// Whether `said`, a sentence's words, only greets or thanks: "Good morning,
+/// Rook!", "Thanks for this."
+fn is_polite(said: &[String]) -> bool {
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    match said.as_slice() {
+        [
+            "good",
+            "afternoon" | "day" | "evening" | "morning" | "night",
+            rest @ ..,
+        ] => rest.len() < 2,
+        ["thanks", rest @ ..] | ["thank", "you", rest @ ..] => !rest
+            .iter()
+            .any(|word| ["only", "till", "until"].contains(word)),
+        _ => false,
+    }
 }
 
 /// Whether code can tell what `said`, any message of the owner's, is about: it
@@ -532,17 +607,24 @@ fn is_dated(words: &str) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    // "2026-12-31".
-    let whole = |word: &str| word.split('-').filter(|part| digits(part)).count() > 2;
+    // "2026-12-31". A number to call has parts too, and none of a year's length.
+    let whole = |word: &str| {
+        let parts = || word.split('-').filter(|part| digits(part));
+        parts().count() > 2 && parts().any(|part| part.len() == 4)
+    };
     let dated = words
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
         .any(whole);
     dated
         || said.iter().enumerate().any(|(at, word)| {
-            let mut before = said.iter().take(at).rev().take(TOLD);
-            let told = before.any(|word| TELLS.contains(word));
-            is_date(word, told) || (told && is_hour(said.get(at..).unwrap_or_default()))
+            let (before, after) = said.split_at_checked(at).unwrap_or_default();
+            let mut near = before.iter().rev().take(TOLD);
+            let told = near.any(|word| TELLS.contains(word)) || before.ends_with(&["up", "to"]);
+            // "In 24h format" is how to write one, "for 24h" is a time.
+            let format = ["12h", "24h"].contains(word) && !before.ends_with(&["for"]);
+            is_date(word, told || after.get(1) == Some(&"on"))
+                || (told && !format && is_hour(after))
         })
 }
 
@@ -634,7 +716,8 @@ fn is_bounded(said: &[String]) -> bool {
 
 /// Whether `word` bounds the sentence `all`, with the words `before` it.
 fn bounds(word: &str, before: &[&str], all: &[&str]) -> bool {
-    let next = all.get(before.len().saturating_add(1)).copied();
+    let after = |by: usize| all.get(before.len().saturating_add(by)).copied();
+    let next = after(1);
     let last = before.last().copied().unwrap_or_default();
     let one = |list: &[&str], word: &str| {
         list.contains(&word)
@@ -646,9 +729,9 @@ fn bounds(word: &str, before: &[&str], all: &[&str]) -> bool {
     if SPANS.contains(&word) {
         // "The week I'm in Rome" is one of them, "the day first" is a format.
         let single = ["day", "month", "week", "year"].contains(&word);
-        let the = single && last == "the" && {
-            before.len() == 1 || next.is_some_and(|next| WHICH.contains(&next))
-        };
+        let one_of_them = next.is_some_and(|next| WHICH.contains(&next))
+            || (before.len() == 1 && !next.is_some_and(|next| PLACED.contains(&next)));
+        let the = single && last == "the" && one_of_them;
         return !EACH.contains(&last)
             && (the
                 || near().any(|word| {
@@ -656,14 +739,17 @@ fn bounds(word: &str, before: &[&str], all: &[&str]) -> bool {
                 }));
     }
     match word {
-        word if WHEN.contains(&word) => !next.is_some_and(|next| {
-            ["any", "each", "every", "you"].contains(&next)
-                || (next.len() > 4 && next.ends_with("ing"))
-        }),
+        word if WHEN.contains(&word) => {
+            let acts = word == "before"
+                && next == Some("you")
+                && after(2).is_some_and(|act| ACTS.contains(&act));
+            !(acts || next.is_some_and(|next| ANY.contains(&next)))
+        }
         // "Within two weeks" has its span. "The current version" is what's
         // current each time, "for the current trip" isn't.
         "within" => !next.is_some_and(crate::memory_proposal::is_count),
-        "current" => near().take(2).any(|word| MEASURES.contains(word)),
+        "current" => next != Some("version") && near().take(2).any(|word| CURRENT.contains(word)),
+        "fall" => FALL.contains(&last),
         "may" => !MAY_DO.contains(&last),
         "long" => next == Some("as"),
         "bit" | "time" => {

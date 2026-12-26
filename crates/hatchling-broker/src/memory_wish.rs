@@ -475,7 +475,9 @@ pub fn judge(
         Err(why) => (Verdict::Drop(why), None),
         Ok((proposal, dated)) => {
             let waits = waits(found, snapshot, facts, beside)
-                .or_else(|| dated.then_some(Waits::Dated))
+                .or_else(|| {
+                    (dated || is_bounded_beside(found, snapshot, facts)).then_some(Waits::Dated)
+                })
                 .or_else(|| (*keeps_left == 0).then_some(Waits::DayFull));
             let verdict = waits.map_or_else(
                 || {
@@ -572,15 +574,32 @@ fn waits(found: &Found, snapshot: &Snapshot, facts: &Facts<'_>, beside: Beside) 
     is_turned(found, number, facts).then_some(Waits::MaybeTurned)
 }
 
+/// Whether the sentence beside `found` in its message says how long it holds, as
+/// the run was given that message, or as it's kept: what it was given may be cut.
+fn is_bounded_beside(found: &Found, snapshot: &Snapshot, facts: &Facts<'_>) -> bool {
+    let given = snapshot.get(&found.message);
+    let sent = exchange_of(&found.message)
+        .and_then(|number| facts.wishes.sent.as_ref()?.get(&number))
+        .into_iter()
+        .flat_map(SentIn::its_own);
+    given
+        .map(|record| record.text.as_str())
+        .into_iter()
+        .chain(sent.map(|message| message.text.as_str()))
+        .any(|text| crate::memory_lasting::has_a_time_beside(text, &found.words))
+}
+
 /// Why guidance the run puts in its own words, from what `cites` quotes of the
 /// owner, waits as their wish would.
 ///
 /// "From now on write prices in euros until Friday" is no lasting wish. "The
 /// owner wants prices in euros", kept beside it or in its place, would be
-/// followed for good all the same, and nobody told. So every sentence that's
-/// quoted from has to be lasting, and not maybe taken back. That can't be looked
-/// at for a message that isn't kept, as when keeping them is turned off: a memory
-/// of it is then kept as before.
+/// followed for good all the same, and nobody told. So no sentence that's quoted
+/// from may have a time in it or beside it, or be maybe taken back. In which
+/// language it is isn't asked: guidance in any was kept before.
+///
+/// A message that isn't kept, as when keeping them is turned off, has no number
+/// among the messages: what's looked at is then what the later exchanges say.
 pub(crate) fn guidance_waits(
     cites: &[Cited],
     snapshot: &Snapshot,
@@ -609,12 +628,17 @@ pub(crate) fn guidance_waits(
                 .and_then(|number| sent.get(&number))
                 .is_some_and(|sent| sent.its_own().any(|one| one.text.contains(&found.words)))
         });
-        kept && is_turned(found, number, facts)
+        if kept {
+            return is_turned(found, number, facts);
+        }
+        let later = number.zip(facts.wishes.unheard.as_ref());
+        later.is_none_or(|(number, unheard)| {
+            unheard.after(number, u64::MAX, |said| changes(&found.words, said))
+        })
     };
-    if !quoted
-        .iter()
-        .all(|found| crate::memory_lasting::is_lasting(&found.words))
-    {
+    if quoted.iter().any(|found| {
+        crate::memory_lasting::has_a_time(&found.words) || is_bounded_beside(found, snapshot, facts)
+    }) {
         return Some(Waits::Dated);
     }
     quoted.iter().any(turned).then_some(Waits::MaybeTurned)
@@ -636,13 +660,19 @@ fn is_turned(found: &Found, number: Option<u64>, facts: &Facts<'_>) -> bool {
     let (Some(number), Some(message)) = (number, sent.and_then(stands)) else {
         return true;
     };
-    let changes = |said: &str| !is_read(said) || takes_back(said) || may_change(&found.words, said);
     let turns = message.text.match_indices(&found.words).any(|(at, words)| {
         let (before, rest) = message.text.split_at_checked(at).unwrap_or_default();
         points_ahead(before) || takes_back(rest.strip_prefix(words).unwrap_or_default())
     });
     let unheard = facts.wishes.unheard.as_ref();
+    let changes = |said: &str| changes(&found.words, said);
     turns || unheard.is_none_or(|unheard| unheard.after(number, message.id, changes))
+}
+
+/// Whether `said`, which the run wasn't given, may change what `wish` asks, or
+/// can't be read.
+fn changes(wish: &str, said: &str) -> bool {
+    !is_read(said) || takes_back(said) || may_change(wish, said)
 }
 
 /// What the owner says to take something back.

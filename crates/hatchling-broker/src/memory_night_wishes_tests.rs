@@ -631,8 +631,19 @@ fn what_the_run_makes_of_a_wish_waits_as_that_does() {
         "The owner has a dog called Rook.",
         "My dog is called Rook.",
     );
+    const TABLES: (&str, &str, &str) = (
+        "guidance",
+        "The owner hates long tables.",
+        "I hate long tables.",
+    );
+    const EMOJIS: (&str, &str, &str) = (
+        "guidance",
+        "The owner says bitte keine Emojis.",
+        "Bitte keine Emojis.",
+    );
     let dated = "From now on write prices in euros until Friday.";
     let both = "My dog is called Rook. From now on write prices in euros until Friday.";
+    let after = "From now on write prices in euros. Only until Friday.";
     let turned = "Don't do that. Write prices in euros.";
     let about = ("owner", EUROS.1, EUROS.2);
     for (at, (sent, wish, keep, came)) in [
@@ -642,6 +653,17 @@ fn what_the_run_makes_of_a_wish_waits_as_that_does() {
         (turned, None, EUROS, (0, 1)),
         (both, Some(dated), ROOK, (1, 1)),
         ("Please write prices in euros.", None, EUROS, (1, 0)),
+        // The next sentence says how long.
+        (
+            after,
+            Some("From now on write prices in euros."),
+            EUROS,
+            (0, 2),
+        ),
+        (after, None, EUROS, (0, 1)),
+        // Nothing says so, in words of any language.
+        ("I hate long tables.", None, TABLES, (1, 0)),
+        ("Bitte keine Emojis.", None, EMOJIS, (1, 0)),
         // Another sentence of the same message says how to work too.
         (
             "Please never be curt. From now on write prices in euros until Friday.",
@@ -712,26 +734,53 @@ fn a_wish_that_is_kept_leaves_no_card_asking_for_it() {
     assert_eq!(gone, [false, false, true]);
 }
 
-/// With keeping what the owner says turned off, whether they took it back can't
-/// be looked at: guidance is kept as before, unless its own words are for a time.
+/// With keeping what the owner says turned off, guidance waits for its time, and
+/// for what they said in a later exchange that the run wasn't given. Not for what
+/// they said before it, kept or not.
 #[test]
-fn guidance_from_a_message_that_isnt_kept_waits_only_for_its_time() {
-    for (at, (sent, came)) in [
-        ("Please write prices in euros.", (1, 0)),
-        ("Please write prices in euros until Friday.", (0, 1)),
+fn guidance_from_a_message_that_isnt_kept_waits_for_what_came_later() {
+    let good = "Please write prices in euros.";
+    let takes_back = "Forget the euros.";
+    for (at, (earlier, sent, later, came)) in [
+        (None, good, None, (1, 0)),
+        (
+            None,
+            "Please write prices in euros until Friday.",
+            None,
+            (0, 1),
+        ),
+        (None, good, Some(takes_back), (0, 1)),
+        (None, good, Some("The hall is free."), (1, 0)),
+        (Some(takes_back), good, None, (1, 0)),
     ]
     .into_iter()
     .enumerate()
     {
         let mut owner = Owner::new(&format!("wish-unkept-{at}"));
+        let mut number = 0;
+        if let Some(earlier) = earlier {
+            owner.reads_outside();
+            for text in ["Thanks.", earlier] {
+                owner.sends(text, false);
+                number += 1;
+            }
+            owner.new_conversation();
+        }
         owner.says(sent);
         owner.new_conversation();
+        if let Some(later) = later {
+            owner.reads_outside();
+            owner.says(later);
+            owner.new_conversation();
+        }
         let mut run = owner.run();
-        let mut keep = keep("The owner wants prices in euros.", 0, "prices in euros");
+        assert_eq!(handles(&run), both_sides(number));
+        let quote = "prices in euros";
+        let mut keep = keep("The owner wants prices in euros.", number, quote);
         says_too(&mut keep, "kind", "guidance");
         says_too(&mut keep, "why", "They said so.");
         says_too(&mut keep, "how_to_apply", "In what it writes.");
-        let said = beside(&keep, &[answer(0, &[], Some("nothing"))]);
+        let said = beside(&keep, &[answer(number, &[], Some("nothing"))]);
         let applied = ends(&mut run, &said, "run-1");
         assert_eq!((applied.kept, applied.waiting), came, "case {at}");
     }

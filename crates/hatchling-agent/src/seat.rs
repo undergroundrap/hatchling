@@ -123,29 +123,27 @@ const fn as_given(output: String) -> Ending {
     }
 }
 
-/// Whether `repair` finds less than the output `held`, in claims and wishes, or
-/// answers for fewer messages: the model then left out what stood already.
-fn says_less(repair: &Value, held: &str) -> bool {
-    let held: Value = serde_json::from_str(held).unwrap_or_default();
-    let list = |of: &Value, name: &str| {
-        let list = of.get(name).and_then(Value::as_array);
-        list.cloned().unwrap_or_default()
+/// Whether the output `repair` has fewer claims than the one `held`, or fewer
+/// wishes, or answers for fewer messages: the model then left out what stood
+/// already. Of wishes and answers only those that hold count, as the broker
+/// takes them ([`hatchling_core::memory_answers::account`]).
+fn says_less(repair: &str, held: &str, snapshot: &Snapshot) -> bool {
+    let of = |output: &str| {
+        let whole: Value = serde_json::from_str(output).unwrap_or_default();
+        let claims = whole.get("claims").and_then(Value::as_array);
+        let account = hatchling_core::memory_answers::account(output, snapshot);
+        let answers = account.messages.iter();
+        let answered = answers
+            .clone()
+            .filter(|one| one.cited || one.why.is_some() || !one.wishes.is_empty());
+        (
+            claims.map_or(0, Vec::len),
+            answers.map(|one| one.wishes.len()).sum::<usize>(),
+            answered.count(),
+        )
     };
-    let finds = |output: &Value| {
-        let answers = list(output, "messages");
-        let wishes = answers.iter().map(|one| list(one, "from_now_on").len());
-        list(output, "claims").len() + wishes.sum::<usize>()
-    };
-    let answered = |output: &Value| {
-        let mut messages: Vec<String> = list(output, "messages")
-            .iter()
-            .filter_map(|one| Some(one.get("message")?.as_str()?.to_owned()))
-            .collect();
-        messages.sort_unstable();
-        messages.dedup();
-        messages.len()
-    };
-    finds(repair) < finds(&held) || answered(repair) < answered(&held)
+    let (now, was) = (of(repair), of(held));
+    now.0 < was.0 || now.1 < was.1 || now.2 < was.2
 }
 
 /// The step's tools, over `snapshot`, with `finish` taking `schema` and
@@ -414,7 +412,7 @@ impl Tool for Finish<'_> {
             && (self.check)(&output, self.snapshot, Attempt::Repair).is_ok();
         let held = lock().held.take();
         let held = held
-            .filter(|held| checked.is_err() || says_less(&arguments, held))
+            .filter(|held| checked.is_err() || says_less(&output, held, self.snapshot))
             .map(as_given);
         let (next, ending, reply) = match (checked, attempt) {
             (Ok(()), attempt) => (
