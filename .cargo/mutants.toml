@@ -248,4 +248,8 @@ exclude_re = [
     # which only got into `had` from there, and puts it into the set it's in.
     # The arm saves that looking, and what comes back is the same.
     "hatchling-broker/src/said\\.rs:.*replace match guard had\\.contains\\(text\\) with false in InRun::has$",
+    # `answered`: `begun.elapsed() < within` -> `<=`. They differ only when a
+    # look falls on the very nanosecond the time is up: it's looked at once
+    # more 20 ms later, or ended then.
+    "hatchling-broker/src/doctor\\.rs:.*replace < with <= in answered$",
 ]

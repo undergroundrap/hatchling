@@ -505,6 +505,25 @@ fn it_waits_for_a_key_and_stops_with_nothing_changed() {
     assert_eq!(run.done.unwrap(), Done::Protected);
 }
 
+/// It looks so many times and no more: a key that arrives at the last look is
+/// taken, and one after it is for the next run.
+#[test]
+fn it_waits_so_long_for_a_key_and_no_longer() {
+    let looks = usize::try_from(LOOKS).unwrap();
+    for (empty, in_time) in [(looks - 2, true), (looks - 1, false)] {
+        let (_scratch, vault, config) = vault(&format!("setup-wait-{empty}"));
+        let mut bench = Bench::new_keys(2, &[]);
+        let mut swaps: Vec<&[usize]> = vec![&[]; empty];
+        swaps.push(&[0]);
+        let answers = ["", "no", "one key", "<code>"];
+        let run = run_with(&vault, &config, &mut bench, &answers, &swaps);
+        let late =
+            matches!(&run.done, Err(Error::Usage { reason }) if reason.contains("no key arrived"));
+        assert_eq!(late, !in_time, "after {empty} looks at nothing");
+        assert_eq!(run.done.is_ok(), in_time, "after {empty} looks at nothing");
+    }
+}
+
 /// A new key gets its PIN here, when every key needs one.
 #[test]
 fn a_new_key_is_given_a_pin() {
