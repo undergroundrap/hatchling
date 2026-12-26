@@ -2828,7 +2828,12 @@ mod tests {
             let mut kept = 0;
             let delivered =
                 Shows(shown.clone()).deliver_kept("local", "hi", None, false, &mut || kept += 1);
-            assert_eq!((delivered, kept), (shown, times));
+            assert_eq!((delivered, kept), (shown.clone(), times));
+            // And a schedule's says the same, wherever it was asked.
+            for aside in [false, true] {
+                let delivered = Shows(shown.clone()).deliver_scheduled("local", "hi", None, aside);
+                assert_eq!(delivered, shown);
+            }
         }
     }
 

@@ -4151,6 +4151,9 @@ mod tests {
                 chat.step(next, 0, &launches, &answers, Timestamp::now())
             };
             assert_eq!(step(Some("Which one?")), Step::Started);
+            // Marked before the run can ask, or a broker that dies now leaves
+            // the conversation without it.
+            assert_eq!(heard.tainted.get(), usize::from(marked), "{cell}");
             assert!(!crate::conversation_taint::given_a_paste(cell));
             assert_eq!(crate::conversation_taint::clean(cell), !marked, "{cell}");
             assert_eq!(step(None), Step::Answered);
