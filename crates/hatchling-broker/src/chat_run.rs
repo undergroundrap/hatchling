@@ -6533,6 +6533,19 @@ mod tests {
         );
     }
 
+    /// A model that can't be reached may run here, or at a provider: what to
+    /// look at is said for both.
+    #[test]
+    fn an_unreachable_model_may_be_here_or_at_a_provider() {
+        let code = hatchling_core::run_failure::RunFailure::ModelUnavailable.code();
+        let ending = hatchling_scheduler::Ending::Exited(code.into());
+        let told = chat_failed(Some(ending), Some("m"));
+        assert!(
+            told.contains("has to be started") && told.contains("your internet connection"),
+            "{told}"
+        );
+    }
+
     #[test]
     fn a_failed_run_is_explained_in_plain_words() {
         use hatchling_core::run_failure::RunFailure;
@@ -6541,10 +6554,7 @@ mod tests {
         let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
         let model = chat_failed(exited(RunFailure::ModelUnavailable), Some("qwen3.5:9b"));
         assert!(
-            model.contains("its model (qwen3.5:9b)")
-                && model.contains("has to be started")
-                && model.contains("your internet connection")
-                && model.contains("doctor"),
+            model.contains("its model (qwen3.5:9b)") && model.contains("doctor"),
             "{model}"
         );
         let tools = chat_failed(exited(RunFailure::ToolsMisused), Some("qwen3.5:9b"));
