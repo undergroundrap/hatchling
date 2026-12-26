@@ -3304,10 +3304,7 @@ fn a_page_is_asked_of_the_supervisor_in_its_turn_and_handed_back() {
             why: NoPage::NoSuchFile,
         };
         says(&rig.room, &said);
-        assert_eq!(
-            wait(&second),
-            Err(String::from("the Room has no such file"))
-        );
+        assert_eq!(wait(&second), Err(no_page(NoPage::NoSuchFile)));
         ends(&rig.room, "between", Ended::Exited(0), b"");
         assert_eq!(outcome(&answered(&ran).1).0, Ended::Exited(0));
         // The longest page there can be is one.
@@ -3541,7 +3538,14 @@ fn every_reason_there_is_no_page_has_its_words() {
     distinct.sort_unstable();
     distinct.dedup();
     assert_eq!(distinct.len(), words.len());
-    assert!(no_page(NoPage::NoSuchFile).contains("no such file"));
+    for nothing in [no_page(NoPage::NoSuchFile), no_search(NoSearch::NoSuchPath)] {
+        assert!(
+            nothing.starts_with("the Room has no")
+                && nothing.contains("/workspace/inbox")
+                && nothing.contains("a number before its name"),
+            "{nothing}"
+        );
+    }
     assert!(no_page(NoPage::Denied).contains("may not read"));
     assert!(no_page(NoPage::NotAFile).contains("directory"));
     assert!(no_page(NoPage::NotText).contains("not text"));
@@ -3673,10 +3677,7 @@ fn a_search_is_asked_of_the_supervisor_in_its_turn_and_handed_back() {
             why: NoSearch::NoSuchPath,
         };
         says(&rig.room, &said);
-        assert_eq!(
-            wait(&second),
-            Err(String::from("the Room has nothing at that path"))
-        );
+        assert_eq!(wait(&second), Err(no_search(NoSearch::NoSuchPath)));
         ends(&rig.room, "between", Ended::Exited(0), b"");
         assert_eq!(outcome(&answered(&ran).1).0, Ended::Exited(0));
         // The most a search may hand back is handed back, and so is
@@ -3906,10 +3907,6 @@ fn every_reason_nothing_was_searched_has_its_words() {
     distinct.sort_unstable();
     distinct.dedup();
     assert_eq!(distinct.len(), words.len());
-    assert_eq!(
-        no_search(NoSearch::NoSuchPath),
-        "the Room has nothing at that path"
-    );
     assert!(no_search(NoSearch::Refused).contains("pattern or the glob"));
     assert!(no_search(NoSearch::Failed).contains("couldn't run"));
 }

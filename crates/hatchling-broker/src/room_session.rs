@@ -330,16 +330,25 @@ fn no_edit(why: NoEdit) -> String {
     }
 }
 
+/// What's said where `nothing` is what the Room has: where the files the
+/// owner gave are. The agent goes by the name in the owner's message, and the
+/// inbox puts a number before it.
+fn not_there(nothing: &str) -> String {
+    format!(
+        "{nothing}. A file the owner gave you is in /workspace/inbox, with a number before its name, like 0003-notes.txt: list that folder before you say you don't have it"
+    )
+}
+
 /// Why the supervisor handed back nothing of a search, in words for
 /// whoever asked.
 fn no_search(why: NoSearch) -> String {
-    String::from(match why {
-        NoSearch::NoSuchPath => "the Room has nothing at that path",
-        NoSearch::Refused => {
-            "the search wasn't run: the pattern or the glob isn't one, or that path can't be read"
-        }
-        NoSearch::Failed => "the Room couldn't run the search",
-    })
+    match why {
+        NoSearch::NoSuchPath => not_there("the Room has nothing at that path"),
+        NoSearch::Refused => String::from(
+            "the search wasn't run: the pattern or the glob isn't one, or that path can't be read",
+        ),
+        NoSearch::Failed => String::from("the Room couldn't run the search"),
+    }
 }
 
 /// Why the supervisor handed back no piece of a file, in words for
@@ -382,7 +391,7 @@ fn no_list(why: NoList) -> String {
 /// Why the supervisor handed back no page, in words for whoever asked.
 fn no_page(why: NoPage) -> String {
     match why {
-        NoPage::NoSuchFile => String::from("the Room has no such file"),
+        NoPage::NoSuchFile => not_there("the Room has no such file"),
         NoPage::Denied => String::from("the Room's user may not read that file"),
         NoPage::NotAFile => {
             String::from("that is a directory or a special file, not a file with lines to read")
