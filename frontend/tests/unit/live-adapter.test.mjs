@@ -1105,6 +1105,23 @@ test('a chat is empty only once what was kept has come, and stays read when the 
     transport.drop();
     assert.equal(read(), true, 'what came is here still');
 });
+test('what a call waits for is told of each connection anew, and the page is drawn once it’s there', () => {
+    const transport = new FakeTransport();
+    const adapter = new LiveAdapter(transport, 'test-ui');
+    const drawn = [];
+    adapter.subscribe(() => drawn.push(adapter.inbox.caughtUp()));
+    for (const newest of [1e9, 2e9]) {
+        if (newest > 1e9)
+            void adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, kept_to: newest });
+        assert.equal(drawn.at(-1), false, 'connected, and something was missed');
+        transport.deliver(said(newest));
+        assert.equal(drawn.at(-1), true);
+        transport.drop();
+        assert.equal(drawn.at(-1), false);
+    }
+});
 /** A time, in the samples' seconds. */
 const second = time => time === null ? null : (time - Date.parse(sampleTime(0))) / 1000;
 test('Hatchling’s clock is known by what comes as it happens, and not by what was kept, nor once the device slept', async (t) => {

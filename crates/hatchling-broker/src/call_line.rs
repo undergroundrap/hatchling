@@ -377,14 +377,17 @@ impl<S: Speaks> Line<S> {
             }
         }
         if !(self.ready.0 && self.ready.1) {
-            return if now < self.ready_by {
-                Ok(())
-            } else if self.ready.0 {
-                Err(stopped("it wasn't ready in time"))
-            } else {
-                tracing::warn!("a call's listener wasn't ready in time");
-                Err(CallOver::ListenerStopped)
-            };
+            if now < self.ready_by {
+                // What's said meanwhile waits for the listener, so the owner
+                // needn't.
+                let to_do = self.call.heard(sound, now);
+                return self.carry_out(to_do, send, updates);
+            }
+            if self.ready.0 {
+                return Err(stopped("it wasn't ready in time"));
+            }
+            tracing::warn!("a call's listener wasn't ready in time");
+            return Err(CallOver::ListenerStopped);
         }
         for answer in std::mem::take(&mut self.early) {
             let to_do = self.call.answer(answer, now);

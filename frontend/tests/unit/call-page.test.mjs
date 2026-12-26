@@ -422,10 +422,10 @@ test('an answer the room still carries isn’t shown as the owner’s voice', as
     sound.close();
 });
 /** A page in `chat`, over a call that's `view`. */
-function page(view, { chat = 'main', connection = 'ready', paused = null } = {}) {
+function page(view, { chat = 'main', connection = 'ready', caughtUp = true, paused = null } = {}) {
     const asked = [];
     const call = { takes: id => id === 'main', current: () => view, start: () => asked.push('start'), mute: muted => asked.push(muted), hush: () => asked.push('hush'), end: () => asked.push('end'), dismiss: () => asked.push('dismiss'), level: () => 0 };
-    return { asked, call, ui: { chatId: chat, route: 'library' }, state: { settings: { avatar: '' } }, dock: { isOpen: false }, delivery: { connection: { kind: connection } }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
+    return { asked, call, ui: { chatId: chat, route: 'library' }, state: { settings: { avatar: '' } }, dock: { isOpen: false }, delivery: { connection: { kind: connection } }, inbox: { caughtUp: () => caughtUp }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
 }
 const on = (fields) => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -435,7 +435,7 @@ test('the Call button is there when a call can be made, and only then', () => {
     callButton(made, 'composer').press();
     assert.deepEqual(made.asked, ['start']);
     assert.notEqual(callButton(page({ kind: 'over', detail: 'x', asked: false }), 'composer'), null);
-    for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
+    for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { caughtUp: false }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
         assert.equal(callButton(page(view, where), 'composer'), null);
     assert.equal(callButton({ ui: { chatId: 'main' } }, 'composer'), null);
 });
@@ -455,7 +455,8 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.deepEqual(speaking.asked, ['hush', false]);
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
-    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready' })))), /You can talk already/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /^Getting ready\. You’re muted/u);
     const held = page(on({ phase: 'listening' }));
     held.tray = { waits: () => 'secret' };
     assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word, in the chat\./u);

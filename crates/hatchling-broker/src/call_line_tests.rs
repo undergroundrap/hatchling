@@ -457,6 +457,33 @@ fn an_answer_waits_for_the_cells() {
     }
 }
 
+/// What's said while the cells get ready is heard once they are: the whole of
+/// it then, or its end after that.
+#[test]
+fn what_is_said_as_they_get_ready_is_heard() {
+    for is_said_by_then in [true, false] {
+        let mut it = Through::new();
+        it.says.0.borrow_mut().ready = Some(Ok(false));
+        assert_eq!(it.sounds(10, 20), [state(CallState::GettingReady)]);
+        assert_eq!(it.sounds(15, 3000), []);
+        it.says.0.borrow_mut().ready = Some(Ok(true));
+        let tenths = if is_said_by_then { 30 } else { 0 };
+        assert_eq!(it.sounds(tenths, 20), []);
+        it.ready.send(Ok(true)).unwrap();
+        while !it.line.ready.0 {
+            it.step(3000 * i16::from(!is_said_by_then), Vec::new());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(it.line.state, Some(CallState::Listening));
+        assert!(it.sent.is_empty(), "nothing was made out yet");
+        let words = String::from("what I said at once");
+        it.words.send(Ok(Heard::Words(words.clone()))).unwrap();
+        let sent = heard(&words, HeardWords::Sent);
+        assert_eq!(it.until(2), [sent, state(CallState::Working)]);
+        assert_eq!(it.sent, [words]);
+    }
+}
+
 /// Ten minutes in which nobody says anything end the call, and what's said
 /// starts them again.
 #[test]
