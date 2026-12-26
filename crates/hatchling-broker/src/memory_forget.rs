@@ -857,7 +857,8 @@ fn forget_now_since(
     let stay = crate::memory_stead::keep_restorable(place, (store, principal), item, now);
     let removed = match &stay {
         Ok(_) => store.remove_as_read(principal, &MemoryScope::User, item),
-        // What it took the place of can't be read: nothing is forgotten.
+        // What it took the place of can't be kept to be restored: nothing is
+        // forgotten.
         Err(_) => Ok(Rewrite::Changed),
     };
     if !matches!(removed, Ok(Rewrite::Done)) {

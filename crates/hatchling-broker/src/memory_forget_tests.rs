@@ -2140,10 +2140,10 @@ fn a_wish_the_agent_forgets_takes_no_older_one_with_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a wish took the place of can't be read: the agent's forget of it fails,
-/// and it isn't listed as forgotten while it's still kept.
+/// What a wish took the place of can't be read: the wish is forgotten all the
+/// same, and can be restored, as any other.
 #[test]
-fn a_forget_that_fails_lists_nothing_as_forgotten() {
+fn a_damaged_wish_behind_another_stops_no_forget() {
     let (config, dir, _bus) = broker("in-place-damaged", "Please forget that.");
     let now = now_secs();
     let at = i64::try_from(now).unwrap();
@@ -2162,10 +2162,10 @@ fn a_forget_that_fails_lists_nothing_as_forgotten() {
     crate::memory_sealed::damage(config.memory.place(), &older.id).unwrap();
     let (principal, store) = crate::memory_keep::open(&config).unwrap();
     let forgot = forget_now(&config, None, (&store, &principal), &newer, now);
-    assert!(forgot.is_err(), "what it replaced can't be read");
+    assert!(matches!(forgot, Ok(Forgot::Done)), "it stays kept");
     let there = store.recall(&principal, &MemoryScope::User, &newer.id, now);
-    assert!(there.unwrap().is_some(), "it's still kept");
-    assert_eq!(forgotten_listed(&config).len(), 0);
+    assert!(there.unwrap().is_none(), "it's still kept");
+    assert_eq!(forgotten_listed(&config).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

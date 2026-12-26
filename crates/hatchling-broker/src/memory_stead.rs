@@ -207,18 +207,23 @@ fn chosen(item: &MemoryItem) -> Option<MemoryItem> {
 
 /// Puts the wishes `newer` took the place of with what the owner can restore,
 /// before `newer` is forgotten: they don't go with it. Those there's no more
-/// room for go, and the log says so. The caller holds the forget lock.
+/// room for go, and the log says so. When they can't be read, there's nothing
+/// to keep, and `newer` is forgotten all the same: the owner's word to forget
+/// it can't wait on a damaged one. The caller holds the forget lock.
 ///
 /// # Errors
 ///
-/// When the store, or what can be restored, can't be read or written.
+/// When what can be restored can't be read or written.
 pub(crate) fn keep_restorable(
     place: Place<'_>,
     (store, principal): (&MemoryStore, &MemoryPrincipal),
     newer: &MemoryItem,
     now: u64,
 ) -> Result<Vec<MemoryItem>, hatchling_memory::Error> {
-    let all = all_behind(store, principal, newer, now)?;
+    let all = all_behind(store, principal, newer, now).unwrap_or_else(|error| {
+        tracing::warn!(%error, memory_id = %newer.id, "what a forgotten memory took the place of can't be read, and can't be restored");
+        Vec::new()
+    });
     for older in &all {
         let Some(kept) = chosen(older) else {
             continue;
