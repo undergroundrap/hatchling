@@ -129,6 +129,65 @@ fn what_said_a_memory_goes_with_it_and_stays_gone() {
     assert!(owner.has_kept(&left));
 }
 
+/// Asks to have `words` remembered, on the owner's Memory page.
+fn asks_to_remember(owner: &Owner, words: &str) {
+    let asked = crate::memory_proposal::Asked::about_owner(words);
+    let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+    let outside = crate::memory_keep::Heard::Outside;
+    let (config, key) = (&owner.config, &owner.key);
+    crate::memory_keep::wait_for_review(config, key, &proposal, &in_chat(), outside, true).unwrap();
+}
+
+/// What the Memory page shows, each with whether it waits, the newest first.
+fn on_the_page(owner: &Owner) -> Vec<(bool, String)> {
+    let shown = |item: ReviewItem| (item.state == ReviewState::Waiting, item.change);
+    waiting(owner).into_iter().map(shown).collect()
+}
+
+/// With a memory goes what the Memory page still says of it: what waits to
+/// have it remembered, which one press would keep again, and what was decided
+/// of it. What's about something else stays, and so does a no to nothing.
+#[test]
+fn what_waits_to_be_remembered_goes_with_it() {
+    let owner = Owner::new("mf-asks");
+    let id = remembers(&owner, PARKING);
+    asks_to_remember(&owner, "The owner's parking spot is B14, on level 3.");
+    let [item] = &waiting(&owner)[..] else {
+        unreachable!("it doesn't wait alone");
+    };
+    let decided = decides(&owner, item, false);
+    assert!(matches!(decided, ReviewResult::Decided { .. }));
+    asks_to_remember(&owner, "Their parking spot, on level 3, is B14.");
+    asks_to_remember(&owner, "Their dentist is Dr. Vale.");
+    let cell = owner.sends("a", ASK);
+    assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Forgotten);
+    let left = [(true, String::from("Their dentist is Dr. Vale."))];
+    assert!(on_the_page(&owner) == left, "the page shows something else");
+    let told = owner.told().pop().unwrap();
+    assert!(told.contains(crate::said::WAITED), "nothing says it went");
+}
+
+/// The page is of what every chat shares: a separate chat's forget takes
+/// nothing off it, and doesn't say that something is there.
+#[test]
+fn a_separate_chats_forget_leaves_what_waits() {
+    let owner = Owner::new("mf-asks-apart");
+    asks_to_remember(&owner, PARKING);
+    let words = [String::from(PARKING)];
+    let (config, key) = (&owner.config, &owner.key);
+    let apart = |apart| Finds::Of {
+        here: String::from("a chat"),
+        apart,
+        others: BTreeSet::new(),
+    };
+    let went = crate::said::forget_with(config, key, &words, &[], &apart(true));
+    assert_eq!(went.asks, crate::review_queue::LetGo::default());
+    assert_eq!(on_the_page(&owner).len(), 1);
+    let went = crate::said::forget_with(config, key, &words, &[], &apart(false));
+    assert_eq!(went.asks.waited, 1);
+    assert_eq!(on_the_page(&owner).len(), 0);
+}
+
 /// One that waits for the owner takes nothing with it until they say yes:
 /// then the messages that say it go, and the one that asked, by then in
 /// another conversation. A no leaves all.

@@ -44,6 +44,7 @@ use crate::config::SchedulerConfig;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, New, Said};
 use crate::held_check::CheckFor;
+use crate::review_queue::LetGo;
 use crate::said_finds::Finds;
 
 /// The most bytes kept of a marked message: half of its start, half of its
@@ -621,6 +622,8 @@ pub struct Went {
     pub messages: u32,
     /// How many others mention it, or a part of it, and stayed.
     pub alike: u32,
+    /// What went of their Memory page's asks to remember it.
+    pub asks: LetGo,
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
     pub unread: bool,
@@ -636,6 +639,13 @@ pub struct Went {
 /// What the owner is told when a deletion couldn't read some of them.
 pub const MAY_STAY: &str =
     " Some of your messages couldn't be read, so one that says it may still be there.";
+
+/// What the owner is told when an ask to remember it waited for them.
+pub const WAITED: &str = " What waited on your Memory page for your OK to remember it is gone too.";
+
+/// What the owner is told when not all that waits there could be read or
+/// removed.
+pub const MAY_WAIT: &str = " Your Memory page couldn't be looked through for it, so an ask to remember it may still wait there.";
 
 /// What the owner is told of their messages in chats that are kept apart from
 /// the one they forgot something in.
@@ -653,6 +663,12 @@ impl Went {
             more => {
                 let _ = write!(told, " {more} messages of yours went with it, for good.");
             }
+        }
+        if self.asks.waited > 0 {
+            told.push_str(WAITED);
+        }
+        if self.asks.unread {
+            told.push_str(MAY_WAIT);
         }
         match self.alike {
             0 => {}
@@ -726,6 +742,11 @@ impl<'a> Looked<'a> {
 /// hasn't read go by the same rule, so what they forgot isn't proposed again
 /// from one.
 ///
+/// What asks to remember it on their Memory page goes by the same rule
+/// ([`crate::review_queue::let_go_of_what_says`]), waiting or decided: one
+/// press there would have it kept again. That page is of what every chat
+/// shares, so a separate chat's forget neither reaches it nor tells of it.
+///
 /// It's the owner's own forget that reaches here, done at their word or once
 /// they approved it. One that only waits deletes nothing.
 #[must_use]
@@ -736,17 +757,21 @@ pub fn forget_with(
     asking: &[u64],
     finds: &Finds,
 ) -> Went {
-    let Some(store) = Said::of(config, keys) else {
-        return Went::default();
-    };
-    let mut alike = 0_u32;
-    let mut beyond = false;
-    let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let says = |text: &str| {
         let folded = folded(text);
         looked.iter().any(|looked| looked.all_in(text, &folded))
     };
+    let asks = asks_that_say(config, keys, &says, finds);
+    let Some(store) = Said::of(config, keys) else {
+        return Went {
+            asks,
+            ..Went::default()
+        };
+    };
+    let mut alike = 0_u32;
+    let mut beyond = false;
+    let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
     let near = |text: &str| {
         let folded = folded(text);
         looked.iter().any(|looked| looked.near(text, &folded))
@@ -776,6 +801,7 @@ pub fn forget_with(
             );
             Went {
                 messages: u32::try_from(gone.messages).unwrap_or(u32::MAX),
+                asks,
                 alike,
                 unread: gone.unread,
                 beyond,
@@ -785,12 +811,35 @@ pub fn forget_with(
         Err(error) => {
             tracing::error!(%error, "the owner's messages that say what they forgot weren't all deleted");
             Went {
+                asks,
                 unread: true,
                 beyond,
                 ..Went::default()
             }
         }
     }
+}
+
+/// Takes what `says` it off the owner's Memory page, for a forget that `finds`
+/// what every chat shares: what became of it.
+fn asks_that_say(
+    config: &Config,
+    keys: &dyn OpensStores,
+    says: &dyn Fn(&str) -> bool,
+    finds: &Finds,
+) -> LetGo {
+    if matches!(finds, Finds::Of { apart: true, .. }) {
+        return LetGo::default();
+    }
+    crate::review_queue::let_go_of_what_says(&config.scheduler.owners(), keys, says).unwrap_or_else(
+        |error| {
+            tracing::error!(%error, "an ask to remember what the owner forgot may still wait on the Memory page");
+            LetGo {
+                waited: 0,
+                unread: true,
+            }
+        },
+    )
 }
 
 #[cfg(test)]

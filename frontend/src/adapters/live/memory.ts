@@ -321,9 +321,12 @@ export class LiveMemory implements MemoryDetailsPort {
     /** Whether a page has asked how much is kept. */
     #shown = false;
     readonly #said: SaidBeside;
+    /** What waits on the Memory page is read again after a forget: some of it may have gone too. */
+    readonly #forgot: () => void;
     /** The hosted model's server the loop's report named last, whose say over the owner's messages is theirs to give (#806). */
     #server: string | null = null;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000), said: SaidBeside = { stayed: () => undefined, isAny: () => false, show: () => Promise.resolve({ ok: false, message: '' }), shown: () => null }) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000), said: SaidBeside = { stayed: () => undefined, isAny: () => false, show: () => Promise.resolve({ ok: false, message: '' }), shown: () => null }, forgot: () => void = () => undefined) {
+        this.#forgot = forgot;
         this.#client = client;
         this.#said = said;
         this.#changed = changed;
@@ -622,6 +625,7 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     /** The owner's messages went with what was forgotten, or stayed: it's in the page's words, and what stayed is on the page. */
     #went(went: Went): string {
+        this.#forgot();
         this.#said.stayed(went.alike ?? 0, went.stayed ?? []);
         return wentSaid(went);
     }

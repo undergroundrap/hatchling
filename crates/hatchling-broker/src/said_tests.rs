@@ -647,6 +647,7 @@ fn the_owner_is_told_what_went() {
     let told = |messages, alike, unread| {
         Went {
             messages,
+            asks: LetGo::default(),
             alike,
             unread,
             beyond: false,
@@ -665,10 +666,17 @@ fn the_owner_is_told_what_went() {
         ..Went::default()
     };
     assert_eq!(beyond.told(), NOT_LOOKED_AT);
+    let asks = |waited, unread| Went {
+        asks: LetGo { waited, unread },
+        ..Went::default()
+    };
+    assert_eq!(asks(1, false).told(), WAITED);
+    assert_eq!(asks(0, true).told(), MAY_WAIT);
 }
 
 /// When what says a forgotten memory can't be deleted, it's still kept, and
-/// the owner is told that some may be: not that it all went.
+/// the owner is told that some may be, and that an ask to remember it may
+/// still wait: not that it all went.
 #[test]
 fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
@@ -680,7 +688,7 @@ fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
     assert!(fail_no_more(), "nothing failed");
     assert!(owner.has_kept(&["My parking spot is B14."]));
     assert!(
-        went.told() == MAY_STAY,
+        went.told() == [MAY_WAIT, MAY_STAY].concat(),
         "the owner isn't told what may stay"
     );
     let went = forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
