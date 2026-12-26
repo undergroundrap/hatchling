@@ -1243,7 +1243,23 @@ impl Board {
     /// local channel, whose replies the app shows as the agent's, and which
     /// has no one to deliver to until the owner sends a message.
     pub fn tell_owner(&self, text: &str) {
-        self.tell(None, text, None);
+        let _ = self.tell(None, text, (None, None), false);
+    }
+
+    /// Tells the owner, in the main chat, of a memory every chat shares that
+    /// they've yet to be told of (WO-081): `remembered`, its id as their list
+    /// names it, is the app's link to forget it, and `brings_back` its link to
+    /// the older one it took the place of. The stream holds it until an app was
+    /// sent it ([`Bus::push_untold`]). Whether it's on the stream.
+    #[must_use]
+    pub fn tell_owner_until_sent(
+        &self,
+        text: &str,
+        remembered: &str,
+        brings_back: Option<String>,
+    ) -> bool {
+        let of = (Some(remembered.to_owned()), brings_back);
+        self.tell(None, text, of, true)
     }
 
     /// Tells the owner `text`, what came of the request `id` they approved, in
@@ -1265,7 +1281,7 @@ impl Board {
     /// came of the owner's own decisions; what a run says of itself is
     /// [`Self::tell_from_run`]'s.
     pub fn tell_in(&self, chat: Option<&str>, text: &str) {
-        self.tell(chat, text, None);
+        let _ = self.tell(chat, text, (None, None), false);
     }
 
     /// Tells the owner `text`, what a run of the chat `chat` did or asked, in
@@ -1275,30 +1291,48 @@ impl Board {
     /// to forget it.
     pub fn tell_from_run(&self, chat: Option<&str>, text: &str, remembered: Option<String>) {
         if !self.is_deleted(chat) {
-            self.tell(chat, text, remembered);
+            let _ = self.tell(chat, text, (remembered, None), false);
         }
     }
 
-    /// Tells the owner `text`, naming the memory it says was kept.
-    fn tell(&self, chat: Option<&str>, text: &str, remembered: Option<String>) {
+    /// Tells the owner `text` in the side chat `chat`, or in the main one when
+    /// it's none that's there, naming the memory it says was kept, and the one
+    /// that brings back, and whether it's `untold` until an app was sent it:
+    /// whether it's on the stream.
+    fn tell(
+        &self,
+        chat: Option<&str>,
+        text: &str,
+        (remembered, brings_back): (Option<String>, Option<String>),
+        untold: bool,
+    ) -> bool {
         let chat = chat.filter(|chat| self.chats().live.contains(*chat));
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             tracing::warn!("an approval's outcome was not told: no entropy for its id");
-            return;
+            return false;
         };
-        let told = self.publish(UiEventBody::ChatMessage(ChatMessage {
+        let untold = remembered.clone().filter(|_| untold);
+        let body = UiEventBody::ChatMessage(ChatMessage {
             chat_id: String::from(chat.unwrap_or(crate::api_ops::LOCAL_CHAT)),
             message_id,
             author: ChatAuthor::System,
             run: None,
             out_of_steps: false,
             remembered,
+            brings_back,
             spoken: false,
             text: text.to_owned(),
-        }));
+        });
+        let told = match untold {
+            Some(id) => self.on_stream(|bus| {
+                bus.push_untold(Timestamp::now().to_string(), body, id);
+            }),
+            None => self.publish(body),
+        };
         if !told {
             tracing::warn!("an approval's outcome was not told: no app is attached");
         }
+        told
     }
 
     /// Keeps the owner's `decision` on the card `id`, made at `now`, where
@@ -1376,13 +1410,20 @@ impl Board {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(card.confirmation_id.clone(), card.clone());
         }
+        self.on_stream(|bus| {
+            bus.push(Timestamp::now().to_string(), body);
+        })
+    }
+
+    /// Has `push` put something on the app's stream: whether there's one.
+    fn on_stream(&self, push: impl FnOnce(&Bus)) -> bool {
         let bus = self
             .bus
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         bus.is_some_and(|bus| {
-            bus.push(Timestamp::now().to_string(), body);
+            push(&bus);
             true
         })
     }

@@ -262,6 +262,14 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
     }
     Ok(Checked {
         content: content.to_owned(),
+        ..checked_as(kind)
+    })
+}
+
+/// A proposal of `kind`, with nothing said yet.
+const fn checked_as(kind: MemoryKind) -> Checked {
+    Checked {
+        content: String::new(),
         kind,
         why: None,
         how_to_apply: None,
@@ -269,7 +277,35 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
         check_by: None,
         absence: false,
         supersedes: None,
-    })
+    }
+}
+
+/// A lasting wish the memory loop found, in the owner's own words (WO-081):
+/// guidance, held to what [`check_owners`] holds theirs to.
+///
+/// "From today on" says when a wish starts, as "from now on" does, and names
+/// no day: a wish may say it, but no other.
+///
+/// It comes with whether it may hold only for a time, or from a day on
+/// ([`crate::memory_lasting`]): then it's for the owner to decide.
+///
+/// # Errors
+///
+/// Why it can't be kept.
+pub(crate) fn check_wish(words: &str) -> Result<(Checked, bool), Unfit> {
+    let wish = |words: &str| check_owners(words, MemoryKind::Guidance);
+    let words = words.trim();
+    // Checked with that phrase as it's meant, and kept as it was said.
+    let (checked, dated) = match wish(&crate::memory_lasting::with_no_start(words)) {
+        Ok(checked) => (checked, !crate::memory_lasting::is_lasting(words)),
+        Err(Unfit::Dated(_)) => (checked_as(MemoryKind::Guidance), true),
+        Err(unfit) => return Err(unfit),
+    };
+    let checked = Checked {
+        content: words.to_owned(),
+        ..checked
+    };
+    Ok((checked, dated))
 }
 
 /// What the agent is told.
@@ -378,7 +414,7 @@ const COUNTS: [&str; 15] = [
 ];
 
 /// Whether `word` is a count: a number or a word for one.
-fn is_count(word: &str) -> bool {
+pub(crate) fn is_count(word: &str) -> bool {
     // `word` is never empty: the words are split and the empty dropped.
     COUNTS.contains(&word) || word.bytes().all(|byte| byte.is_ascii_digit())
 }

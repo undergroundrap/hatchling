@@ -355,6 +355,42 @@ test('a separate chat’s answer may be carried on from but not kept for later, 
     live.said('chat-taxes', 'later', { run: 'run-later', out_of_steps: true });
     assert.deepEqual(offers('chat-taxes'), ['Keep going', 'Keep for later']);
 });
+test('“Bring the older one back” stays under its notice in the main chat, whatever other chat is opened, looked into or deleted (WO-081)', async () => {
+    const live = await stand({ ...TAXES, memory: 'separate' }, GARDEN);
+    const ops = op => live.transport.sent.filter(frame => frame.action?.action === 'manage_memory' && frame.action.op.op === op);
+    const says = (op, outcome) => live.result(ops(op).at(-1), { result: 'memory', outcome });
+    const newer = { id: 'user/kept-1', content: 'Answer in English.', kept_at: 1797595200, approved: true, from: { from: 'loop' }, replaces: 'Answer in German.', brings_back: 'user/kept-0' };
+    const offers = () => live.state().messages.filter(({ id }) => id.endsWith(':back')).map(({ id, chatId, selected }) => [id, chatId, selected]);
+    const offered = [['n-1:back', 'main', null]];
+    live.event({ kind: 'chat_message', chat_id: 'local', message_id: 'n-1', author: 'system', text: 'From now on: “Answer in English.”', remembered: 'user/kept-1', brings_back: 'user/kept-0' });
+    void live.adapter.memoryDetails.retry();
+    await flush();
+    await says('list', { result: 'listed', kept: [newer], in_chats: ['chat-taxes'] });
+    assert.deepEqual(offers(), offered);
+    // The separate chat is opened, with what it keeps for itself.
+    await live.adapter.execute({ type: 'chat.read', id: 'chat-taxes' });
+    live.said('chat-taxes', 'm-1');
+    live.said('chat-garden', 'm-2');
+    const looked = live.adapter.memoryDetails.ofChat('chat-taxes');
+    await flush();
+    assert.equal(ops('list').at(-1).action.op.chat_id, 'chat-taxes');
+    await says('list', { result: 'listed', kept: [{ id: 'chat-taxes/kept-2', content: 'Its own.', kept_at: 1797595300, approved: true, from: { from: 'not_recorded' } }] });
+    await says('recently_forgotten', { result: 'recently_forgotten', forgotten: [] });
+    assert.equal((await looked).kind, 'read');
+    assert.deepEqual(offers(), offered);
+    // Another is deleted, and the main one is opened again.
+    await live.do({ type: 'chat.delete', id: 'chat-garden' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-garden' }));
+    await live.adapter.execute({ type: 'chat.read', id: 'main' });
+    assert.deepEqual(offers(), offered);
+    const choosing = live.adapter.execute({ type: 'message.choose', id: 'n-1:back', option: 'Bring the older one back' });
+    await flush();
+    assert.deepEqual(ops('restore').map(frame => frame.action.op), [{ op: 'restore', id: 'user/kept-0' }]);
+    await says('restore', { result: 'restored' });
+    await says('list', { result: 'listed', kept: [{ ...newer, brings_back: null }] });
+    await says('recently_forgotten', { result: 'recently_forgotten', forgotten: [] });
+    assert.equal((await choosing).ok, true);
+    assert.deepEqual(offers(), [['n-1:back', 'main', 'Bring the older one back']]);
+});
 test('something new said in a chat the owner isn’t looking at is unread until they are', async () => {
     const live = await stand(TAXES);
     const unread = () => live.state().chats.filter(chat => chat.unread).map(({ id }) => id);

@@ -70,7 +70,7 @@ test('a proposal reads as the page shows it, each kind and state in the page\'s 
     assert.match(message('rejected').outcome, /Nothing changed/);
     assert.match(entryOf(item('a', 'approved')).outcome, /approved it/);
     assert.match(entryOf(item('a', 'rejected')).outcome, /Nothing changed/);
-    assert.match(entryOf(item('a', 'stale')).outcome, /won’t be applied/);
+    assert.equal(entryOf(item('a', 'stale')).outcome, 'This isn’t needed any more: it has been kept since, or what it would change has changed.');
     assert.equal(entryOf({ ...item('a'), proposed_at: 'not a time' }).date, '');
 });
 test('the list is read once each time the connection opens, and again as the Memory page opens', async () => {

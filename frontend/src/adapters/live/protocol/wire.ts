@@ -1552,6 +1552,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "author": {
                 "$ref": "#/$defs/ChatAuthor"
             },
+            "brings_back": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "chat_id": {
                 "type": "string"
             },
@@ -3380,6 +3386,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "approved": {
                 "type": "boolean"
             },
+            "brings_back": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "check_by": {
                 "type": [
                     "string",
@@ -3458,6 +3470,13 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "replaces": {
                 "type": [
                     "string",
+                    "null"
+                ]
+            },
+            "said_at": {
+                "minimum": 0,
+                "type": [
+                    "integer",
                     "null"
                 ]
             },
@@ -4374,6 +4393,47 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "LoopAnswers": {
+        "properties": {
+            "again": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "already_kept": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "found": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "guess": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "not_theirs": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "nothing": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "only_that_day": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "pasted": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "unanswered": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "type": "object"
+    },
     "LoopDropped": {
         "properties": {
             "known": {
@@ -4407,8 +4467,71 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         },
         "type": "object"
     },
+    "LoopLeft": {
+        "properties": {
+            "at": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
+            "message": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
+            "why": {
+                "$ref": "#/$defs/LoopLeftWhy"
+            }
+        },
+        "required": [
+            "why"
+        ],
+        "type": "object"
+    },
+    "LoopLeftWhy": {
+        "oneOf": [
+            {
+                "const": "only_that_day",
+                "type": "string"
+            },
+            {
+                "const": "guess",
+                "type": "string"
+            },
+            {
+                "const": "not_theirs",
+                "type": "string"
+            },
+            {
+                "const": "unsaid",
+                "type": "string"
+            },
+            {
+                "const": "refused",
+                "type": "string"
+            },
+            {
+                "const": "secret",
+                "type": "string"
+            },
+            {
+                "const": "unfit",
+                "type": "string"
+            },
+            {
+                "const": "unanswered",
+                "type": "string"
+            }
+        ]
+    },
     "LoopReport": {
         "properties": {
+            "answers": {
+                "$ref": "#/$defs/LoopAnswers"
+            },
             "asked": {
                 "minimum": 0,
                 "type": "integer"
@@ -4437,6 +4560,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "integer",
                     "null"
                 ]
+            },
+            "left": {
+                "items": {
+                    "$ref": "#/$defs/LoopLeft"
+                },
+                "type": "array"
             },
             "merged": {
                 "minimum": 0,

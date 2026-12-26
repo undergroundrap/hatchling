@@ -7,6 +7,9 @@ use super::*;
 /// A run where the agent has no ideas.
 static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
 
+/// A run of which nothing is known that a lasting wish is held to.
+static NO_WISHES: Wishes = Wishes::none();
+
 const fn no_secret(_: &str) -> bool {
     false
 }
@@ -38,6 +41,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         described: &[],
         ideas: Some(&NO_IDEAS),
         before: Before::default(),
+        wishes: &NO_WISHES,
     }
 }
 
@@ -58,7 +62,7 @@ fn keep() -> serde_json::Value {
 /// What [`judged`] says, as a tally.
 fn tallied(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<(Tally, bool), String> {
     judged(said, snapshot, facts)
-        .map(|(judged, repaired)| (Tally::of(&judged), repaired))
+        .map(|came| (Tally::of(&came.judged), came.repaired))
         .map_err(|came| came.to_string())
 }
 
@@ -419,8 +423,8 @@ fn the_seat_judges_with_the_owners_last_curation() {
     };
     let verdicts = |run: &MemoryRun<'_, '_>| {
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
-            .map(|(judged, _)| {
-                judged
+            .map(|came| {
+                came.judged
                     .into_iter()
                     .map(|judged| judged.verdict)
                     .collect::<Vec<_>>()
@@ -470,7 +474,7 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
             .map(|(number, words)| (u64::try_from(number).unwrap(), words))
             .collect();
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
-            .map(|(judged, _)| judged.len())
+            .map(|came| came.judged.len())
     };
     assert_eq!(judges(vec![(0, true), (1, true)]), Ok(1));
     let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
@@ -573,8 +577,8 @@ fn seat_verdicts(
         applied: None,
     };
     run.judge_said(&finished(&keep(), false), 1_800_000_000)
-        .map(|(judged, _)| {
-            judged
+        .map(|came| {
+            came.judged
                 .into_iter()
                 .map(|judged| judged.verdict)
                 .collect::<Vec<_>>()
@@ -760,7 +764,7 @@ fn a_reading_counts_for_no_other_exchange() {
     };
     let came = |run: &MemoryRun<'_, '_>| {
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
-            .map(|(judged, _)| judged.len())
+            .map(|came| came.judged.len())
     };
     assert_eq!(keep_one("My dog is called Rook.", "Noted."), 0);
     let run = begins();
@@ -787,12 +791,12 @@ fn a_reading_counts_for_no_other_exchange() {
         if !hatchling_vault::fault::fail_no_more() {
             break;
         }
-        let Ok((judged, _)) = judged else {
+        let Ok(came) = judged else {
             continue;
         };
-        waited += judged.len();
+        waited += came.judged.len();
         let applies = |judged: &Judged| judged.verdict == crate::memory_loop::Verdict::Apply;
-        assert!(!judged.iter().any(applies), "{nth}");
+        assert!(!came.judged.iter().any(applies), "{nth}");
     }
     assert!(waited > 0, "one that didn't read for a moment only waits");
     loses(&["index", "said-open", "numbers"]);
@@ -905,7 +909,7 @@ fn what_a_run_passed_over_waits_once_it_ends() {
     assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
     // Done.
     crate::memory_apply::keep_state(&config.scheduler, &key, &start).unwrap();
-    ending(&config, &key, start).done(&[], false, "background-memory");
+    ending(&config, &key, start).done(&Came::default(), "background-memory");
     assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
 }
 
@@ -962,7 +966,7 @@ fn the_seat_tells_a_curation_from_what_the_loop_has_read() {
             ..ending(&config, &key, LoopState::default())
         };
         run.judge_said(&finished(&joined, false), 1_800_000_000)
-            .map(|(judged, _)| judged.first().map(|each| each.verdict))
+            .map(|came| came.judged.first().map(|each| each.verdict))
             .map_err(|came| came.to_string())
     };
     let apply = Ok(Some(crate::memory_loop::Verdict::Apply));
@@ -997,7 +1001,7 @@ fn what_the_loop_reads_late_waits_for_the_owner() {
         let judged =
             ending(&config, &key, state).judge_said(&finished(&keep(), false), 1_800_000_000);
         judged
-            .map(|(judged, _)| judged.first().map(|each| each.verdict))
+            .map(|came| came.judged.first().map(|each| each.verdict))
             .map_err(|came| came.to_string())
     };
     // It cites exchange 7.

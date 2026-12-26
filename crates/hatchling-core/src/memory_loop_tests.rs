@@ -384,6 +384,18 @@ fn breaking(rule: Rule) -> (serde_json::Value, &'static str) {
             json!({"claims": [{"claim": "keep", "words": " ", "kind": "owner", "cites": owner}]}),
             "are empty",
         ),
+        Rule::AnswersEach => (
+            json!({"claims": [keep(owner)]}),
+            "no entry in messages for message:c1/4-owner",
+        ),
+        Rule::KnownExists => (
+            json!({"messages": [{"message": "message:c1/4-owner", "from_now_on": [], "why": "already_kept"}]}),
+            "names no memory",
+        ),
+        Rule::WishVerbatim => (
+            json!({"messages": [{"message": "message:c1/4-owner", "from_now_on": ["We moved."]}]}),
+            "whole sentences",
+        ),
     }
 }
 
@@ -393,7 +405,7 @@ fn every_rule_a_check_holds_is_one_the_assignment_says() {
     for rule in Rule::ALL {
         assert!(said.contains(&rule.said()), "{rule:?} isn't said");
         let (output, refusal) = breaking(rule);
-        let reasons = check(&output.to_string(), &snapshot())
+        let reasons = check_first(&output.to_string(), &snapshot())
             .err()
             .map(|refused| refused.0)
             .unwrap_or_default();
@@ -552,6 +564,26 @@ fn the_finish_schema_is_the_claims_shapes() {
         }
     }
     assert_eq!(names, ["merge", "correct", "check", "keep"]);
+    // An answer for a message, the same way: what the schema gives is read,
+    // and every reason it names is one.
+    let answer = schema.pointer("/properties/messages/items").unwrap();
+    assert_eq!(answer.get("additionalProperties"), Some(&json!(false)));
+    let reasons = answer.pointer("/properties/why/enum").unwrap();
+    for why in reasons.as_array().unwrap() {
+        let mut full = instance_of(answer);
+        if let Some(full) = full.as_object_mut() {
+            full.insert(String::from("message"), json!("message:c1/4-owner"));
+            full.insert(
+                String::from("from_now_on"),
+                json!(["We moved to Leeds last month."]),
+            );
+            full.insert(String::from("why"), why.clone());
+        }
+        let output = json!({"messages": [full]}).to_string();
+        assert!(check_first(&output, &snapshot()).is_ok(), "{why}");
+        assert!(assignment().contains(&why.to_string()), "{why}");
+    }
+    assert_eq!(reasons.as_array().map(Vec::len), Some(5));
     assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
     assert_eq!(
         schema.pointer("/properties/claims/maxItems"),

@@ -595,8 +595,10 @@ class Player:
 
     def reply(self, messages, tools):
         if "finish" in tools:
-            # Its run goes on until it says something, finished or not.
-            done = any(message.get("role") == "tool" for message in messages)
+            # Its run goes on until it says something, finished or not. One
+            # that says nothing of the owner's messages is sent back, once.
+            said = [str(message.get("content")) for message in messages if message.get("role") == "tool"]
+            done = len(said) > 1 or any("call finish once more" not in one for one in said)
             return answer("Done.") if done else call(("finish", {"no_change": True}))
         if self.now is None:
             return answer("I'm the harness's stand-in model, with nothing to say yet.")

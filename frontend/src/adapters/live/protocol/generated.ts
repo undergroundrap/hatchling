@@ -1158,6 +1158,12 @@ export type ChatMessage = {
      */
     readonly author: ChatAuthor;
     /**
+     * The lasting wish that one took the place of, by its id as
+     * [`KeptOp::Restore`] takes it (v50, WO-081): for the app's button to
+     * bring it back.
+     */
+    readonly brings_back?: string | null;
+    /**
      * The chat it belongs to.
      */
     readonly chat_id: string;
@@ -2535,6 +2541,12 @@ export type Kept = {
      */
     readonly approved: boolean;
     /**
+     * The lasting wish it took the place of, by its id as
+     * [`KeptOp::Restore`] takes it, as long as that can be brought back (v50,
+     * WO-081): its words are in `replaces`.
+     */
+    readonly brings_back?: string | null;
+    /**
      * The day after which the owner is asked whether it's still so.
      */
     readonly check_by?: string | null;
@@ -2600,6 +2612,11 @@ export type Kept = {
      * The words of the memory it replaced, when it corrects one.
      */
     readonly replaces?: string | null;
+    /**
+     * When the owner said it, Unix seconds, of a lasting wish the memory loop
+     * kept in their own words (v50, WO-081): of nothing else.
+     */
+    readonly said_at?: number | null;
     /**
      * Why, as the owner gave it.
      */
@@ -3062,6 +3079,51 @@ export type LibraryStanding = {
     readonly read_limit: number;
 };
 /**
+ * What the memory loop made of the owner's messages it last read (v50,
+ * WO-081): how many of each, never what they say.
+ */
+export type LoopAnswers = {
+    /**
+     * It passed over it: it reads it once more, the next night.
+     */
+    readonly again?: number;
+    /**
+     * A memory says it already.
+     */
+    readonly already_kept?: number;
+    /**
+     * It found something in it: kept, waiting, or not kept for a reason
+     * [`LoopReport::dropped`] counts.
+     */
+    readonly found?: number;
+    /**
+     * Keeping it would have been a guess.
+     */
+    readonly guess?: number;
+    /**
+     * Its words weren't the owner's own.
+     */
+    readonly not_theirs?: number;
+    /**
+     * There was nothing in it to keep.
+     */
+    readonly nothing?: number;
+    /**
+     * It mattered then, not later.
+     */
+    readonly only_that_day?: number;
+    /**
+     * It's shaped like something pasted, by its length or its paragraphs, as
+     * three or more messages sent in one go are: it isn't read as the owner's
+     * own words, and isn't answered for.
+     */
+    readonly pasted?: number;
+    /**
+     * It passed over it twice: not answered for.
+     */
+    readonly unanswered?: number;
+};
+/**
  * What the memory loop found and didn't keep, by why (v50, #1458): counts,
  * never what it was.
  */
@@ -3098,11 +3160,38 @@ export type LoopDropped = {
     readonly unsaid?: number;
 };
 /**
+ * Something the owner said that the memory loop left out (v50, WO-081): when
+ * and why, never what it says.
+ */
+export type LoopLeft = {
+    /**
+     * When the owner said it, Unix seconds: none when that isn't known.
+     */
+    readonly at?: number | null;
+    /**
+     * Which of their messages it is ([`SaidKept::id`]): none when it isn't
+     * kept.
+     */
+    readonly message?: string | null;
+    /**
+     * Why.
+     */
+    readonly why: LoopLeftWhy;
+};
+/**
+ * Why the memory loop left something out (v50, WO-081).
+ */
+export type LoopLeftWhy = 'only_that_day' | 'guess' | 'not_theirs' | 'unsaid' | 'refused' | 'secret' | 'unfit' | 'unanswered';
+/**
  * What the memory loop last did, and whether it runs (v21, WO-058): the
  * counts of its last run that applied, with those it followed, never what
  * it read or wrote.
  */
 export type LoopReport = {
+    /**
+     * What it made of each of the owner's messages (v50, WO-081).
+     */
+    readonly answers?: LoopAnswers;
     /**
      * Memories it asked the owner to confirm.
      */
@@ -3130,6 +3219,10 @@ export type LoopReport = {
      * its first.
      */
     readonly last_run?: number | null;
+    /**
+     * What it left out, the oldest first: the newest 40 (v50, WO-081).
+     */
+    readonly left?: readonly (LoopLeft)[];
     /**
      * Duplicates that run merged.
      */

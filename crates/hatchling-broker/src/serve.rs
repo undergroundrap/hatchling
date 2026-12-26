@@ -5945,7 +5945,7 @@ mod run_record_tests {
 
     /// The words in each place something of the owner's is kept, for
     /// [`no_run_is_given_what_another_chat_keeps_apart`].
-    const MARKERS: [&str; 5] = ["quince", "medlar", "rowan", "damson", "sorrel"];
+    const MARKERS: [&str; 6] = ["quince", "teasel", "medlar", "rowan", "damson", "sorrel"];
 
     /// Which of [`MARKERS`] the run `cell` with `config` is given, asking for
     /// them by its memory, whole and by a search.
@@ -5973,8 +5973,8 @@ mod run_record_tests {
         there.filter(|marker| given.contains(marker)).collect()
     }
 
-    /// With a marker in the shared memory, in what the owner wrote in the main
-    /// chat, a side chat and a separate one, and in the separate one's memory,
+    /// With a marker in the shared memory, in a lasting wish kept there
+    /// (WO-081), in what the owner wrote in the main chat, a side chat and a separate one, and in the separate one's memory,
     /// each kind of run is given those of the places its chat has (WO-082):
     /// the chat's own, its subagent, and what it asked to have done later.
     #[test]
@@ -6041,8 +6041,17 @@ mod run_record_tests {
             let _ = crate::conversation_taint::ended(&cell);
         }
         remembers(&config, "quince");
+        let wish = crate::memory_proposal::check_wish("From now on write it in teasel.");
+        let record = hatchling_memory::KeptRecord::wish(None, 1_798_000_000, 1_798_000_000);
+        let every_chats = crate::memory_wish::Shared::of(&config).unwrap();
+        crate::memory_wish::keep(every_chats, &wish.unwrap().0, record, 1_798_000_000, None)
+            .unwrap();
         remembers(&scoped(Some(&apart), true, &run(2)), "damson");
-        let shared: [&[&str]; 3] = [&["quince", "medlar", "rowan"], &["quince"], &["quince"]];
+        let shared: [&[&str]; 3] = [
+            &["quince", "teasel", "medlar", "rowan"],
+            &["quince", "teasel"],
+            &["quince", "teasel"],
+        ];
         let own: [&[&str]; 3] = [&["damson", "sorrel"], &["damson"], &[]];
         for (side, [its, childs, later]) in chats.into_iter().zip([shared, shared, own]) {
             let chat = scoped(side, true, &run(3));

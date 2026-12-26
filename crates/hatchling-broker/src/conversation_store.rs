@@ -2204,6 +2204,7 @@ fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
                     run: run.filter(|run| !run.is_empty()).cloned(),
                     out_of_steps: false,
                     remembered: None,
+                    brings_back: None,
                     spoken: false,
                     text: text.to_owned(),
                 }),

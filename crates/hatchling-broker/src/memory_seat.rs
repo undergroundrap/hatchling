@@ -23,19 +23,26 @@
 //!   applied, each target rechecked first, and the loop keeps the last
 //!   exchange it read and its run's counts. The broker's log says the
 //!   counts, never text.
+//! - **What it made of each message** (WO-081, [`crate::memory_answered`]) is
+//!   worked out here of its output and what it was given. A lasting wish it
+//!   found is held to what the broker knows as it's judged: the owner's
+//!   messages as they're kept, and the guidance there is ([`Wishes`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::conversation::ChatExchange;
-use hatchling_core::seat::{Broke, Ended, Handle, Packet, PacketRecord, Snapshot};
+use hatchling_core::memory_answers::Account;
+use hatchling_core::seat::{Broke, Ended, Handle, Origin, Packet, PacketRecord, Snapshot};
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_check::HeldHit;
+use crate::memory_answered::{Made, Sent, SentIn, Unheard};
 use crate::memory_apply::{Applied, LoopState, Unread};
 use crate::memory_loop::{Before, Facts, Given, Judged, LOOP, QUIET_SECS, Reading, Tally, judge};
+use crate::memory_wish::{Found, Wishes};
 use crate::run_launcher::CellRun;
 use crate::{CellLauncher, Config};
 
@@ -170,25 +177,51 @@ impl std::fmt::Display for NothingCame {
     }
 }
 
+/// What a run came to, before any of it is applied.
+#[derive(Debug, Default)]
+pub struct Came {
+    /// Its claims and the lasting wishes it found, as judged.
+    pub judged: Vec<Judged>,
+    /// Whether it took its repair.
+    pub repaired: bool,
+    /// What it said of each message it was given.
+    pub account: Account,
+    /// The owner's kept messages of what it was given.
+    pub sent: Sent,
+}
+
 /// What a seat's cell `said` it did, judged against the `snapshot` it was
-/// given: its claims as judged and whether it took its repair, or why
-/// there's none. The reasons never carry its text.
+/// given, or why there's nothing. The reasons never carry its text.
 ///
 /// # Errors
 ///
 /// Why nothing came of it: its cell said something else, its output was
 /// refused here, refused twice there, or never came.
-pub fn judged(
-    said: &str,
-    snapshot: &Snapshot,
-    facts: &Facts<'_>,
-) -> Result<(Vec<Judged>, bool), NothingCame> {
+pub fn judged(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<Came, NothingCame> {
     let ended: Ended = serde_json::from_str(said.trim()).map_err(|_| NothingCame::Unsaid)?;
     match ended {
         Ended::Finished { output, repaired } => {
             let checked = hatchling_core::memory_loop::check(&output, snapshot)
                 .map_err(|refused| NothingCame::Refused(Broke::of(&refused.0)))?;
-            Ok((judge(checked, snapshot, facts), repaired))
+            // A fault in what it answered costs none of its claims.
+            let account = hatchling_core::memory_answers::account(&output, snapshot);
+            let found: Vec<Found> = account
+                .messages
+                .iter()
+                .flat_map(|answered| {
+                    answered.wishes.iter().map(|words| Found {
+                        message: answered.message.clone(),
+                        words: words.clone(),
+                        replaces: answered.replaces.clone(),
+                    })
+                })
+                .collect();
+            Ok(Came {
+                judged: judge(checked, &found, snapshot, facts),
+                repaired,
+                account,
+                sent: None,
+            })
         }
         // The cell's reasons are read for the rules they name, and only
         // ones the broker knows are said: never their text.
@@ -273,6 +306,9 @@ struct Reads {
     next: Vec<u64>,
     /// Of each it could read, what tells it from any other (WO-081).
     words: BTreeMap<u64, Words>,
+    /// Those of them whose message is shaped like a paste, so that it isn't
+    /// read as the owner's own words, and none is answered for (WO-081).
+    pasted: Vec<u64>,
 }
 
 /// What tells an exchange from any other: a digest of both its sides.
@@ -289,6 +325,12 @@ fn words_of(exchange: &ChatExchange) -> Words {
 }
 
 impl Reads {
+    /// How many of the messages it was given are shaped like a paste.
+    fn pasted(&self) -> u32 {
+        let given = |number: &&u64| Some(**number) <= self.given.read_to;
+        u32::try_from(self.pasted.iter().filter(given).count()).unwrap_or(u32::MAX)
+    }
+
     /// Whether there's nothing here to run a seat for.
     fn nothing(&self) -> bool {
         self.snapshot.records().next().is_none() || self.wordless()
@@ -325,10 +367,14 @@ fn reads(
         Some(store) => (store.for_loop()?, store.last_number()?),
         None => (Vec::new(), None),
     };
-    let state = state.of(newest).beside(lost, newest);
+    let state = state.of(newest).beside(lost, newest).tonight(unix_now());
     let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
     let unread = state.unread(exchanges);
     read_past(config, &state, unread.iter().map(|(number, _)| *number));
+    // One a run of this night gave no answer for waits for the next (WO-081).
+    let (left_out, unread): (Vec<_>, Vec<_>) = unread
+        .into_iter()
+        .partition(|(number, _)| state.left_out.contains(number));
     let (readable, waiting): (Vec<_>, Vec<_>) = unread
         .into_iter()
         .partition(|(_, read)| reader.may_read(&read.server));
@@ -346,6 +392,7 @@ fn reads(
     let mut unread: Vec<Unread> = chosen.iter().map(|(number, _)| (*number, true)).collect();
     unread.extend(waiting.iter().map(|(number, _)| (*number, false)));
     unread.extend(next.iter().map(|number| (*number, false)));
+    unread.extend(left_out.iter().map(|(number, _)| (*number, false)));
     unread.sort_unstable();
     // No exchange at all isn't of a conversation that read from outside.
     let tainted = tainted && !chosen.is_empty();
@@ -357,6 +404,11 @@ fn reads(
     let words = chosen
         .iter()
         .map(|(number, read)| (*number, words_of(&read.exchange)))
+        .collect();
+    let pasted = chosen
+        .iter()
+        .filter(|(_, read)| crate::conversation_taint::pasted(&read.exchange.user))
+        .map(|(number, _)| *number)
         .collect();
     let exchanges: Vec<_> = chosen
         .into_iter()
@@ -380,6 +432,7 @@ fn reads(
         unread,
         next,
         words,
+        pasted,
     };
     Ok((state, reads))
 }
@@ -489,7 +542,7 @@ fn begun<'scope, 'env>(
         applied: None,
     };
     if run.reads.wordless() {
-        run.keep_read(Applied::default(), unix_now());
+        run.keep_read(Applied::default(), &Made::default(), unix_now());
     }
     Ok(run)
 }
@@ -585,8 +638,90 @@ impl MemoryRun<'_, '_> {
             .any(|number| *number <= seen.to)
     }
 
+    /// The owner's kept messages of what it was given, as `store` has it, and
+    /// what they said that it wasn't given as theirs.
+    fn sent(
+        &self,
+        store: &crate::conversation_store::ConversationStore<'_>,
+    ) -> Option<(BTreeMap<u64, SentIn>, Unheard)> {
+        let kept = crate::conversation_store::said::Said::of(self.config, self.key)?.read();
+        let there = store.for_loop();
+        let (Ok(kept), Ok(there)) = (kept, there) else {
+            tracing::warn!(
+                "the owner's messages can't be read as they were kept: a lasting wish the memory loop finds waits"
+            );
+            return None;
+        };
+        let said: BTreeMap<u64, &str> = there
+            .iter()
+            .map(|(number, there)| (*number, there.exchange.user.as_str()))
+            .collect();
+        let mut sent = crate::memory_answered::sent_of(&said, &kept.messages);
+        let given: BTreeSet<u64> = there
+            .iter()
+            .filter(|(number, there)| {
+                // It has the words of those alone that it could read.
+                self.read(*number, &there.exchange)
+            })
+            .map(|(number, _)| *number)
+            .collect();
+        sent.retain(|number, _| given.contains(number));
+        // One given as a paste, or cut to fit, wasn't given as what they said.
+        let whole = |number: &u64| {
+            self.reads.snapshot.records().any(|record| {
+                record.origin == Origin::Owner
+                    && crate::memory_answered::exchange_of(&record.handle) == Some(*number)
+                    && said.get(number).is_some_and(|said| record.text == *said)
+            })
+        };
+        let heard = sent
+            .iter()
+            .filter(|(number, _)| whole(number))
+            .map(|(number, sent)| (*number, sent.clone()))
+            .collect();
+        let unheard = Unheard::beside(&heard, &said, &kept.messages, kept.unread);
+        Some((sent, unheard))
+    }
+
+    /// What a lasting wish of this run's is held to at `now` (WO-081):
+    /// strictest when a store can't be read. `tellable` when what else the
+    /// owner's messages are told from could be.
+    fn wishes(
+        &self,
+        sent: Option<(BTreeMap<u64, SentIn>, Unheard)>,
+        tellable: bool,
+        now: u64,
+    ) -> Wishes {
+        let (sent, unheard) = sent.unzip();
+        let guidance = crate::memory_keep::recalled(self.config, now)
+            .inspect_err(|reason| {
+                tracing::warn!(%reason, "the memories kept can't be read: a lasting wish the memory loop finds waits");
+            })
+            .ok()
+            .map(|kept| {
+                let guides = |item: &hatchling_memory::MemoryItem| {
+                    item.record
+                        .as_ref()
+                        .and_then(|record| record.kind)
+                        .is_none_or(|kind| kind == hatchling_memory::MemoryKind::Guidance)
+                };
+                kept.into_iter()
+                    .map(|(_, item)| item)
+                    .filter(guides)
+                    .collect()
+            });
+        let late = self.state.read_to.map(|to| to.saturating_add(1));
+        Wishes {
+            owners_words: self.reads.tainted && tellable,
+            sent,
+            unheard,
+            guidance,
+            night_from: self.state.night_from.or(late),
+        }
+    }
+
     /// What `said` comes to, judged with what the broker knows at `now`.
-    fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), NothingCame> {
+    fn judge_said(&self, said: &str, now: u64) -> Result<Came, NothingCame> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
@@ -618,6 +753,8 @@ impl MemoryRun<'_, '_> {
             || Ok(Vec::new()),
             crate::conversation_store::ConversationStore::described,
         );
+        let sent = store.as_ref().and_then(|store| self.sent(store));
+        let wishes = self.wishes(sent, described.is_ok(), now);
         let tainted = self.read_outside() || described.is_err();
         let described = described.unwrap_or_default();
         // So with the ideas of the agent's an owner's message may hold
@@ -667,8 +804,11 @@ impl MemoryRun<'_, '_> {
             described: &described,
             ideas: ideas.as_ref(),
             before,
+            wishes: &wishes,
         };
-        judged(said, &self.reads.snapshot, &facts)
+        let mut came = judged(said, &self.reads.snapshot, &facts)?;
+        came.sent = wishes.sent;
+        Ok(came)
     }
 }
 
@@ -676,11 +816,16 @@ impl MemoryRun<'_, '_> {
     /// Keeps what it read, and that it `applied` as it did at `now`, then lets
     /// go of what was set aside of it. Until that's kept, none of it counts
     /// as read, and no run follows.
-    fn keep_read(&mut self, applied: Applied, now: u64) {
+    fn keep_read(&mut self, mut applied: Applied, made: &Made, now: u64) {
+        applied.answers.pasted = self.reads.pasted();
         let read = crate::memory_apply::counted_read(self.reads.given.read_to, &applied);
-        let state = self
-            .state
-            .after(read, &self.reads.unread, &self.reads.next, applied, now);
+        let state = self.state.after(
+            read,
+            &self.reads.unread,
+            &self.reads.next,
+            (applied, made),
+            now,
+        );
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             Ok(()) => {
                 self.let_go(&state);
@@ -699,11 +844,14 @@ impl MemoryRun<'_, '_> {
         read_past(self.config, state, unread);
     }
 
-    /// Applies `judged` as the loop's run `run`, keeps what the loop read
+    /// Applies what `came` of the loop's run `run`, keeps what the loop read
     /// and did, and logs the counts.
-    fn done(&mut self, judged: &[Judged], repaired: bool, run: &str) {
+    fn done(&mut self, came: &Came, run: &str) {
         let now = unix_now();
-        let applied = crate::memory_apply::apply(
+        let judged = came.judged.as_slice();
+        let made =
+            crate::memory_answered::made(&came.account, judged, &self.state.again, &came.sent);
+        let mut applied = crate::memory_apply::apply(
             self.config,
             self.key,
             judged,
@@ -712,7 +860,9 @@ impl MemoryRun<'_, '_> {
             run,
             now,
         );
-        self.keep_read(applied, now);
+        applied.answers = made.answers;
+        self.keep_read(applied, &made, now);
+        crate::memory_told::tell(self.config);
         tracing::info!(
             merged = applied.merged,
             corrected = applied.corrected,
@@ -723,7 +873,9 @@ impl MemoryRun<'_, '_> {
             dropped = applied.dropped,
             stale = applied.stale,
             failed = applied.failed,
-            repaired,
+            again = applied.answers.again,
+            unanswered = applied.answers.unanswered,
+            repaired = came.repaired,
             tainted = self.reads.tainted,
             more = self.more,
             "the memory loop ran"
@@ -794,8 +946,8 @@ impl background::Run for MemoryRun<'_, '_> {
                 reason.outcome()
             },
             |said| match self.judge_said(&said, unix_now()) {
-                Ok((judged, repaired)) => {
-                    self.done(&judged, repaired, &run);
+                Ok(came) => {
+                    self.done(&came, &run);
                     Outcome::Done
                 }
                 Err(reason) => {

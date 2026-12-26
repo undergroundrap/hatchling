@@ -3,7 +3,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
+import type { LoopLeftView, MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 import { waitingIn } from '../../session/review.js';
@@ -196,13 +196,33 @@ function appendLoop(ctx: AppContext, page: HTMLElement): void {
     const now = loop.on ? h('div', { class: 'action-row' }, button('Tidy now', () => { void port.runLoop().then(said); }, { variant: 'secondary', id: 'memory-loop-now' })) : null;
     // What it passes over (#806), never silently: and the owner's say over it.
     const waits = loop.elsewhere === null ? null : h('p', { class: 'memory-loop-report muted' }, loop.elsewhere);
+    const left = leftOut(port, loop.left, said);
     const { reads } = loop;
     const all = reads === null ? null : toggle(`Read all my messages with ${reads.name}`, reads.on, (on) => {
         void port.setLoopReads(reads.server, on).then(said);
     }, `On, ${reads.name} may be given messages you sent to another model, one on this computer included: by the memory loop, and when the agent searches what you’ve said. Off, it’s given only those you sent there.`);
-    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), waits, now, all, toggle('Tidy memory in the background', loop.on, (on) => {
+    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), left, waits, now, all, toggle('Tidy memory in the background', loop.on, (on) => {
         void port.setLoop(on).then(said);
     }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
+}
+/** The list of what the memory loop left out. */
+const LEFT_ID = 'memory-loop-left';
+/** What the memory loop left out (WO-081): the day and why, and what the owner said there once they ask for it. Null when there's nothing. */
+function leftOut(port: MemoryDetailsPort, left: readonly LoopLeftView[], said: (result: CommandResult) => void): HTMLElement | null {
+    if (left.length === 0)
+        return null;
+    const shows = (id: string): HTMLElement => button('Show what you said', () => {
+        void port.showLeft(id).then((result) => {
+            if (!result.ok)
+                said(result);
+        });
+    }, { variant: 'ghost' });
+    const rows = left.map(({ why, day, message, words }) => h('li', {}, h('p', {}, day === null ? why : `${day}: ${why}`), words !== null ? h('blockquote', {}, revealedValue(words)) : message !== null ? shows(message) : h('p', { class: 'muted' }, 'That message isn’t kept.')));
+    const details = h('details', { class: 'more-said', id: LEFT_ID }, h('summary', {}, `What it left out (${left.length})`), h('ul', {}, ...rows));
+    // The page is drawn anew as a message is shown: it stays open.
+    const before = document.getElementById(LEFT_ID);
+    details.open = before instanceof HTMLDetailsElement && before.open;
+    return details;
 }
 /**
  * The memory map (WO-062): how much is kept, where it came from, how much
@@ -350,7 +370,9 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         lines.push(h('p', { class: 'muted' }, 'When it applies: ', revealedValue(detail.howToApply)));
     if (detail.description)
         lines.push(h('p', { class: 'muted' }, 'The agent’s description, shown in its index: ', revealedValue(detail.description)));
-    if (detail.replaces)
+    if (detail.replaces && detail.bringsBack !== null && port)
+        lines.push(setAside(ctx, port, detail.bringsBack, detail.replaces));
+    else if (detail.replaces)
         lines.push(h('p', { class: 'muted' }, 'It replaced “', revealedValue(detail.replaces), '”'));
     if (detail.merged.length)
         lines.push(h('p', { class: 'muted' }, 'It merged these, as saying the same: ', ...detail.merged.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
@@ -366,6 +388,18 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         lines.push(h('div', { class: 'notice' }, ...asked, h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));
     }
     return lines;
+}
+/** The wish `older`, `words`, that a newer one took the place of (WO-081): the owner may bring it back, or forget it. */
+function setAside(ctx: AppContext, port: MemoryDetailsPort, older: string, words: string): HTMLElement {
+    const bring = (): void => {
+        if (restoring.has(older))
+            return;
+        restoring.add(older);
+        ctx.render();
+        void port.restore(older).then((result) => { ctx.toast(result.message, !result.ok); }).finally(() => { restoring.delete(older); ctx.render(); });
+    };
+    const forget = (): void => { ctx.dialogs.confirm(`Forget “${opening(words)}”?`, 'It can’t be brought back then, and your messages that say all of it are deleted for good. The newer one stays.', () => { void forgetting(ctx, port, [older], () => ctx.run({ type: 'memory.delete', id: older })); }, { label: 'Forget', danger: true }); };
+    return h('div', { class: 'memory-set-aside' }, h('p', { class: 'muted' }, 'It took the place of “', revealedValue(words), '”, which the agent isn’t given now.'), h('div', { class: 'action-row' }, button('Bring it back', bring, { variant: 'ghost', disabled: restoring.has(older) }), button('Forget the older one', forget, { variant: 'ghost' })));
 }
 function editMemory(ctx: AppContext, id: string): void {
     const entry = ctx.state.memory.find((item) => item.id === id);

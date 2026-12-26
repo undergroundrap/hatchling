@@ -122,6 +122,20 @@ pub struct KeptRecord {
     /// given it ([`Self::shareable`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_asked: Option<String>,
+    /// When the owner said it, Unix seconds, of a lasting wish kept in their
+    /// own words by the memory loop (WO-081): of nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at_secs: Option<u64>,
+    /// Whether the owner hasn't been told yet that it's kept: written with it,
+    /// so no stop in between leaves it untold. A run is never given it
+    /// ([`Self::shareable`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
+    /// The memory the loop said such a wish is in place of (WO-081): what the
+    /// owner is told of beside it, when it stayed kept. A run is never given
+    /// it ([`Self::shareable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<MemoryId>,
 }
 
 impl KeptRecord {
@@ -161,6 +175,9 @@ impl KeptRecord {
             supersedes: None,
             merged: Vec::new(),
             loop_asked: None,
+            said_at_secs: None,
+            untold: false,
+            beside: None,
         }
     }
 
@@ -170,6 +187,17 @@ impl KeptRecord {
     pub const fn automatic(run: Option<String>, chat: Option<String>, now_secs: u64) -> Self {
         let mut record = Self::agent_words(None, run, chat, now_secs);
         record.kept_by = KeptBy::Automatic;
+        record
+    }
+
+    /// A record of a lasting wish the memory loop found in run `run`, in the
+    /// owner's own words said at `said_at_secs` (WO-081), kept automatically
+    /// at `now_secs`: they haven't been told of it yet.
+    #[must_use]
+    pub const fn wish(run: Option<String>, said_at_secs: u64, now_secs: u64) -> Self {
+        let mut record = Self::automatic(run, None, now_secs);
+        record.said_at_secs = Some(said_at_secs);
+        record.untold = true;
         record
     }
 
@@ -184,6 +212,8 @@ impl KeptRecord {
             run: None,
             chat: None,
             loop_asked: None,
+            untold: false,
+            beside: None,
             ..self.clone()
         }
     }
@@ -314,6 +344,19 @@ mod tests {
         let shared = record.shareable();
         assert_eq!(shared.loop_asked, None);
         assert_eq!(shared.check_by.as_deref(), Some("2026-11-28"));
+    }
+
+    #[test]
+    fn a_run_isnt_given_what_the_owner_is_still_to_be_told() {
+        let record = KeptRecord {
+            beside: Some("kept-2".parse().unwrap()),
+            ..KeptRecord::wish(Some(String::from("run-1")), 50, 100)
+        };
+        assert!(record.untold);
+        let shared = record.shareable();
+        assert!(!shared.untold);
+        assert_eq!(shared.beside, None);
+        assert_eq!(shared.said_at_secs, Some(50));
     }
 
     #[test]

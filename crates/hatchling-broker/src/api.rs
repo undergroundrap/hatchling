@@ -261,6 +261,12 @@ impl Api {
         if config.scheduler.enabled() {
             crate::approval_board::board(config).keep_decisions(config.scheduler.decisions_log());
         }
+        // A lasting wish kept at night that no app was sent before the broker
+        // stopped is told now (WO-081).
+        let memories = config.clone();
+        self.bus
+            .tells_of_memories(Box::new(move |id| crate::memory_told::told(&memories, id)));
+        crate::memory_told::tell(config);
         // So do the agent's browsers, for the owner to watch and stop
         // (WO-029).
         crate::browser_board::board(config).attach(Arc::clone(&self.bus));
@@ -1283,6 +1289,7 @@ mod tests {
             run: None,
             out_of_steps: false,
             remembered: None,
+            brings_back: None,
             spoken: false,
             text: text.to_owned(),
         })
@@ -2046,6 +2053,67 @@ mod tests {
             ]
         );
         assert_eq!(API_MAX_CONNECTIONS, 8);
+        drop(dir);
+    }
+
+    /// A lasting wish kept at night that no app was sent is told as the broker
+    /// starts, on the app's stream, and is told once (WO-081).
+    #[test]
+    fn the_served_api_tells_of_a_wish_no_app_was_sent() {
+        let (mut config, dir, key) = crate::conversation_store::tests::kept("serve-wish");
+        config.vault.root = dir.0.join("vault");
+        config.memory.root = dir.0.join("memory");
+        let config: &'static Config = Box::leak(Box::new(config));
+        let wish = crate::memory_proposal::check_wish("Answer in English.").unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let record = hatchling_memory::KeptRecord::wish(None, now - 60, now);
+        let place = crate::memory_wish::Shared::of(config).unwrap();
+        assert!(
+            crate::memory_wish::keep(place, &wish.0, record, i64::try_from(now).unwrap(), None)
+                .is_ok()
+        );
+        let untold = || {
+            let kept = crate::memory_keep::recalled(config, now).unwrap();
+            let is = |(_, item): &(String, hatchling_memory::MemoryItem)| {
+                item.record.as_ref().is_some_and(|record| record.untold)
+            };
+            kept.iter().filter(|kept| is(kept)).count()
+        };
+        assert_eq!(untold(), 1);
+        let key: &'static MasterKey = Box::leak(Box::new(key));
+        let skills: &'static Skills =
+            Box::leak(Box::new(Skills::load(&SkillConfig::disabled()).unwrap()));
+        let socket = socket_path("serve-wish");
+        let _ = std::fs::remove_file(socket.as_path());
+        let _guard = TestSocket::new(socket.as_path().to_string_lossy());
+        let settings = ApiConfig {
+            socket: Some(socket.clone()),
+            ui_socket: None,
+            grants: crate::schedule_ops::held_grants(config),
+        };
+        let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
+        let client = UnixStream::connect(socket.as_path()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        write(&client, &hello(None));
+        assert!(matches!(read(&client), UiResponse::Welcome { .. }));
+        write(&client, &UiRequest::Subscribe { after_seq: None });
+        // Reading fails once nothing more comes: then it wasn't told.
+        loop {
+            if let UiResponse::Event(event) = read(&client) {
+                if matches!(event.body, UiEventBody::ChatMessage(message) if message.remembered.is_some())
+                {
+                    break;
+                }
+            }
+        }
+        let by = Instant::now() + Duration::from_secs(5);
+        while untold() > 0 && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(untold(), 0, "sent, it's told");
         drop(dir);
     }
 
@@ -2821,6 +2889,7 @@ mod tests {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                brings_back: None,
                 spoken: false,
                 text: text.to_owned(),
             })

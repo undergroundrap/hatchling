@@ -12,7 +12,7 @@ import type { AppState, Command, CommandResult, DeepReadonly, ProtocolAdapter, S
 import { keepPreferences, rememberedPreferences } from './preferences.js';
 import { ActivityBook } from './activity.js';
 import { LiveApprovals } from './approvals.js';
-import { ChatBook, FORGET, GOING, KEEP } from './chat.js';
+import { BACK, ChatBook, FORGET, GOING, KEEP } from './chat.js';
 import { MAIN_CHAT, appChat, wireChat } from './chat-id.js';
 import { LiveClient, askTheHost } from './client.js';
 import type { Refusal, UiTransport } from './client.js';
@@ -169,6 +169,8 @@ export class LiveAdapter implements ProtocolAdapter {
     #clock = '';
     #revision = 0;
     #serial = 0;
+    /** The offers about a memory the owner chose something of that isn't answered yet. */
+    readonly #choosing = new Set<string>();
     #snapshot: AppState;
     /**
      * Connects at once. `name` is how this app introduces itself in the broker's
@@ -377,10 +379,26 @@ export class LiveAdapter implements ProtocolAdapter {
      * The owner chose what the chat offered: to have the agent carry on from
      * an answer that ran out of steps (#531); to keep what they asked in a run
      * that ran out of steps, as a card in their own words, which the broker
-     * keeps only if it still offers it; or to forget a memory Hatchling kept
-     * automatically, by the id its notice gave (WO-057).
+     * keeps only if it still offers it; to forget a memory Hatchling kept
+     * automatically, by the id its notice gave (WO-057); or to bring back the
+     * wish a newer one took the place of (WO-081). One about a memory pressed
+     * again while the first press is on its way is the same choice: there's
+     * nothing more to do, or to say.
      */
     async #choose(id: string, option: string): Promise<CommandResult> {
+        if (this.#chats.forgettable(id) === undefined && this.#chats.bringable(id) === undefined)
+            return this.#chose(id, option);
+        if (this.#choosing.has(id))
+            return { ok: true, message: '' };
+        this.#choosing.add(id);
+        try {
+            return await this.#chose(id, option);
+        }
+        finally {
+            this.#choosing.delete(id);
+        }
+    }
+    async #chose(id: string, option: string): Promise<CommandResult> {
         const memory = this.#chats.forgettable(id);
         if (memory !== undefined && option === FORGET) {
             const forgot = await this.#memory.forget(memory);
@@ -389,6 +407,15 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#publish();
             }
             return forgot;
+        }
+        const older = this.#chats.bringable(id);
+        if (older !== undefined && option === BACK) {
+            const brought = await this.#memory.restore(older);
+            if (brought.ok) {
+                this.#chats.broughtBack(older);
+                this.#publish();
+            }
+            return brought;
         }
         const answer = this.#chats.continuable(id);
         if (answer !== undefined && option === GOING)
@@ -610,7 +637,7 @@ export class LiveAdapter implements ProtocolAdapter {
             turn: this.#surfaces.work.any(chatId => this.#chats.mayHave(chatId)),
             clock: this.#clock,
             chats: this.#chats.chats(),
-            messages: [...this.#chats.messages(), ...this.#surfaces.messages().filter(message => this.#chats.has(message.chatId))],
+            messages: [...this.#chats.messages(id => this.#memory.isBehind(id)), ...this.#surfaces.messages().filter(message => this.#chats.has(message.chatId))],
             threads,
             artifacts: this.#surfaces.artifacts(),
             publications: [],
