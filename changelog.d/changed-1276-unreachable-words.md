@@ -1,0 +1,1 @@
+- **When a model can't be reached, the words fit a provider's model too** ([#1276](https://github.com/undergroundrap/hatchling/issues/1276)). They told you to check that it's running, which only helps with a model on your own computer. Now they also say that one at a provider needs your internet connection.
