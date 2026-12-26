@@ -29,10 +29,9 @@ use std::sync::{OnceLock, PoisonError};
 
 use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
 use hatchling_scheduler::Timestamp;
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, STORE};
+use super::{ConversationStore, Entries, STORE};
 use crate::api_stream::Bus;
 
 /// The most kept.
@@ -114,7 +113,7 @@ fn entry(slot: u64) -> String {
 impl ConversationStore<'_> {
     /// The list; a new one, every slot removed, when what's there doesn't
     /// decode: what was in them is counted as lost.
-    fn unseen_list(vault: &SealedVault<'_>) -> Result<List, String> {
+    fn unseen_list(vault: &Entries<'_>) -> Result<List, String> {
         match Self::read_json(vault, LIST)? {
             None => Ok(List::new(0)),
             Some(Ok(list)) => Ok(list),
@@ -122,7 +121,7 @@ impl ConversationStore<'_> {
                 tracing::warn!(%error, "what no app was sent yet can't be read: it's removed");
                 let mut gone = 0_u64;
                 for slot in 0..UNSEEN_SLOTS {
-                    if vault.fetch(&Self::name(&entry(slot))?).is_ok() {
+                    if vault.fetch(&vault.name(&entry(slot))?).is_ok() {
                         gone = gone.saturating_add(1);
                     }
                 }
@@ -135,13 +134,13 @@ impl ConversationStore<'_> {
     }
 
     /// Removes what's in every slot.
-    fn empty_slots(vault: &SealedVault<'_>) -> Result<(), String> {
+    fn empty_slots(vault: &Entries<'_>) -> Result<(), String> {
         (0..UNSEEN_SLOTS).try_for_each(|slot| Self::remove_side(vault, &entry(slot)))
     }
 
     /// Removes them all: the list first, so a stop part way leaves none
     /// named.
-    pub(super) fn forget_unseen(vault: &SealedVault<'_>) -> Result<(), String> {
+    pub(super) fn forget_unseen(vault: &Entries<'_>) -> Result<(), String> {
         Self::remove_side(vault, LIST)?;
         Self::empty_slots(vault)
     }
@@ -153,7 +152,7 @@ impl ConversationStore<'_> {
     /// Why it can't be kept.
     pub fn hold_unseen(&self, said: &Said) -> Result<u64, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.vault()?;
+        let vault = self.install()?;
         let mut list = Self::unseen_list(&vault)?;
         let slot = list
             .free()
@@ -190,7 +189,7 @@ impl ConversationStore<'_> {
     /// Why the list can't be read.
     pub fn unseen(&self) -> Result<Unseen, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.vault()?;
+        let vault = self.install()?;
         let mut list = Self::unseen_list(&vault)?;
         let mut unseen = Unseen {
             said: Vec::new(),
@@ -234,7 +233,7 @@ impl ConversationStore<'_> {
             return Ok(());
         }
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.vault()?;
+        let vault = self.install()?;
         let mut list = Self::unseen_list(&vault)?;
         let (gone, kept): (Vec<_>, Vec<_>) = list
             .kept

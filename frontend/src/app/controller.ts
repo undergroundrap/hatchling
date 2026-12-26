@@ -18,6 +18,7 @@ import type { AttentionPort } from '../session/attention.js';
 import type { KeptListsPort } from '../session/kept-lists.js';
 import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
+import type { SideChatsPort } from '../session/side-chats.js';
 import type { UsagePort } from '../session/usage.js';
 import type { SetupPort } from '../session/setup.js';
 import { renderSetup } from '../features/setup/setup.js';
@@ -31,13 +32,15 @@ import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { HappeningsPort } from '../session/happenings.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
-import { ChatDelivery } from '../features/chat/delivery.js';
+import { boxed, ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
 import { ChatParts } from './chat-part.js';
 import { ChatPlaces } from './chat-place.js';
 import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
+import { chatName, deletedElsewhere, holdsUnsent } from '../features/chat/side-chats.js';
+import type { LeftWords } from '../features/chat/side-chats.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
 import { animateChatNavigation } from '../features/chat/navigation-motion.js';
 import { openBrowserSession } from '../features/browser/session.js';
@@ -79,6 +82,7 @@ import { openSettings } from '../features/settings/settings.js';
 import { withCommands } from '../components/commands.js';
 function isRoute(value: string): value is Route { return ['chat', 'search', 'feed', 'ideas', 'goals', 'library', 'browser', 'memory', 'schedule', 'notifications', 'published', 'setup'].includes(value); }
 const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Search', feed: 'Feed', ideas: 'Ideas', goals: 'Goals', library: 'Library', browser: 'Browser', memory: 'Memory', schedule: 'Schedule', notifications: 'Notifications', published: 'Published', setup: 'Set up' };
+const NOT_THERE = 'That conversation is no longer available. Opened Main chat.';
 /** Composition/controller: UI view state is local; product mutations cross the adapter only. */
 export class App implements AppContext {
     readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', saidFind: '', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
@@ -102,6 +106,9 @@ export class App implements AppContext {
     get conversations(): ConversationPort | undefined {
         const port = this.adapter.conversations;
         return port === undefined ? undefined : conversationsFor(this, port);
+    }
+    get sideChats(): SideChatsPort | undefined {
+        return this.adapter.sideChats;
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;
@@ -184,6 +191,7 @@ export class App implements AppContext {
         readonly inbox?: InboxPort;
         readonly agentFiles?: AgentFilesPort;
         readonly conversations?: ConversationPort;
+        readonly sideChats?: SideChatsPort;
         readonly usage?: UsagePort;
         readonly model?: ModelPort;
         readonly setup?: SetupPort;
@@ -205,6 +213,7 @@ export class App implements AppContext {
         dialogRoot.after(this.callRoot, this.waiting.root, this.modelSaid);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
+        this.delivery.sharing = chatId => this.sideChats?.sharing(chatId) ?? null;
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
         this.tray = adapter.inbox === undefined ? undefined : trayFor(this, adapter.inbox, chatId => this.drafts.read(chatId).text, this.frame.soon);
         for (const draft of this.delivery.savedDrafts())
@@ -262,17 +271,23 @@ export class App implements AppContext {
         }
         const active = document.activeElement;
         this.frame.cancel();
+        const gone = this.letGo();
         this.saveComposer();
         this.delivery.sync();
         // Which messages are drawn depends on where the owner is.
         this.placeChat();
-        if (this.ui.route === 'chat' && !this.state.chats.some(chat => chat.id === this.ui.chatId)) {
+        if (this.ui.route === 'chat' && !this.mayBeThere(this.ui.chatId)) {
             const available = resolveChatId(this.state.chats, this.ui.chatId);
             if (available) {
+                // One that was here went as the owner deleted it. This one is only in the address.
+                if (this.sideChats !== undefined && this.shownChat !== this.ui.chatId)
+                    this.toast(NOT_THERE);
                 this.selectChat(available);
                 writeRouteHash('#chat/main', true);
             }
         }
+        if (this.state.chats.some(chat => chat.id === this.ui.chatId))
+            this.shownChat = this.ui.chatId;
         const previousChat = this.root.querySelector<HTMLElement>('.conversation-toolbar')?.dataset['chatId'];
         const previousSidebar = this.root.querySelector('.route-chat .navigation-panel') !== null;
         applyAppearance(this.state.settings);
@@ -435,7 +450,51 @@ export class App implements AppContext {
             contextBody.scrollTop = this.ui.contextScroll.get(this.ui.contextTab) ?? 0;
         this.dock.syncAccessibility();
         this.acknowledgeVisible();
+        // What's typed next isn't meant for the chat that's there now.
+        if (gone.some(chat => chat.wasOpen) && document.activeElement?.id === 'message-input')
+            document.getElementById('main')?.focus({ preventScroll: true });
+        for (const { title, left, isOwn } of gone)
+            deletedElsewhere(this, title, left, isOwn);
     };
+    /** The chat that was last on the page. */
+    private shownChat = '';
+    /** Whether the chat `chatId` is there, or may be, as the app doesn't know yet. */
+    private mayBeThere(chatId: string): boolean {
+        return this.state.chats.some(chat => chat.id === chatId) || this.sideChats?.mayHave(chatId) === true;
+    }
+    /** Lets go of the chats that aren't there any more, the open one for the main chat, and gives what the owner had left in each. */
+    private letGo(): readonly {
+        readonly title: string;
+        readonly left: LeftWords;
+        readonly wasOpen: boolean;
+        readonly isOwn: boolean;
+    }[] {
+        // The demo doesn't say which went: the one open there takes what was written in it along.
+        if (this.sideChats === undefined && !this.mayBeThere(this.ui.chatId))
+            this.forgetChat(this.ui.chatId);
+        return (this.sideChats?.gone() ?? []).map(({ id, title, isOwn }) => {
+            const wasOpen = this.ui.chatId === id;
+            const draft = wasOpen ? this.ui.draft : this.drafts.read(id).text;
+            const { unsent, unsure } = this.delivery.left(id);
+            const left = { unsent: [boxed(unsent).text, draft].filter(text => text.trim() !== '').join('\n\n'), unsure: boxed(unsure).text };
+            this.forgetChat(id);
+            if (wasOpen) {
+                this.selectChat('main');
+                if (this.ui.route === 'chat')
+                    writeRouteHash('#chat/main', true);
+            }
+            return { title, left, wasOpen, isOwn };
+        });
+    }
+    forgetChat(chatId: string): void {
+        this.delivery.drop(chatId);
+        this.drafts.save(chatId, '', []);
+        if (chatId === this.ui.chatId) {
+            this.ui.draft = '';
+            this.ui.attachmentNames = [];
+        }
+        this.ui.recentChatIds = this.ui.recentChatIds.filter(id => id !== chatId);
+    }
     navigate = (route: Route, detail?: string): void => {
         const previousRoute = this.ui.route;
         const previousChat = this.ui.chatId;
@@ -473,7 +532,7 @@ export class App implements AppContext {
         if (route === 'chat' && (previousRoute !== 'chat' || previousChat !== this.ui.chatId))
             document.getElementById('chat-navigation-toggle')?.focus({ preventScroll: true });
     };
-    run = async (command: Command, silent = false): Promise<CommandResult> => {
+    run = async (command: Command, silent = false, failed: (why: string) => void = why => this.toast(why, true)): Promise<CommandResult> => {
         const loadingToken = command.type === 'feed.generate' ? this.contentLoading.begin('feed', this.state.posts.length > 0) : null;
         if (command.type === 'feed.generate' && loadingToken === null)
             return { ok: false, message: 'Feed generation is already in progress.' };
@@ -483,8 +542,10 @@ export class App implements AppContext {
             this.frame.flush();
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, result.ok, result.message);
-            if (!result.ok || (!silent && result.message))
-                this.toast(result.message, !result.ok);
+            if (!result.ok)
+                failed(result.message);
+            else if (!silent)
+                this.toast(result.message);
             if (result.ok && result.download)
                 this.download(result.download);
             return result;
@@ -493,7 +554,7 @@ export class App implements AppContext {
             const message = 'That action could not finish. Your last saved state is still available.';
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, false, message);
-            this.toast(message, true);
+            failed(message);
             return { ok: false, message };
         }
     };
@@ -531,11 +592,11 @@ export class App implements AppContext {
         if (input)
             writeOn(input);
     };
-    saveComposer = (): void => {
-        const exists = this.state.chats.some(chat => chat.id === this.ui.chatId);
-        this.drafts.save(this.ui.chatId, exists ? this.ui.draft : '', exists ? this.ui.attachmentNames : []);
-        this.delivery.saveDraft(this.ui.chatId, exists ? this.ui.draft : '', exists ? this.ui.attachmentNames : []);
-    };
+    /** Whatever became of the chat: one that was deleted may not be let go of yet, and its words are the owner's till then (`letGo`). */
+    saveComposer(): void {
+        this.drafts.save(this.ui.chatId, this.ui.draft, this.ui.attachmentNames);
+        this.delivery.saveDraft(this.ui.chatId, this.ui.draft, this.ui.attachmentNames);
+    }
     completeQueuedDraft = (chatId: string, text: string, attachments: readonly string[]): void => {
         this.saveComposer();
         const draft = this.drafts.read(chatId);
@@ -558,7 +619,7 @@ export class App implements AppContext {
             this.ui.attachmentNames = attachments;
     };
     recoverComposer = (chatId: string, text: string, attachments: readonly string[]): void => {
-        if (!this.state.chats.some(chat => chat.id === chatId))
+        if (!this.mayBeThere(chatId))
             return;
         this.drafts.save(this.ui.chatId, this.ui.draft, this.ui.attachmentNames);
         const recovered = this.drafts.recover(chatId, text, attachments);
@@ -573,7 +634,7 @@ export class App implements AppContext {
             this.render();
         }
         else {
-            this.toast('Your unsent message is back in its original chat.');
+            this.toast(`Your message wasn’t sent. It’s in its message box again, in ${chatName(this, chatId)}, with why.`, true);
         }
     };
     openBrowser = (id: string): void => { openBrowserSession(this, id); };
@@ -603,10 +664,10 @@ export class App implements AppContext {
         });
     };
     private selectChat(requestedId: string): void {
-        const id = resolveChatId(this.state.chats, requestedId) ?? requestedId;
+        const id = this.mayBeThere(requestedId) ? requestedId : resolveChatId(this.state.chats, requestedId) ?? requestedId;
         // Not connected, nothing's known of what's still there.
         if (id !== requestedId && this.delivery.connection.kind === 'ready')
-            this.toast('That conversation is no longer available. Opened Main chat.');
+            this.toast(NOT_THERE);
         this.ui.recentChatIds = [id, ...this.ui.recentChatIds.filter((other) => other !== id)].slice(0, 6);
         if (id === this.ui.chatId)
             return;
@@ -924,7 +985,7 @@ export class App implements AppContext {
             window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || holdsUnsent(this) || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }

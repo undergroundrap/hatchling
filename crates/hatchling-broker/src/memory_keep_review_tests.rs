@@ -61,7 +61,7 @@ fn recalled(config: &Config, tag: &str) -> Vec<hatchling_memory::MemoryItem> {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    crate::memory_sealed::open_published(&config.memory.root)
+    crate::memory_sealed::open_published(config.memory.place())
         .map(|store| {
             store
                 .recall_by_tag(
@@ -212,6 +212,7 @@ fn rejected_on_the_review_page_its_words_are_refused_from_then_on() {
     // Kept past this broker's life (#824).
     assert!(crate::memory_refused::refused(
         &config.scheduler.owners(),
+        config.memory.place(),
         "They hate mornings."
     ));
     // Not kept at once in a clean conversation, nor asked again, however
@@ -570,10 +571,12 @@ fn a_runs_own_configuration_reads_the_owners_mode_and_review_page() {
         space: None,
         feed: None,
         chat: true,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = dir.join("run.sock").to_str().unwrap().parse().unwrap();
     let run = crate::run_launcher::scoped_config(&config, &chat, RUN, socket);
@@ -1356,6 +1359,13 @@ fn a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only(
             }],
             "{name}"
         );
+        // A separate chat's run hears of none (WO-082).
+        let mut apart = config.clone();
+        apart.memory.own = Some(crate::config::OwnMemory {
+            conversation: dir.join("conversation"),
+            chat: format!("chat-{:064x}", 1),
+        });
+        assert!(super::waiting_corrections(&apart, &key).is_empty());
         // Words from anywhere but the owner's own chat reach no run.
         let sent = serde_json::to_string(&recall).unwrap();
         assert_eq!(sent.contains("Bristol"), words, "{name}: {sent}");
@@ -1627,7 +1637,7 @@ fn a_correction_names_from_its_memory_as_it_is_now() {
     let york = keep_now("They live in York.");
     let (principal, store) = super::open(&config).unwrap();
     let sealed = crate::memory_sealed::SealedMemory::new(
-        &config.memory.root,
+        config.memory.place(),
         crate::held_keys::published().unwrap(),
     )
     .unwrap();

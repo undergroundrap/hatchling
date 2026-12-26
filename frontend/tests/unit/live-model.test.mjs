@@ -97,7 +97,7 @@ test('a choice not kept says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
     assert.deepEqual(await live.choose('mistral', SHOWN), { ok: false, message: 'Hatchling didn’t take that model: its server has none by that name.', refused: 'as-asked' });
     const unavailable = await live.choose('m', SHOWN);
-    assert.match(unavailable.message, /spending limit, the chat says so\. If not, scheduling may be off/);
+    assert.match(unavailable.message, /spending limit, the main chat says so\. If not, scheduling may be off/);
     assert.equal(unavailable.refused, 'otherwise', 'only a choice it can\'t take may be for another server');
     assert.equal((await live.choose('m', SHOWN)).message, 'This connection may not choose the model.');
     assert.equal((await live.choose('m', SHOWN)).message, 'Not connected.');
@@ -221,7 +221,7 @@ test('a switch to a server by its name sends the name, and where it was shown', 
 test('a switch refused says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
     assert.match((await live.switchServer('other', null)).message, /isn’t set up to switch to, or it changed since you were shown it/);
-    assert.match((await live.switchServer('other', null)).message, /no spending limit could be set\. The chat says if it was the limit\. If not, `hatchling-broker doctor`, run as root, or its log says which/);
+    assert.match((await live.switchServer('other', null)).message, /no spending limit could be set\. The main chat says if it was the limit\. If not, `hatchling-broker doctor`, run as root, or its log says which/);
     assert.equal((await live.switchServer('other', null)).message, 'This connection may not switch the model.');
     assert.equal((await live.switchServer('other', null)).message, 'Not connected.');
     assert.deepEqual(await live.switchServer('other', null), { ok: false, message: 'Not connected.' });

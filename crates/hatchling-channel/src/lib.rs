@@ -35,7 +35,7 @@ pub use gate::{
 };
 pub use hub::{
     Answers, IngressEvent, LocalHub, MAX_INGRESS_TEXT_BYTES, MAX_NOTES, MAX_OFFERS,
-    MAX_QUEUED_MESSAGES, Sink, SinkId, Watcher,
+    MAX_QUEUED_MESSAGES, Now, Sink, SinkId, Watcher,
 };
 pub use local::LocalChannel;
 pub use types::{Channel, ChannelId, Message, SenderId};

@@ -19,6 +19,7 @@ fn watched() -> (Board, Arc<Bus>) {
         wake: std::sync::Condvar::new(),
         cards: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         decisions: std::sync::Mutex::new(None),
+        chats: std::sync::Mutex::new(super::Chats::new()),
     };
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));
@@ -44,7 +45,74 @@ fn ask(
     task: &str,
     now: i64,
 ) -> Result<crate::approvals::Requested, CardRefusal> {
-    board.propose_memory(&Checked::owner(words), task, ProposedIn::default(), now)
+    board.propose_memory(
+        (&Checked::owner(words), "Asked for."),
+        None,
+        task,
+        ProposedIn::default(),
+        now,
+    )
+}
+
+/// Each memory on a card says why it waits itself, the first as its card grew
+/// too (WO-082).
+#[test]
+fn each_memory_on_a_card_says_why_it_waits() {
+    let (board, bus) = watched();
+    for (words, why) in [("Pepper is a cat.", "First."), ("No car.", "Second.")] {
+        let from = ProposedIn::default();
+        let asked = board.propose_memory((&Checked::owner(words), why), None, "t1", from, 100);
+        assert!(asked.is_ok(), "{asked:?}");
+    }
+    let last = cards(&bus).pop().unwrap();
+    let said = |item: &hatchling_core::ui::ConfirmationItem| -> Vec<String> {
+        let whys = item.fields.iter();
+        let whys = whys.filter(|field| field.label == "Why it waits");
+        whys.map(|field| field.value.clone()).collect()
+    };
+    let all: Vec<Vec<String>> = last.items.iter().map(said).collect();
+    assert_eq!(all, [["First."], ["Second."]]);
+}
+
+/// What came of what the owner approved is told in the chat it was asked in
+/// (WO-078). That chat deleted meanwhile, it's told in the main one, but from
+/// a separate chat nowhere, as it says what was asked there (WO-082).
+#[test]
+fn what_came_of_it_is_told_where_it_was_asked() {
+    for (apart, deleted, told_in) in [
+        (false, false, Some(true)),
+        (false, true, Some(false)),
+        (true, false, Some(true)),
+        (true, true, None),
+    ] {
+        let (board, bus) = watched();
+        let board = Arc::new(board);
+        let chat = format!("chat-{:064x}", 1);
+        board.chat_opened(&chat);
+        let asks = board.of_chat("t1", &chat).apart(apart);
+        let id = ask(&board, "Pepper is a cat.", "t1", 100).unwrap().id;
+        drop(asks);
+        if deleted {
+            board.forget_chat(&chat);
+        }
+        board.tell_outcome(&id, "It was kept.");
+        let told: Vec<bool> = bus
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::ChatMessage(message) = event.body {
+                    Some(message.chat_id == chat)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            told,
+            told_in.into_iter().collect::<Vec<_>>(),
+            "{apart} {deleted}"
+        );
+    }
 }
 
 fn correcting(words: &str, id: &str) -> Checked {
@@ -123,6 +191,7 @@ fn a_tasks_memories_gather_on_one_card_shown_at_each_revision() {
                 "What it would remember",
                 hatchling_core::ui::FieldSource::Agent
             ),
+            ("Why it waits", hatchling_core::ui::FieldSource::Broker),
             ("What it is", hatchling_core::ui::FieldSource::Broker),
         ]
     );
@@ -190,7 +259,8 @@ fn a_refused_correction_stays_refused_whichever_memory_it_names() {
     let (board, _bus) = watched();
     let first = board
         .propose_memory(
-            &correcting("Pepper is a cat.", "kept-1"),
+            (&correcting("Pepper is a cat.", "kept-1"), "Asked for."),
+            None,
             "t1",
             ProposedIn::default(),
             100,
@@ -208,7 +278,8 @@ fn a_refused_correction_stays_refused_whichever_memory_it_names() {
     );
     assert_eq!(
         board.propose_memory(
-            &correcting("Pepper is a cat.", "kept-2"),
+            (&correcting("Pepper is a cat.", "kept-2"), "Asked for."),
+            None,
             "t2",
             ProposedIn::default(),
             102
@@ -240,7 +311,8 @@ fn one_card_corrects_a_memory_once() {
     let (board, _bus) = watched();
     let first = board
         .propose_memory(
-            &correcting("Pepper is a cat.", "kept-1"),
+            (&correcting("Pepper is a cat.", "kept-1"), "Asked for."),
+            None,
             "t1",
             ProposedIn::default(),
             100,
@@ -248,7 +320,8 @@ fn one_card_corrects_a_memory_once() {
         .unwrap();
     assert_eq!(
         board.propose_memory(
-            &correcting("Pepper is a hamster.", "kept-1"),
+            (&correcting("Pepper is a hamster.", "kept-1"), "Asked for."),
+            None,
             "t1",
             ProposedIn::default(),
             101
@@ -257,7 +330,8 @@ fn one_card_corrects_a_memory_once() {
     );
     let other = board
         .propose_memory(
-            &correcting("Lives in Madrid.", "kept-2"),
+            (&correcting("Lives in Madrid.", "kept-2"), "Asked for."),
+            None,
             "t1",
             ProposedIn::default(),
             102,
@@ -302,7 +376,13 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
         ..Checked::owner("pepper is a CAT.")
     };
     assert_eq!(
-        board.propose_memory(&reasoned, "t3", ProposedIn::default(), 103),
+        board.propose_memory(
+            (&reasoned, "Asked for."),
+            None,
+            "t3",
+            ProposedIn::default(),
+            103
+        ),
         Err(CardRefusal::Ledger(Refusal::Denied))
     );
     let site = board.propose_site(

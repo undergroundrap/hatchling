@@ -1,4 +1,5 @@
 import type { Command } from '../protocol/models.js';
+import type { ChatSharing } from './side-chats.js';
 /** Optional frontend capability. This is NOT an addition to the frozen wire protocol.
  * A live adapter must implement authoritative receipts and deduplicate request IDs.
  * A timeout or thrown exception is always unknown, never proof of rejection. */
@@ -25,6 +26,8 @@ export type DeliveryOutcome = {
 } | {
     readonly state: 'rejected';
     readonly detail: string;
+    /** It was written for the chat as it was: it's back in its box, and `detail` is why, in the middle of a sentence (WO-082). */
+    readonly isBack?: true;
 } | {
     readonly state: 'unknown';
     readonly detail: string;
@@ -32,6 +35,8 @@ export type DeliveryOutcome = {
 export interface SendRequest {
     readonly id: string;
     readonly command: ChatSendCommand;
+    /** What the side chat was shown to share as the owner sent it: null of the main chat, and where it isn't known (WO-082). */
+    readonly shares?: ChatSharing | null;
 }
 export type PendingPhase = 'queued' | 'sending' | 'failed' | 'unconfirmed';
 export interface SavedSend {
@@ -40,6 +45,7 @@ export interface SavedSend {
     readonly command: ChatSendCommand;
     readonly phase: PendingPhase;
     readonly detail: string;
+    readonly shares?: ChatSharing | null;
 }
 export interface SavedDraft {
     readonly chatId: string;

@@ -3,7 +3,7 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
+import type { ChatMemoryView, ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
@@ -303,6 +303,8 @@ export class LiveMemory implements MemoryDetailsPort {
     readonly #nextId: () => string;
     #entries: readonly MemoryEntry[] = [];
     #details = new Map<string, MemoryDetail>();
+    /** The side chats that keep something of their own (WO-082). */
+    #inChats: readonly string[] = [];
     #mode: MemoryModeView = 'unread';
     #refused: ReadRefusal | null = null;
     #listed: MemoryListView = 'unread';
@@ -332,6 +334,16 @@ export class LiveMemory implements MemoryDetailsPort {
     /** What's kept, the newest first. */
     entries(): readonly MemoryEntry[] {
         return this.#entries;
+    }
+    inChats(): readonly string[] {
+        return this.#inChats;
+    }
+    async ofChat(chatId: string): Promise<ChatMemoryView> {
+        const { outcome, all } = await this.#pages(() => true, chatId);
+        const forgotten = outcome?.result === 'listed' ? await this.#ask({ op: 'recently_forgotten', chat_id: chatId }) : outcome;
+        if (forgotten?.result !== 'recently_forgotten')
+            return { kind: forgotten?.result === 'off' ? 'off' : 'failed' };
+        return { kind: 'read', entries: all.map(entryOf), forgotten: forgotten.forgotten.map(forgottenOf) };
     }
     of(id: string): MemoryDetail | undefined {
         return this.#details.get(id);
@@ -553,7 +565,7 @@ export class LiveMemory implements MemoryDetailsPort {
      */
     async refresh(): Promise<void> {
         const asked = ++this.#asked;
-        const { outcome, all } = await this.#readList(asked);
+        const { outcome, all, inChats } = await this.#pages(() => asked === this.#asked);
         // A later read has begun: it says what's kept now.
         if (asked !== this.#asked)
             return;
@@ -564,6 +576,7 @@ export class LiveMemory implements MemoryDetailsPort {
             this.#listed = listed;
             if (listed === 'off') {
                 this.#entries = [];
+                this.#inChats = [];
                 this.#details = new Map();
                 this.#newest = null;
             }
@@ -573,24 +586,29 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#listed = 'read';
         this.#fresh = true;
         this.#entries = all.map(entryOf);
+        this.#inChats = inChats;
         this.#details = new Map(all.map(kept => [kept.id, detailOf(kept)]));
         this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
         this.#changed();
     }
-    /** Every page of what's kept, and the last answer: a list only when every page was read (#863). Given up once a later read than `asked` has begun. */
-    async #readList(asked: number): Promise<{
+    /** Every page of what's kept, and the last answer: a list only when every page was read (#863). Of the side chat `chatId`, or of what all chats share. Given up once it `isWanted` no more. */
+    async #pages(isWanted: () => boolean, chatId?: string): Promise<{
         readonly outcome: KeptResult | undefined;
         readonly all: readonly Kept[];
+        readonly inChats: readonly string[];
     }> {
         const all: Kept[] = [];
-        let outcome = await this.#ask({ op: 'list' });
+        const inChats: string[] = [];
+        const of = chatId === undefined ? {} : { chat_id: chatId };
+        let outcome = await this.#ask({ op: 'list', ...of });
         while (outcome?.result === 'listed') {
             all.push(...outcome.kept);
-            if (asked !== this.#asked || outcome.next === undefined || outcome.next === null || outcome.kept.length === 0)
+            inChats.push(...outcome.in_chats ?? []);
+            if (!isWanted() || outcome.next === undefined || outcome.next === null || outcome.kept.length === 0)
                 break;
-            outcome = await this.#ask({ op: 'list', after: outcome.next });
+            outcome = await this.#ask({ op: 'list', after: outcome.next, ...of });
         }
-        return { outcome, all };
+        return { outcome, all, inChats };
     }
     async forget(id: string): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'forget', id });

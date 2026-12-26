@@ -40,12 +40,12 @@ use hatchling_core::FileInEnded;
 use hatchling_core::messages::{ScheduleGrant, ScheduleOp};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::ui::{
-    ActionRefusal, AgentState, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMessage,
+    ActionRefusal, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMemory, ChatMessage,
     ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
     FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
     LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
     RoomDiskView, RunsOp, SaidOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView,
-    SuggestionOp, UiAction, UiActionResult, UiEventBody, VaultProtection,
+    SuggestionOp, UiAction, UiActionResult, UiEvent, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -56,11 +56,41 @@ use crate::browser_board::{InputRefusal, OwnerAct};
 use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
-use crate::conversation_store::said::Before;
+use crate::conversation_store::said::{Before, Gone};
+use crate::conversation_store::side::{self, Side, SideChats};
 use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
 use crate::{Config, Error, handle_schedule_op, handle_skill_op};
+
+/// Why what's sent to a chat isn't queued in it.
+enum Unsent {
+    /// It was written while the chat was kept separate, and it shares now
+    /// (WO-082).
+    ChatShares,
+    /// It would continue a run, and there's none to continue (WO-053).
+    NothingToContinue,
+}
+
+/// Queues `message` in `hub`, written while that chat was separate, unless the
+/// chat has started afresh since it had `since` times (WO-082). It may have
+/// been about to share and stayed separate after all, so `still` is asked then:
+/// how often it has by now, when it's separate still. `None`, and nothing
+/// queued, when it isn't.
+fn inject_apart(
+    hub: &LocalHub,
+    message: &Message,
+    mut since: u64,
+    still: impl Fn() -> Option<u64>,
+) -> Option<IngressEvent> {
+    loop {
+        let queued = hub.inject_since(since, message.clone());
+        if queued.is_some() {
+            return queued;
+        }
+        since = still()?;
+    }
+}
 
 /// What of the owner's an API call manages.
 #[derive(Clone, Copy)]
@@ -82,8 +112,8 @@ enum Owned<'a> {
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
     Memory(&'a KeptOp),
-    /// The decisions they made.
-    Decisions,
+    /// The decisions they made, in their side chats too when asked for.
+    Decisions(bool),
     /// The requests their standing grants covered.
     Covered,
     /// The posts on their Feed page.
@@ -100,7 +130,7 @@ enum Owned<'a> {
     Runs(&'a RunsOp),
 }
 
-/// The one chat the API offers: the local channel's conversation.
+/// The main chat, which there always is: the local channel's conversation.
 pub const LOCAL_CHAT: &str = "local";
 
 /// The most characters of a message its working status shows.
@@ -108,7 +138,7 @@ const STATUS_DETAIL_CHARS: usize = 80;
 
 /// What the agent's working status says about `text`: its first line,
 /// cut to [`STATUS_DETAIL_CHARS`] characters (an ellipsis marks a cut).
-fn status_detail(text: &str) -> String {
+pub(crate) fn status_detail(text: &str) -> String {
     let mut lines = text.trim().lines();
     let mut chars = lines.next().unwrap_or_default().trim_end().chars();
     let mut detail: String = chars.by_ref().take(STATUS_DETAIL_CHARS).collect();
@@ -225,6 +255,8 @@ pub struct Ops<'a> {
     key: &'a dyn OpensStores,
     skills: &'a Skills,
     hub: Option<&'a LocalHub>,
+    /// The owner's side chats (WO-078), when there's somewhere to keep them.
+    sides: Option<&'a SideChats<'a>>,
     bus: Arc<Bus>,
     /// Where a call's cells come from: the broker's own, unless a test gives
     /// them.
@@ -256,10 +288,93 @@ impl<'a> Ops<'a> {
             key,
             skills,
             hub,
+            sides: None,
             bus,
             calls: None,
             call_silent: crate::api::CALL_SILENT,
         }
+    }
+
+    /// These, reaching the owner's side chats `sides` too (WO-078).
+    #[must_use]
+    pub const fn with_sides(mut self, sides: Option<&'a SideChats<'a>>) -> Self {
+        self.sides = sides;
+        self
+    }
+
+    /// The side chat `chat_id` names, or none when it's the main one.
+    fn side(&self, chat_id: &str) -> Result<Option<Side>, ActionRefusal> {
+        if chat_id == LOCAL_CHAT {
+            return Ok(None);
+        }
+        match self.sides.and_then(|sides| sides.get(chat_id)) {
+            Some(side) => Ok(Some(side)),
+            // Which there are isn't known: an app told that it's gone would
+            // drop it, and what was being written in it.
+            None if side::is_id(chat_id) && self.sides.is_some_and(SideChats::is_unread) => {
+                Err(ActionRefusal::Unavailable)
+            }
+            // One that was deleted, unless no chat is ever called that.
+            None if side::is_id(chat_id) => Err(ActionRefusal::NoSuchChat),
+            None => Err(ActionRefusal::BadRequest),
+        }
+    }
+
+    /// Whether `chat_id` is the main chat: what only it has isn't done in
+    /// another, and why (WO-078).
+    fn in_main(&self, chat_id: &str) -> Result<(), ActionRefusal> {
+        self.side(chat_id)?
+            .map_or(Ok(()), |_| Err(ActionRefusal::MainChatOnly))
+    }
+
+    /// Puts what `run` left unfinished on the Ideas page, as its chat offers:
+    /// that one's hub has it. The page is every chat's, so nothing is put on
+    /// it from one that doesn't plainly share (WO-082).
+    fn keep_for_later(&self, run: &str) -> hatchling_core::ui::SuggestionResult {
+        let side = self.side_offering(run);
+        let from = side.as_ref().map(|side| side.id.as_str());
+        if crate::chat_reach::is_separate(self.config, self.key, from) {
+            return hatchling_core::ui::SuggestionResult::NotFound;
+        }
+        let hub = side.as_ref().map(|side| &side.hub).or(self.hub);
+        crate::suggestions::keep(self.config, hub, run)
+    }
+
+    /// The side chat that offers the owner to keep what they asked in the run
+    /// `run`, if one does (WO-078).
+    fn side_offering(&self, run: &str) -> Option<Side> {
+        let sides = self.sides?.all().into_iter();
+        let mut there = sides.filter(|side| !side.is_going());
+        there.find(|side| side.hub.offer_of(run).is_some())
+    }
+
+    /// The owner's decisions, the newest first: those made in a side chat only
+    /// for an app that knows there are any (WO-078).
+    fn decisions(&self, side_chats: bool) -> Vec<hatchling_core::ui::DecisionRecord> {
+        if !self.config.scheduler.enabled() {
+            return Vec::new();
+        }
+        let mut decided = crate::decisions::list(&self.config.scheduler.decisions_log());
+        decided.retain(|one| side_chats || one.chat_id.is_none());
+        decided
+    }
+
+    /// What the owner does with their side chats (WO-078).
+    fn chats(
+        &self,
+        owns: bool,
+        op: &hatchling_core::ui::SideChatOp,
+    ) -> (UiActionResult, ApiOutcome) {
+        if !owns {
+            return (
+                UiActionResult::Refused {
+                    reason: ActionRefusal::NotGranted,
+                },
+                ApiOutcome::Refused,
+            );
+        }
+        let outcome = crate::chat_ops::handle(self.sides, &self.bus, op);
+        (UiActionResult::Chats { outcome }, ApiOutcome::Served)
     }
 
     /// These, with a test's own calls.
@@ -358,15 +473,20 @@ impl<'a> Ops<'a> {
             crate::away::seen(&self.config.scheduler, self.key, Timestamp::now());
         }
         match action {
-            UiAction::SendMessage { chat_id, text } => {
+            UiAction::SendMessage {
+                chat_id,
+                text,
+                memory,
+            } => {
                 if !owns {
                     return refused(ActionRefusal::NotGranted);
                 }
-                self.send(chat_id, text, replies)
+                self.send(chat_id, text, *memory, replies)
             }
             UiAction::KeepGoing { chat_id } => self.keep_going(owns, chat_id, replies),
             UiAction::NewConversation { .. } => self.new_conversation(owns, action),
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
+            UiAction::ManageChats { op } => self.chats(owns, op),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
             UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
@@ -393,7 +513,7 @@ impl<'a> Ops<'a> {
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
             UiAction::ManageSaid { op } => self.owned(owns, Owned::Said(op)),
             UiAction::ManageSkills { op } => self.owned(owns, Owned::Skills(op)),
-            UiAction::ListDecisions {} => self.owned(owns, Owned::Decisions),
+            UiAction::ListDecisions { side_chats: it } => self.owned(owns, Owned::Decisions(*it)),
             UiAction::ListCovered {} => self.owned(owns, Owned::Covered),
             UiAction::ReadFeed {} => self.owned(owns, Owned::Feed),
             UiAction::ManageSuggestions { op } => self.owned(owns, Owned::Suggestions(op)),
@@ -525,19 +645,12 @@ impl<'a> Ops<'a> {
             Owned::Covered => UiActionResult::Covered {
                 covered: crate::covered::list(self.config),
             },
-            Owned::Decisions => UiActionResult::Decisions {
-                decisions: if self.config.scheduler.enabled() {
-                    crate::decisions::list(&self.config.scheduler.decisions_log())
-                } else {
-                    Vec::new()
-                },
+            Owned::Decisions(side_chats) => UiActionResult::Decisions {
+                decisions: self.decisions(side_chats),
             },
             Owned::Suggestions(op) => UiActionResult::Suggestions {
                 outcome: match op {
-                    // What is offered to keep is the chat's: the hub has it.
-                    SuggestionOp::Keep { run } => {
-                        crate::suggestions::keep(self.config, self.hub, run)
-                    }
+                    SuggestionOp::Keep { run } => self.keep_for_later(run),
                     op @ (SuggestionOp::List
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
@@ -1101,20 +1214,57 @@ impl<'a> Ops<'a> {
 
     /// Queues `text` for the agent on the local channel, shows it on the
     /// stream with the agent working on it, and routes the agent's
-    /// replies to the stream, each leaving it idle.
+    /// replies to the stream, each leaving it idle. Written while its chat
+    /// was shown to share what `memory` says, if the app says.
     fn send(
         &self,
         chat_id: &str,
         text: &str,
+        memory: Option<ChatMemory>,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
-        self.send_as(
-            chat_id,
-            text,
-            |hub, message| Some(hub.inject(message)),
-            false,
-            replies,
-        )
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let apart = || self.written_apart(chat_id, memory);
+        let since = match apart() {
+            Ok(since) => since,
+            Err(reason) => return refused(reason),
+        };
+        let queue = |hub: &LocalHub, message| {
+            let Some(since) = since else {
+                return Ok(hub.inject(message));
+            };
+            let still = || apart().ok().flatten();
+            inject_apart(hub, &message, since, still).ok_or(Unsent::ChatShares)
+        };
+        self.send_as(chat_id, text, queue, false, replies)
+    }
+
+    /// Whether what's sent to `chat_id` was written while that was kept
+    /// separate, by `memory`: how often the chat has started afresh, as it's
+    /// separate still, and those words go into it only until it does again
+    /// (WO-082).
+    ///
+    /// # Errors
+    ///
+    /// Why they don't go into it: it shares what's remembered by now, or it
+    /// isn't there.
+    fn written_apart(
+        &self,
+        chat_id: &str,
+        memory: Option<ChatMemory>,
+    ) -> Result<Option<u64>, ActionRefusal> {
+        if memory != Some(ChatMemory::Separate) {
+            return Ok(None);
+        }
+        let side = self.side(chat_id)?.ok_or(ActionRefusal::ChatShares)?;
+        // Before the list is read: it starts afresh once more after that says
+        // that it shares.
+        let since = side.hub.afresh();
+        if crate::chat_reach::is_separate(self.config, self.key, Some(&side.id)) {
+            Ok(Some(since))
+        } else {
+            Err(ActionRefusal::ChatShares)
+        }
     }
 
     /// Keep going (WO-053): when the conversation's last run stopped
@@ -1133,56 +1283,66 @@ impl<'a> Ops<'a> {
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
-        if chat_id != LOCAL_CHAT {
-            return refused(ActionRefusal::BadRequest);
-        }
-        self.send_as(
-            chat_id,
-            crate::chat_run::KEEP_GOING_TEXT,
-            LocalHub::inject_keep_going,
-            false,
-            replies,
-        )
+        let queue = |hub: &LocalHub, message| {
+            hub.inject_keep_going(message)
+                .ok_or(Unsent::NothingToContinue)
+        };
+        let text = crate::chat_run::KEEP_GOING_TEXT;
+        self.send_as(chat_id, text, queue, false, replies)
     }
 
-    /// As [`Self::send`], queued with `queue`: `None` from it, there was
-    /// nothing to keep going from, and nothing is sent. `spoken`, it was said
-    /// in a call, and is shown so.
+    /// As [`Self::send`], queued with `queue`: when it isn't, nothing is
+    /// sent, and why is the answer. `spoken`, it was said in a call, and is
+    /// shown so.
     fn send_as(
         &self,
         chat_id: &str,
         text: &str,
-        queue: impl FnOnce(&LocalHub, Message) -> Option<IngressEvent>,
+        queue: impl FnOnce(&LocalHub, Message) -> Result<IngressEvent, Unsent>,
         spoken: bool,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
-        if chat_id != LOCAL_CHAT || text.len() > MAX_INGRESS_TEXT_BYTES {
+        if text.len() > MAX_INGRESS_TEXT_BYTES {
             return refused(ActionRefusal::BadRequest);
         }
-        let Some(hub) = self.hub else {
+        let side = match self.side(chat_id) {
+            Ok(side) => side,
+            Err(reason) => return refused(reason),
+        };
+        let Some(main) = self.hub else {
             return refused(ActionRefusal::Unavailable);
         };
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             return refused(ActionRefusal::Unavailable);
         };
-        replies.route(hub, &self.bus);
+        // A side chat's replies are on the stream whoever is connected
+        // ([`keep_side_for_the_app`]).
+        let hub = side.as_ref().map_or_else(
+            || {
+                replies.route(main, &self.bus);
+                main
+            },
+            |side| &side.hub,
+        );
         let message = Message {
             sender: SenderId(String::from("api")),
             channel: ChannelId::local(),
             text: text.to_owned(),
         };
         match queue(hub, message) {
-            None => (
+            Err(Unsent::ChatShares) => refused(ActionRefusal::ChatShares),
+            Err(Unsent::NothingToContinue) => (
                 UiActionResult::NothingToContinue {
                     chat_id: chat_id.to_owned(),
                 },
                 ApiOutcome::Served,
             ),
-            Some(IngressEvent::Queued) => {
+            Ok(IngressEvent::Queued) => {
                 // Kept sealed while it waits (#1193): a stop before a run
                 // takes it shows it as not answered.
                 if let Some(store) = ConversationStore::of(self.config, self.key) {
+                    let store = store.in_chat(side.as_ref().map(|side| side.id.clone()));
                     if let Err(error) = store.keep_waiting(hub) {
                         tracing::warn!(%error, "a message waiting its turn can't be kept");
                     }
@@ -1190,7 +1350,7 @@ impl<'a> Ops<'a> {
                 self.bus.push(
                     Timestamp::now().to_string(),
                     UiEventBody::ChatMessage(ChatMessage {
-                        chat_id: String::from(LOCAL_CHAT),
+                        chat_id: chat_id.to_owned(),
                         message_id: message_id.clone(),
                         author: ChatAuthor::User,
                         run: None,
@@ -1209,8 +1369,12 @@ impl<'a> Ops<'a> {
                     ApiOutcome::Served,
                 )
             }
-            Some(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
-                refused(ActionRefusal::Unavailable)
+            Ok(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
+                refused(if side.is_some_and(|side| side.is_going()) {
+                    ActionRefusal::NoSuchChat
+                } else {
+                    ActionRefusal::Unavailable
+                })
             }
         }
     }
@@ -1286,10 +1450,11 @@ impl Ops<'_> {
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
-        if chat_id != LOCAL_CHAT {
-            return refused(ActionRefusal::BadRequest);
-        }
-        let Some(hub) = self.hub else {
+        let side = match self.side(chat_id) {
+            Ok(side) => side,
+            Err(reason) => return refused(reason),
+        };
+        let Some(hub) = side.as_ref().map(|side| &side.hub).or(self.hub) else {
             return refused(ActionRefusal::Unavailable);
         };
         let chat_id = chat_id.to_owned();
@@ -1329,7 +1494,7 @@ impl Ops<'_> {
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
     /// new conversation like any. With `forget`, what the owner wrote in the
-    /// last one is deleted (WO-081).
+    /// last one is deleted (WO-081). A side chat starts its own (WO-078).
     fn new_conversation(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if !owns {
@@ -1344,8 +1509,10 @@ impl Ops<'_> {
             return refused(ActionRefusal::BadRequest);
         };
         let (idea, forget) = (idea.as_deref(), *forget);
-        if chat_id != LOCAL_CHAT {
-            return refused(ActionRefusal::BadRequest);
+        match self.side(chat_id) {
+            Ok(None) => {}
+            Ok(Some(side)) => return self.new_side_conversation(&side, idea, forget),
+            Err(reason) => return refused(reason),
         }
         let Some(hub) = self.hub else {
             return refused(ActionRefusal::Unavailable);
@@ -1374,7 +1541,6 @@ impl Ops<'_> {
             }
         };
         let before = if forget { Before::Goes } else { Before::Stays };
-        let mut text = String::from(self.new_conversation_says(forget));
         // The Library is told first, in two steps (WO-041, WO-043): its
         // next conversation with handing over off, then, once the chat has
         // moved on, on. A new conversation it can't be told of doesn't
@@ -1395,41 +1561,88 @@ impl Ops<'_> {
         // What was kept is removed before the hub moves on, so a new
         // conversation the owner is told started outlives a restart. What
         // the memory loop hasn't read is set aside for it alone (#797).
-        match ConversationStore::of(self.config, self.key) {
-            Some(store) => match store.start_new_with(start, before, &held) {
-                Ok(gone) => {
-                    let said = [(gone.unread, MESSAGES_UNREAD), (gone.maybe, MESSAGES_MAYBE)];
-                    for (_, more) in said.iter().filter(|(so, _)| *so && forget) {
-                        text.push(' ');
-                        text.push_str(more);
-                    }
-                }
+        let gone = if let Some(store) = ConversationStore::of(self.config, self.key) {
+            match store.start_new_with(start, before, &held) {
+                Ok(gone) => gone,
                 Err(error) => {
                     tracing::error!(%error, "a new conversation couldn't start");
                     return refused(ActionRefusal::Unavailable);
                 }
-            },
-            None => start(),
-        }
+            }
+        } else {
+            start();
+            Gone::default()
+        };
         if let (Some(library), Some(number)) = (&library, begun) {
             if let Err(error) = library.finish_new_conversation(number) {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
-        // The traces of the conversation left behind go with it (WO-060), and
-        // the owner is told when they didn't all go (#1427).
-        if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
-            let now = Timestamp::now().as_second();
-            if let Err(error) = traces.forget_chat_before(LOCAL_CHAT, now) {
-                tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
-                text.push(' ');
-                text.push_str(TRACES_STAYED);
+        self.conversation_started(
+            LOCAL_CHAT,
+            message_id,
+            self.new_conversation_says(forget, gone),
+        )
+    }
+
+    /// Starts a new conversation in the side chat `side` (WO-078). Nothing of
+    /// it is in the Library, which is the main chat's, and no idea is worked
+    /// on there. With `forget`, what the owner wrote in this chat's last one
+    /// is deleted, and nothing they wrote in another chat (WO-081).
+    fn new_side_conversation(
+        &self,
+        side: &Side,
+        idea: Option<&str>,
+        forget: bool,
+    ) -> (UiActionResult, ApiOutcome) {
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if idea.is_some() {
+            return refused(ActionRefusal::MainChatOnly);
+        }
+        let (Some(store), Ok(message_id)) = (
+            ConversationStore::of(self.config, self.key),
+            crate::approval::random_hex("msg-"),
+        ) else {
+            return refused(ActionRefusal::Unavailable);
+        };
+        let store = store.in_chat(Some(side.id.clone()));
+        let before = if forget { Before::Goes } else { Before::Stays };
+        let gone = match store.start_new_in(&side.hub, || side.hub.new_conversation(), before) {
+            Ok(gone) => gone,
+            Err(_) if side.is_going() => return refused(ActionRefusal::NoSuchChat),
+            Err(error) => {
+                tracing::error!(%error, "a new conversation couldn't start in a side chat");
+                return refused(ActionRefusal::Unavailable);
             }
+        };
+        self.conversation_started(
+            &side.id,
+            message_id,
+            self.new_conversation_says(forget, gone),
+        )
+    }
+
+    /// A new conversation started in the chat `chat_id`: the traces of the
+    /// one left behind go with it (WO-060), and the app is told `text`, as
+    /// `message_id`.
+    fn conversation_started(
+        &self,
+        chat_id: &str,
+        message_id: String,
+        mut text: String,
+    ) -> (UiActionResult, ApiOutcome) {
+        // The owner is told when they didn't all go (#1427).
+        let now = Timestamp::now().as_second();
+        let forgotten = crate::trace_store::forget_chat(self.config, self.key, chat_id, now);
+        if let Err(error) = forgotten {
+            tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
+            text.push(' ');
+            text.push_str(TRACES_STAYED);
         }
         self.bus.push(
             Timestamp::now().to_string(),
             UiEventBody::ChatMessage(ChatMessage {
-                chat_id: String::from(LOCAL_CHAT),
+                chat_id: chat_id.to_owned(),
                 message_id,
                 author: ChatAuthor::System,
                 run: None,
@@ -1442,24 +1655,31 @@ impl Ops<'_> {
         );
         (
             UiActionResult::ConversationStarted {
-                chat_id: String::from(LOCAL_CHAT),
+                chat_id: chat_id.to_owned(),
             },
             ApiOutcome::Served,
         )
     }
 
     /// What the owner is told where a new conversation starts: what becomes
-    /// of what they wrote in the last (WO-081), as it is.
-    fn new_conversation_says(&self, forget: bool) -> &'static str {
+    /// of what they wrote in the last (WO-081), as it is, with what isn't sure
+    /// of it when that was to go, as `gone` says.
+    fn new_conversation_says(&self, forget: bool, gone: Gone) -> String {
         if forget {
-            NEW_CONVERSATION_FORGOTTEN
-        } else if ConversationStore::of(self.config, self.key).is_some()
-            && crate::said::keeps(&self.config.scheduler)
-        {
+            let unsure = [(gone.unread, MESSAGES_UNREAD), (gone.maybe, MESSAGES_MAYBE)];
+            let unsure = unsure.iter().filter(|(so, _)| *so).map(|(_, more)| *more);
+            let all: Vec<&str> = std::iter::once(NEW_CONVERSATION_FORGOTTEN)
+                .chain(unsure)
+                .collect();
+            return all.join(" ");
+        }
+        let kept = ConversationStore::of(self.config, self.key).is_some()
+            && crate::said::keeps(&self.config.scheduler);
+        String::from(if kept {
             NEW_CONVERSATION_KEPT
         } else {
             NEW_CONVERSATION
-        }
+        })
     }
 }
 
@@ -1506,6 +1726,21 @@ impl Shown {
             Self::Activity => matches!(body, UiEventBody::Activity { .. }),
         }
     }
+}
+
+/// What an app that said nothing of side chats is sent of `told` (WO-078):
+/// the main chat's events, none naming another chat, as if it were the only
+/// one. None for one of a side chat's: a message, what its run does, a card,
+/// a browser, or that the list changed.
+pub(crate) fn of_the_main_chat(told: crate::api_stream::Told) -> Option<UiEvent> {
+    if told.side {
+        return None;
+    }
+    let mut event = told.event;
+    if let UiEventBody::AgentStatus { waits_for, .. } = &mut event.body {
+        *waits_for = None;
+    }
+    Some(event)
 }
 
 /// What `grants` let a caller do with schedules: delivering to the Feed
@@ -1559,16 +1794,23 @@ fn schedule_needs(op: &ScheduleOp, owner: &BTreeSet<ScheduleGrant>) -> BTreeSet<
 pub fn keep_for_the_app(hub: &LocalHub, bus: &Arc<Bus>) {
     bus.tells(hub);
     hub.set_fallback(chat_sink(Arc::clone(bus)));
-    let bus = Arc::clone(bus);
-    hub.watch(Box::new(move |answering| {
-        bus.push(
-            Timestamp::now().to_string(),
-            UiEventBody::AgentStatus {
-                state: answering.map_or(AgentState::Idle, |_| AgentState::Working),
-                detail: answering.map(status_detail).unwrap_or_default(),
-            },
-        );
-    }));
+    watch(LOCAL_CHAT, hub, bus);
+}
+
+/// As [`keep_for_the_app`], for the side chat `side` (WO-078): its replies
+/// are said there. None is held for an app that hasn't been sent it, as the
+/// main chat's are: no schedule's answer comes there.
+pub(crate) fn keep_side_for_the_app(side: &Side, bus: &Arc<Bus>) {
+    side.hub
+        .set_fallback(sink_of(Arc::clone(bus), side.id.clone()));
+    watch(&side.id, &side.hub, bus);
+}
+
+/// Tells `bus` what `hub` says the chat `id` answers, from now on.
+fn watch(id: &str, hub: &LocalHub, bus: &Arc<Bus>) {
+    bus.watched(id);
+    let (id, bus) = (id.to_owned(), Arc::clone(bus));
+    hub.watch(Box::new(move |now| bus.answering(&id, now)));
 }
 
 /// The agent's replies on the local channel, as chat messages on `bus`: the
@@ -1578,6 +1820,11 @@ pub fn keep_for_the_app(hub: &LocalHub, bus: &Arc<Bus>) {
 /// (#1414).
 #[must_use]
 pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
+    sink_of(bus, String::from(LOCAL_CHAT))
+}
+
+/// [`chat_sink`], of the chat `chat_id`.
+fn sink_of(bus: Arc<Bus>, chat_id: String) -> hatchling_channel::Sink {
     Box::new(move |cleared: &hatchling_channel::Cleared| {
         let reply = cleared.message();
         let message_id = crate::approval::random_hex("msg-")
@@ -1586,7 +1833,7 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
         bus.push_kept(
             Timestamp::now().to_string(),
             UiEventBody::ChatMessage(ChatMessage {
-                chat_id: String::from(LOCAL_CHAT),
+                chat_id: chat_id.clone(),
                 message_id,
                 // Hatchling's own notice is its word, not the agent's.
                 author: if origin.notice {
@@ -1601,7 +1848,7 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
                 brings_back: None,
                 spoken: false,
             }),
-            cleared.held(),
+            cleared.held().filter(|_| chat_id == LOCAL_CHAT),
         );
         Ok(())
     })
@@ -1719,8 +1966,8 @@ impl<'a> Ops<'a> {
             bytes,
         } = action
         {
-            if chat_id != LOCAL_CHAT {
-                return refused(ActionRefusal::BadRequest);
+            if let Err(reason) = self.in_main(chat_id) {
+                return refused(reason);
             }
             if !inbox.read_by_the_agent() {
                 return not(FileInRefusal::NoRoom);
@@ -2253,7 +2500,7 @@ impl Chat for CalledIn<'_, '_> {
     fn send(&mut self, words: &str) -> bool {
         // Words of theirs are the owner being there; a call's silence isn't.
         crate::away::seen(&self.ops.config.scheduler, self.ops.key, Timestamp::now());
-        let queue = |hub: &LocalHub, message| Some(hub.inject(message));
+        let queue = |hub: &LocalHub, message| Ok(hub.inject(message));
         let sent = self
             .ops
             .send_as(LOCAL_CHAT, words, queue, true, self.replies);
@@ -2274,8 +2521,10 @@ impl<'a> Ops<'a> {
         if !owns {
             return refused(ActionRefusal::NotGranted);
         }
-        if matches!(action, UiAction::StartCall { chat_id, .. } if chat_id != LOCAL_CHAT) {
-            return refused(ActionRefusal::BadRequest);
+        if let UiAction::StartCall { chat_id, .. } = action {
+            if let Err(reason) = self.in_main(chat_id) {
+                return refused(reason);
+            }
         }
         if self.hub.is_none() {
             return refused(ActionRefusal::Unavailable);
@@ -2525,13 +2774,33 @@ mod tests {
         FeedSpec, ScheduleRefusal, ScheduleResult, ScheduleSpec, SkillOp, SkillResult,
     };
     use hatchling_core::ui::{
-        CallRefusal, ControlRefusal, DecisionRejection, FileContent, FileFormat, UiEvent,
+        AgentState, CallRefusal, ControlRefusal, DecisionRejection, FileContent, FileFormat,
+        UiEvent,
     };
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
     use crate::config::{GoalsAction, SkillConfig};
     use hatchling_vault::MasterKey;
+
+    /// Words written in a separate chat that was about to share, and stayed
+    /// separate after all, are queued. Once it shares they aren't (WO-082).
+    #[test]
+    fn what_is_written_as_a_chat_stays_separate_is_queued() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let message = Message {
+            sender: SenderId(String::from("api")),
+            channel: ChannelId::local(),
+            text: String::from("a"),
+        };
+        let since = hub.afresh();
+        let _went = hub.start_afresh();
+        let shares = inject_apart(&hub, &message, since, || None);
+        assert_eq!((shares, hub.waiting().len()), (None, 0));
+        let stays = inject_apart(&hub, &message, since, || Some(hub.afresh()));
+        assert_eq!(stays, Some(IngressEvent::Queued));
+        assert_eq!(hub.waiting().len(), 1, "queued once");
+    }
 
     fn goals(action: &str) -> ScheduleGrant {
         ScheduleGrant::Goals {
@@ -2586,6 +2855,7 @@ mod tests {
         UiAction::SendMessage {
             chat_id: String::from(LOCAL_CHAT),
             text: text.to_owned(),
+            memory: None,
         }
     }
 
@@ -2606,7 +2876,7 @@ mod tests {
         bus.after(None)
             .into_iter()
             .filter_map(|event: UiEvent| {
-                if let UiEventBody::AgentStatus { state, detail } = event.body {
+                if let UiEventBody::AgentStatus { state, detail, .. } = event.body {
                     Some((state, detail))
                 } else {
                     None
@@ -2877,6 +3147,7 @@ mod tests {
             task_shown: false,
             keeps_running: false,
             asked_by: None,
+            asked_in: None,
             script: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
@@ -2963,6 +3234,7 @@ mod tests {
                 task_shown: false,
                 keeps_running: false,
                 asked_by: None,
+                asked_in: None,
                 script: None,
                 ledger,
             };
@@ -5281,7 +5553,13 @@ mod tests {
             tz: String::from("UTC"),
         };
         let now = Timestamp::now();
-        let made = crate::schedule_ops::script::create(&config, &key, &when, "Rain", &script, now);
+        let made = crate::schedule_ops::script::create(
+            (&config, &key),
+            &when,
+            ("Rain", None),
+            &script,
+            now,
+        );
         let ScheduleResult::Created { id } = made else {
             unreachable!("no schedule was made");
         };
@@ -5323,7 +5601,7 @@ mod tests {
         let owner = caller(&held);
         let partial = caller(held.get(..1).unwrap_or_default());
         let mut replies = Replies::default();
-        let decisions = UiAction::ListDecisions {};
+        let decisions = UiAction::ListDecisions { side_chats: true };
         assert_eq!(
             ops.handle(&partial, &decisions, &mut replies).1,
             ApiOutcome::Refused
@@ -5338,7 +5616,10 @@ mod tests {
             )
         );
         let memory = UiAction::ManageMemory {
-            op: KeptOp::List { after: None },
+            op: KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
         };
         assert_eq!(
             ops.handle(&partial, &memory, &mut replies).1,
@@ -5467,7 +5748,11 @@ mod tests {
             for words in ["Pepper is a cat.", "Uses metric."] {
                 board
                     .propose_memory(
-                        &crate::memory_proposal::Checked::owner(&format!("{task}: {words}")),
+                        (
+                            &crate::memory_proposal::Checked::owner(&format!("{task}: {words}")),
+                            "Asked for.",
+                        ),
+                        None,
                         task,
                         crate::memory_keep::ProposedIn::default(),
                         now,
@@ -5594,6 +5879,7 @@ mod tests {
         let elsewhere = UiAction::SendMessage {
             chat_id: String::from("main"),
             text: String::from("hi"),
+            memory: None,
         };
         assert_eq!(ops.handle(&owner, &elsewhere, &mut replies), bad);
         assert_eq!(
@@ -6230,7 +6516,7 @@ mod tests {
         let held = || {
             let here = owner.hub.held_words(owner.hub.conversation());
             let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-            assert_eq!(store.held_words(""), Ok(here.clone()), "past a restart too");
+            assert_eq!(store.held_words(), Ok(here.clone()), "past a restart too");
             here
         };
         ask(&start("idea-none"));
@@ -6263,45 +6549,6 @@ mod tests {
         ask(&start(&card.unwrap().suggestion_id));
         assert!(held().contains(&words));
         assert!(owner.hub.takes_put(here), "the next one sent is held whole");
-    }
-
-    /// A new conversation whose last one's traces couldn't all be removed
-    /// says so, and the next one, once they could, doesn't (#1427).
-    #[test]
-    fn a_new_conversation_says_when_traces_are_left() {
-        use crate::trace_store::{TraceStore, run_name, tests::Stuck};
-        let dir = scratch("api-traces-left");
-        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
-        config.goals.grants = Vec::new();
-        config.scheduler.trace = dir.0.join("schedules.trace");
-        let key = MasterKey::generate().unwrap();
-        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let bus = Arc::new(Bus::starting_at(1));
-        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
-        let traces = TraceStore::of(&config, &key).unwrap();
-        let mut recorded = crate::run_trace::Recorder::default();
-        recorded.call(b"ask", Some((200, b"said")), 1000, 1001);
-        traces
-            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1001)
-            .unwrap();
-        let new = || {
-            let new = UiAction::NewConversation {
-                chat_id: String::from(LOCAL_CHAT),
-                idea: None,
-                forget: false,
-            };
-            let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
-            assert_eq!(done.1, ApiOutcome::Served);
-            chats(&bus).pop().map(|(_, text)| text)
-        };
-        let stuck = Stuck::request_of(&config, &run_name("run-a", 1000));
-        let left = format!("{NEW_CONVERSATION} {TRACES_STAYED}");
-        assert_eq!(new(), Some(left));
-        assert_eq!(traces.list().unwrap().len(), 1);
-        stuck.frees();
-        assert_eq!(new(), Some(String::from(NEW_CONVERSATION)));
-        assert_eq!(traces.list().unwrap(), []);
     }
 
     /// An idea started again isn't answered by the run it was started for
@@ -6540,10 +6787,12 @@ mod tests {
                 ],
                 decision: Decision::Approve,
                 decided_at: at.clone(),
+                chat_id: None,
+                apart: false,
             })
             .collect();
         keep_lines(&config.scheduler.decisions_log(), decisions.iter());
-        let listed = ask(UiAction::ListDecisions {});
+        let listed = ask(UiAction::ListDecisions { side_chats: true });
         assert!(sent_whole(&listed) > 1);
         assert_eq!(
             listed,
@@ -6572,6 +6821,46 @@ mod tests {
                 covered: covered.into_iter().rev().collect()
             }
         );
+    }
+
+    /// A new conversation whose last one's traces couldn't all be removed
+    /// says so, and the next one, once they could, doesn't (#1427).
+    #[test]
+    fn a_new_conversation_says_when_traces_are_left() {
+        use crate::conversation_store::tests::running;
+        use crate::trace_store::{TraceStore, run_name, tests::Stuck};
+        let dir = scratch("api-traces-left");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        let key = running(&config, &MasterKey::generate().unwrap());
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+        let traces = TraceStore::of(&config, &key).unwrap();
+        let mut recorded = crate::run_trace::Recorder::default();
+        recorded.call(b"ask", Some((200, b"said")), 1000, 1001);
+        traces
+            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1001)
+            .unwrap();
+        let new = || {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+                forget: false,
+            };
+            let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text)
+        };
+        let stuck = Stuck::request_of(&config, &run_name("run-a", 1000));
+        let left = format!("{NEW_CONVERSATION} {TRACES_STAYED}");
+        assert_eq!(new(), Some(left));
+        assert_eq!(traces.list().unwrap().len(), 1);
+        stuck.frees();
+        assert_eq!(new(), Some(String::from(NEW_CONVERSATION)));
+        assert_eq!(traces.list().unwrap(), []);
     }
 
     /// A message sent is kept sealed while it waits its turn (#1193): held

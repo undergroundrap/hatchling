@@ -40,6 +40,7 @@ fn ready_cell_offering(
         model_probed: None,
         run_subagent: false,
         run_chat: false,
+        run_apart: false,
         run_history: Vec::new(),
         run_earlier: Vec::new(),
         run_now: None,

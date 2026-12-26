@@ -5,7 +5,7 @@
 // reason, or unknown when no answer came. A timeout is never a rejection.
 import type { ChatSessionPort, ChatSessionSnapshot, DeliveryOutcome, SendRequest } from '../../session/chat-session.js';
 import type { ChatBook } from './chat.js';
-import { wireChat } from './chat.js';
+import { wireChat } from './chat-id.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { UiAction } from './protocol/generated.js';
 const REFUSALS: Readonly<Record<Refusal, string>> = {
@@ -15,6 +15,8 @@ const REFUSALS: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection is not allowed to send messages, so it was not sent.',
 };
 const UNCONFIRMED: DeliveryOutcome = { state: 'unknown', detail: 'Hatchling has not confirmed this message. Check the conversation before sending it again.' };
+/** Why a message is back in its box, in the middle of a sentence. */
+const WRITTEN_APART = 'you wrote it while this chat was separate, and this chat shares its memory now. Send it again if you want it here.';
 export class LiveChatSession implements ChatSessionPort {
     readonly #client: LiveClient;
     readonly #chats: ChatBook;
@@ -70,8 +72,8 @@ export class LiveChatSession implements ChatSessionPort {
     }
     async #send(request: SendRequest): Promise<DeliveryOutcome> {
         const command = request.command;
-        if (!this.#chats.has(command.chatId))
-            return { state: 'rejected', detail: 'This conversation is no longer available.' };
+        if (!this.#chats.mayHave(command.chatId))
+            return { state: 'rejected', detail: 'This chat was deleted, so nothing was sent.' };
         let action: UiAction;
         if (command.type === 'chat.attach') {
             const revision = this.#latest(command.artifactId);
@@ -80,8 +82,10 @@ export class LiveChatSession implements ChatSessionPort {
             action = { action: 'attach_artifact', chat_id: wireChat(command.chatId), artifact_id: command.artifactId, revision };
         }
         else
-            action = { action: 'send_message', chat_id: wireChat(command.chatId), text: command.text };
+            action = { action: 'send_message', chat_id: wireChat(command.chatId), text: command.text, ...(request.shares ? { memory: request.shares } : {}) };
         const reply = await this.#client.request(request.id, action);
+        if (reply.kind === 'unsent' && reply.isShared === true)
+            return { state: 'rejected', detail: WRITTEN_APART, isBack: true };
         if (reply.kind === 'unsent')
             return { state: 'rejected', detail: reply.detail };
         if (reply.kind === 'unknown')
@@ -93,6 +97,7 @@ export class LiveChatSession implements ChatSessionPort {
                 return { state: 'rejected', detail: REFUSALS[reply.result.reason] };
             case 'decided':
             case 'decision_rejected':
+            case 'chats':
             case 'conversation_started':
             case 'schedule':
             case 'schedule_change':

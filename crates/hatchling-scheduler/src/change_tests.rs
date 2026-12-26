@@ -4,7 +4,7 @@ use hatchling_core::FeedSpec;
 
 use super::*;
 use crate::dispatcher::{Ending, SentTo};
-use crate::schedule::{Occurrence, Outcome, SCRIPT_FAILURES, validate};
+use crate::schedule::{AskedIn, Occurrence, Outcome, SCRIPT_FAILURES, validate};
 
 /// 2026-09-21T14:13:20Z.
 const NOW: i64 = 1_790_000_000;
@@ -133,14 +133,19 @@ fn to_place(place: &str) -> impl FnOnce(&mut SchedulePlan) {
 }
 
 /// Each of the three is changed alone, and everything else in the record
-/// stays: its id, who made it, what it may do, its mark to keep running and
-/// its place in a chain. Only its revision moves on.
+/// stays: its id, who made it, what it may do, its mark to keep running, its
+/// place in a chain and the chat it was asked for in. Only its revision moves
+/// on.
 #[test]
 fn a_change_leaves_everything_else_as_it_was() {
     let mut stored = hourly();
     stored.keeps_running = true;
     stored.depth = 1;
     stored.asked_by = Some(String::from("run-1"));
+    stored.asked_in = Some(AskedIn {
+        chat_id: String::from("chat-1"),
+        deleted: Some(String::from("Taxes")),
+    });
     let (words, owed) = changed(&stored, NOW, |to| to.task = String::from("Read the mail"));
     let mut expected = stored.clone();
     expected.task = String::from("Read the mail");

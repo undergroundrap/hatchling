@@ -5,7 +5,9 @@
 //! keeper's handoff was read, so the keys of those two stores are kept
 //! here, published once at the broker's start ([`start`]), after their
 //! plaintext from 0.9 and before was moved in. They are those two
-//! stores' keys alone, at their roots: nothing here opens any other.
+//! stores' keys, at their roots, and the conversation's, where a side chat
+//! kept separate has a memory of its own (WO-082): nothing here opens any
+//! other.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -46,7 +48,8 @@ pub(crate) fn published() -> Option<&'static dyn OpensStores> {
 }
 
 /// The sealed stores of memory and goals this configuration keeps, each
-/// at its root.
+/// at its root. The conversation's isn't one of them: what walks every sealed
+/// store has it already.
 #[must_use]
 pub fn stores(config: &crate::Config) -> Vec<(Store, PathBuf)> {
     let mut stores = Vec::new();
@@ -65,6 +68,17 @@ pub fn stores(config: &crate::Config) -> Vec<(Store, PathBuf)> {
     stores
 }
 
+/// The stores whose keys are published: [`stores`], and with memory among
+/// them the conversation's, for what a side chat keeps for itself (WO-082).
+fn published_stores(config: &crate::Config) -> Vec<(Store, PathBuf)> {
+    let mut stores = stores(config);
+    let conversation = &config.scheduler.conversation;
+    if !config.memory.root.as_os_str().is_empty() && !conversation.as_os_str().is_empty() {
+        stores.push((Store::CONVERSATION, conversation.clone()));
+    }
+    stores
+}
+
 /// At the broker's start, as its own user: memory and goals sealed.
 ///
 /// Their plaintext is moved into their sealed stores
@@ -77,7 +91,7 @@ pub fn stores(config: &crate::Config) -> Vec<(Store, PathBuf)> {
 /// When the keeper didn't hand over a store's key, or a migration fails:
 /// the broker then doesn't serve, and nothing is lost.
 pub fn start(config: &crate::Config, keys: &dyn OpensStores) -> Result<(), crate::Error> {
-    let stores = stores(config);
+    let stores = published_stores(config);
     if stores.is_empty() {
         return Ok(());
     }
@@ -98,4 +112,33 @@ pub fn start(config: &crate::Config, keys: &dyn OpensStores) -> Result<(), crate
     }
     publish(Box::new(held));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The conversation's key is published beside memory's, where a separate
+    /// chat keeps its own (WO-082), and only with memory. It isn't among the
+    /// stores named for a rekey, which has it already.
+    #[test]
+    fn the_conversations_key_is_published_with_memory_alone() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.memory.root = PathBuf::new();
+        config.goals.root = PathBuf::from("/srv/goals");
+        config.scheduler.conversation = PathBuf::from("/srv/conversation");
+        let kinds = |stores: Vec<(Store, PathBuf)>| -> Vec<&'static str> {
+            stores.iter().map(|(store, _)| store.label()).collect()
+        };
+        let both = [Store::MEMORY, Store::GOALS].map(Store::label);
+        assert_eq!(kinds(published_stores(&config)), both[1..]);
+        config.memory.root = PathBuf::from("/srv/memory");
+        assert_eq!(kinds(stores(&config)), both);
+        assert_eq!(
+            published_stores(&config).last(),
+            Some(&(Store::CONVERSATION, PathBuf::from("/srv/conversation")))
+        );
+        config.scheduler.conversation = PathBuf::new();
+        assert_eq!(kinds(published_stores(&config)), both);
+    }
 }

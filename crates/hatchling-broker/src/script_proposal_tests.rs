@@ -115,10 +115,9 @@ impl World {
         let mut owners = self.config.clone();
         owners.scheduler = owners.scheduler.owners();
         let made = crate::schedule_ops::script::create(
-            &owners,
-            &self.key,
+            (&owners, &self.key),
             &when,
-            "Rain check",
+            ("Rain check", None),
             &script,
             noon(),
         );

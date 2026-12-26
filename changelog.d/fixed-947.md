@@ -1,0 +1,1 @@
+- **A site's card says what the run had read, also when the run asks at once** ([#947](https://github.com/undergroundrap/hatchling/issues/947)). A run's computer could ask for a site a moment before the chat had noted what the run was given. Its card then said that this can't be told, though nothing had been read. Now it's answered once that's noted.

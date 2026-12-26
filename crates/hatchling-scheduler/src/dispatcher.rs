@@ -106,7 +106,8 @@ use jiff::Timestamp;
 use crate::hook::Hook;
 use crate::model_hold::{Attempt, Heard, ModelHold, PutBack};
 use crate::schedule::{
-    Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
+    AskedIn, Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing,
+    effective_grants,
 };
 use crate::short_memory::{Short, Waited};
 
@@ -124,6 +125,19 @@ pub const LOST_SCRIPT: &str = "It ran a script, and an older Hatchling lost whic
 
 /// Why an answer with no place to wait was parked while paused.
 const PAUSED_BEFORE_DELIVERY: &str = "Hatchling was paused before it was delivered";
+
+/// What a chat run is given of its chat (WO-082), and so what it may be given
+/// of anything else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Past {
+    /// Only what a run that shares may be given. Whether it does is read as
+    /// it's launched. So it is for every run that isn't a chat's.
+    #[default]
+    Shared,
+    /// What was said in it while it was kept separate too: whatever its chat
+    /// shares by the time it's launched, it reaches nothing outside it.
+    Apart,
+}
 
 /// One scheduled or hook run, as the launcher is asked to start it.
 /// Every field is the broker's: none comes from a run.
@@ -156,6 +170,10 @@ pub struct RunRequest {
     /// Whether it answers the user's message on the local channel: its
     /// agent then speaks with the chat prompt, not the worker's.
     pub chat: bool,
+    /// For a chat run, the side chat whose message it answers (WO-078):
+    /// none for the main chat's. For a schedule's, the one that was asked in.
+    /// Its answer still goes to `channel`, the local one.
+    pub side: Option<String>,
     /// Whether it's a fire of a schedule the owner marked to keep running
     /// while they're away (WO-070): Hatchling's pausing for their being
     /// away spares it, and their own pause doesn't.
@@ -173,6 +191,8 @@ pub struct RunRequest {
     /// run's own account. Empty for every other run, and for a chat run
     /// that follows one that answered.
     pub records: Vec<hatchling_core::run_record::RunRecord>,
+    /// For a chat run, which of its chat's past that is (WO-082).
+    pub past: Past,
 }
 
 /// A result that could not be delivered, kept for the user.
@@ -364,10 +384,22 @@ pub trait Run {
         None
     }
 
+    /// The chat has noted it as its run in flight, and all it was given: it
+    /// needn't wait for that any longer. By now, what the owner changes in
+    /// that chat finds it. What changed since it started didn't, so it looks
+    /// again at what it started with first (WO-082).
+    fn begun(&self) {}
+
     /// The model server it calls, as a `host:port`: what it was told went
     /// there (#806). `None` when it isn't known.
     fn server(&self) -> Option<String> {
         None
+    }
+
+    /// Whether it's the run of a chat kept separate, which reaches nothing
+    /// outside it (WO-082): what's said in it stays there.
+    fn apart(&self) -> bool {
+        false
     }
 
     /// Whether its model answered one of its calls, whatever became of it
@@ -608,6 +640,9 @@ pub struct FailureNotice {
     pub started: bool,
     /// How the run ended, when it could say.
     pub ending: Option<Ending>,
+    /// The side chat its schedule was asked in, when it was in one: the
+    /// notice names it once it was deleted ([`AskedIn::told`]).
+    pub asked_in: Option<AskedIn>,
     /// Whether it didn't start as its record had lost the script it was
     /// ([`LOST_SCRIPT`]): nothing is wrong with the install then.
     pub lost_script: bool,
@@ -678,6 +713,9 @@ struct Active<R> {
     channel: String,
     due: Timestamp,
     kind: Kind,
+    /// The side chat its schedule was asked in, as last read (WO-078): the
+    /// schedule may be cancelled before the run ends.
+    asked_in: Option<AskedIn>,
     /// Whether it's an approved script's (WO-079).
     script: bool,
     /// What it came to, once it ended: a schedule run's result stays here
@@ -767,6 +805,8 @@ struct Start<'a> {
     script: Option<&'a ScheduledScript>,
     kind: Kind,
     keeps_running: bool,
+    /// The side chat it was asked in (WO-078).
+    asked_in: Option<&'a AskedIn>,
     /// Whether the owner had retried this fire.
     retried: bool,
     /// The schedule it's a fire of: none for a hook's event.
@@ -1393,6 +1433,7 @@ impl<R: Run> Dispatcher<R> {
                         script: None,
                         kind: Kind::Hook,
                         keeps_running: false,
+                        asked_in: None,
                         retried: false,
                         schedule: None,
                     },
@@ -1730,6 +1771,7 @@ impl<R: Run> Dispatcher<R> {
             ..
         } = self;
         let schedules = services.store.load()?;
+        follow_chats(active, &schedules);
         // Only what still waits, as that same fire.
         told.retain(|id, due| {
             let mut all = schedules.iter();
@@ -1764,15 +1806,15 @@ impl<R: Run> Dispatcher<R> {
             let task = schedule.task_shown.then_some(schedule.called());
             let told_of = schedule.script.is_some() || tries(outcome).is_some();
             let last = told_of && schedule.ledger.exhausted;
-            let channel = &schedule.channel;
             let mut known = false;
             if !told.contains_key(id) {
                 let notice = Notice {
                     id,
                     outcome,
-                    channel,
+                    channel: &schedule.channel,
                     task,
                     last,
+                    asked_in: schedule.asked_in.as_ref(),
                 };
                 match tell_failed_daily(&notice, too_large.get_mut(id), now, services) {
                     Telling::Told => {
@@ -1782,10 +1824,12 @@ impl<R: Run> Dispatcher<R> {
                     Telling::NotOut => {}
                 }
             }
+            // Asked of what the script printed: a line may be put above it.
             let undelivered = if known || nothing_said(outcome, schedule.script.is_some()) {
                 None
             } else {
-                undelivered(outcome, &schedule.channel, services, &parked)
+                let answer = answered(schedule.asked_in.as_ref(), outcome);
+                undelivered(&answer, &schedule.channel, services, &parked)
             };
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
@@ -1839,6 +1883,12 @@ impl<R: Run> Dispatcher<R> {
         let Some(active) = self.active.get(id) else {
             return;
         };
+        // Asked of what the script printed: a line may be put above it.
+        if nothing_said(outcome, active.script) {
+            self.active.remove(id);
+            return;
+        }
+        let outcome = &answered(active.asked_in.as_ref(), outcome);
         if let Outcome::Output { text, .. } = outcome {
             if answers_wait(services) {
                 let parked = Parked {
@@ -1933,6 +1983,7 @@ impl<R: Run> Dispatcher<R> {
                     script: schedule.script.as_ref(),
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
+                    asked_in: schedule.asked_in.as_ref(),
                     retried: schedule.ledger.retried,
                     schedule: Some(schedule),
                 },
@@ -2019,6 +2070,7 @@ impl<R: Run> Dispatcher<R> {
                             script: schedule.script.as_ref(),
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
+                            asked_in: schedule.asked_in.as_ref(),
                             retried,
                             schedule: Some(schedule),
                         },
@@ -2120,10 +2172,12 @@ impl<R: Run> Dispatcher<R> {
             space: start.space.map(str::to_owned),
             feed: start.feed.cloned(),
             chat: false,
+            side: start.asked_in.map(|asked| asked.chat_id.clone()),
             keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            past: Past::Shared,
         };
         // It has its turn: one they retry after this starts again.
         self.refused.remove(&id);
@@ -2159,6 +2213,7 @@ impl<R: Run> Dispatcher<R> {
                 channel: start.channel.to_owned(),
                 due: start.due,
                 kind: start.kind,
+                asked_in: start.asked_in.cloned(),
                 script: start.script.is_some(),
                 ended,
                 event: start.event.clone(),
@@ -2220,6 +2275,17 @@ fn tell_waited<S, L, D: Delivery>(
     };
     if let Err(error) = services.delivery.notify_waited(run.channel, &notice) {
         tracing::warn!(id = %run.id, %error, "a run's wait for memory wasn't told");
+    }
+}
+
+/// Notes for each run of `schedules` still in hand which chat its schedule
+/// was asked in, as it's called now: the owner may rename or delete it
+/// meanwhile.
+fn follow_chats<R>(active: &mut HashMap<String, Active<R>>, schedules: &[Schedule]) {
+    for schedule in schedules {
+        if let Some(run) = active.get_mut(&schedule.id) {
+            run.asked_in.clone_from(&schedule.asked_in);
+        }
     }
 }
 
@@ -2336,6 +2402,8 @@ struct Notice<'a> {
     task: Option<&'a str>,
     /// [`FailureNotice::last`].
     last: bool,
+    /// The side chat it was asked in, when it was in one.
+    asked_in: Option<&'a AskedIn>,
 }
 
 /// What came of telling the person that a run failed.
@@ -2385,6 +2453,7 @@ fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S
         channel,
         task,
         last,
+        asked_in,
     } = *notice;
     let (started, ending) = match outcome {
         // A claim the pause settled never started (WO-070).
@@ -2405,6 +2474,7 @@ fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S
         task: task.map(str::to_owned),
         started,
         ending,
+        asked_in: asked_in.cloned(),
         lost_script: matches!(outcome, Outcome::NotStarted { reason } if reason == LOST_SCRIPT),
         tries: tries(outcome),
         last,
@@ -2414,6 +2484,18 @@ fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S
         tracing::warn!(schedule = %notice.schedule_id, %error, "a failed run's notice wasn't delivered");
     }
     told.is_ok()
+}
+
+/// `outcome` of a run asked for in the side chat `asked_in`, when it was in
+/// one, as it's delivered ([`AskedIn::told`]).
+fn answered(asked_in: Option<&AskedIn>, outcome: &Outcome) -> Outcome {
+    match (asked_in, outcome) {
+        (Some(asked), Outcome::Output { text, run }) => Outcome::Output {
+            text: asked.told(text),
+            run: run.clone(),
+        },
+        (_, ended) => ended.clone(),
+    }
 }
 
 /// Whether what `schedule`'s fire of `due` came to still waits to be told.
@@ -2483,15 +2565,13 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         due: active.due.as_second(),
         reason,
     };
-    if nothing_said(outcome, active.script) {
-        return;
-    }
     let notice = Notice {
         id,
         outcome,
         channel: &active.channel,
         task: None,
         last: false,
+        asked_in: active.asked_in.as_ref(),
     };
     if tell_failed_daily(&notice, known, now, services) == Telling::Known {
         report.failed_again.push(id.to_owned());
@@ -2758,6 +2838,10 @@ mod tests {
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
         let due = Timestamp::from_second(1_790_000_000).unwrap();
+        let aside = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: None,
+        };
         let start = Start {
             id: "sch-1",
             task: "tidy the inbox",
@@ -2772,6 +2856,7 @@ mod tests {
             script: None,
             kind: Kind::Schedule,
             keeps_running: true,
+            asked_in: Some(&aside),
             retried: false,
             schedule: None,
         };
@@ -2789,12 +2874,20 @@ mod tests {
         assert_eq!((request.due, request.missed, request.depth), (due, true, 2));
         assert_eq!(request.space.as_deref(), Some("garden"));
         assert!(request.keeps_running, "the away pause spares it");
+        assert_eq!(
+            request.side.as_deref(),
+            Some("chat-1"),
+            "where it was asked"
+        );
         assert!(
             !request.chat,
             "scheduled work speaks with the worker's prompt"
         );
         assert_eq!(report.launched, [(String::from("sch-1"), true)]);
         assert_eq!(dispatcher.active(), 1);
+        // Known from the start: the store may not be read again before it ends.
+        let kept = dispatcher.active.get("sch-1").unwrap();
+        assert_eq!(kept.asked_in.as_ref(), Some(&aside));
         drop(asked);
         // A second start while it runs is skipped, not launched again.
         dispatcher.start(&start, due, &services, &mut report);
@@ -2975,6 +3068,19 @@ mod tests {
         Timestamp::from_second(1_790_000_000).unwrap()
     }
 
+    /// The notice of `outcome` on `channel`, of a schedule whose task isn't
+    /// shown, asked for in the main chat.
+    const fn notice<'a>(outcome: &'a Outcome, channel: &'a str) -> Notice<'a> {
+        Notice {
+            id: "sch-1",
+            outcome,
+            channel,
+            task: None,
+            last: false,
+            asked_in: None,
+        }
+    }
+
     /// An hourly schedule due at [`due_at`], delivering on `local`.
     fn hourly() -> Schedule {
         let send = ScheduleGrant::ChannelSend {
@@ -3098,31 +3204,23 @@ mod tests {
         let unstarted = Outcome::NotStarted {
             reason: String::from("no cell"),
         };
-        assert!(tell_failed(
-            &Notice {
-                id: "sch-1",
-                outcome: &failed,
-                channel: "local",
-                task: Some("Stretch"),
-                last: false,
-            },
-            &telling
-        ));
-        assert!(tell_failed(
-            &Notice {
-                id: "sch-1",
-                outcome: &unstarted,
-                channel: "local",
-                task: None,
-                last: false,
-            },
-            &telling
-        ));
+        let aside = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: Some(String::from("Taxes")),
+        };
+        let theirs = Notice {
+            task: Some("Stretch"),
+            asked_in: Some(&aside),
+            ..notice(&failed, "local")
+        };
+        assert!(tell_failed(&theirs, &telling));
+        assert!(tell_failed(&notice(&unstarted, "local"), &telling));
         let first = FailureNotice {
             schedule_id: String::from("sch-1"),
             task: Some(String::from("Stretch")),
             started: true,
             ending: Some(Ending::Exited(69)),
+            asked_in: Some(aside.clone()),
             lost_script: false,
             tries: None,
             last: false,
@@ -3138,6 +3236,7 @@ mod tests {
                         task: None,
                         started: false,
                         ending: None,
+                        asked_in: None,
                         lost_script: false,
                         tries: None,
                         last: false,
@@ -3146,16 +3245,7 @@ mod tests {
             ]
         );
         // Not on a channel the schedule may no longer send on.
-        assert!(!tell_failed(
-            &Notice {
-                id: "sch-1",
-                outcome: &failed,
-                channel: "elsewhere",
-                task: None,
-                last: false,
-            },
-            &telling
-        ));
+        assert!(!tell_failed(&notice(&failed, "elsewhere"), &telling));
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
@@ -3192,31 +3282,13 @@ mod tests {
             reason: String::from("stopped"),
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
-        assert!(tell_failed(
-            &Notice {
-                id: "sch-1",
-                outcome: &stopped,
-                channel: "local",
-                task: None,
-                last: false,
-            },
-            &telling
-        ));
+        assert!(tell_failed(&notice(&stopped, "local"), &telling));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::TimedOut),
         };
-        assert!(!tell_failed(
-            &Notice {
-                id: "sch-1",
-                outcome: &failed,
-                channel: "local",
-                task: None,
-                last: false,
-            },
-            &telling
-        ));
+        assert!(!tell_failed(&notice(&failed, "local"), &telling));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
     }
 
@@ -3277,6 +3349,7 @@ mod tests {
             channel: String::from("local"),
             due: due_at(),
             kind: Kind::Hook,
+            asked_in: None,
             script: false,
             ended: None,
             event: None,
@@ -3307,6 +3380,7 @@ mod tests {
                 channel: String::from("local"),
                 due: due_at(),
                 kind: Kind::Schedule,
+                asked_in: None,
                 script: false,
                 ended: Some(output),
                 event: None,
@@ -3317,6 +3391,65 @@ mod tests {
         );
         dispatcher.store_ended(Timestamp::UNIX_EPOCH, &services, &mut report);
         assert_eq!(dispatcher.active(), 1, "kept, to try again");
+    }
+
+    /// A script removed as it ran, and that printed nothing, is told of
+    /// nowhere: not under the name of the deleted chat it was asked in
+    /// (WO-078), and not as an answer a pause kept. What it did print is.
+    #[test]
+    fn a_silent_scripts_run_with_no_schedule_left_says_nothing() {
+        let held = BTreeSet::from([ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }]);
+        let authenticated = BTreeSet::new();
+        for (paused, printed, script, kept) in [
+            (Pause::Off, "", true, [0, 0]),
+            (Pause::On, "", true, [0, 0]),
+            (Pause::Off, "dry", true, [1, 0]),
+            (Pause::On, "dry", true, [0, 1]),
+            (Pause::On, "", false, [0, 1]),
+        ] {
+            let store = One::default();
+            let services = Services {
+                store: &store,
+                launcher: &Quick,
+                delivery: &Plain,
+                held: &held,
+                events: &[],
+                authenticated: &authenticated,
+                paused,
+                pauses: 0,
+                memory_low: false,
+                model: ModelHold::Off,
+            };
+            let mut dispatcher = Dispatcher::<Done>::default();
+            let active = Active {
+                run: None,
+                channel: String::from("local"),
+                due: due_at(),
+                kind: Kind::Schedule,
+                asked_in: Some(AskedIn {
+                    chat_id: String::from("chat-1"),
+                    deleted: Some(String::from("Taxes")),
+                }),
+                script,
+                ended: None,
+                event: None,
+                retried: false,
+                attempt: Attempt::Counted,
+                plan: None,
+            };
+            dispatcher.active.insert(String::from("sch-1"), active);
+            let mut report = TickReport::default();
+            let outcome = Outcome::Output {
+                text: String::from(printed),
+                run: None,
+            };
+            dispatcher.hand_over("sch-1", &outcome, due_at(), &services, &mut report);
+            let went = [report.delivered.len(), report.parked.len()];
+            assert_eq!(went, kept, "{paused:?}, script {script}, {printed:?}");
+            assert_eq!(dispatcher.active(), 0, "it's still in hand");
+        }
     }
 
     /// A run the pause stopped is stored as the pause's, and didn't
@@ -3477,6 +3610,7 @@ mod tests {
                     channel: String::from("local"),
                     due: due_at(),
                     kind: Kind::Hook,
+                    asked_in: None,
                     script: false,
                     ended: Some(Outcome::Output {
                         text: String::from("the answer"),
@@ -3808,6 +3942,21 @@ mod tests {
         dispatcher.settle(&[claimed], due_at(), &services, &mut report);
         assert!(dispatcher.uncertain.is_empty(), "a schedule that's gone");
         assert_eq!(launcher.0.borrow().len(), 1);
+    }
+
+    /// Only a run that says so is a separate chat's (WO-082): one that says
+    /// nothing of it is of a chat that shares, as every run was before.
+    #[test]
+    fn a_run_that_says_nothing_of_it_isnt_kept_apart() {
+        /// A run that says no more than it must.
+        struct Plain;
+        impl Run for Plain {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                Some(Ok(String::new()))
+            }
+        }
+        assert!(Plain.poll().is_some());
+        assert!(!Plain.apart(), "it was taken for a separate chat's");
     }
 
     /// A scheduled run's output is delivered as coming from its run, on the

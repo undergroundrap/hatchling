@@ -15,9 +15,21 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// The run at work of each conversation store, by where that is: like the
-/// note, one, since the chat answers one message at a time.
-static AT_WORK: Mutex<BTreeMap<PathBuf, Run>> = Mutex::new(BTreeMap::new());
+/// Whose run it is: where the conversation store is, and which of its chats
+/// ([`super::said::MAIN`] for the main one), since each answers by itself.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct At(PathBuf, String);
+
+impl At {
+    /// The chat `chat` of the chat `at`.
+    pub(super) fn new(root: &Path, chat: &str) -> Self {
+        Self(root.to_owned(), chat.to_owned())
+    }
+}
+
+/// The run at work of each chat: like its note, one, since a chat answers one
+/// message at a time.
+static AT_WORK: Mutex<BTreeMap<At, Run>> = Mutex::new(BTreeMap::new());
 
 /// A run at work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,54 +53,52 @@ impl Run {
     }
 }
 
-fn runs() -> MutexGuard<'static, BTreeMap<PathBuf, Run>> {
+fn runs() -> MutexGuard<'static, BTreeMap<At, Run>> {
     AT_WORK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The run at work in the store at `root`.
-pub(super) fn of(root: &Path) -> Option<Run> {
-    runs().get(root).cloned()
+/// The run at work in the chat `at`.
+pub(super) fn of(at: &At) -> Option<Run> {
+    runs().get(at).cloned()
 }
 
 /// The chat starts the run `run`: any before it is done.
-pub(super) fn begins(root: &Path, run: &str) {
+pub(super) fn begins(at: &At, run: &str) {
     let mut runs = runs();
-    if runs.get(root).is_none_or(|at_work| at_work.id != run) {
-        runs.insert(root.to_owned(), Run::new(run));
+    if runs.get(at).is_none_or(|at_work| at_work.id != run) {
+        runs.insert(at.clone(), Run::new(run));
     }
 }
 
 /// The session of the run `run` is heard, which may come before the chat
 /// says that it started it. It takes no other's place.
-pub(super) fn heard(root: &Path, run: &str) {
-    runs()
-        .entry(root.to_owned())
-        .or_insert_with(|| Run::new(run));
+pub(super) fn heard(at: &At, run: &str) {
+    runs().entry(at.clone()).or_insert_with(|| Run::new(run));
 }
 
 /// What the run `run` was given couldn't be noted.
-pub(super) fn untold(root: &Path, run: &str) {
-    if let Some(at_work) = runs().get_mut(root).filter(|at_work| at_work.id == run) {
+pub(super) fn untold(at: &At, run: &str) {
+    if let Some(at_work) = runs().get_mut(at).filter(|at_work| at_work.id == run) {
         at_work.untold = true;
     }
 }
 
 /// All the owner wrote is to go, what the run at work was given too.
-pub(super) fn all_deleted(root: &Path) {
-    if let Some(at_work) = runs().get_mut(root) {
+pub(super) fn all_deleted(at: &At) {
+    if let Some(at_work) = runs().get_mut(at) {
         at_work.deleted = true;
     }
 }
 
 /// The run `run` is done: its exchange is kept, or never will be.
-pub(super) fn ended(root: &Path, run: &str) {
+pub(super) fn ended(at: &At, run: &str) {
     let mut runs = runs();
-    if runs.get(root).is_some_and(|at_work| at_work.id == run) {
-        runs.remove(root);
+    if runs.get(at).is_some_and(|at_work| at_work.id == run) {
+        runs.remove(at);
     }
 }
 
-/// The broker starts: no run is at work in the store at `root`.
-pub(super) fn starts(root: &Path) {
-    runs().remove(root);
+/// No run is at work in the chat `at`: the broker starts, or it was removed.
+pub(super) fn starts(at: &At) {
+    runs().remove(at);
 }

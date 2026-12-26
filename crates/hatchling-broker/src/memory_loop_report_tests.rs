@@ -58,7 +58,14 @@ fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
 }
 
 fn listed(config: &Config, key: &MasterKey) -> Vec<Kept> {
-    if let KeptResult::Listed { kept, .. } = handle(config, key, &KeptOp::List { after: None }) {
+    if let KeptResult::Listed { kept, .. } = handle(
+        config,
+        key,
+        &KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
+    ) {
         kept
     } else {
         Vec::new()
@@ -204,7 +211,7 @@ fn the_report_says_what_waits_for_another_server() {
     };
     crate::memory_apply::keep_state(&config.scheduler, &key, &all).unwrap();
     let kept = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    kept.forget_what_says(|_| false, &|said| said.contains("Rook"))
+    kept.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
         .unwrap();
     assert_eq!(said(&config, &KeptOp::Loop), (Some(1), hosted(), false));
     // Only one of the install's servers may be given more.
@@ -271,7 +278,10 @@ fn no_memory_or_no_schedule_store_says_so() {
     for op in [
         KeptOp::Loop,
         KeptOp::SetLoop { on: false },
-        KeptOp::List { after: None },
+        KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
     ] {
         assert_eq!(handle(&config, &key, &op), KeptResult::Off, "{op:?}");
     }

@@ -115,6 +115,7 @@ fn config(sites: PathBuf) -> Config {
         memory: hatchling_broker::MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         goals: hatchling_broker::GoalsConfig::disabled(),

@@ -83,6 +83,7 @@ fn only_what_the_owner_does_counts_as_being_there() {
     let send = UiAction::SendMessage {
         chat_id: String::from("local"),
         text: String::from("hi"),
+        memory: None,
     };
     let set_away = UiAction::SetAway {
         after: AwayAfter::Never,
@@ -127,7 +128,6 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (schedule(ScheduleOp::List { after: None }), false),
         (schedule(ScheduleOp::ListParked { after: None }), false),
         (schedule(ScheduleOp::ListHeldHooks { after: None }), false),
-        (memory(KeptOp::List { after: None }), false),
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
         (
@@ -139,7 +139,7 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::ReadSetup {}, false),
         (UiAction::ReadModel {}, false),
         (UiAction::ReadUsage {}, false),
-        (UiAction::ListDecisions {}, false),
+        (UiAction::ListDecisions { side_chats: false }, false),
         (UiAction::ManageGrants { op: GrantOp::List }, false),
         (
             UiAction::ManageProfiles {
@@ -180,6 +180,18 @@ fn only_what_the_owner_does_counts_as_being_there() {
     }
 }
 
+/// Nor is reading what's remembered for every chat, or in one (WO-082).
+#[test]
+fn reading_the_list_of_memories_isnt_being_there() {
+    for chat_id in [None, Some(String::from("chat-1"))] {
+        let op = KeptOp::List {
+            after: None,
+            chat_id,
+        };
+        assert!(!counts(&UiAction::ManageMemory { op }));
+    }
+}
+
 /// Deleting what they wrote before, or turning keeping it off, is the
 /// owner's being there; the app reading the list isn't (WO-081).
 #[test]
@@ -209,6 +221,43 @@ fn blocking_a_site_counts_as_being_there_and_the_list_does_not() {
     };
     for (op, there) in [(block, true), (lift, true), (GrantOp::ListBlocked, false)] {
         assert_eq!(counts(&UiAction::ManageGrants { op }), there);
+    }
+}
+
+/// Opening, naming and deleting a chat, and setting what it shares, are the
+/// owner's being there; the app reading the list isn't (WO-078).
+#[test]
+fn what_the_owner_does_with_chats_counts_as_being_there() {
+    use hatchling_core::ui::{ChatMemory, SideChatOp};
+    let title = || String::from("Taxes");
+    let chat_id = || String::from("chat-1");
+    let ops = [
+        (
+            SideChatOp::Open {
+                title: title(),
+                memory: ChatMemory::Shared,
+            },
+            true,
+        ),
+        (
+            SideChatOp::SetMemory {
+                chat_id: chat_id(),
+                memory: ChatMemory::Separate,
+            },
+            true,
+        ),
+        (
+            SideChatOp::Rename {
+                chat_id: chat_id(),
+                title: title(),
+            },
+            true,
+        ),
+        (SideChatOp::Delete { chat_id: chat_id() }, true),
+        (SideChatOp::List, false),
+    ];
+    for (op, there) in ops {
+        assert_eq!(counts(&UiAction::ManageChats { op }), there);
     }
 }
 

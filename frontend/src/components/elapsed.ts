@@ -42,10 +42,12 @@ export function afterQuiet(since: string, words: string, now: () => number = Dat
  * what is going on. It is a real time, from when the broker said the work
  * began, never a progress figure. It isn't read out: the status beside it
  * is, when it changes. It stops counting when it leaves the page. With a
- * time that can't be read there is nothing to show.
+ * time that can't be read there is nothing to show. `away`, in milliseconds,
+ * isn't part of it: the time it waited for the owner, or `null` where that
+ * isn't known, and then there's nothing to show either.
  */
-export function elapsedSince(since: string, now: () => number = Date.now): HTMLElement | null {
-    const started = Date.parse(since);
+export function elapsedSince(since: string, away: number | null = 0, now: () => number = Date.now): HTMLElement | null {
+    const started = away === null ? NaN : Date.parse(since) + away;
     if (Number.isNaN(started))
         return null;
     const node = h('span', { class: 'turn-elapsed', 'aria-hidden': 'true' });

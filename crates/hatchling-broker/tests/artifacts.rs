@@ -35,6 +35,7 @@ use hatchling_broker::activation::CONFIRMATION_TTL_SECS;
 use hatchling_broker::api_stream::Bus;
 use hatchling_broker::approval_board;
 use hatchling_broker::approvals::State;
+use hatchling_broker::memory_sealed::Place;
 use hatchling_broker::{
     ArtifactConfig, Config, ConfirmError, EgressConfig, GoalsAction, MemoryAction, MemoryConfig,
     MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, confirm_activation,
@@ -136,6 +137,7 @@ impl World {
             memory: MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: ArtifactConfig {
                 root: base.join("artifacts"),
@@ -767,10 +769,12 @@ fn artifacts_are_denied_without_a_store_and_in_a_run_session() {
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let run = hatchling_broker::scoped_config(
         &world.config,
@@ -1611,11 +1615,15 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
     let now = i64::try_from(now).unwrap();
     let asked = board
         .propose_memory(
-            &hatchling_broker::memory_proposal::check(
-                &hatchling_broker::memory_proposal::Asked::about_owner("likes teal"),
-                0,
-            )
-            .unwrap(),
+            (
+                &hatchling_broker::memory_proposal::check(
+                    &hatchling_broker::memory_proposal::Asked::about_owner("likes teal"),
+                    0,
+                )
+                .unwrap(),
+                "Asked for.",
+            ),
+            None,
             "a-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
             now,
@@ -1636,11 +1644,15 @@ fn the_workers_turn_tells_the_app_of_a_request_taken_back() {
     // Its clock is the turn's: a request whose day is up lapses on it.
     let lapsing = board
         .propose_memory(
-            &hatchling_broker::memory_proposal::check(
-                &hatchling_broker::memory_proposal::Asked::about_owner("has a corgi"),
-                0,
-            )
-            .unwrap(),
+            (
+                &hatchling_broker::memory_proposal::check(
+                    &hatchling_broker::memory_proposal::Asked::about_owner("has a corgi"),
+                    0,
+                )
+                .unwrap(),
+                "Asked for.",
+            ),
+            None,
             "another-session",
             hatchling_broker::memory_keep::ProposedIn::default(),
             now,
@@ -1892,10 +1904,12 @@ fn an_idea_a_chat_run_rewrites_is_no_longer_labelled_the_owners() {
         space: None,
         feed: None,
         chat: true,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = "/tmp/hatchling-test-artifacts-refine.sock".parse().unwrap();
     world.config = hatchling_broker::scoped_config(&world.config, &chat, "run-c", socket);
@@ -1934,10 +1948,12 @@ fn a_chat_runs_proposal_reaches_the_owner_and_builds_nothing_on_its_own() {
         space: None,
         feed: None,
         chat,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        past: hatchling_scheduler::Past::Shared,
     };
     let socket = || "/tmp/hatchling-test-artifacts-chat.sock".parse().unwrap();
     world.config = hatchling_broker::scoped_config(&broker, &run(false), "run-s", socket());
@@ -2346,6 +2362,7 @@ fn an_idea_captured_from_the_feed_keeps_its_items_whole_trust_chain() {
             scope: String::from("user"),
             action: MemoryAction::Recall,
         }],
+        own: None,
     };
     let me = principal();
     // Kept sealed, as the broker keeps them, under this process's keys.
@@ -2355,7 +2372,7 @@ fn an_idea_captured_from_the_feed_keeps_its_items_whole_trust_chain() {
         .append_tracking(&me, &"whatsapp".parse().unwrap(), "buy the paper", 1)
         .unwrap();
     let goal = goals.create_goal(&me, "Run 5k", "", 1).unwrap();
-    hatchling_broker::memory_sealed::open_published(&memory_root)
+    hatchling_broker::memory_sealed::open_published(Place::shared(&memory_root))
         .unwrap()
         .write(
             &me,

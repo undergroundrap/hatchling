@@ -1,6 +1,7 @@
 import { Conversations } from '../../session/conversations.js';
 import type { NewAsked, WrittenFor } from '../../session/conversations.js';
 import type { ProtocolAdapter } from '../../protocol/models.js';
+import type { ChatSharing } from '../../session/side-chats.js';
 import type { ChatSendCommand, ChatSessionPort, ConnectionState, DeliveryOutcome, HistoryState, PendingPhase, ReliabilityScenario, SavedDraft, SavedSend } from '../../session/chat-session.js';
 export interface OutboxItem {
     readonly id: string;
@@ -17,6 +18,8 @@ export interface OutboxItem {
     isForChoice?: boolean;
     /** The conversation it's for: said of all but what's from before a reload, until the owner has that go. */
     written?: WrittenFor;
+    /** What its side chat was shown to share as the owner sent it: kept over a reload, and sent with it (WO-082). */
+    shares?: ChatSharing | null;
     /** It waited for a choice of a model, or for its files: another conversation may be open by now. */
     hasWaited?: boolean;
 }
@@ -48,6 +51,8 @@ export class ChatDelivery {
     choosing: () => boolean = () => false;
     /** Settles a message sent for a choice of a model that's still in its box, waiting for its files: the one that isn't sent now. */
     boxEnded: (isTaken: boolean) => Pick<SentBack, 'chatId' | 'text'> | null = () => null;
+    /** What a side chat is shown to share: null of the main chat, and in the demo. */
+    sharing: (chatId: string) => ChatSharing | null = () => null;
     /** Puts what waited and isn't sent after all back in its box. */
     returned: (back: readonly SentBack[]) => void = () => undefined;
     private readonly conversations: Conversations;
@@ -145,6 +150,12 @@ export class ChatDelivery {
     }
     receipt(messageId: string): boolean { return this.items.some(item => item.phase === 'accepted' && item.messageId === messageId); }
     count(chatId: string): number { return this.entries(chatId).filter(item => item.phase !== 'accepted').length; }
+    /** The messages of the chat not known to have arrived: those that weren't sent, and those that may have arrived all the same, on their way or not confirmed. */
+    left(chatId: string): Readonly<Record<'unsent' | 'unsure', readonly Readonly<OutboxItem>[]>> {
+        const isUnsure = (item: Readonly<OutboxItem>): boolean => item.phase === 'sending' || item.phase === 'unconfirmed';
+        const left = this.entries(chatId).filter(item => item.phase !== 'accepted');
+        return { unsent: left.filter(item => !isUnsure(item)), unsure: left.filter(isUnsure) };
+    }
     attention(chatId: string): boolean { return this.entries(chatId).some(item => ['failed', 'unconfirmed'].includes(item.phase)); }
     blockedReason(chatId: string): string {
         const chat = this.adapter.getSnapshot().chats.find(item => item.id === chatId);
@@ -179,7 +190,7 @@ export class ChatDelivery {
         const batchId = `${this.prefix}-${++this.serial}`;
         const { written, isForChoice } = waited ?? { written: this.writtenFor(chatId), isForChoice: this.choosing() };
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, hasWaited: waited !== undefined });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, shares: written?.shares ?? null, hasWaited: waited !== undefined });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;
@@ -192,11 +203,12 @@ export class ChatDelivery {
         this.pump();
     }
     /** The conversation a message sent in the chat now is for. */
-    writtenFor(chatId: string): WrittenFor { return this.conversations.writtenFor(chatId); }
-    /** The owner sends `item` anew: it's for what's chosen, and open, now. */
+    writtenFor(chatId: string): WrittenFor { return { ...this.conversations.writtenFor(chatId), shares: this.sharing(chatId) }; }
+    /** The owner sends `item` anew: it's for what's chosen, and open, now. Its words were written in the chat as that was then: one that was separate and shares now gives them back, with why (WO-082). */
     private sendNow(item: OutboxItem): void {
         item.isForChoice = this.choosing();
         item.written = this.writtenFor(item.command.chatId);
+        item.shares ??= item.written.shares ?? null;
         item.hasWaited = false;
     }
     /** A choice of a model is settled: what waited for it goes on, where it still fits. Not taken (`why`), what was sent for it is taken out, and returned. */
@@ -220,11 +232,18 @@ export class ChatDelivery {
         const waiting = this.pausedAfterRestore ? [] : this.items.filter(item => item.command.chatId === chatId && item.phase === 'queued');
         return { asked, back: this.takeOut(new Map(waiting.map(item => [item, why]))) };
     }
-    /** Takes `back` out of the outbox, each for its reason: by chat, in order. */
-    private takeOut(back: ReadonlyMap<OutboxItem, string>): SentBack[] {
-        for (const item of back.keys())
-            this.items.splice(this.items.indexOf(item), 1);
-        if (back.size > 0)
+    /** Takes `all` out of the outbox, each for its reason: by chat, in order. What's for a chat that isn't there has no box to go back to, so it stays here, unsent: the owner is given it once the page lets go of that chat. */
+    private takeOut(all: ReadonlyMap<OutboxItem, string>): SentBack[] {
+        const back = new Map([...all].filter(([item]) => this.isThere(item.command.chatId)));
+        for (const [item, why] of all) {
+            if (back.has(item)) {
+                this.items.splice(this.items.indexOf(item), 1);
+                continue;
+            }
+            item.phase = 'failed';
+            item.detail = `Unsent: ${why}`;
+        }
+        if (all.size > 0)
             this.publish();
         return [...new Set([...back.keys()].map(item => item.command.chatId))].map(chatId => {
             const own = [...back].filter(([item]) => item.command.chatId === chatId);
@@ -254,10 +273,25 @@ export class ChatDelivery {
         this.pump();
         return item;
     }
-    /** Editing a failed/queued bubble also holds its remaining files, never accepted parts. */
+    /** The chat `chatId` was deleted: nothing more is sent to it, and what waited goes. What becomes of one on its way says nothing any more. */
+    drop(chatId: string): void {
+        const gone = this.entries(chatId);
+        if (gone.length === 0 && !this.drafts.has(chatId))
+            return;
+        for (const item of this.items.filter(entry => entry.command.chatId === chatId)) {
+            item.generation++;
+            clearTimeout(this.watchdogs.get(item.id));
+            this.watchdogs.delete(item.id);
+            this.items.splice(this.items.indexOf(item), 1);
+        }
+        this.active.delete(chatId);
+        this.drafts.delete(chatId);
+        this.persist();
+    }
+    /** Editing a failed/queued bubble also holds its remaining files, never accepted parts. A chat that was just deleted has no box to edit it in. */
     edit(id: string): readonly Readonly<OutboxItem>[] {
         const item = this.items.find(entry => entry.id === id);
-        if (!item || !['queued', 'failed'].includes(item.phase))
+        if (!item || !['queued', 'failed'].includes(item.phase) || !this.isThere(item.command.chatId))
             return [];
         const editable = this.items.filter(entry => entry.batchId === item.batchId && ['queued', 'failed'].includes(entry.phase));
         for (const entry of editable)
@@ -396,6 +430,9 @@ export class ChatDelivery {
         this.sync();
         return false;
     }
+    private isThere(chatId: string): boolean {
+        return this.adapter.getSnapshot().chats.some(chat => chat.id === chatId);
+    }
     private blockedReasonForDispatch(chatId: string): boolean {
         const chat = this.adapter.getSnapshot().chats.find(item => item.id === chatId);
         return !chat || chat.archived || chat.channelId !== null || this.history(chatId).phase !== 'ready';
@@ -417,7 +454,7 @@ export class ChatDelivery {
         }, this.timeoutMs);
         this.watchdogs.set(item.id, timer);
         try {
-            const outcome = this.port ? await this.port.send({ id: item.id, command: item.command }) : await this.legacySend(item.command);
+            const outcome = this.port ? await this.port.send({ id: item.id, command: item.command, shares: item.shares ?? null }) : await this.legacySend(item.command);
             if (!this.disposed && item.generation === generation)
                 this.settle(item, outcome);
         }
@@ -456,6 +493,8 @@ export class ChatDelivery {
             item.messageId = outcome.messageId;
             item.detail = '';
         }
+        else if (outcome.state === 'rejected' && outcome.isBack === true)
+            this.sendBack(item, outcome.detail);
         else if (outcome.state === 'rejected') {
             item.phase = 'failed';
             item.detail = outcome.detail;
@@ -468,6 +507,11 @@ export class ChatDelivery {
             this.active.delete(item.command.chatId);
             clearTimeout(this.watchdogs.get(item.id));
         }
+    }
+    /** `item` was written while its chat was separate, and the chat shares now (`why`): it's back in its box, with what waits behind it and was written then too. */
+    private sendBack(item: OutboxItem, why: string): void {
+        const then = this.items.filter(other => other === item || (other.command.chatId === item.command.chatId && other.phase === 'queued' && other.shares === 'separate'));
+        this.returned(this.takeOut(new Map(then.map(other => [other, why]))));
     }
     private observeHistory(): void {
         const histories = this.port?.getSnapshot().histories ?? {};
@@ -492,7 +536,7 @@ export class ChatDelivery {
         const outbox: SavedSend[] = [];
         for (const item of this.items)
             if (item.phase !== 'accepted')
-                outbox.push({ id: item.id, batchId: item.batchId, command: item.command, phase: item.phase, detail: item.detail });
+                outbox.push({ id: item.id, batchId: item.batchId, command: item.command, phase: item.phase, detail: item.detail, ...(item.shares ? { shares: item.shares } : {}) });
         try {
             this.persisted = this.port?.saveRecovery?.({ version: 1, drafts: [...this.drafts.values()], outbox }) ?? false;
         }

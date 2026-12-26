@@ -8,9 +8,10 @@
 //!
 //! **Reset** has three levels, each with a backup first:
 //!
-//! - `conversation`: the conversation, and what's told by its exchanges'
-//!   numbers: when the owner last went through their memory
-//!   ([`crate::memory_curated`]), and how far the memory loop read.
+//! - `conversation`: the main chat and every side chat, and what's told by
+//!   the main chat's exchanges' numbers: when the owner last went through
+//!   their memory ([`crate::memory_curated`]), and how far the memory loop
+//!   read.
 //! - `agent`: its mind as well: memory, goals, schedules and what it made.
 //!   Your API keys, sign-ins, security keys and codes stay.
 //! - `everything`: the lot, your keys in the vault included. Security keys
@@ -69,7 +70,7 @@ static LAST_BACKUP: OnceLock<Option<u64>> = OnceLock::new();
 /// How deep a reset goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
-    /// The conversation alone.
+    /// The conversations alone: the main chat's and every side chat's.
     Conversation,
     /// The conversation and the agent's mind.
     Agent,
@@ -92,10 +93,10 @@ impl Level {
     const fn takes(self) -> &'static str {
         match self {
             Self::Conversation => {
-                "This clears the conversation. Memory, goals, schedules and your keys stay."
+                "This clears the main chat and every side chat, and what a separate chat remembers. Shared memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
-                "This clears the conversation, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
+                "This clears the main chat and every side chat, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
             }
             Self::Everything => {
                 "This erases everything: the agent's data, and your API keys and sign-ins in the vault. Security keys aren't changed, and work again once you register them."
@@ -1475,6 +1476,180 @@ pub(crate) mod tests {
         assert_eq!(part_of("library"), Part::Mind);
     }
 
+    /// Brings back the backup at `file`, made with `key` and the keyring
+    /// `ring`, over what `config` has now, by way of `dir`.
+    fn brings_back(config: &Config, dir: &Path, key: &MasterKey, file: &Path) {
+        let all = places(config).unwrap();
+        let by_name: BTreeMap<&str, &Place> = all
+            .iter()
+            .map(|place| (place.name.as_str(), place))
+            .collect();
+        let mut opened = fs::File::open(file).unwrap();
+        assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
+        let mut reader = ArchiveReader::new(opened, key, b"ring").unwrap();
+        let staging = dir.join("staging");
+        fresh_staging(&staging).unwrap();
+        stage(&mut reader, &by_name, &staging).unwrap();
+        swap_in_for(config, &backed_up(places(config).unwrap()), &staging).unwrap();
+    }
+
+    /// `reset conversation` clears every chat, and says so (WO-078). A backup
+    /// made before brings each back, as it was, for the broker to serve.
+    #[test]
+    fn a_reset_clears_every_side_chat_and_a_backup_brings_them_back() {
+        use crate::conversation_store::side::SideChats;
+        use crate::conversation_store::{ConversationStore, Resumed};
+        use hatchling_core::conversation::{ChatExchange, Conversation};
+        for level in [Level::Conversation, Level::Agent] {
+            assert!(
+                level
+                    .takes()
+                    .starts_with("This clears the main chat and every side chat")
+            );
+        }
+        let (mut config, scratch, key) = crate::conversation_store::tests::kept("side-reset");
+        let keys = (key, b"ring".to_vec());
+        let key = &keys.0;
+        config.vault.root = scratch.0.join("vault");
+        fs::create_dir_all(&config.vault.root).unwrap();
+        let said = |words: &str| Conversation {
+            earlier: Vec::new(),
+            exchanges: vec![ChatExchange {
+                user: words.to_owned(),
+                assistant: String::from("yes"),
+            }],
+        };
+        let store = ConversationStore::of(&config, key).unwrap();
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let keep = |chat: Option<&str>, words: &str| {
+            let of = ConversationStore::of(&config, key).unwrap();
+            let of = of.in_chat(chat.map(str::to_owned));
+            assert!(of.keep_if(|| true, &said(words), None, None, None).unwrap());
+        };
+        let chats = SideChats::at_start(&config, key, &hub);
+        let (one, two) = (chats.open("One").unwrap().id, chats.open("Two").unwrap().id);
+        keep(None, "in main");
+        keep(Some(&one), "in one");
+        keep(Some(&two), "in two");
+        // What a separate chat remembers goes and comes with it (WO-082).
+        let notes = scratch.0.join("notes");
+        let own = || {
+            let talk = &config.scheduler.conversation;
+            let place = crate::memory_sealed::Place::of_chat(&notes, talk, &one);
+            crate::memory_sealed::open(place, key).unwrap()
+        };
+        let me = hatchling_memory::MemoryPrincipal {
+            peer_uid: 4242,
+            session_id: "session-1".parse().unwrap(),
+        };
+        let user = hatchling_memory::MemoryScope::User;
+        let item = "kept-1".parse().unwrap();
+        let always = hatchling_memory::RetentionPolicy::Keep;
+        own()
+            .write(&me, &user, &item, "Its own.", &[], always, 10)
+            .unwrap();
+        let remembers = || own().recall(&me, &user, &item, 11).unwrap().is_some();
+        let before = store.side_chats().unwrap();
+        // Each chat's numbers go and come with it too (WO-081).
+        let numbers = || {
+            [None, Some(&one), Some(&two)].map(|chat| {
+                let name =
+                    chat.map_or_else(|| String::from("numbers"), |id| format!("{id}-numbers"));
+                config.scheduler.conversation.join(name).exists()
+            })
+        };
+        assert_eq!(numbers(), [true; 3]);
+        let file = scratch.0.join("made.backup");
+        make_backup(&config, &keys, Some(&file)).unwrap();
+
+        clear_for(&config, Level::Conversation).unwrap();
+        let kept = fs::read_dir(&config.scheduler.conversation).unwrap();
+        let kept = kept.map(|entry| entry.unwrap().file_name());
+        assert!(
+            kept.into_iter()
+                .all(|name| name.to_string_lossy().starts_with('.')),
+            "something of a chat is left"
+        );
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert_eq!(SideChats::at_start(&config, key, &hub).all().len(), 0);
+        assert!(!remembers());
+        assert_eq!(numbers(), [false; 3]);
+
+        brings_back(&config, &scratch.0, key, &file);
+        assert_eq!(numbers(), [true; 3]);
+        assert!(store.side_chats().unwrap() == before, "the list isn't back");
+        let main = store.resume().unwrap();
+        assert!(main == said("in main"), "the main chat isn't back");
+        let served = SideChats::at_start(&config, key, &hub).all();
+        assert!(remembers(), "what a chat remembers isn't back");
+        for (side, (id, words)) in served.iter().zip([(&one, "in one"), (&two, "in two")]) {
+            assert_eq!(side.id, *id);
+            assert!(
+                side.start.resumed == Resumed::Kept(said(words)),
+                "a side chat isn't back"
+            );
+        }
+        assert_eq!(served.len(), 2);
+    }
+
+    /// From where on a run that shares is given a side chat, and which records
+    /// are of runs kept apart, come back with a backup (WO-082): no more is
+    /// given for it.
+    #[test]
+    fn a_backup_brings_back_from_where_on_a_chat_is_given() {
+        use crate::conversation_store::ConversationStore;
+        use hatchling_core::conversation::{ChatExchange, Conversation};
+        let (mut config, scratch, key) = crate::conversation_store::tests::kept("side-given-back");
+        let keys = (key, b"ring".to_vec());
+        let key = &keys.0;
+        config.vault.root = scratch.0.join("vault");
+        fs::create_dir_all(&config.vault.root).unwrap();
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let chats = crate::conversation_store::side::SideChats::at_start(&config, key, &hub);
+        let id = chats.open("One").unwrap().id;
+        let chat = || {
+            let of = ConversationStore::of(&config, key).unwrap();
+            of.in_chat(Some(id.clone()))
+        };
+        let says = |words: &str| ChatExchange {
+            user: words.to_owned(),
+            assistant: String::from("yes"),
+        };
+        let mut talk = Conversation::default();
+        for words in ["while separate", "since"] {
+            talk.exchanges.push(says(words));
+            let kept = chat().keep_if(|| true, &talk, None, None, None);
+            assert!(kept.unwrap());
+            if words == "while separate" {
+                assert_eq!(chat().start_afresh(), Ok(true));
+            }
+        }
+        let mut record = hatchling_core::run_record::RunRecord::new("run-000000000000000000000001");
+        record.apart = true;
+        let carried = chat().carry_if(|| true, &[record], false, false);
+        assert!(carried.unwrap());
+        let given = || {
+            let given = chat().given().of(talk.clone()).exchanges;
+            let records = chat().carried().unwrap().records;
+            let apart: Vec<bool> = records.iter().map(|record| record.apart).collect();
+            (given, apart)
+        };
+        let before = given();
+        assert_eq!(before, (vec![says("since")], vec![true]));
+        let file = scratch.0.join("made.backup");
+        make_backup(&config, &keys, Some(&file)).unwrap();
+        clear_for(&config, Level::Conversation).unwrap();
+        assert!(given() != before, "nothing was cleared");
+        brings_back(&config, &scratch.0, key, &file);
+        assert!(given() == before, "it's given something else");
+        // So do its numbers: with its index lost, they go on past them, and
+        // nothing that was said is given (WO-081).
+        let index = config.scheduler.conversation.join(format!("{id}-index"));
+        fs::remove_file(index).unwrap();
+        assert!(chat().next_number().unwrap() >= 2);
+        assert_eq!(given().0, []);
+    }
+
     /// A backup brought back over changes gives the state it was taken of,
     /// and a file added since goes.
     #[test]
@@ -1763,10 +1938,9 @@ pub(crate) mod tests {
                 crate::approved_script::ProposedScript::read(&path, b"print(1)\n".to_vec());
             let now = hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap();
             let made = crate::schedule_ops::script::create(
-                &config,
-                &key,
+                (&config, &key),
                 &when,
-                "Rain",
+                ("Rain", None),
                 &script.unwrap(),
                 now,
             );
@@ -1826,10 +2000,9 @@ pub(crate) mod tests {
             b"print(1)\n".to_vec(),
         );
         let made = crate::schedule_ops::script::create(
-            &config,
-            &key,
+            (&config, &key),
             &when,
-            "Rain",
+            ("Rain", None),
             &script.unwrap(),
             hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap(),
         );
@@ -1904,7 +2077,8 @@ pub(crate) mod tests {
         );
         let now = hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap();
         let script = script.unwrap();
-        let made = crate::schedule_ops::script::create(config, key, &when, "Rain", &script, now);
+        let made =
+            crate::schedule_ops::script::create((config, key), &when, ("Rain", None), &script, now);
         let hatchling_core::ScheduleResult::Created { id } = made else {
             unreachable!("the schedule wasn't made")
         };

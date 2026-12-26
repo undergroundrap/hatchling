@@ -266,6 +266,7 @@ mod tests {
             memory: crate::MemoryConfig {
                 root: PathBuf::new(),
                 grants: Vec::new(),
+                own: None,
             },
             artifacts: crate::ArtifactConfig::disabled(),
             spaces: crate::SpaceConfig::disabled(),

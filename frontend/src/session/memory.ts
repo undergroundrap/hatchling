@@ -4,7 +4,7 @@
 // confirmed, and whether the owner is asked if it's still so. Confirming is
 // never a Command: only the owner's own click on the page does it.
 import type { ReadRefusal } from './refusal.js';
-import type { CommandResult } from '../protocol/models.js';
+import type { CommandResult, MemoryEntry } from '../protocol/models.js';
 /** A kind of memory Hatchling records. */
 export type MemoryKind = 'owner' | 'guidance' | 'work' | 'pointer';
 /** Each kind of memory, as the page names it, in the page's order. */
@@ -293,7 +293,19 @@ export type MemoryForgottenView = {
     readonly kind: 'read';
     readonly entries: readonly ForgottenEntry[];
 };
+/** What a side chat keeps for itself (WO-082), as it was read: what's kept and what the agent forgot, the newest first of each; or why not. */
+export type ChatMemoryView = {
+    readonly kind: 'failed' | 'off';
+} | {
+    readonly kind: 'read';
+    readonly entries: readonly MemoryEntry[];
+    readonly forgotten: readonly ForgottenEntry[];
+};
 export interface MemoryDetailsPort {
+    /** The side chats that keep something of their own, by id: never what. */
+    inChats(): readonly string[];
+    /** Reads what the side chat `chatId` keeps for itself, now. */
+    ofChat(chatId: string): Promise<ChatMemoryView>;
     /** The details of the kept memory `id`, when it's listed. */
     of(id: string): MemoryDetail | undefined;
     /** Say the kept memory `id` is still so. */

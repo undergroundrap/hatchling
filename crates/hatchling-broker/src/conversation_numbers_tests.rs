@@ -1,11 +1,11 @@
 //! WO-081: an exchange's number is given once, whatever of the store is lost
 //! or can't be read, and whichever version ran in between.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
 use hatchling_core::run_record::{JobState, RunRecord};
-use hatchling_vault::{MasterKey, Secret, Store};
+use hatchling_vault::{MasterKey, SealedVault, Secret, Store};
 
 use super::super::said::{Before, Said, tests::new};
 use super::super::{INDEX, tests::kept};
@@ -309,7 +309,7 @@ fn only_an_index_that_went_back_is_passed_over() {
     let (config, _scratch, key) = kept("numbers-edge");
     let store = ConversationStore::of(&config, &key).unwrap();
     begun_again(&config, &key, 5, 0);
-    ConversationStore::reserve(&vault(&config, &key), 6);
+    ConversationStore::reserve(&vault(&config, &key).into(), 6);
     assert_eq!(noted(&config, &key), 5 + 1 + AHEAD);
     assert_eq!(keep(&store, "It snows."), 5);
     for (ahead, back) in [(0, false), (1, false), (2, true)] {
@@ -391,7 +391,10 @@ fn did() -> Vec<RunRecord> {
 fn goes_on_with_it(store: &ConversationStore<'_>, when: &str) {
     assert!(store.next_number().unwrap() >= 130, "{when}");
     assert!(store.carried().unwrap().records == did(), "{when}");
-    assert!(store.job_states().unwrap().contains_key("j1-1"), "{when}");
+    assert!(
+        store.job_states(true).unwrap().contains_key("j1-1"),
+        "{when}"
+    );
 }
 
 /// Stops the store at each step of `does`, one after the other: the next start
@@ -499,7 +502,7 @@ fn that_the_conversation_carries_none_goes_on_past_an_answer() {
     let store = ConversationStore::of(&config, &key).unwrap();
     begun_again(&config, &key, 2, 128);
     assert_eq!(store.carry_if(|| true, &[], true, false), Ok(true));
-    let vault = vault(&config, &key);
+    let vault = vault(&config, &key).into();
     let index = Index {
         next: 1,
         ..ConversationStore::index_or_new(&vault).unwrap()
@@ -513,4 +516,135 @@ fn that_the_conversation_carries_none_goes_on_past_an_answer() {
     ConversationStore::carry_on(&vault, &index, 126).unwrap();
     let after = ConversationStore::carried_in(&vault).unwrap();
     assert!(after.withheld && after.next == 0, "none is carried on");
+}
+
+/// "Delete what I wrote in this one" still reaches what was written before the
+/// numbers went on, and nothing of an earlier conversation.
+#[test]
+fn it_stays_the_conversation_the_messages_were_sent_in() {
+    let (config, _scratch, key) = kept("numbers-back-said");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let says = |text: &str| said.keep(&new(text), || true, || 0).unwrap();
+    says("In an earlier one.");
+    keep(&store, "In an earlier one.");
+    store.start_new(|| {}).unwrap();
+    says("Before.");
+    keep(&store, "Before.");
+    plants(&config, &key, br#"{"below":128}"#);
+    store.resume().unwrap();
+    assert!(store.next_number().unwrap() >= 128);
+    says("After.");
+    keep(&store, "After.");
+    let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert_eq!((gone.messages, gone.maybe), (2, false));
+    let left = said.read().unwrap().messages;
+    let left: Vec<_> = left.iter().map(|message| &*message.text).collect();
+    assert_eq!(left, ["In an earlier one."]);
+}
+
+/// Every file under `dir`, by its path there, and its bytes.
+fn files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(at) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for path in entries.map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_str().unwrap();
+                all.insert(name.to_owned(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    all
+}
+
+/// Of the files of `config`'s conversations and schedules, those that aren't
+/// as they were `before`.
+fn changed(config: &Config, before: &[BTreeMap<String, Vec<u8>>; 3]) -> BTreeSet<String> {
+    let now = all_files(config);
+    let differs = |(before, now): (&BTreeMap<_, _>, &BTreeMap<_, _>)| {
+        let names: BTreeSet<String> = before.keys().chain(now.keys()).cloned().collect();
+        let is = |name: &String| before.get(name) != now.get(name);
+        names.into_iter().filter(is).collect::<Vec<_>>()
+    };
+    before.iter().zip(&now).flat_map(differs).collect()
+}
+
+/// What the conversations, the schedules and the owner's choices are kept in.
+fn all_files(config: &Config) -> [BTreeMap<String, Vec<u8>>; 3] {
+    [
+        files(&config.scheduler.conversation),
+        files(&config.scheduler.root),
+        files(&config.scheduler.owner_dir()),
+    ]
+}
+
+/// Each chat counts its own exchanges (WO-078): one whose index is lost, or
+/// went back, goes on past its own numbers, however far another's got. Where a
+/// side chat's go on, nothing of the main chat's changes, nor when the owner
+/// last went through their memory, how far the memory loop read, or what a
+/// separate chat remembers (WO-082).
+#[test]
+fn each_chat_goes_on_from_its_own() {
+    use crate::memory_apply::{LoopState, keep_state};
+    let (config, scratch, key) = kept("numbers-chats");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let chats = super::super::side::SideChats::at_start(&config, &key, &hub);
+    let id = chats.open("a").unwrap().id;
+    let side = ConversationStore::of(&config, &key).unwrap();
+    let side = side.in_chat(Some(id.clone()));
+    // What the chat remembers for itself.
+    let me = hatchling_memory::MemoryPrincipal {
+        peer_uid: 4242,
+        session_id: "session-1".parse().unwrap(),
+    };
+    let notes = scratch.0.join("notes");
+    let own = crate::memory_sealed::Place::of_chat(&notes, &config.scheduler.conversation, &id);
+    let (user, item) = (hatchling_memory::MemoryScope::User, "kept-1".parse());
+    let always = hatchling_memory::RetentionPolicy::Keep;
+    let own = crate::memory_sealed::open(own, &key).unwrap();
+    own.write(&me, &user, &item.unwrap(), "Its own.", &[], always, 10)
+        .unwrap();
+    for number in 0..3 {
+        assert_eq!(keep(&main, "In the main one."), number);
+    }
+    assert_eq!(keep(&side, "In the side one."), 0);
+    crate::memory_curated::mark(&config.scheduler, 2).unwrap();
+    let read = LoopState {
+        read_to: Some(1),
+        ..LoopState::default()
+    };
+    keep_state(&config.scheduler, &key, &read).unwrap();
+
+    // The main chat's count got far, and its side one's index is lost.
+    plants(&config, &key, br#"{"below":900}"#);
+    let before = all_files(&config);
+    loses(&config, &[&format!("{id}-index")]);
+    let number = keep(&side, "Goes on.");
+    assert!((1..900).contains(&number), "{number}");
+    // The side one's went back.
+    let names = |raw: &str| format!("{id}-{raw}");
+    let far = Secret::new(br#"{"below":5000}"#.to_vec()).unwrap();
+    vault(&config, &key)
+        .store(&names(NUMBERS).parse().unwrap(), &far)
+        .unwrap();
+    side.resume().unwrap();
+    assert!(side.next_number().unwrap() >= 5000);
+    side.start_new(|| {}).unwrap();
+    assert!(keep(&side, "Goes on.") >= 5000);
+    let changed = changed(&config, &before);
+    assert!(changed.contains(&names(NUMBERS)) && changed.contains(&names(INDEX)));
+    let others: Vec<_> = changed
+        .iter()
+        .filter(|name| !name.starts_with(&names("")))
+        .collect();
+    assert!(others.is_empty(), "{others:?}");
+    // And the main one goes by its own alone.
+    assert!((900..5000).contains(&keep(&main, "Goes on.")));
 }

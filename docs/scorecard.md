@@ -40,7 +40,7 @@ What Hatchling really does on a fresh install, one row at a time.
 |---|---|---|
 | Main chat | ✅ | |
 | Stop a running turn | 🔵 | With a model on the same machine, [the model's server hung up on too](evidence/stop-ends-in-flight-call.md) |
-| Side chats | ❌ | |
+| Side chats | ⬜ | Files and calls are in the main chat only. What's unread is forgotten when the page is loaded again |
 | Search | ⬜ | Over what the app has loaded |
 | Choose or switch the model | 🔵 | A model on your machine, OpenAI, Anthropic or OpenRouter. [Switched at the terminal](evidence/wo066-slice5e-windows-several.md), not yet from the chat |
 

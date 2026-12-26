@@ -24,13 +24,14 @@ impl Owner {
     fn sends_at(&mut self, text: &str, marked: bool, at: i64) {
         let sent = New {
             chat: "",
+            apart: false,
             at,
             to: Some(LOCAL),
             marked,
             cut: None,
             text,
         };
-        let said = Said::of(&self.config, &self.key).unwrap();
+        let said = Said::of(&self.config, self.key).unwrap();
         said.keep(&sent, || true, || 0).unwrap();
         self.says(text);
     }
@@ -255,9 +256,9 @@ fn a_message_left_out_is_read_once_more_the_next_night() {
         more: true,
         ..state.clone()
     };
-    crate::memory_apply::keep_state(&owner.config.scheduler, &owner.key, &going).unwrap();
+    crate::memory_apply::keep_state(&owner.config.scheduler, owner.key, &going).unwrap();
     assert!(owner.run().reads.nothing(), "not tonight");
-    crate::memory_apply::keep_state(&owner.config.scheduler, &owner.key, &state).unwrap();
+    crate::memory_apply::keep_state(&owner.config.scheduler, owner.key, &state).unwrap();
     let mut second = owner.run();
     assert_eq!(handles(&second), both_sides(0));
     let applied = ends(&mut second, &answers(&[]), "run-2");
@@ -535,7 +536,7 @@ fn a_wish_that_waits_says_why() {
         let applied = ends(&mut run, &answers(&[answer(0, &[wish], None)]), "run-1");
         assert_eq!((applied.kept, applied.waiting), (0, 1), "case {at}");
         drop(run);
-        let waits = crate::review_queue::list(&owner.config.scheduler, &owner.key).unwrap();
+        let waits = crate::review_queue::list(&owner.config.scheduler, owner.key).unwrap();
         let says = waits.iter().any(|item| item.why.contains(why));
         assert!(says, "case {at}");
     }
@@ -579,7 +580,7 @@ fn a_wish_beside_messages_that_cant_be_read_waits() {
     let mut run = owner.run();
     let vault = hatchling_vault::SealedVault::open_in(
         &owner.config.scheduler.conversation,
-        &owner.key,
+        owner.key,
         hatchling_vault::Store::CONVERSATION,
     )
     .unwrap();
@@ -715,13 +716,13 @@ fn a_wish_that_is_kept_leaves_no_card_asking_for_it() {
             evidence: &[String::from("run:run-0")],
         };
         let now = hatchling_scheduler::Timestamp::now();
-        propose(&scheduler, &owner.key, &proposal, now).unwrap();
+        propose(&scheduler, owner.key, &proposal, now).unwrap();
     }
     let mut run = owner.run();
     let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
     assert_eq!((applied.kept, applied.waiting), (1, 0));
     drop(run);
-    let mut gone: Vec<bool> = list(&scheduler, &owner.key)
+    let mut gone: Vec<bool> = list(&scheduler, owner.key)
         .unwrap()
         .iter()
         .map(|item| {
@@ -785,3 +786,6 @@ fn guidance_from_a_message_that_isnt_kept_waits_for_what_came_later() {
         assert_eq!((applied.kept, applied.waiting), came, "case {at}");
     }
 }
+
+#[path = "memory_wish_sides_tests.rs"]
+mod sides;

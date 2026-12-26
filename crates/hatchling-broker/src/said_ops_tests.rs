@@ -525,14 +525,16 @@ fn a_deletion_without_an_end_beside_a_damaged_page_hides_nothing_after() {
 fn a_deletion_without_an_end_waits_for_the_last_page() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
     let mut unkept = 0;
-    for nth in 0.. {
-        let owner = Owner::new(&format!("ops-endless-wait-{nth}"));
+    // The read of that page alone, and with those after it: `times` in a row.
+    let (mut nth, mut times) = (0, 1);
+    loop {
+        let owner = Owner::new(&format!("ops-endless-wait-{times}-{nth}"));
         owner.sends("a", "The dentist is on Friday.");
         owner.plants("said-going", b"{}");
         // A folder in its place: the next page can't be written.
         let next = owner.config.scheduler.conversation.join("said-1");
         std::fs::create_dir(&next).unwrap();
-        fail_from(Step::Read, nth, 3);
+        fail_from(Step::Read, nth, times);
         owner.sends("b", "My aunt is called Vera.");
         let failed = fail_no_more();
         std::fs::remove_dir(&next).unwrap();
@@ -546,9 +548,11 @@ fn a_deletion_without_an_end_waits_for_the_last_page() {
         owner.sends("c", "The hall is free.");
         let there = (owner.kept().len(), given_to_runs(&owner));
         assert_eq!(there, (kept + 1, kept), "{nth}: what comes after is hidden");
-        if !failed {
-            break;
-        }
+        (nth, times) = match (failed, times) {
+            (true, _) => (nth + 1, times),
+            (false, 1) => (0, 3),
+            (false, _) => break,
+        };
     }
     assert!(unkept > 2, "{unkept}");
 }
@@ -716,7 +720,7 @@ fn a_deletion_that_cant_read_what_a_run_was_given_notes_the_rest() {
     let says = |said: &str| said.contains("dentist");
     let gone = Said::of(&owner.config, &owner.key)
         .unwrap()
-        .forget_what_says(|message| says(&message.text), &says);
+        .forget_what_says(|message| says(&message.text), &says, &|_| true);
     assert!(gone.is_err(), "it's said to be done");
     assert_eq!(owner.kept().len(), 1, "it's still listed");
     let still = store.for_loop().unwrap();
@@ -1074,6 +1078,7 @@ fn what_fills_a_page_to_the_byte_is_all_in_it() {
             conversation: 0,
             chat: String::new(),
             to: String::new(),
+            apart: false,
             marked: false,
             cut: None,
             text,
@@ -1087,6 +1092,7 @@ fn what_fills_a_page_to_the_byte_is_all_in_it() {
                 chat: "",
                 at: 1_000,
                 to: None,
+                apart: false,
                 marked: false,
                 cut: None,
                 text: &text,

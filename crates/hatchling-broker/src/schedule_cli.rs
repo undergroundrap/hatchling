@@ -209,6 +209,7 @@ pub fn ask(
         schema_version: UI_SCHEMA_VERSION,
         client: String::from("hatchling-broker schedule"),
         token: None,
+        side_chats: false,
     })?;
     let grants = match receive()? {
         UiResponse::Welcome { grants, .. } => grants,

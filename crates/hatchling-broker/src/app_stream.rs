@@ -93,67 +93,67 @@ impl AppStream {
         true
     }
 
-    /// Tells the app the step a chat run just started: the tool it is
+    /// Tells the app the step the main chat's run just started: the tool it is
     /// using, or none while it waits for its model. Whether an app was
     /// attached. It goes to the app alone, and isn't kept in the activity
     /// log: what a run did is written there when it ends.
-    pub fn step(&self, tool: Option<ToolUse>) -> bool {
-        self.step_with(tool, None, None)
+    #[cfg(test)]
+    pub(crate) fn step(&self, tool: Option<ToolUse>) -> bool {
+        self.step_with(None, tool, None, None)
     }
 
-    /// [`Self::step`], with the tokens the run's model has written so far
-    /// and the model its server is loading, when there are (#775).
+    /// Tells the app the step a run just started: the tool it is using, or
+    /// none while it waits for its model, with the tokens its model has
+    /// written so far and the model its server is loading, when there are
+    /// (#775). The run answers the side chat `side`, or, with none, the main
+    /// one (WO-078). Whether an app was attached. It goes to the app alone,
+    /// and isn't kept in the activity log: what a run did is written there
+    /// when it ends.
     pub fn step_with(
         &self,
+        side: Option<&str>,
         tool: Option<ToolUse>,
         tokens: Option<u64>,
         loading: Option<String>,
     ) -> bool {
-        let Some(bus) = self
-            .bus
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        else {
-            return false;
-        };
-        bus.push(
-            Timestamp::now().to_string(),
-            UiEventBody::AgentStep {
-                tool,
-                tokens,
-                loading,
-                estimated: false,
-                busy: false,
-            },
-        );
-        true
+        self.event(UiEventBody::AgentStep {
+            tool,
+            tokens,
+            loading,
+            estimated: false,
+            busy: false,
+            chat_id: side.map(str::to_owned),
+        })
     }
 
     /// Tells the app the tokens a chat run's model has written so far as
     /// an estimate, while it waits for its model's streamed reply: the
     /// run's count before the call and the call's events so far (WO-064).
-    /// The step stays the model's. Whether an app was attached.
-    pub fn estimate(&self, tokens: u64) -> bool {
+    /// The step stays the model's. Which chat the run answers is as in
+    /// [`Self::step_with`]. Whether an app was attached.
+    pub fn estimate(&self, side: Option<&str>, tokens: u64) -> bool {
         self.event(UiEventBody::AgentStep {
             tool: None,
             tokens: Some(tokens),
             loading: None,
             estimated: true,
             busy: false,
+            chat_id: side.map(str::to_owned),
         })
     }
 
     /// Tells the app that a chat run's model call was turned away for too
     /// many requests (#1066), with the tokens its model has written so far,
-    /// when there are any. Whether an app was attached.
-    pub fn busy(&self, tokens: Option<u64>) -> bool {
+    /// when there are any. Which chat the run answers is as in
+    /// [`Self::step_with`]. Whether an app was attached.
+    pub fn busy(&self, side: Option<&str>, tokens: Option<u64>) -> bool {
         self.event(UiEventBody::AgentStep {
             tool: None,
             tokens,
             loading: None,
             estimated: false,
             busy: true,
+            chat_id: side.map(str::to_owned),
         })
     }
 
@@ -171,22 +171,27 @@ impl AppStream {
         true
     }
 
-    /// Tells the app that the run answering the owner took `count` more
-    /// of their messages into it. Whether an app was attached.
-    pub fn joined(&self, count: u32) -> bool {
-        let Some(bus) = self
+    /// The side chat `id` was deleted (WO-078): no app is told anything more
+    /// of it.
+    pub fn forget_chat(&self, id: &str) {
+        let bus = self
             .bus
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        else {
-            return false;
-        };
-        bus.push(
-            Timestamp::now().to_string(),
-            UiEventBody::MessagesJoined { count },
-        );
-        true
+            .clone();
+        if let Some(bus) = bus {
+            bus.forget_chat(id);
+        }
+    }
+
+    /// Tells the app that the run answering the owner took `count` more
+    /// of their messages into it. Which chat it answers, and they were sent
+    /// in, is as in [`Self::step_with`]. Whether an app was attached.
+    pub fn joined(&self, side: Option<&str>, count: u32) -> bool {
+        self.event(UiEventBody::MessagesJoined {
+            count,
+            chat_id: side.map(str::to_owned),
+        })
     }
 }
 
@@ -237,23 +242,63 @@ mod tests {
     #[test]
     fn messages_a_run_took_are_told_to_the_app_once_one_is_attached() {
         let stream = AppStream::default();
-        assert!(!stream.joined(2), "no app yet: nothing sent");
+        assert!(!stream.joined(None, 2), "no app yet: nothing sent");
         let bus = Arc::new(Bus::starting_at(1));
         stream.attach(Arc::clone(&bus));
-        assert!(stream.joined(2));
-        assert!(stream.joined(1));
-        let told: Vec<u32> = bus
+        assert!(stream.joined(None, 2));
+        assert!(stream.joined(Some("chat-1"), 1));
+        let told: Vec<(u32, Option<String>)> = bus
             .after(None)
             .into_iter()
             .filter_map(|event| {
-                if let UiEventBody::MessagesJoined { count } = event.body {
-                    Some(count)
+                if let UiEventBody::MessagesJoined { count, chat_id } = event.body {
+                    Some((count, chat_id))
                 } else {
                     None
                 }
             })
             .collect();
-        assert_eq!(told, [2, 1]);
+        assert_eq!(told, [(2, None), (1, Some(String::from("chat-1")))]);
+    }
+
+    /// Whatever a step says, it names the chat its run answers: the main one
+    /// by naming none (WO-078).
+    #[test]
+    fn a_step_names_the_side_chat_its_run_answers() {
+        let stream = AppStream::default();
+        let bus = Arc::new(Bus::starting_at(1));
+        stream.attach(Arc::clone(&bus));
+        for side in [None, Some("chat-1")] {
+            assert!(stream.step_with(side, None, Some(1), None));
+            assert!(stream.estimate(side, 2));
+            assert!(stream.busy(side, Some(3)));
+        }
+        let told: Vec<(Option<u64>, Option<String>)> = bus
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::AgentStep {
+                    tokens, chat_id, ..
+                } = event.body
+                {
+                    Some((tokens, chat_id))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let side = || Some(String::from("chat-1"));
+        assert_eq!(
+            told,
+            [
+                (Some(1), None),
+                (Some(2), None),
+                (Some(3), None),
+                (Some(1), side()),
+                (Some(2), side()),
+                (Some(3), side()),
+            ]
+        );
     }
 
     #[test]

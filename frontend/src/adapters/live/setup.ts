@@ -2,13 +2,13 @@
 // owner comes back from their terminal. Only the broker says; this app never
 // guesses, and what it reads is counts and a date, never a key.
 import { refusalOf } from '../../session/refusal.js';
-import type { LiveClient } from './client.js';
-import type { ActionRefusal, MissedFire, RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
+import type { LiveClient, Refusal } from './client.js';
+import type { MissedFire, RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
 import type { AwayAfterView, AwayOutcome, MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
 const REFUSED = 'Hatchling couldn’t say what’s set up. `hatchling-broker doctor`, run as root, checks everything.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a pause or resume was refused, in words. */
-const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<ActionRefusal, string>>>> = {
+const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<Refusal | 'too_big', string>>>> = {
     pause: {
         not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
         bad_request: 'Hatchling didn’t understand the request: this app and Hatchling may be different versions.',
@@ -25,7 +25,7 @@ const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<ActionR
     },
 };
 /** Why the away setting was refused, in words. */
-const AWAY_REFUSED: Readonly<Record<ActionRefusal, string>> = {
+const AWAY_REFUSED: Readonly<Record<Refusal | 'too_big', string>> = {
     not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
     bad_request: 'Hatchling didn’t take that setting: this app and Hatchling may be different versions.',
     not_granted: 'Only you can set when Hatchling pauses itself, from your own app.',

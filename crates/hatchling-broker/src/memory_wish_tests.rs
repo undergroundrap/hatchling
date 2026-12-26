@@ -53,6 +53,7 @@ fn said(messages: &[&str]) -> Said {
             at: SAID + i64::try_from(id * 60).unwrap(),
             conversation: 0,
             chat: String::new(),
+            apart: false,
             to: String::new(),
             marked: false,
             cut: None,

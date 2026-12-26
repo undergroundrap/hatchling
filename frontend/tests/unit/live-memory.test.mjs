@@ -490,6 +490,26 @@ test('what the agent forgot reads in the page\'s words, and restoring reads both
     await unread.live.opened();
     assert.equal(unread.live.forgotten().kind, 'failed');
 });
+test('what a side chat keeps for itself is read whole, and which chats keep some is said with the list (WO-082)', async () => {
+    const page = (next, ...items) => memory({ result: 'listed', kept: items, ...(next === null ? {} : { next }) });
+    const { client, live } = surface([
+        memory({ result: 'listed', kept: [], in_chats: ['chat-1'] }),
+        page('10/chat-1/a', kept('chat-1/a', 'It’s a surprise.')), page(null, kept('chat-1/b', 'For Ines.')),
+        forgot({ id: 'chat-1/c', content: 'On Friday.', forgotten_at: AT, until: AT + 30 * 86400 }),
+        listed(), memory({ result: 'failed' }), memory({ result: 'off' }), memory({ result: 'off' }),
+    ]);
+    assert.deepEqual(live.inChats(), []);
+    await live.refresh();
+    assert.deepEqual([live.inChats(), live.entries()], [['chat-1'], []]);
+    const own = await live.ofChat('chat-1');
+    assert.deepEqual([own.kind, own.entries.map(({ id }) => id), own.forgotten.map(({ id }) => id)], ['read', ['chat-1/a', 'chat-1/b'], ['chat-1/c']]);
+    assert.deepEqual(live.entries(), [], 'and none of it is on the Memory page');
+    assert.deepEqual(client.sent.map(({ op }) => op), [{ op: 'list' }, { op: 'list', chat_id: 'chat-1' }, { op: 'list', after: '10/chat-1/a', chat_id: 'chat-1' }, { op: 'recently_forgotten', chat_id: 'chat-1' }]);
+    assert.deepEqual(await live.ofChat('chat-1'), { kind: 'failed' });
+    assert.deepEqual(await live.ofChat('chat-1'), { kind: 'off' });
+    await live.refresh();
+    assert.deepEqual(live.inChats(), [], 'memory is off: none');
+});
 test('setting the mode says what it is now, or why it is not set', async () => {
     const { client, live } = surface([listed(), moded('ask'), looped(), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
     client.set('ready');

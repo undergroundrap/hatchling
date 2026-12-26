@@ -225,6 +225,7 @@ fn session(root: &Path, skills: Arc<Skills>) -> R<UnixStream> {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),

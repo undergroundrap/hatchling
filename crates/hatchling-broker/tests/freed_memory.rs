@@ -235,6 +235,7 @@ fn holding(name: &str, key: &MasterKey) -> (Scratch, Config) {
         memory: MemoryConfig {
             root: PathBuf::new(),
             grants: Vec::new(),
+            own: None,
         },
         artifacts: ArtifactConfig::disabled(),
         goals: hatchling_broker::GoalsConfig::disabled(),

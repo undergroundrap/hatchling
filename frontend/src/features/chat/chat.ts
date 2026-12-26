@@ -15,6 +15,7 @@ import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent, offersAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
+import { askedElsewhere, chatTurn, isSideChat, onlyInMain, unknownChat, waitingWords, waitsFor } from './side-chats.js';
 import { addFiles, fewEnough, fileTray, givenFileCard, offersFiles, pickFiles, wordlessNote } from './file-in.js';
 import { takeDrops } from './file-drop.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
@@ -24,6 +25,7 @@ import type { Part } from '../../app/chat-part.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
+import { workingMark } from '../../components/working-mark.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
 import { button, emptyState, iconButton, menu, pill } from '../../components/ui.js';
@@ -32,6 +34,12 @@ import { whySentBack } from './model-wait.js';
 import { purchaseCard } from './purchase-card.js';
 export function renderChat(ctx: AppContext): HTMLElement {
     const chat = ctx.state.chats.find((item) => item.id === ctx.ui.chatId);
+    if (!chat && ctx.sideChats?.mayHave(ctx.ui.chatId)) {
+        const connection = connectionBanner(ctx);
+        // What it's called isn't known, nor whether there's anything to start anew in it.
+        const unknown = { id: ctx.ui.chatId, title: 'Side chat', channelId: null, pinned: false, archived: true, unread: false };
+        return h('section', { class: `chat-view${connection ? ' has-chat-notice' : ''}`, 'data-scroll': `view-${ctx.ui.chatId}` }, renderChatHeader(ctx, unknown), h('div', { class: 'chat-notices' }, connection), unknownChat(ctx));
+    }
     if (!chat)
         return h('section', { class: 'chat-view' }, renderChatHeader(ctx, undefined), emptyState('chat', 'This conversation is not available.', 'Open Chats to choose an available conversation.'));
     const history = ctx.delivery.history(chat.id);
@@ -63,6 +71,8 @@ export function renderChat(ctx: AppContext): HTMLElement {
         const isLive = ctx.state.mode === 'live';
         takeDrops(view, isLive ? 'Drop files here to give them to Hatchling' : 'Drop files here to attach them', files => isLive ? addFiles(ctx, chat.id, files) : importFiles(ctx, chat.id, files), () => ctx.toast('A folder can’t be added. Choose the files in it, or put it in an archive first.', true));
     }
+    else if (isSideChat(ctx, chat.id))
+        takeDrops(view, 'Files go in the main chat', null, () => onlyInMain(ctx, 'files'));
     // On a call the picture is the call's own.
     if (offersAgent(ctx) && ctx.call?.current().kind !== 'on')
         view.append(floatingAgent(ctx));
@@ -329,8 +339,9 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
             void send();
         }
     });
-    // Live, a file goes to the agent's own computer, in the main chat alone.
-    const attach = ctx.state.mode === 'live' ? iconButton('plus', 'Give Hatchling files', () => pickFiles(ctx), 'give-file-button') : menu('Add attachments or voice', [
+    // Live, a file goes to the agent's own computer, in the main chat alone: another chat says so.
+    const isSide = isSideChat(ctx, ctx.ui.chatId);
+    const attach = ctx.state.mode === 'live' ? iconButton('plus', 'Give Hatchling files', () => isSide ? onlyInMain(ctx, 'files') : pickFiles(ctx), 'give-file-button') : menu('Add attachments or voice', [
         { label: 'Add a photo', icon: 'image', action: () => chooseFile(ctx, true) },
         { label: 'Attach a file', icon: 'paperclip', action: () => chooseFile(ctx, false) },
         { label: 'Voice note preview', icon: 'audio', action: () => openVoice(ctx, 'note') },
@@ -344,9 +355,18 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const microphone = iconButton('mic', 'Voice dictation preview', () => openVoice(ctx, 'dictation'));
     // While the agent works, the send button's place, left of the
     // microphone, holds Stop (#777), until the owner types: then it's Send.
-    const working = turnAction(ctx.state.mode, ctx.state.turn) === 'stop';
+    const turn = chatTurn(ctx, ctx.ui.chatId);
+    // A message that waits for another chat's run has none of its own to stop.
+    const waited = turn === 'idle' ? null : waitsFor(ctx, ctx.ui.chatId);
+    const working = waited === null && turnAction(ctx.state.mode, turn) === 'stop';
     const stopButton = h('button', { class: 'stop-button glyph-only', id: 'stop-turn', 'data-focus-next': 'message-input main', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
-    stopButton.addEventListener('click', () => { void ctx.run({ type: 'turn.interrupt' }); });
+    stopButton.addEventListener('click', () => {
+        // The Command names no chat: it's the main one's.
+        if (isSide)
+            void ctx.sideChats?.stop(ctx.ui.chatId).then(result => ctx.toast(result.message, !result.ok));
+        else
+            void ctx.run({ type: 'turn.interrupt' });
+    });
     const wordless = h('p', { class: 'file-tray-note', id: 'file-tray-wordless' }, wordlessNote(ctx.tray?.count(ctx.ui.chatId) ?? 1));
     const updateComposer = (): void => {
         const hasContent = input.value.trim().length > 0 || ctx.ui.attachmentNames.length > 0 || hasGiven();
@@ -362,7 +382,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const call = callButton(ctx, 'composer');
     if (isGoing && attach instanceof HTMLButtonElement)
         attach.disabled = true;
-    form.append(...(offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? call === null ? [] : [call] : [microphone]));
+    form.append(...(isSide || offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? call === null ? [] : [call] : [microphone]));
     updateComposer();
     const area = h('div', { class: 'composer-area' });
     const notice = outboxNotice(ctx);
@@ -380,15 +400,22 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const failed = item.phase === 'failed';
         area.append(h('div', { class: `file-import-status ${failed ? 'failed' : ''}`, role: 'status' }, h('span', { class: failed ? 'status-glyph' : 'status-glyph is-spinning' }, icon(failed ? 'warning' : 'refresh', 14)), h('span', {}, failed ? `${item.file.name}: ${item.error}` : `Preparing ${item.file.name}…`), failed ? button('Retry file', () => { void importLocalFile(ctx, item.id); }, { variant: 'link', id: `retry-import-${item.id}` }) : null, iconButton('close', `Remove ${item.file.name}`, () => { ctx.ui.fileImports.delete(item.id); ctx.render(); })));
     }
-    if (ctx.state.turn !== 'idle') {
+    if (waited !== null)
+        area.append(waitingWords(ctx, waited));
+    else if (turn === 'working' && ctx.usage?.isAsking(ctx.ui.chatId) === true)
+        area.append(h('div', { class: 'turn-state', id: 'waits-for-owner', role: 'status' }, icon('shield', 14), 'Waiting for your answer'));
+    else if (turn !== 'idle') {
         // Live, the broker says what the run is doing: the chat says that, and how long it has been.
-        const running = ctx.state.mode === 'live' && ctx.state.turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
-        const stateLabel = ctx.state.turn === 'working' ? running?.statusTitle ?? 'Working on it' : ctx.state.turn === 'awaiting' ? 'Waiting for your confirmation' : ctx.state.turn === 'interrupted' ? 'Interrupted — context saved' : 'Stalled — waiting on a source';
-        area.append(h('div', { class: 'turn-state', role: 'status' }, ctx.state.turn === 'working' ? workingMark() : icon('pause', 14), ctx.state.turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt) : null, writtenWords(ctx), turnButton(ctx)));
-        const waiting = ctx.state.turn === 'working' ? ctx.usage?.waitingSince(ctx.ui.chatId) ?? null : null;
+        const running = ctx.state.mode === 'live' && turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
+        const stateLabel = turn === 'working' ? running?.statusTitle ?? 'Working on it' : turn === 'awaiting' ? 'Waiting for your confirmation' : turn === 'interrupted' ? 'Interrupted — context saved' : 'Stalled — waiting on a source';
+        area.append(h('div', { class: 'turn-state', role: 'status' }, turn === 'working' ? workingMark() : icon('pause', 14), turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor(ctx.ui.chatId)) : null, writtenWords(ctx), turnButton(ctx)));
+        const waiting = turn === 'working' ? ctx.usage?.waitingSince(ctx.ui.chatId) ?? null : null;
         if (waiting !== null)
             area.append(afterQuiet(waiting, QUIET_WORDS));
     }
+    const elsewhere = askedElsewhere(ctx);
+    if (elsewhere)
+        area.append(elsewhere);
     if (ctx.ui.attachmentNames.length)
         area.append(h('div', { class: 'attached-files' }, ...ctx.ui.attachmentNames.map((id) => h('span', { class: 'attachment-chip' }, icon('file', 14), ctx.state.artifacts.find((item) => item.id === id)?.title ?? 'Local file', iconButton('close', 'Remove attachment', () => { ctx.ui.attachmentNames = ctx.ui.attachmentNames.filter((item) => item !== id); ctx.render(); })))));
     const approval = renderTaskApprovalQueue(ctx) ?? domainApprovalNotice(ctx);
@@ -426,7 +453,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
 }
 /** What the model has written so far for the run working in this chat, as the broker counted it (#775). */
 function writtenWords(ctx: AppContext): HTMLElement | null {
-    const written = ctx.state.turn === 'working' ? ctx.usage?.written(ctx.ui.chatId) ?? null : null;
+    const written = chatTurn(ctx, ctx.ui.chatId) === 'working' ? ctx.usage?.written(ctx.ui.chatId) ?? null : null;
     return written === null ? null : h('span', { class: 'turn-tokens' }, `· ${TOKENS.format(written)} tokens`);
 }
 /** Tokens, as the status line says them: 2.1K. */
@@ -441,26 +468,7 @@ export function turnAction(mode: AppContext['state']['mode'], turn: AppContext['
 }
 /** The status line's own choice: Resume, in the demo, once a run is paused. Stop is the composer's button. */
 function turnButton(ctx: AppContext): HTMLElement | null {
-    return turnAction(ctx.state.mode, ctx.state.turn) === 'resume' ? button('Resume', () => { void ctx.run({ type: 'turn.resume' }); }, { variant: 'link' }) : null;
-}
-/**
- * While the agent works: six dots on an orbit tilted away from the owner,
- * turning, so the nearer ones are larger, each brightening in turn, around a
- * core that glows. Hatchling's own warm colour. Still for anyone who asks for
- * less motion.
- */
-function workingMark(): HTMLElement {
-    const orbit = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    for (const [key, value] of Object.entries({ viewBox: '0 0 20 20', width: '20', height: '20', class: 'working-orbit', 'aria-hidden': 'true', focusable: 'false' }))
-        orbit.setAttribute(key, value);
-    for (let dot = 0; dot < 6; dot++) {
-        const angle = (dot * Math.PI) / 3;
-        const circle = document.createElementNS(orbit.namespaceURI, 'circle');
-        for (const [key, value] of Object.entries({ cx: (10 + 7 * Math.sin(angle)).toFixed(2), cy: (10 - 7 * Math.cos(angle)).toFixed(2), r: '2', fill: 'currentColor' }))
-            circle.setAttribute(key, value);
-        orbit.append(circle);
-    }
-    return h('span', { class: 'working-mark' }, orbit, h('span', { class: 'working-core' }));
+    return turnAction(ctx.state.mode, chatTurn(ctx, ctx.ui.chatId)) === 'resume' ? button('Resume', () => { void ctx.run({ type: 'turn.resume' }); }, { variant: 'link' }) : null;
 }
 /** Stop: a rounded square, filled (#777). */
 function stopGlyph(): SVGSVGElement {

@@ -120,4 +120,8 @@ export interface UsagePort {
      * that the model is at work, and not that it's loading. None otherwise.
      */
     waitingSince(chatId: string): string | null;
+    /** Whether the run working in chat `chatId` waits for the owner to answer what it asked. */
+    isAsking(chatId: string): boolean;
+    /** How long that run had waited for the owner's answers before, in milliseconds, by the broker's times: none where the app can't tell. */
+    askedFor(chatId: string): number | null;
 }

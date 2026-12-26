@@ -24,8 +24,9 @@ export function parseRecovery(raw: string | null): ChatRecovery | null {
             if (!command || (command.type !== 'chat.send' && command.type !== 'chat.attach') || !['queued', 'sending', 'failed', 'unconfirmed'].includes(String(phase)))
                 continue;
             ids.add(item['id']);
+            const shares = item['shares'] === 'shared' || item['shares'] === 'separate' ? { shares: item['shares'] } as const : {};
             // A page disappearing during a request does not establish that it failed.
-            outbox.push({ id: item['id'], batchId: item['batchId'], command, phase: phase === 'failed' ? 'failed' : phase === 'queued' ? 'queued' : 'unconfirmed', detail: item['detail'] });
+            outbox.push({ id: item['id'], batchId: item['batchId'], command, phase: phase === 'failed' ? 'failed' : phase === 'queued' ? 'queued' : 'unconfirmed', detail: item['detail'], ...shares });
         }
         return { version: 1, drafts, outbox };
     }

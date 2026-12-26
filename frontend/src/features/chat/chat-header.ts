@@ -2,7 +2,8 @@ import type { AppContext } from '../../app/context.js';
 import type { Chat, DeepReadonly } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { iconButton, menu } from '../../components/ui.js';
+import { button, iconButton, menu } from '../../components/ui.js';
+import { chatMemory, isSeparate } from './chat-memory.js';
 import { setChatNavigationOpen } from './chat-navigation.js';
 /** Main is a destination, not the browser's previous entry or the agent's display name. */
 export function chatBreadcrumb(chat: Pick<Chat, 'id' | 'title'> | undefined): {
@@ -40,6 +41,12 @@ export function renderChatHeader(ctx: AppContext, chat: DeepReadonly<Chat> | und
         toggle.dataset['tooltip'] = breadcrumb.label;
     toggle.addEventListener('click', () => setChatNavigationOpen(ctx, !ctx.ui.navOpen, true));
     group.append(toggle);
+    // Quiet, and the way to change it.
+    if (chat && isSeparate(ctx, chat.id) && !browserOpen) {
+        const separate = button('Separate', () => chatMemory(ctx, chat), { variant: 'link', id: 'chat-separate', className: 'chat-separate' });
+        separate.setAttribute('aria-label', `Separate: memory in “${chat.title}”`);
+        group.append(separate);
+    }
     // The owner's reset of what the agent is given: the messages stay, the agent forgets them.
     const port = ctx.conversations;
     if (port && chat && !browserOpen && !chat.archived && chat.channelId === null) {

@@ -93,7 +93,7 @@ fn waiting(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
 /// `copies` the loop found, the broker's record of recalls begun now.
 fn card_at(config: &Config, key: &MasterKey, copies: &[String], at: u64) -> Option<String> {
     crate::memory_sealed::note_recalled(
-        &config.memory.root,
+        config.memory.place(),
         &BTreeSet::from([String::from("record-start")]),
         now(),
     )
@@ -176,7 +176,7 @@ fn what_is_due_comes_first_and_what_is_used_is_left() {
     let used = kept(&config, "They take the bus.");
     let at = now() + IDLE_SECS + 10 * DAY;
     let bare = used.trim_start_matches("user/").to_owned();
-    crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::from([bare]), at - DAY)
+    crate::memory_sealed::note_recalled(config.memory.place(), &BTreeSet::from([bare]), at - DAY)
         .unwrap();
     card_at(&config, &key, &[], at).unwrap();
     let item = waiting(&config, &key).into_iter().next().unwrap();
@@ -214,6 +214,7 @@ fn written<'c>(
         chat: "",
         at: 100,
         to: None,
+        apart: false,
         marked: false,
         cut: None,
         text,
@@ -294,9 +295,13 @@ fn only_what_the_owner_chose_is_forgotten() {
     assert_eq!(choice(&cat), Some(TidyChoice::Kept));
     assert_eq!(messages.read().unwrap().messages.len(), 1);
     let listed = |config: &Config| {
-        if let KeptResult::Listed { kept, .. } =
-            crate::memory_keep::handle_kept_op(config, &KeptOp::List { after: None })
-        {
+        if let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+            config,
+            &KeptOp::List {
+                after: None,
+                chat_id: None,
+            },
+        ) {
             kept.into_iter().map(|kept| kept.id).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -355,9 +360,13 @@ fn a_memory_changed_since_the_card_is_not_forgotten() {
         item.candidates.first().and_then(|c| c.choice),
         Some(TidyChoice::Changed)
     );
-    let KeptResult::Listed { kept, .. } =
-        crate::memory_keep::handle_kept_op(&config, &KeptOp::List { after: None })
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        &config,
+        &KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
+    ) else {
         unreachable!("not listed");
     };
     assert!(kept.iter().any(|kept| kept.id == due), "still kept");
@@ -868,7 +877,7 @@ fn a_card_too_large_to_keep_is_made_smaller() {
         kept(&config, &format!("Note {at:02}."));
     }
     crate::memory_sealed::note_recalled(
-        &config.memory.root,
+        config.memory.place(),
         &BTreeSet::from([String::from("record-start")]),
         now(),
     )

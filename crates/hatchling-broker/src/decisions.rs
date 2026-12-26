@@ -28,6 +28,32 @@ pub fn list(path: &Path) -> Vec<DecisionRecord> {
     crate::kept_log::list(path)
 }
 
+/// What's kept of a decision whose words went with the separate chat it was
+/// asked in.
+pub const ASKED_APART: &str = "Asked in a separate chat you deleted";
+
+/// Lets go of what the decisions at `path` say of the side chat `chat`, which
+/// is being deleted (WO-082).
+///
+/// That's of each asked while it was kept separate, and of all of them when it
+/// `is_apart` now. That there was one, what was decided, and when, stay. What was asked while it shared stays whole, as it does for any
+/// other chat.
+///
+/// # Errors
+///
+/// Returns the error if they can't be read or written: the words may still be
+/// there.
+pub fn forget_words(path: &Path, chat: &str, is_apart: bool) -> std::io::Result<()> {
+    crate::kept_log::change(path, |record: &DecisionRecord| {
+        let of_chat = record.chat_id.as_deref() == Some(chat);
+        (of_chat && (is_apart || record.apart)).then(|| DecisionRecord {
+            summary: String::from(ASKED_APART),
+            fields: Vec::new(),
+            ..record.clone()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,6 +62,7 @@ mod tests {
     fn decided(id: usize, decision: Decision) -> DecisionRecord {
         DecisionRecord {
             confirmation_id: format!("req-{id}"),
+            chat_id: None,
             summary: String::from("Remember this about you?"),
             fields: vec![ConfirmationField {
                 label: String::from("What it would remember"),
@@ -45,7 +72,45 @@ mod tests {
             }],
             decision,
             decided_at: String::from("2026-11-03T12:00:00Z"),
+            apart: false,
         }
+    }
+
+    /// A separate chat's words go with it (WO-082), and those asked while a
+    /// chat was separate though it shares now. Nobody else's do, and that
+    /// something was decided, and when, stays.
+    #[test]
+    fn the_words_asked_in_a_separate_chat_go_with_it() {
+        let dir = scratch("apart");
+        let path = dir.join("schedules.decisions");
+        forget_words(&path, "chat-1", true).unwrap();
+        let asked = |id, chat: Option<&str>, apart| DecisionRecord {
+            chat_id: chat.map(str::to_owned),
+            apart,
+            ..decided(id, Decision::Deny)
+        };
+        let of = |chat| [asked(1, chat, false), asked(2, chat, true)];
+        let all = [of(None), of(Some("chat-1")), of(Some("chat-2"))].concat();
+        for one in &all {
+            record(&path, one);
+        }
+        let words = || -> Vec<bool> {
+            let listed = list(&path).into_iter().rev();
+            listed.map(|one| one.summary != ASKED_APART).collect()
+        };
+        assert_eq!(words(), [true; 6]);
+        forget_words(&path, "chat-1", false).unwrap();
+        assert_eq!(words(), [true, true, true, false, true, true]);
+        forget_words(&path, "chat-1", true).unwrap();
+        assert_eq!(words(), [true, true, false, false, true, true]);
+        let gone = list(&path).into_iter().nth(2).unwrap();
+        let kept = DecisionRecord {
+            summary: String::from(ASKED_APART),
+            fields: Vec::new(),
+            ..asked(2, Some("chat-1"), true)
+        };
+        assert_eq!(gone, kept);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {

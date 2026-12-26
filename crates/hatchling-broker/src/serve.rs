@@ -28,6 +28,7 @@ use hatchling_vault::OpensStores;
 use zeroize::Zeroizing;
 
 use crate::cell::cgroup_parent;
+use crate::conversation_store::side::SideChats;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
@@ -201,11 +202,17 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     if crate::broker_user::drop_to_broker()? {
         let _swept = crate::sweep::sweep_at_start(config, redaction.as_ref());
     }
+    // With tracing off, what it had kept goes, unopened (WO-060): it's no
+    // store now. As the broker's own user, whose it is.
+    crate::trace_store::remove_left_at_start(config);
     // Memory and goals, sealed where they live (WO-047): an install's
     // plaintext moved in first, then the keys every read opens them
     // with. As the broker's own user, whose they are: the plaintext's
     // directories are that user's, and root needn't touch them.
     crate::held_keys::start(config, &key)?;
+    // Where runs' traces are kept is held for this broker's life: another one
+    // on the same scheduler directory, with tracing off, leaves them.
+    let _traces = crate::trace_store::hold(config, &key);
     // The sites the owner blocked, so a list that can't be read is in the log
     // and doctor before anything asks for a site (WO-077).
     crate::site_blocks::read_at_start(config, &key);
@@ -237,6 +244,11 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
         );
         Agents::Cell(cell)
     };
+    let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
+    // The owner's side chats (WO-078): read before the app or a run is
+    // served any. One left half removed goes, chat ingress or not.
+    let sides = SideChats::starting(config, &key, hub);
+    let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The gate's rules borrow the keys on a thread of their own
         // (see `crate::output_gate`): the gate only queues work for them.
@@ -251,9 +263,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             scope.spawn(move || operator.serve());
         }
         if let Some(api) = &api {
-            let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
             let key = &key;
-            scope.spawn(move || api.serve(config, key, skills, hub));
+            scope.spawn(move || api.serve(config, key, skills, hub, sides));
             // The worker that runs what the owner approves in the app
             // (WO-027): approvals come only from the owner's sockets, so
             // it runs beside them.
@@ -266,7 +277,7 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             config,
             &key,
             skills,
-            ingress.as_ref(),
+            (ingress.as_ref(), sides),
             devices.as_ref(),
         )
     })
@@ -436,12 +447,14 @@ pub fn serve_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = SideChats::starting(config, key, hub);
     serve_agents(
         Agents::Listener(listener),
         config,
         key,
         skills,
-        ingress,
+        (ingress, sides.as_ref()),
         devices,
     )
 }
@@ -461,7 +474,16 @@ pub fn serve_cell_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
-    serve_agents(Agents::Cell(cell), config, key, skills, ingress, devices)
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = SideChats::starting(config, key, hub);
+    serve_agents(
+        Agents::Cell(cell),
+        config,
+        key,
+        skills,
+        (ingress, sides.as_ref()),
+        devices,
+    )
 }
 
 /// Serves `agents`, and everything beside them, forever.
@@ -470,7 +492,7 @@ fn serve_agents(
     config: &Config,
     key: &dyn OpensStores,
     skills: &Skills,
-    ingress: Option<&crate::ingress::Ingress>,
+    (ingress, sides): (Option<&crate::ingress::Ingress>, Option<&SideChats<'_>>),
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
     // Scoped threads, not detached: the `&dyn OpensStores` borrow crosses
@@ -478,19 +500,24 @@ fn serve_agents(
     // discipline holds — every session borrows the broker's one set of keys.
     // The scope never exits: the accept loop diverges.
     let slots = crate::connections::ConnectionSlots::new(config.max_connections);
+    let hub = ingress.map(crate::ingress::Ingress::hub);
     std::thread::scope(|scope| {
         // The trust-roots watcher: rotation without a restart (see
         // `crate::trust_roots`). It returns at once when skills are off.
         scope.spawn(|| skills.watch(crate::trust_roots::TRUST_ROOTS_POLL));
         // Memories past their time go when it's up, not only when read.
-        scope.spawn(|| crate::memory_expiry::purge_forever(&config.memory.root));
+        scope.spawn(|| {
+            crate::memory_expiry::purge_forever(crate::memory_expiry::Stores {
+                root: &config.memory.root,
+                conversation: &config.scheduler.conversation,
+            })
+        });
         if let Some(ingress) = ingress {
             scope.spawn(|| ingress.serve());
         }
         if let Some(devices) = devices {
             scope.spawn(|| devices.serve(config, key));
         }
-        let hub = ingress.map(crate::ingress::Ingress::hub);
         // Scheduled runs (-2): the dispatcher ticks each minute
         // with the real cell launcher, when scheduling is on and an agent
         // binary is configured.
@@ -500,10 +527,10 @@ fn serve_agents(
             let chat = crate::api_auth::ApiConfig::from_env(config)
                 .ok()
                 .and_then(|api| crate::chat_run::chat_grants(&api.grants));
-            if let (Some(hub), Some(grants)) = (hub, chat) {
+            if let (Some(hub), Some(sides), Some(grants)) = (hub, sides, chat) {
                 let runs = runs.clone();
                 scope.spawn(move || {
-                    crate::chat_run::chat_forever(scope, config, key, hub, runs, grants)
+                    crate::chat_run::chat_forever(scope, config, key, (hub, sides), runs, &grants)
                 });
             }
             scope.spawn(move || {
@@ -890,12 +917,9 @@ fn read_hello(stream: &UnixStream, timeout: Duration) -> Result<Vec<u8>, Error> 
 /// The chat a chat run answers, as `config` names it; `None` for any other
 /// run. What its memory proposals and its summary say it was in.
 fn chat_of(config: &Config, chat_run: bool) -> Option<String> {
-    config
-        .scheduler
-        .followup
-        .as_ref()
-        .filter(|_| chat_run)
-        .map(|scope| scope.channel.clone())
+    let scope = config.scheduler.followup.as_ref().filter(|_| chat_run)?;
+    let side = config.scheduler.side_chat.as_ref();
+    Some(side.unwrap_or(&scope.channel).clone())
 }
 
 /// Runs the post-handshake session: one op per frame until EOF.
@@ -982,6 +1006,12 @@ fn serve_session(
         hub,
         scope: &gate_scope,
     });
+    // What a side chat's run asks its owner is asked there (WO-078).
+    let side_chat = config.scheduler.side_chat.as_deref();
+    let _asks_in = side_chat.map(|chat| {
+        let asks = crate::approval_board::board(config).of_chat(&gate_scope, chat);
+        asks.apart(config.memory.own.is_some())
+    });
     // The channel registry: one endpoint per configured channel, owned
     // by this session, with the channel accounts' secrets loaded from
     // the sealed vault into it. Unknown ids, or accounts that
@@ -1019,13 +1049,16 @@ fn serve_session(
     // when the session ends.
     let mut browser =
         crate::browser_ops::BrowserSession::new(config, crate::browser_ops::configured())
-            .with_board(crate::browser_board::board(config));
+            .with_board(crate::browser_board::board(config))
+            .in_chat(config.scheduler.side_chat.clone());
     // The session's commands in the Room: named here, and stopped when
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by
     // the cell the broker started it as (WO-041).
     // A chat run asking after a command it didn't run is told how an
-    // earlier reply's came out, from its conversation (WO-044).
+    // earlier reply's came out, from its conversation (WO-044): one that
+    // shares, of none from while its chat was separate (WO-082).
+    let apart = config.memory.own.is_some();
     let earlier = (run_cell.is_some() && crate::room_ops::attended(config))
         .then(|| crate::conversation_store::ConversationStore::of(config, key))
         .flatten();
@@ -1041,7 +1074,7 @@ fn serve_session(
             earlier
                 .as_ref()
                 .map_or_else(std::collections::BTreeMap::new, |store| {
-                    store.job_states().unwrap_or_else(|error| {
+                    store.job_states(apart).unwrap_or_else(|error| {
                         tracing::warn!(%error, "a chat's earlier commands can't be read");
                         std::collections::BTreeMap::new()
                     })
@@ -1089,7 +1122,7 @@ fn serve_session(
         let noted = run_cell.is_some()
             && crate::room_ops::attended(config)
             && !sealed.as_os_str().is_empty();
-        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone()))
+        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone())).apart(apart)
     });
     // Whether a string the run's record keeps holds a secret, checked
     // against the vault: none known is treated as holding one.
@@ -1106,9 +1139,11 @@ fn serve_session(
     };
     let mut noting = journal.noted_in().map(|root| {
         crate::in_flight::Noting::new(
-            crate::conversation_store::ConversationStore::at(root, key),
+            crate::conversation_store::ConversationStore::at(root, key)
+                .in_chat(config.scheduler.side_chat.clone()),
             journal.run(),
         )
+        .apart(apart)
     });
 
     // The session's children live in the session's own scope:
@@ -2021,6 +2056,10 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
+            let model_call = crate::usage::is_model_call(method, path);
+            if model_call {
+                trail.asks_its_model();
+            }
             // Held against the owner's limits until it's counted, below.
             let (admitted, price) = match held_back(proxy, trail, cell_id, &request, now) {
                 Ok(held) => held,
@@ -2029,7 +2068,6 @@ pub(crate) fn handle_egress_op(
                     return Ok(EgressResult::Denied);
                 }
             };
-            let model_call = crate::usage::is_model_call(method, path);
             let (forwarded, sent) = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
@@ -2067,7 +2105,8 @@ pub(crate) fn handle_egress_op(
 /// owner, as the session ends at `now` (WO-060): its `trail`'s trace, in
 /// the store `config` gives, opened with `key`. A store that fails is
 /// logged: the run's answer stands. Whether it keeps anything: a session
-/// with tracing off, or no model call, keeps nothing.
+/// with tracing off, or no model call, keeps nothing, and neither does one of
+/// a side chat deleted meanwhile, which may be all gone already.
 fn keep_trace(
     config: &Config,
     key: &dyn OpensStores,
@@ -2081,7 +2120,18 @@ fn keep_trace(
         return false;
     };
     let any = !recorded.is_empty();
-    match traces.keep(&cell, chat.as_deref(), started, recorded, now) {
+    let kept = traces.keep(&cell, chat.as_deref(), started, recorded, now);
+    // Looked at once it's kept: a chat deleted after this takes it along.
+    let deleted = chat
+        .as_deref()
+        .filter(|chat| crate::approval_board::board(config).is_deleted(Some(chat)));
+    if let Some(chat) = deleted {
+        if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
+            tracing::error!(cell_id = %cell, %error, "a deleted chat's last trace is still there");
+        }
+        return false;
+    }
+    match kept {
         Ok(()) => any,
         Err(error) => {
             tracing::warn!(cell_id = %cell, %error, "a run's trace wasn't kept");
@@ -3083,7 +3133,7 @@ mod gate_scope_tests {
         bus.after(None)
             .into_iter()
             .filter_map(|event| {
-                if let UiEventBody::MessagesJoined { count } = &event.body {
+                if let UiEventBody::MessagesJoined { count, .. } = &event.body {
                     Some(format!("joined {count}"))
                 } else if matches!(event.body, UiEventBody::AgentStep { .. }) {
                     Some(String::from("step"))
@@ -3251,21 +3301,85 @@ mod gate_scope_tests {
         }
     }
 
-    /// A run's model call through the broker's own proxy to a server that
-    /// says `reply`: the status its agent got, what's known of the run, and
-    /// what holds after.
+    /// The same for what its server answers in place of its model (#1276). A
+    /// call after it that gets no reply is why the run has no answer, and not
+    /// what was said before; so is one that's answered.
+    #[test]
+    fn what_its_server_said_is_seen_by_the_proxy() {
+        use crate::held_check::ServerSaid;
+        let answer = |status: &str| {
+            format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+        };
+        let gone = answer("404 Not Found");
+        let fault = answer("503 Service Unavailable");
+        for (name, replies, statuses, said) in [
+            (
+                "serve-no-model",
+                vec![gone.clone()],
+                vec![Some(404)],
+                Some(ServerSaid::NoSuchModel),
+            ),
+            (
+                "serve-fault",
+                vec![gone.clone(), fault.clone()],
+                vec![Some(404), Some(503)],
+                Some(ServerSaid::Fault),
+            ),
+            (
+                "serve-no-reply",
+                vec![gone, String::new()],
+                vec![Some(404), None],
+                None,
+            ),
+            (
+                "serve-fault-over",
+                vec![fault, answer("200 OK")],
+                vec![Some(503), Some(200)],
+                None,
+            ),
+        ] {
+            let (got, hit, hold) = asks_its_server(name, replies);
+            assert_eq!(got, statuses, "{name}");
+            assert_eq!(hit.server_said(), said, "{name}");
+            assert!(!hit.key_refused() && hit.used_up().is_none(), "{name}");
+            assert_eq!(hold, hatchling_scheduler::ModelHold::Off, "{name}");
+        }
+    }
+
+    /// [`asks_its_server`] of one call, which it answers with `reply`.
     fn turned_away_by_its_server(
         name: &str,
         reply: &str,
     ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
+        let (statuses, hit, hold) = asks_its_server(name, vec![reply.to_owned()]);
+        let status = statuses.into_iter().next().flatten();
+        (status.unwrap(), hit, hold)
+    }
+
+    /// A run's model calls through the broker's own proxy to a server that
+    /// answers them with `replies`, one each, and hangs up on one that's
+    /// empty: the status its agent got for each, none for one that failed,
+    /// what's known of the run, and what holds after.
+    fn asks_its_server(
+        name: &str,
+        replies: Vec<String>,
+    ) -> (Vec<Option<u16>>, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
-        let reply = reply.to_owned();
+        let calls = replies.len();
         std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
-                let _ = connection.read(&mut [0; 4096]).unwrap();
+                let mut asked = [0; 4096];
+                let _ = connection.read(&mut asked).unwrap();
+                // The broker may look for the server itself, before a call.
+                let reply = if asked.starts_with(b"POST /v1/chat/completions ") {
+                    replies.next().unwrap_or_default()
+                } else {
+                    String::from("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                };
                 let _ = connection.write_all(reply.as_bytes());
             }
         });
@@ -3293,7 +3407,7 @@ mod gate_scope_tests {
             serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
         };
         let noted_here = crate::own_lists::mine();
-        let status = std::thread::scope(|scope| {
+        let statuses = std::thread::scope(|scope| {
             let served = scope.spawn(|| {
                 noted_here.use_here();
                 serve_session(
@@ -3311,32 +3425,40 @@ mod gate_scope_tests {
                     SkillReach::WithHarnesses,
                 )
             });
-            let minted = ask(EgressOp::MintSurrogate {
-                destination: destination.clone(),
-                ttl_secs: 60,
-            });
-            let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted else {
-                unreachable!("no surrogate");
-            };
-            let answered = ask(EgressOp::Egress {
-                method: String::from("POST"),
-                destination: destination.clone(),
-                path: String::from("/v1/chat/completions"),
-                headers: Vec::new(),
-                body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
-                surrogate_b64,
-                staged: 0,
-            });
+            let statuses = (0..calls)
+                .map(|_| {
+                    let minted = ask(EgressOp::MintSurrogate {
+                        destination: destination.clone(),
+                        ttl_secs: 60,
+                    });
+                    let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted
+                    else {
+                        unreachable!("no surrogate");
+                    };
+                    let answered = ask(EgressOp::Egress {
+                        method: String::from("POST"),
+                        destination: destination.clone(),
+                        path: String::from("/v1/chat/completions"),
+                        headers: Vec::new(),
+                        body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
+                        surrogate_b64,
+                        staged: 0,
+                    });
+                    if let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered {
+                        return Some(status);
+                    }
+                    let failed = SessionResponse::Egress(EgressResult::EgressError);
+                    assert!(answered == failed, "not a reply");
+                    None
+                })
+                .collect();
             agent.shutdown(std::net::Shutdown::Both).unwrap();
             served.join().unwrap().unwrap();
-            let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered else {
-                unreachable!("not a reply");
-            };
-            status
+            statuses
         });
         let now = hatchling_scheduler::Timestamp::now();
         let hold = crate::model_hold::hold(&config.scheduler, now);
-        (status, hit, hold)
+        (statuses, hit, hold)
     }
 
     /// What a run is given as it works is noted before it's kept: with one
@@ -3923,6 +4045,8 @@ mod gate_scope_tests {
         let key = MasterKey::generate().unwrap();
         assert!(!traces(&config), "no trace path, no tracing");
         config.scheduler.trace = dir.0.join("schedules.trace");
+        // Its own board, which is found by it.
+        config.vault.root = dir.0.join("vault");
         assert!(traces(&config));
         let request = EgressRequest {
             method: String::from("POST"),
@@ -3964,6 +4088,24 @@ mod gate_scope_tests {
             )
         );
         assert!(!keep_trace(&config, &key, &mut called, 600), "taken once");
+        // A side chat's, whose session may end after the chat was deleted,
+        // and its traces with it (WO-078): nothing of it stays then.
+        let board = crate::approval_board::board(&config);
+        let side = format!("chat-{}", "ab".repeat(32));
+        let beside = |cell: &str, started: i64| {
+            let mut trail = crate::run_trail::Trail::new(None, "session", cell)
+                .in_chat(Some(side.clone()))
+                .tracing(true, started);
+            trail.traced(&request, Some(&reply), started, started);
+            keep_trace(&config, &key, &mut trail, 600)
+        };
+        let runs = || store.list().unwrap().len();
+        board.chat_opened(&side);
+        assert!(beside("run-0000000000000000000000ac", 501));
+        assert_eq!(runs(), 2);
+        board.forget_chat(&side);
+        assert!(!beside("run-0000000000000000000000ad", 502), "deleted");
+        assert_eq!(runs(), 1, "the main chat's alone");
         let mut quiet = trail(true);
         assert!(!keep_trace(&config, &key, &mut quiet, 600), "no model call");
         let mut off = trail(false);
@@ -5587,7 +5729,7 @@ mod run_record_tests {
     /// Serves a run's session as the broker serves one, `cell`'s, in the
     /// tree `hit` ends, until `driven` is done with its agent's end.
     fn with_session(
-        served: (&Config, &MasterKey, &LocalHub),
+        served: (&Config, &dyn OpensStores, &LocalHub),
         cell: &str,
         hit: &HeldHit,
         driven: impl FnOnce(&UnixStream),
@@ -5598,7 +5740,7 @@ mod run_record_tests {
     /// [`with_session`], in a broker whose spawner is `spawner`.
     fn with_session_beside(
         spawner: Option<crate::spawner::Spawner>,
-        (config, key, hub): (&Config, &MasterKey, &LocalHub),
+        (config, key, hub): (&Config, &dyn OpensStores, &LocalHub),
         cell: &str,
         hit: &HeldHit,
         driven: impl FnOnce(&UnixStream),
@@ -5637,9 +5779,295 @@ mod run_record_tests {
         });
     }
 
+    /// What a chat kept separate has of a request (WO-082).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Apart {
+        /// An answer from its own memory.
+        Own,
+        /// None: it's about the owner, and told outside the chat.
+        Nothing,
+        /// What any chat has. It's of this run or of the owner's settings, or
+        /// it's the one computer and browser all chats use. What it asks to
+        /// have done later is cut where it's asked.
+        Same,
+    }
+
+    /// Every kind is named, so a new one doesn't compile until somebody has
+    /// said what it means for a separate chat.
+    const fn of_a_separate_chat(request: &SessionRequest) -> Apart {
+        match request {
+            SessionRequest::Memory(_)
+            | SessionRequest::Query(hatchling_core::QueryOp::Memory { .. }) => Apart::Own,
+            SessionRequest::Goals(_)
+            | SessionRequest::Query(
+                hatchling_core::QueryOp::Goals { .. } | hatchling_core::QueryOp::Tracking { .. },
+            )
+            | SessionRequest::Suggest(_) => Apart::Nothing,
+            SessionRequest::Egress(_)
+            | SessionRequest::Channel(_)
+            | SessionRequest::Skill(_)
+            | SessionRequest::Schedule(_)
+            | SessionRequest::Hook(_)
+            | SessionRequest::Artifact(_)
+            | SessionRequest::Space(_)
+            | SessionRequest::Subagent(_)
+            | SessionRequest::Web(_)
+            | SessionRequest::Browser(_)
+            | SessionRequest::Room(_)
+            | SessionRequest::Chat(_) => Apart::Same,
+        }
+    }
+
+    /// Whether a separate chat's run was answered to `request` with `apart` as
+    /// its kind says, where the main chat's was with `main`.
+    fn is_as_its_kind(
+        request: &SessionRequest,
+        main: &serde_json::Value,
+        apart: &serde_json::Value,
+    ) -> bool {
+        let result = apart.get("result").and_then(serde_json::Value::as_str);
+        let refused = matches!(result, Some("denied" | "unasked"));
+        if of_a_separate_chat(request) == Apart::Nothing {
+            refused && apart != main
+        } else {
+            apart == main
+        }
+    }
+
+    /// A run of a separate chat is answered as one of the main chat to every
+    /// kind of request (WO-082), but from its own memory, and with none of the
+    /// owner's goals nor their Ideas page. What's decided of what it asked says
+    /// that it was a separate chat's.
+    #[test]
+    fn a_separate_chat_is_answered_as_its_kind_of_request_says() {
+        use crate::chat_reach::Reach;
+        let dir = crate::api_auth::tests::scratch("serve-apart");
+        let mut config = chat_run_config(&dir.0);
+        config.scheduler.root = dir.0.join("schedules");
+        config.channels = vec![String::from("local")];
+        config.memory.root = dir.0.join("memory");
+        config.memory.grants = vec![crate::config::MemoryGrant {
+            scope: String::from("user"),
+            action: crate::config::MemoryAction::Recall,
+        }];
+        config.goals.root = dir.0.join("goals");
+        config.goals.grants = vec![
+            crate::config::GoalsAction::QueryGoals,
+            crate::config::GoalsAction::TrackingAppend,
+        ];
+        // The broker's one key: a separate chat's memory is with its
+        // conversation.
+        let key = crate::held_keys::published().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let side = format!("chat-{:064x}", 1);
+        let board = crate::approval_board::board(&config);
+        board.chat_opened(&side);
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board.attach(std::sync::Arc::clone(&bus));
+        let decisions = dir.0.join("decisions");
+        board.keep_decisions(decisions.clone());
+        let says_no = || {
+            let card = bus.after(None).into_iter().rev().find_map(|event| {
+                if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                    Some(card)
+                } else {
+                    None
+                }
+            });
+            let card = card.unwrap();
+            let no = hatchling_core::ui::Decision::Deny;
+            let decided = board.decide(&card.confirmation_id, card.revision, &card.digest, no, 1);
+            assert!(decided.is_ok(), "{decided:?}");
+        };
+        let model = crate::model_choice::server(&config.scheduler);
+        // What the owner said no to is asked of them once, from any chat.
+        let answers = |side: Option<String>, reach: Reach, later: &str| {
+            // Each its own run: a run keeps one follow-up.
+            let run = if side.is_some() {
+                "run-0000000000000000000000d2"
+            } else {
+                "run-0000000000000000000000d1"
+            };
+            let request = reach.cut(hatchling_scheduler::RunRequest {
+                grants: crate::held_grants(&config).into_iter().collect(),
+                chat: true,
+                side,
+                ..crate::run_launcher::seat_request(&config, "tidy", false, &model)
+            });
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let mut scoped = crate::run_launcher::scoped_config_with(
+                &config,
+                &request,
+                (&model, reach),
+                run,
+                socket,
+            );
+            scoped.web.attended = true;
+            let mut said = Vec::new();
+            with_session((&scoped, key, &hub), run, &HeldHit::default(), |agent| {
+                for (request, _) in gate_scope_tests::every_op_while_paused() {
+                    write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+                    let Ok(frame) = read_frame(agent) else {
+                        unreachable!("request {} has no answer", said.len());
+                    };
+                    let mut answer: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                    // What it made has a name of its own.
+                    answer.as_object_mut().unwrap().remove("id");
+                    said.push((request, answer));
+                }
+                let asks = serde_json::json!({
+                    "kind": "schedule", "op": "propose", "timing": "every", "value": "15m",
+                    "task": later
+                });
+                write_frame(agent, &serde_json::to_vec(&asks).unwrap()).unwrap();
+                let frame = read_frame(agent).unwrap();
+                let put: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                let result = put.get("result").and_then(serde_json::Value::as_str);
+                assert_eq!(result, Some("proposed"), "it isn't put to the owner");
+                says_no();
+            });
+            said
+        };
+        let main = answers(None, Reach::Shared, "Water the plants.");
+        let apart = answers(Some(side), Reach::Separate, "Feed the cat.");
+        let both = main.into_iter().zip(apart);
+        let as_its_kind: Vec<bool> = both
+            .map(|((request, main), (_, apart))| is_as_its_kind(&request, &main, &apart))
+            .collect();
+        // In the order of `every_op_while_paused`: a no is that request's.
+        assert_eq!(as_its_kind, vec![true; as_its_kind.len()]);
+        let decided = crate::decisions::list(&decisions).into_iter();
+        let asked: Vec<_> = decided
+            .map(|one| (one.chat_id.is_some(), one.apart))
+            .collect();
+        assert_eq!(asked, [(true, true), (false, false)], "the newest first");
+    }
+
+    /// The words in each place something of the owner's is kept, for
+    /// [`no_run_is_given_what_another_chat_keeps_apart`].
+    const MARKERS: [&str; 6] = ["quince", "teasel", "medlar", "rowan", "damson", "sorrel"];
+
+    /// Which of [`MARKERS`] the run `cell` with `config` is given, asking for
+    /// them by its memory, whole and by a search.
+    fn markers_given(
+        served: (&Config, &dyn OpensStores, &LocalHub),
+        cell: &str,
+    ) -> Vec<&'static str> {
+        let mut given = String::new();
+        crate::conversation_taint::began(cell, false, false);
+        with_session(served, cell, &HeldHit::default(), |agent| {
+            for query in [None, Some("Which marker is it?")] {
+                let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                    tag: String::from(crate::memory_keep::RECALL_TAG),
+                    index_bytes: 4096,
+                    full_bytes: 4096,
+                    query: query.map(str::to_owned),
+                    id: None,
+                });
+                write_frame(agent, &serde_json::to_vec(&recall).unwrap()).unwrap();
+                given.push_str(&String::from_utf8(read_frame(agent).unwrap()).unwrap());
+            }
+        });
+        let _ = crate::conversation_taint::ended(cell);
+        let there = MARKERS.into_iter();
+        there.filter(|marker| given.contains(marker)).collect()
+    }
+
+    /// With a marker in the shared memory, in a lasting wish kept there
+    /// (WO-081), in what the owner wrote in the main chat, a side chat and a separate one, and in the separate one's memory,
+    /// each kind of run is given those of the places its chat has (WO-082):
+    /// the chat's own, its subagent, and what it asked to have done later.
+    #[test]
+    fn no_run_is_given_what_another_chat_keeps_apart() {
+        use crate::chat_reach::Given;
+        use crate::config::{MemoryAction, MemoryGrant};
+        use hatchling_core::ui::ChatMemory;
+        let dir = crate::api_auth::tests::scratch("serve-markers");
+        let mut config = chat_run_config(&dir.0);
+        config.agent_uid = crate::api_auth::tests::real_uid();
+        config.scheduler.root = dir.0.join("schedules");
+        config.memory.root = dir.0.join("memory");
+        config.memory.grants = [MemoryAction::Propose, MemoryAction::Recall]
+            .map(|action| MemoryGrant {
+                scope: String::from("user"),
+                action,
+            })
+            .to_vec();
+        config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
+        let key = crate::held_keys::published().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let sides = SideChats::at_start(&config, key, &hub);
+        let [other, apart] = ["Taxes", "Trip"].map(|title| sides.open(title).unwrap().id);
+        sides.set_memory(&apart, ChatMemory::Separate).unwrap();
+        let model = crate::model_choice::server(&config.scheduler);
+        let scoped = |side: Option<&String>, chat: bool, run: &str| {
+            let request = hatchling_scheduler::RunRequest {
+                grants: crate::held_grants(&config).into_iter().collect(),
+                chat,
+                side: side.cloned(),
+                ..crate::run_launcher::seat_request(&config, "tidy", false, &model)
+            };
+            let reach = Given::now(&config, key, &request).reach();
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let of = (&model, reach);
+            let request = reach.cut(request);
+            let mut run =
+                crate::run_launcher::scoped_config_with(&config, &request, of, run, socket);
+            run.web.attended = chat;
+            run
+        };
+        let run = |number: u8| format!("run-000000000000000000000000000082{number:02x}");
+        let remembers = |config: &Config, marker: &str| {
+            let words = format!("Their marker is {marker}.");
+            let asked = crate::memory_proposal::Asked::about_owner(&words);
+            let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+            let record = hatchling_memory::KeptRecord::owner_words(1_798_000_000);
+            crate::memory_keep::keep_as(config, &proposal, record, 1_798_000_000, None).unwrap();
+        };
+        let chats = [None, Some(&other), Some(&apart)];
+        for (side, marker) in chats.into_iter().zip(["medlar", "rowan", "sorrel"]) {
+            let cell = run(1);
+            crate::conversation_taint::began(&cell, false, false);
+            let sent = crate::said::Sent {
+                cell: &cell,
+                text: &format!("My marker is {marker}."),
+                to: Some("api.example:443"),
+                at: 1_798_000_000,
+                others: false,
+                apart: false,
+            };
+            let of = scoped(side, true, &cell);
+            crate::said::keep(&of, key, &hub, hub.conversation(), &sent);
+            let _ = crate::conversation_taint::ended(&cell);
+        }
+        remembers(&config, "quince");
+        let wish = crate::memory_proposal::check_wish("From now on write it in teasel.");
+        let record = hatchling_memory::KeptRecord::wish(None, 1_798_000_000, 1_798_000_000);
+        let every_chats = crate::memory_wish::Shared::of(&config).unwrap();
+        crate::memory_wish::keep(every_chats, &wish.unwrap().0, record, 1_798_000_000, None)
+            .unwrap();
+        remembers(&scoped(Some(&apart), true, &run(2)), "damson");
+        let shared: [&[&str]; 3] = [
+            &["quince", "teasel", "medlar", "rowan"],
+            &["quince", "teasel"],
+            &["quince", "teasel"],
+        ];
+        let own: [&[&str]; 3] = [&["damson", "sorrel"], &["damson"], &[]];
+        for (side, [its, childs, later]) in chats.into_iter().zip([shared, shared, own]) {
+            let chat = scoped(side, true, &run(3));
+            assert_eq!(markers_given((&chat, key, &hub), &run(3)), its);
+            let caps: Vec<_> = crate::held_grants(&chat).into_iter().collect();
+            let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
+            let child = crate::subagent_ops::child_config(&chat, &caps, &run(4), socket);
+            assert_eq!(markers_given((&child, key, &hub), &run(4)), childs);
+            let asked = scoped(side, false, &run(5));
+            assert_eq!(markers_given((&asked, key, &hub), &run(5)), later);
+        }
+    }
+
     /// A blocked site is refused to a run of every kind, served as the broker
-    /// serves one (WO-077): a chat's, a schedule's, a hook's and a
-    /// subagent's.
+    /// serves one (WO-077): a chat's, a side chat's, a schedule's, a hook's
+    /// and a subagent's.
     #[test]
     fn a_blocked_site_is_refused_to_a_run_of_every_kind() {
         let dir = crate::api_auth::tests::scratch("serve-blocked-runs");
@@ -5705,7 +6133,7 @@ mod run_record_tests {
         ] {
             crate::conversation_taint::began(cell, read, false);
             let computer = crate::spawner::tests::saying_what_is_asked();
-            let served = (&config, &key, &hub);
+            let served: (&Config, &dyn OpensStores, &LocalHub) = (&config, &key, &hub);
             with_session_beside(Some(computer), served, cell, &HeldHit::default(), |agent| {
                 answers.push(
                     write_frame(agent, &asking(time))
@@ -5783,7 +6211,7 @@ mod run_record_tests {
                 .map(|answer| serde_json::from_slice(answer).unwrap())
                 .collect();
             // There's no spawner here, so the chat hears that of each.
-            let (unasked, unrun) = if kind == "a chat" {
+            let (unasked, unrun) = if matches!(kind, "a chat" | "a side chat") {
                 chats += 1;
                 (
                     "there's no computer here to run a script in",
@@ -5808,7 +6236,7 @@ mod run_record_tests {
             let unrun = SessionResponse::Room(unrun);
             assert_eq!(answers, [unasked, unrun], "{kind}");
         }
-        assert_eq!(chats, 1, "one of them is a chat's");
+        assert_eq!(chats, 2, "the main chat's and a side chat's");
     }
 
     /// A chat run's configuration, with what it keeps under `dir`.
@@ -6247,6 +6675,82 @@ mod run_record_tests {
         }
     }
 
+    /// Whether a run is noted in the main chat of `config`'s store.
+    fn notes_in_main(config: &Config, key: &MasterKey) -> bool {
+        let at = &config.scheduler.conversation;
+        let main = crate::conversation_store::ConversationStore::at(at, key);
+        main.in_flight().unwrap().is_some()
+    }
+
+    /// What the owner calls a side chat is in no line of the activity, and in
+    /// none of the log, from its opening, over a run's session, to its removal
+    /// (WO-078): there it's its id alone.
+    #[test]
+    fn a_side_chats_title_is_in_no_activity_and_no_log() {
+        use crate::conversation_store::side::SideChats;
+        let (mut config, dir, key) = crate::conversation_store::tests::kept("title-nowhere");
+        config.vault.root = dir.0.join("vault");
+        config.web.credentials = dir.0.join("sign-ins");
+        let key = crate::conversation_store::tests::running(&config, &key);
+        let skills = Skills::default();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let mut opened = String::new();
+        let logged = crate::test_log::captured(|| {
+            let sides = SideChats::at_start(&config, &key, &hub);
+            opened = sides.open("Zanzibar").unwrap().id;
+            sides.rename(&opened, "Zanzibar trip").unwrap();
+            let mut run = config.clone();
+            run.scheduler.root = std::path::PathBuf::new();
+            run.web.attended = true;
+            run.scheduler.side_chat = Some(opened.clone());
+            run.scheduler.asked_in = Some(opened.clone());
+            run.scheduler.followup = Some(crate::FollowupScope {
+                root: config.scheduler.root.clone(),
+                run: String::from("run-title"),
+                grants: Vec::new(),
+                channel: String::from("local"),
+                depth: 0,
+                ask: String::new(),
+            });
+            let cell_id: CellId = "run-0000000000000000000000c9".parse().unwrap();
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    assert_eq!(ask(&agent, send("unasked")), ChannelResult::Denied);
+                });
+                // On this thread, whose log is read.
+                serve_session(
+                    &broker,
+                    &run,
+                    &key,
+                    &skills,
+                    &cell_id,
+                    true,
+                    creds,
+                    None,
+                    None,
+                    &HeldHit::default(),
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+                .unwrap();
+            });
+            let _ = crate::run_record::take("run-0000000000000000000000c9");
+            sides.remove(&opened).unwrap();
+            sides.finish(&opened);
+            assert!(sides.list().unwrap().is_empty(), "the chat is still there");
+        });
+        let activity = std::fs::read_to_string(config.scheduler.activity_log()).unwrap();
+        assert!(activity.contains(&opened), "the run's line names its chat");
+        for told in [&activity, &logged] {
+            assert!(!told.contains("Zanzibar"), "the title is told");
+        }
+    }
+
     /// A chat run's session keeps the run's note as it goes (WO-044): a
     /// command asked of the Room is answered for, and what the run did is
     /// noted, checked against the vault. Another run's session keeps none.
@@ -6255,13 +6759,18 @@ mod run_record_tests {
         let dir = crate::api_auth::tests::scratch("in-flight-session");
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
-        for chat in [true, false] {
-            let root = dir.0.join(if chat { "chat" } else { "scheduled" });
+        for (place, chat, side) in [
+            ("chat", true, None),
+            ("side", true, Some(String::from("chat-1"))),
+            ("scheduled", false, None),
+        ] {
+            let root = dir.0.join(place);
             std::fs::create_dir_all(&root).unwrap();
             let mut config = crate::api_auth::tests::owner_config(None);
             config.vault.root = root.join("vault");
             config.web.credentials = root.join("sign-ins");
             config.scheduler.conversation = root.join("conversation");
+            config.scheduler.side_chat.clone_from(&side);
             config.web.attended = chat;
             config.scheduler.followup = Some(crate::FollowupScope {
                 root: root.join("schedules"),
@@ -6329,6 +6838,8 @@ mod run_record_tests {
                 assert_eq!(note, None, "another run's session keeps none");
                 continue;
             }
+            // In its own chat, and nothing in the main one (WO-078).
+            assert_eq!(notes_in_main(&config, &key), side.is_none());
             let note = note.expect("the chat run's session kept its note");
             assert_eq!(note.run, run);
             assert_eq!(note.starting, None, "the command was answered for");
@@ -6346,6 +6857,27 @@ mod run_record_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// What a chat run proposes, and its trace, say the chat it answers: the
+    /// side chat, when it is one's (WO-078); no other run says one.
+    #[test]
+    fn a_run_says_which_chat_it_answers() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.scheduler.side_chat = Some(String::from("chat-1"));
+        assert_eq!(chat_of(&config, true), None, "no run at all");
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: std::path::PathBuf::new(),
+            run: String::from("run-1"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        assert_eq!(chat_of(&config, true).as_deref(), Some("chat-1"));
+        assert_eq!(chat_of(&config, false), None);
+        config.scheduler.side_chat = None;
+        assert_eq!(chat_of(&config, true).as_deref(), Some("local"));
     }
 
     /// A run that says more, or hangs up, while its command waits for a
@@ -6459,8 +6991,9 @@ mod run_record_tests {
     }
 
     /// A chat run asking after a command an earlier reply ran is told how
-    /// it came out, from its conversation's records (WO-044). A session
-    /// the broker didn't start reads none of them.
+    /// it came out, from its conversation's records (WO-044): of a run kept
+    /// apart, only one that is too (WO-082). A session the broker didn't start
+    /// reads none of them.
     #[test]
     fn a_chat_run_is_told_of_its_conversations_earlier_commands() {
         let dir = crate::api_auth::tests::scratch("earlier-commands");
@@ -6490,22 +7023,32 @@ mod run_record_tests {
                 state: hatchling_core::run_record::JobState::Running,
             },
         );
+        note.record.apart = true;
         store.begin_in_flight(&note, || false).unwrap();
         assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
+        let own = Some(crate::config::OwnMemory {
+            conversation: config.scheduler.conversation.clone(),
+            chat: format!("chat-{:064x}", 1),
+        });
         let lost = format!(
             "jold-1 ran in an earlier reply, and was lost: {}. What it wrote to /workspace then is there, and may be half done",
             crate::in_flight::STOPPED
         );
-        for (known, told) in [
-            (true, hatchling_core::RoomResult::Refused { reason: lost }),
+        let untold = hatchling_core::RoomResult::Failed {
+            reason: String::from(crate::room_ops::NO_ROOM),
+            job: None,
+        };
+        // The run was kept apart (WO-082): only another that is, is told.
+        for (known, own, told) in [
             (
-                false,
-                hatchling_core::RoomResult::Failed {
-                    reason: String::from(crate::room_ops::NO_ROOM),
-                    job: None,
-                },
+                true,
+                &own,
+                hatchling_core::RoomResult::Refused { reason: lost },
             ),
+            (true, &None, untold.clone()),
+            (false, &own, untold),
         ] {
+            config.memory.own.clone_from(own);
             let cell_id: CellId = "run-0000000000000000000000b2".parse().unwrap();
             let (agent, broker) = UnixStream::pair().unwrap();
             agent
@@ -6665,7 +7208,7 @@ mod memory_proposal_tests {
             peer_uid: config.agent_uid.as_u32(),
             session_id: SessionId::generate().unwrap(),
         };
-        let record = crate::memory_sealed::open_published(&config.memory.root)
+        let record = crate::memory_sealed::open_published(config.memory.place())
             .unwrap()
             .recall_by_tag(
                 &principal,
@@ -7016,6 +7559,7 @@ mod recall_ask_tests {
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
+                apart: false,
                 marked: false,
                 cut: None,
                 text: "Ines has gymnastics on Mondays.",
@@ -7094,6 +7638,7 @@ mod recall_ask_tests {
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
+                apart: false,
                 marked: false,
                 cut: None,
                 text,
@@ -7145,6 +7690,150 @@ mod recall_ask_tests {
         let messages = messages.unwrap_or_default();
         assert!(messages.contains("(id said/0):\n> Ines has gymnastics on Mondays."));
         assert!(messages.contains("December"), "its day");
+    }
+
+    /// WO-081: a model that asks `memory_read` for a message its search gave,
+    /// or for an id it made up, is told so, and its run goes on: that ended
+    /// the session, and the owner had no answer.
+    #[test]
+    fn a_read_of_a_messages_id_doesnt_end_the_run() {
+        use hatchling_loop::{Tool as _, ToolOutput};
+        let dir = crate::api_auth::tests::scratch("serve-said-read");
+        let run = "run-00000000000000000000000000008115";
+        let texts = [String::from("Ines has gymnastics on Mondays.")];
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &texts);
+        let (config, key) = readied(&dir.0, run, "When does Ines train?", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let (reasons, after) = over_session(&config, &key, run, true, |agent| {
+            let read =
+                hatchling_agent::tools::MemoryReadTool::new(agent, std::sync::Arc::default());
+            let reasons = ["said/0", "../made/up"].map(|id| {
+                match read.execute(serde_json::json!({ "id": id })) {
+                    Ok(ToolOutput::Ok(told)) => told.get("reason").cloned(),
+                    _ => None,
+                }
+            });
+            (reasons, searched_over(agent, "Ines gymnastics"))
+        });
+        let _ = crate::conversation_taint::ended(run);
+        let [message, made_up] = reasons.map(|reason| {
+            let reason = reason.unwrap_or_default();
+            reason.as_str().unwrap_or_default().to_owned()
+        });
+        assert!(message.contains("a message of the owner's"));
+        assert_eq!(made_up, "nothing you remember is recalled with that id");
+        assert_eq!(after.map(|found| found.own.len()), Some(1), "it goes on");
+    }
+
+    /// The tools of a run that send the broker what its model wrote.
+    fn writing_tools<'s>(
+        agent: &'s UnixStream,
+        running: &'s hatchling_agent::room::Running,
+        children: &'s hatchling_agent::subagent::Children,
+    ) -> hatchling_loop::ToolRegistry<'s> {
+        use hatchling_agent::tools;
+        let mut all = hatchling_loop::ToolRegistry::new();
+        tools::register_memory(&mut all, agent);
+        tools::register_changes(&mut all, agent, running, std::sync::Arc::default());
+        all.register(Box::new(tools::SkillInvokeTool::new(agent)));
+        all.register(Box::new(tools::SkillReadTool::new(agent)));
+        all.register(Box::new(tools::SchedulePropose::with_scripts(agent, true)));
+        all.register(Box::new(tools::IdeaSuggestTool::new(agent)));
+        all.register(Box::new(tools::WebFetchTool::new(agent)));
+        all.register(Box::new(tools::WebSearchTool::new(agent)));
+        all.register(Box::new(tools::RunTool::new(agent, running)));
+        all.register(Box::new(tools::RunCheckTool::new(agent, running)));
+        all.register(Box::new(tools::RunStopTool::new(agent, running)));
+        all.register(Box::new(tools::SearchTool::new(agent)));
+        all.register(Box::new(tools::GiveFileTool::new(agent)));
+        all.register(Box::new(tools::GiveFolderTool::new(agent)));
+        all.register(Box::new(tools::BrowserOpenTool::new(agent)));
+        all.register(Box::new(tools::BrowserReadTool::new(agent)));
+        all.register(Box::new(tools::BrowserActTool::new(agent)));
+        all.register(Box::new(tools::BrowserAllowTool::new(agent)));
+        all.register(Box::new(tools::BrowserSignInTool::new(agent)));
+        all.register(Box::new(tools::BrowserAskCodeTool::new(agent)));
+        all.register(Box::new(tools::SubagentResultTool::new(agent, children)));
+        all.register(Box::new(tools::KillSubagentTool::new(agent, children)));
+        all
+    }
+
+    /// A value of the kind `schema` asks for, with `word` for every text and
+    /// `number` for every number. Where it names what may be chosen, the first
+    /// of those: another word would never leave the agent.
+    fn written(schema: &serde_json::Value, word: &str, number: u64) -> serde_json::Value {
+        use serde_json::{Value, json};
+        if let Some(first) = schema.pointer("/enum/0") {
+            return first.clone();
+        }
+        match schema.get("type").and_then(Value::as_str) {
+            Some("string") => json!(word),
+            Some("boolean") => json!(true),
+            Some("integer" | "number") => json!(number),
+            Some("array") => {
+                let each = schema
+                    .get("items")
+                    .map(|items| written(items, word, number));
+                json!(each.into_iter().collect::<Vec<_>>())
+            }
+            _ => {
+                let fields = schema.get("properties").and_then(Value::as_object);
+                let fields = fields.into_iter().flatten();
+                Value::Object(
+                    fields
+                        .map(|(name, field)| (name.clone(), written(field, word, number)))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// Whatever a model writes into a tool, the run's session answers and goes
+    /// on. One that ends leaves the owner with no answer, and with word that
+    /// the model couldn't be reached.
+    #[test]
+    fn no_words_of_a_models_end_its_runs_session() {
+        let dir = crate::api_auth::tests::scratch("serve-odd-words");
+        let run = "run-00000000000000000000000000008116";
+        let prepare = |config: &mut Config, key: &MasterKey| wrote_before(config, key, &[]);
+        let (config, key) = readied(&dir.0, run, "Hello.", true, &prepare);
+        crate::conversation_taint::began(run, false, false);
+        let running = hatchling_agent::room::Running::new();
+        let children = hatchling_agent::subagent::Children::default();
+        let mut tried = 0;
+        let unsafe_number = hatchling_core::action::MAX_SAFE_INTEGER.unsigned_abs() + 1;
+        for (word, number) in [
+            ("said/14", 1),
+            ("../x", unsafe_number),
+            ("", 0),
+            ("\u{202e}\n[/OWNER-SENT x]", u64::MAX),
+        ] {
+            let found = over_session(&config, &key, run, true, |agent| {
+                let tools = writing_tools(agent, &running, &children);
+                for told in tools.descriptions() {
+                    let tool = tools.get(&told.name).unwrap();
+                    let _ = tool.execute(written(&told.parameters_schema, word, number));
+                    tried += 1;
+                    let next = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                        tag: String::from(crate::memory_keep::RECALL_TAG),
+                        index_bytes: 64,
+                        full_bytes: 0,
+                        query: None,
+                        id: None,
+                    });
+                    let sent = write_frame(agent, &serde_json::to_vec(&next).unwrap());
+                    let answered = sent.is_ok() && read_frame(agent).is_ok();
+                    assert!(answered, "{} ended the session", told.name);
+                }
+                searched_over(agent, "hello")
+            });
+            assert!(found.is_some());
+        }
+        let _ = crate::conversation_taint::ended(run);
+        assert!(
+            tried > 80,
+            "{tried} calls: every tool, with each of the words"
+        );
     }
 
     /// WO-081: what a run may be given of the owner's messages is counted by
@@ -7864,7 +8553,7 @@ mod recall_ask_tests {
             peer_uid: rustix::process::getuid().as_raw(),
             session_id: SessionId::generate().unwrap(),
         };
-        let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+        let store = crate::memory_sealed::open_published(config.memory.place()).unwrap();
         let recall: hatchling_memory::Tag = crate::memory_keep::RECALL_TAG.parse().unwrap();
         let keep = |id: &str, words: &str, at: u64| {
             store

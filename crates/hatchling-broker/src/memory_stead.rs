@@ -34,6 +34,7 @@ use hatchling_memory::{
 
 use crate::Config;
 use crate::memory_keep::{RECALL_TAG, SUPERSEDED_TAG, correcting};
+use crate::memory_sealed::Place;
 
 /// How often one that changes as it's written is read again.
 const TRIES: usize = 3;
@@ -212,7 +213,7 @@ fn chosen(item: &MemoryItem) -> Option<MemoryItem> {
 ///
 /// When the store, or what can be restored, can't be read or written.
 pub(crate) fn keep_restorable(
-    root: &std::path::Path,
+    place: Place<'_>,
     (store, principal): (&MemoryStore, &MemoryPrincipal),
     newer: &MemoryItem,
     now: u64,
@@ -222,7 +223,7 @@ pub(crate) fn keep_restorable(
         let Some(kept) = chosen(older) else {
             continue;
         };
-        if !crate::memory_sealed::note_forgotten(root, &kept, now)? {
+        if !crate::memory_sealed::note_forgotten(place, &kept, now)? {
             tracing::warn!(memory_id = %older.id, "a wish set aside goes with the one that took its place: no more can be kept to be restored");
         }
     }

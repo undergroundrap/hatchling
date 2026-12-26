@@ -12,14 +12,20 @@
 //! - **The owner's alone:** read only through the local API's owner-only
 //!   `manage_runs` ([`handle`]); no session op reaches it.
 //! - **Forgotten with its conversation:** a new conversation forgets the
-//!   traces of its chat's runs from before it ([`TraceStore::forget_chat_before`]).
+//!   traces of its chat's runs from before it, and a deleted chat's go with it
+//!   ([`forget_chat`]).
+//! - **None with tracing off:** whatever was kept while it was on is removed
+//!   as the broker starts, whole and unopened ([`remove_left`]). It's no store
+//!   then, and no key of it is needed, by a start or by a rekey.
 //! - **Listed until it's gone:** a run that couldn't all be removed stays in
 //!   the list, for the next removal to finish (#1427).
 //! - **Not in backups:** a trace is for looking into a run, not for
 //!   restoring ([`crate::backup`]).
 
-use std::path::Path;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use base64::Engine as _;
 use hatchling_core::ui::{
@@ -41,6 +47,13 @@ pub const MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
 /// its write, so no run kept meanwhile falls out of the list (#1427).
 /// Nothing that holds it waits for another lock.
 static INDEX: Mutex<()> = Mutex::new(());
+
+/// Holds what one change to the store at a time holds: a test that forks
+/// does, or its child could start with it held by a thread it doesn't have.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    INDEX.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A run the store keeps, as listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +257,226 @@ pub fn handle(config: &crate::Config, keys: &dyn OpensStores, op: &RunsOp) -> Ru
 
 fn failed(what: &str, error: &sealed_blobs::Failure) -> String {
     format!("the trace store couldn't {what}: {error:?}")
+}
+
+/// Forgets the traces of `chat`'s runs that started before `before`, in Unix
+/// seconds.
+///
+/// They're in the store `config` gives, opened with `keys`. With tracing off
+/// nothing is kept, so whatever is left from before goes ([`remove_left`]).
+///
+/// # Errors
+///
+/// Why some of them are still there.
+pub fn forget_chat(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    chat: &str,
+    before: i64,
+) -> Result<(), String> {
+    TraceStore::of(config, keys).map_or_else(
+        || remove_left(config),
+        |traces| traces.forget_chat_before(chat, before).map(drop),
+    )
+}
+
+/// What a deleted chat leaves where runs' traces are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forgotten {
+    /// Nothing that a later try would find.
+    Whole,
+    /// Tracing is off, and some of what it kept while it was on is still
+    /// there. Whose isn't known, as a broker with tracing off has no key of
+    /// it. Each start tries again, whatever chats there are, and one with
+    /// tracing on lets go of the deleted chats' ([`forget_unlisted_chats`]).
+    TracingLeft,
+}
+
+/// Forgets the traces of the runs of the side chat `chat`, which was deleted
+/// (WO-078), as [`forget_chat`] does.
+///
+/// What a later try for this chat couldn't help is logged, and holds up
+/// nothing: a list of them that's damaged, and what tracing left.
+///
+/// # Errors
+///
+/// Why some of them are still there, for a later try.
+pub fn forget_deleted_chat(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    chat: &str,
+) -> Result<Forgotten, String> {
+    let Some(traces) = TraceStore::of(config, keys) else {
+        return Ok(match remove_left(config) {
+            Ok(()) => Forgotten::Whole,
+            Err(error) => {
+                tracing::error!(%error, "tracing is off, but some of what it had kept is still there");
+                Forgotten::TracingLeft
+            }
+        });
+    };
+    if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
+        if traces.may_hold(chat) {
+            return Err(error);
+        }
+        tracing::warn!(%error, "a deleted chat isn't held up by the runs' traces that are still there");
+    }
+    Ok(Forgotten::Whole)
+}
+
+/// Forgets, as the broker starts, the traces of the chats `is_gone` names,
+/// and says how many runs' went.
+///
+/// A chat deleted with tracing off may have left them
+/// ([`Forgotten::TracingLeft`]), and they're found again once it's on. With
+/// tracing off, this does nothing.
+///
+/// # Errors
+///
+/// Why some of them are still there: the next start tries again.
+pub fn forget_unlisted_chats(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    is_gone: impl Fn(&str) -> bool,
+) -> Result<usize, String> {
+    let Some(traces) = TraceStore::of(config, keys) else {
+        return Ok(0);
+    };
+    traces.change_index(|vault, index| {
+        traces.remove_runs(vault, index, |_, listed| {
+            listed.chat.as_deref().is_some_and(&is_gone)
+        })
+    })?
+}
+
+/// How long one try at removing what tracing left may take. What's still
+/// there after it goes at the next.
+const LEFT_LIMIT: Duration = Duration::from_secs(10);
+
+/// The directory `path` when it's one itself, and this user's: none when
+/// nothing is there. A link, a file or another user's directory isn't
+/// Hatchling's to remove, nor followed: it's logged, and none.
+fn own_directory(path: PathBuf) -> Result<Option<PathBuf>, String> {
+    let seen = match std::fs::symlink_metadata(&path) {
+        Ok(seen) => seen,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("what tracing left can't be looked at: {error}")),
+    };
+    if seen.is_dir() && seen.uid() == hatchling_sys::euid() {
+        return Ok(Some(path));
+    }
+    tracing::warn!(
+        path = %path.display(),
+        "left alone what's where runs' traces were kept: it isn't a directory of Hatchling's own"
+    );
+    Ok(None)
+}
+
+/// With tracing off, removes all that was kept while it was on, whole and
+/// unopened: no key of it is needed, however old, damaged or lost it is.
+///
+/// Tried as the broker starts ([`remove_left_at_start`]), then with each new
+/// conversation and each deleted chat, until it's gone. With tracing on, it
+/// does nothing.
+///
+/// Only a directory of this user's own is emptied, and no link is followed,
+/// there or in it. One with another of Hatchling's directories in it is left
+/// whole, and so is one that another broker traces in ([`hold`]). Its own name may stay, empty, where only another user can take it
+/// out of the directory it's in.
+///
+/// # Errors
+///
+/// Why some of it is still there.
+pub fn remove_left(config: &crate::Config) -> Result<(), String> {
+    remove_left_within(config, LEFT_LIMIT)
+}
+
+/// [`remove_left`], a try taking `limit` at most.
+fn remove_left_within(config: &crate::Config, limit: Duration) -> Result<(), String> {
+    let Some(left) = config.scheduler.traces_left() else {
+        return Ok(());
+    };
+    // One at a time: what another is removing isn't what couldn't go.
+    let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(left) = own_directory(left)? else {
+        return Ok(());
+    };
+    // Claimed until it's gone: a broker that's to trace there waits meanwhile.
+    // One this user can't open is no broker's, and is emptied all the same.
+    let claim = hatchling_sys::claim_dir(&left);
+    if claim.is_none() && std::fs::File::open(&left).is_ok() {
+        return Err(String::from(
+            "another Hatchling keeps what its runs' models are sent there",
+        ));
+    }
+    if !std::fs::read_dir(&left).is_ok_and(|mut held| held.next().is_none()) {
+        if crate::sweep::holds_state(&left, config).map_err(|error| error.to_string())? {
+            return Err(String::from(
+                "another of Hatchling's directories is in what tracing left",
+            ));
+        }
+        let emptied = hatchling_sys::empty_tree(&left, &[hatchling_sys::euid()], limit)
+            .map_err(|error| error.to_string())?;
+        if emptied != hatchling_sys::Removed::Whole {
+            return Err(String::from(
+                "some of what tracing left couldn't be removed",
+            ));
+        }
+        tracing::info!("tracing is off: what it had kept of earlier runs is removed");
+    }
+    let _emptied = std::fs::remove_dir(&left);
+    Ok(())
+}
+
+/// With tracing on, holds the directory `config` traces in, made if there's
+/// none, for as long as the result is kept: another broker on the same
+/// scheduler directory, with tracing off, removes none of it ([`remove_left`]).
+/// `None` with tracing off, or when it can't be held, which is logged: the
+/// broker serves all the same.
+///
+/// A removal going on there is waited for, which ends within its own limit.
+pub(crate) fn hold(config: &crate::Config, keys: &dyn OpensStores) -> Option<std::fs::File> {
+    let store = TraceStore::of(config, keys)?;
+    held(&store)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "where runs' traces are kept isn't held: another Hatchling with tracing off may remove them");
+        })
+        .ok()
+}
+
+/// The directory of `store`, held. When it was removed while this waited for
+/// it, what's held isn't at that path any more, so it's made and held again.
+fn held(store: &TraceStore<'_>) -> Result<std::fs::File, String> {
+    for _ in 0..3 {
+        drop(store.vault()?);
+        let hold = || {
+            let dir = std::fs::File::open(store.root)?;
+            hatchling_sys::flock_shared(&dir)?;
+            let held = dir.metadata()?.ino();
+            let there = std::fs::metadata(store.root).is_ok_and(|there| there.ino() == held);
+            Ok::<_, std::io::Error>(there.then_some(dir))
+        };
+        if let Some(dir) = hold().map_err(|error| format!("it can't be held: {error}"))? {
+            return Ok(dir);
+        }
+    }
+    Err(String::from("it's removed each time it's made"))
+}
+
+/// [`remove_left`], as the broker starts: a start never stops at it. What
+/// couldn't go is logged, and tried again while it serves.
+pub(crate) fn remove_left_at_start(config: &crate::Config) {
+    if let Err(error) = remove_left(config) {
+        tracing::error!(%error, "tracing is off, but some of what it had kept is still there");
+    }
+}
+
+/// What tracing left, when the start couldn't remove it: the broker keeps
+/// its reach of it, to try again.
+pub(crate) fn still_left(config: &crate::Config) -> Option<PathBuf> {
+    own_directory(config.scheduler.traces_left()?)
+        .ok()
+        .flatten()
 }
 
 impl<'k> TraceStore<'k> {
@@ -552,6 +785,36 @@ impl<'k> TraceStore<'k> {
                 Ok(body.map_or(RunsResult::NotKept, |body| part_of(&body, *part)))
             }
         }
+    }
+
+    /// Whether a later try may find traces of `chat`'s runs here: some are
+    /// listed, or the list can't be looked at for now. None are found by a
+    /// list that's damaged.
+    fn may_hold(&self, chat: &str) -> bool {
+        let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(vault) = self.vault() else {
+            return true;
+        };
+        let index = match sealed_blobs::read(&vault, &index_key()) {
+            Ok(Some(bytes)) => serde_json::from_slice::<Index>(&bytes).ok(),
+            Ok(None) => Some(Index::default()),
+            Err(sealed_blobs::Failure::Vault(error))
+                if !crate::schedule_ops::damaged_entry(&error) =>
+            {
+                return true;
+            }
+            Err(_) => None,
+        };
+        let Some(index) = index else {
+            tracing::error!(
+                "the list of runs' traces is damaged: a deleted chat's may still be there, until they're reset"
+            );
+            return false;
+        };
+        index
+            .runs
+            .iter()
+            .any(|listed| listed.chat.as_deref() == Some(chat))
     }
 
     /// Forgets the traces of `chat`'s runs that started before `before`,

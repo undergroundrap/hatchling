@@ -5,7 +5,7 @@ use hatchling_core::ui::{Kept, KeptOp, KeptResult};
 
 use super::*;
 use crate::memory_keep::{Keeping, handle_kept_op};
-use crate::memory_wish::Place;
+use crate::memory_wish::Shared;
 
 /// 2026-12-18T12:00:00Z.
 const SAID: u64 = 1_797_595_200;
@@ -36,8 +36,13 @@ fn wishes(config: &Config, words: &str, said: u64, older: Option<&str>, told: bo
     let proposal = crate::memory_proposal::check_wish(words).unwrap().0;
     let record = KeptRecord::wish(Some(String::from("loop:run-1")), said, now());
     let at = i64::try_from(now()).unwrap();
-    let kept =
-        crate::memory_wish::keep(Place::Shared(config), &proposal, record, at, older.as_ref());
+    let kept = crate::memory_wish::keep(
+        Shared::of(config).unwrap(),
+        &proposal,
+        record,
+        at,
+        older.as_ref(),
+    );
     let id = if let Ok(Keeping::Kept { id }) = kept {
         Some(format!("user/{id}"))
     } else {
@@ -61,7 +66,13 @@ fn item(config: &Config, id: &str) -> Option<MemoryItem> {
 
 /// The owner's list, by id.
 fn listed(config: &Config) -> Vec<Kept> {
-    let page = handle_kept_op(config, &KeptOp::List { after: None });
+    let page = handle_kept_op(
+        config,
+        &KeptOp::List {
+            after: None,
+            chat_id: None,
+        },
+    );
     let list = if let KeptResult::Listed { kept, .. } = page {
         Some(kept)
     } else {
@@ -91,7 +102,7 @@ fn forget(config: &Config, id: &str) -> KeptResult {
 
 /// The ids the owner can restore of what was forgotten.
 fn restorable(config: &Config) -> Vec<String> {
-    let page = handle_kept_op(config, &KeptOp::RecentlyForgotten);
+    let page = handle_kept_op(config, &KeptOp::RecentlyForgotten { chat_id: None });
     let list = if let KeptResult::RecentlyForgotten { forgotten } = page {
         Some(forgotten)
     } else {
@@ -122,7 +133,7 @@ fn a_newer_wish_takes_the_older_ones_place_and_it_comes_back() {
     assert_eq!((list.len(), shown.brings_back.as_ref()), (1, Some(&older)));
     assert!(shown.replaces.as_deref() == Some(OLDER), "its words");
     // What said the older one doesn't go with the newer one.
-    let goes = crate::memory_keep::words_of(&config, &newer);
+    let goes = crate::memory_keep::words_of(&config, &newer).unwrap();
     assert!(goes.iter().eq([NEWER]), "its own words alone");
     assert_eq!(restore(&config, &older), KeptResult::Restored);
     let both = BTreeSet::from([older.clone(), newer]);
@@ -293,7 +304,9 @@ fn forgetting_the_newer_one_loses_no_older_one() {
     let mut both = vec![first.clone(), second.clone()];
     both.sort();
     assert_eq!(waiting, both);
-    let refused = |words: &str| crate::memory_refused::refused(&config.scheduler.owners(), words);
+    let refused = |words: &str| {
+        crate::memory_refused::refused(&config.scheduler.owners(), config.memory.place(), words)
+    };
     assert!(refused("Answer in French.") && !refused(OLDER) && !refused(NEWER));
     for id in [&first, &second] {
         assert_eq!(restore(&config, id), KeptResult::Restored);
@@ -329,7 +342,9 @@ fn forgetting_a_correction_of_the_newer_one_loses_no_older_one() {
     assert_eq!(restore(&config, &older), KeptResult::NotFound);
     assert_eq!(forget(&config, correction), KeptResult::FORGOTTEN);
     assert_eq!(restorable(&config), std::slice::from_ref(&older));
-    let refused = |words: &str| crate::memory_refused::refused(&config.scheduler.owners(), words);
+    let refused = |words: &str| {
+        crate::memory_refused::refused(&config.scheduler.owners(), config.memory.place(), words)
+    };
     assert!(refused(NEWER) && !refused(OLDER));
     assert_eq!(restore(&config, &older), KeptResult::Restored);
     assert_eq!(given(&config), BTreeSet::from([older]));

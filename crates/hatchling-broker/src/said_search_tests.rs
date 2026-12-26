@@ -2,6 +2,7 @@
 //! messages, and what it doesn't. No message is in an assertion's output.
 
 use super::*;
+use crate::conversation_store::side::SideChats;
 use crate::said::tests::Owner;
 
 /// A day, in seconds.
@@ -267,7 +268,7 @@ fn only_the_passage_given_is_held() {
     let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
     for held in [
         owner.hub.held_words(owner.hub.conversation()),
-        store.unwrap().held_words("").unwrap(),
+        store.unwrap().held_words().unwrap(),
     ] {
         let [held] = held.as_slice() else {
             unreachable!("{} are held", held.len());
@@ -337,7 +338,7 @@ fn a_message_deleted_meanwhile_isnt_given() {
         vec![of(1), of(0)]
     };
     let places = || -> Vec<usize> {
-        let there = still_there(&store, &messages, hits()).unwrap();
+        let there = still_there(&store, &messages, hits(), |kept| kept).unwrap();
         there.into_iter().map(|hit| hit.at).collect()
     };
     assert_eq!(places(), [1, 0]);
@@ -346,7 +347,7 @@ fn a_message_deleted_meanwhile_isnt_given() {
     owner.plants("said-going", b"{}");
     assert!(places().is_empty());
     owner.plants("said-0", b"{");
-    assert!(still_there(&store, &messages, hits()).is_err());
+    assert!(still_there(&store, &messages, hits(), |kept| kept).is_err());
 }
 
 /// An older message whose newer one can't be checked for a secret isn't
@@ -429,10 +430,13 @@ fn what_the_run_has_is_left_out() {
 fn another_chats_message_is_said_to_be() {
     let owner = Owner::new("search-chats");
     let cell = owner.sends("a", "Hello.");
+    let sides = SideChats::at_start(&owner.config, &owner.key, &owner.hub);
+    let side = sides.open("Mondays").unwrap().id;
     let new = crate::conversation_store::said::New {
-        chat: "side-7f3a",
+        chat: &side,
         at: NOW,
         to: Some("api.example:443"),
+        apart: false,
         marked: false,
         cut: None,
         text: "Ines has gymnastics on Mondays.",
@@ -463,6 +467,7 @@ fn a_search_and_a_run_are_bounded() {
                 chat: "",
                 at: NOW,
                 to: Some("api.example:443"),
+                apart: false,
                 marked: each % 2 == 1,
                 cut: None,
                 text: &text,
@@ -509,6 +514,7 @@ fn a_search_gives_no_more_than_its_bound() {
         conversation: 0,
         chat: String::new(),
         to: String::new(),
+        apart: false,
         marked: false,
         cut: None,
         text: text.clone(),
@@ -682,6 +688,7 @@ fn the_shortest_that_can_be_scanned_are_checked_together() {
                 conversation: 0,
                 chat: String::new(),
                 to: String::new(),
+                apart: false,
                 marked: false,
                 cut: None,
                 text: "x".repeat(bytes),

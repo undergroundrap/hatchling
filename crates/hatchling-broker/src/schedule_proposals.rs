@@ -59,7 +59,15 @@ fn propose_at(
     if !posts(config) {
         return ScheduleResult::Denied;
     }
-    let grants: Vec<ScheduleGrant> = crate::held_grants(config).into_iter().collect();
+    // From a separate chat (WO-082) it's asked for without that chat's memory:
+    // what's approved and kept has no more, whatever becomes of the chat.
+    let apart = config.memory.own.is_some();
+    let held = crate::held_grants(config).into_iter().collect();
+    let grants = if apart {
+        crate::chat_reach::Reach::Separate.later(held)
+    } else {
+        held
+    };
     let task = task.trim();
     if task.is_empty()
         || task.len() > MAX_TASK_BYTES
@@ -72,7 +80,7 @@ fn propose_at(
         Err(reason) => return unasked(&reason),
     };
     let now = now.as_second();
-    let put = board(config).propose_schedule(&when, task, &grants, &words, asking, now);
+    let put = board(config).propose_schedule((&when, &words), task, &grants, asking, apart, now);
     told(put, words)
 }
 
@@ -232,15 +240,16 @@ pub(crate) fn unasked(reason: &str) -> ScheduleResult {
 
 /// Creates what the owner approved, `asked`, as theirs, at `now`: a script's
 /// schedule for a script (WO-079), and an agent's for anything else. What
-/// they're told.
+/// they're told. `asked_in` is the side chat it was asked in, when it was in
+/// one (WO-078).
 ///
 /// # Errors
 ///
 /// What they're told when the broker refused it.
 pub(crate) fn create_asked(
-    config: &Config,
-    key: &dyn OpensStores,
+    (config, key): (&Config, &dyn OpensStores),
     asked: &ScheduleCreate,
+    asked_in: Option<&str>,
     now: Timestamp,
 ) -> Result<String, String> {
     let ScheduleCreate {
@@ -250,26 +259,28 @@ pub(crate) fn create_asked(
         script,
     } = asked;
     script.as_ref().map_or_else(
-        || create(config, key, when, task, grants, now),
+        || create((config, key), when, task, grants, asked_in, now),
         |script| {
-            let created = crate::schedule_ops::script::create(config, key, when, task, script, now);
+            let of = (task.as_str(), asked_in);
+            let created = crate::schedule_ops::script::create((config, key), when, of, script, now);
             made(&created, when, task)
         },
     )
 }
 
 /// Creates the schedule the owner approved, as theirs, at `now`: what
-/// they're told.
+/// they're told. One asked for in the side chat `asked_in` keeps which
+/// (WO-078): it answers in the main chat all the same.
 ///
 /// # Errors
 ///
 /// What they're told when the broker refused it.
 pub fn create(
-    config: &Config,
-    key: &dyn OpensStores,
+    (config, key): (&Config, &dyn OpensStores),
     when: &ScheduleSpec,
     task: &str,
     grants: &[ScheduleGrant],
+    asked_in: Option<&str>,
     now: Timestamp,
 ) -> Result<String, String> {
     let op = ScheduleOp::Create {
@@ -278,7 +289,9 @@ pub fn create(
         grants: grants.to_vec(),
         channel: String::from(CHANNEL),
     };
-    let created = crate::schedule_ops::handle_schedule_op(config, key, &op, now, Creator::Owner);
+    let mut asked = config.clone();
+    asked.scheduler.asked_in = asked_in.map(str::to_owned);
+    let created = crate::schedule_ops::handle_schedule_op(&asked, key, &op, now, Creator::Owner);
     made(&created, when, task)
 }
 
@@ -569,6 +582,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a separate chat asks to have done later is asked for, approved and
+    /// kept without that chat's memory (WO-082), and its card says so. From
+    /// one that shares it has what the run has.
+    #[test]
+    fn from_a_separate_chat_it_is_asked_for_without_its_memory() {
+        let (mut config, dir) = config("apart", &["localhost:11434"]);
+        let memory = crate::config::MemoryGrant {
+            scope: String::from("user"),
+            action: crate::config::MemoryAction::Recall,
+        };
+        config.memory.grants = vec![memory];
+        config.goals.grants = vec![crate::config::GoalsAction::QueryGoals];
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(std::sync::Arc::clone(&bus));
+        let separate = |config: &Config| {
+            let mut apart = config.clone();
+            apart.memory.own = Some(crate::config::OwnMemory {
+                conversation: dir.join("conversation"),
+                chat: format!("chat-{:064x}", 1),
+            });
+            apart
+        };
+        let apart = separate(&config);
+        let asked = |config: &Config, task: &str, what: &str| -> (Vec<ScheduleGrant>, bool) {
+            let put = propose_at(config, task, ("every", "15m"), what, noon(), "UTC");
+            assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
+            let of = |run: &crate::approval_board::Approved| {
+                if let crate::approval_board::Approved::Schedule(asked) = run {
+                    (asked.task == what).then(|| asked.grants.clone())
+                } else {
+                    None
+                }
+            };
+            let approvals = &board(config);
+            let pending = crate::approvals::State::Pending;
+            let id = approvals
+                .approvals()
+                .find_run(task, pending, |run| of(run).is_some())
+                .unwrap();
+            let request = approvals.approvals().get(&id).unwrap();
+            let last = bus.after(None).pop().unwrap();
+            let UiEventBody::Confirmation(card) = last.body else {
+                unreachable!("no card")
+            };
+            let says = card.fields.iter().any(|field| {
+                field.label == "What it's given" && field.value.starts_with("Only what's written")
+            });
+            (of(request.run()).unwrap(), says)
+        };
+        let of_the_owner = |grant: &ScheduleGrant| {
+            matches!(
+                grant,
+                ScheduleGrant::Memory { .. } | ScheduleGrant::Goals { .. }
+            )
+        };
+        let (shares, says) = asked(&config, "task-1", "Water the plants.");
+        assert_eq!(shares.iter().filter(|one| of_the_owner(one)).count(), 2);
+        assert!(!says);
+        let (cut, says) = asked(&apart, "task-2", "Feed the cat.");
+        assert!(says);
+        let rest = shares.into_iter().filter(|grant| !of_the_owner(grant));
+        assert_eq!(cut, rest.collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A time the clocks skip is said as that, and a timing that can't be
     /// read as that: neither is called passed.
     #[test]
@@ -644,7 +722,14 @@ mod tests {
         let key = hatchling_vault::MasterKey::generate().unwrap();
         let grants: Vec<ScheduleGrant> = crate::held_grants(&config).into_iter().collect();
         assert_eq!(
-            create(&config, &key, &when, "Water the plants.", &grants, noon()),
+            create(
+                (&config, &key),
+                &when,
+                "Water the plants.",
+                &grants,
+                None,
+                noon()
+            ),
             Err(String::from(
                 "Approved, but it wasn't scheduled: its time had already passed (Once, 2026-11-05 at 09:00 (UTC))."
             ))
@@ -707,14 +792,14 @@ mod tests {
         let mut broken = config;
         broken.scheduler.root = std::path::PathBuf::new();
         let refused = create(
-            &broken,
-            &key,
+            (&broken, &key),
             &ScheduleSpec::Cron {
                 expr: String::from("*/15 * * * *"),
                 tz: String::from("UTC"),
             },
             "x",
             &[],
+            None,
             Timestamp::now(),
         );
         assert!(refused.is_err());
@@ -781,6 +866,72 @@ mod tests {
             propose(&config, "task-2", "every", "15m", "Check the oven."),
             ScheduleResult::Unasked { .. }
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the owner refused in a separate chat was refused in that one alone
+    /// (WO-082): no other chat is told so, nor is that one told what they
+    /// refused elsewhere. The chats that share go by one no.
+    #[test]
+    fn a_no_in_a_separate_chat_is_said_there_alone() {
+        let (config, dir) = config("deny-apart", &[]);
+        let board = board(&config);
+        let chats = [1, 2, 3].map(|n| format!("chat-{n:064x}"));
+        for chat in &chats {
+            board.chat_opened(chat);
+        }
+        let [one, two, shares] = &chats;
+        let asks = |at: &str, from: Option<(&String, bool)>, what: &str| {
+            let of = from.map(|(chat, apart)| board.of_chat(at, chat).apart(apart));
+            let put = propose(&config, at, "every", "15m", what);
+            drop(of);
+            matches!(put, ScheduleResult::Proposed { .. })
+        };
+        let refuses = |at: &str| {
+            let waits = crate::approvals::State::Pending;
+            let id = board.approvals().find_run(at, waits, |_| true).unwrap();
+            let request = board.approvals().get(&id).unwrap();
+            let (revision, digest) = (request.revision, &request.digest);
+            board
+                .decide(&id, revision, digest, Decision::Deny, 1)
+                .unwrap();
+        };
+        let (cat, oven) = ("Feed the cat.", "Check the oven.");
+        assert!(asks("task-1", Some((one, true)), cat));
+        refuses("task-1");
+        assert!(
+            !asks("task-2", Some((one, true)), cat),
+            "it was refused there"
+        );
+        assert!(asks("task-3", Some((two, true)), cat));
+        assert!(asks("task-4", None, cat));
+        assert!(asks("task-5", None, oven));
+        refuses("task-5");
+        assert!(!asks("task-6", Some((shares, false)), oven));
+        assert!(asks("task-7", Some((one, true)), oven));
+        // A script the same.
+        let text = b"print('dry')\n".to_vec();
+        let script = crate::approved_script::ProposedScript::read("/workspace/a.py", text);
+        let ask = crate::approval_board::ScriptAsk {
+            script: &script.unwrap(),
+            when: &ScheduleSpec::Cron {
+                expr: String::from("0 9 * * *"),
+                tz: String::from("UTC"),
+            },
+            words: "every day at 9:00",
+            name: "Rain check",
+            before: None,
+            replaced: &[],
+        };
+        let runs = |at: &str, chat: &String| {
+            let of = board.of_chat(at, chat).apart(true);
+            let put = board.propose_script(&ask, at, 1);
+            drop(of);
+            put.is_ok()
+        };
+        assert!(runs("task-8", one));
+        refuses("task-8");
+        assert!(!runs("task-9", one) && runs("task-10", two));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

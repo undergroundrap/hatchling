@@ -16,6 +16,7 @@ import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../sessio
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
 import { extensionLabel } from './message-actions.js';
+import { homeChat } from './side-chats.js';
 import { withCommands } from '../../components/commands.js';
 /** Whether the composer offers a file: the preview's own attach, or, live, giving one to the agent where a file is taken. */
 export function offersFiles(ctx: AppContext): boolean {
@@ -133,6 +134,8 @@ const HELD: Readonly<Record<TrayHold, string>> = {
     files: 'Not yet: a file is still going to Hatchling. Try again once it’s in.',
     history: 'Not yet: the app is catching up with Hatchling. Try again in a moment.',
 };
+/** The same, in a chat that takes no files itself. */
+const HELD_ELSEWHERE = 'Not yet: a file that may hold a secret waits for your word. The question is in the main chat.';
 /** What's said of a file the owner allowed that the agent may not be told of: the broker didn't take their word, or hasn't said. */
 const UNWORDED = {
     failed: 'Hatchling couldn’t be told of the file you allowed',
@@ -141,7 +144,7 @@ const UNWORDED = {
 /** The same where the broker keeps nothing back by the file's id: it doesn't say why. */
 const NOT_KEPT_BACK = 'The file you allowed had been allowed already or taken out, or Hatchling restarted since. If Hatchling doesn’t know of it, name it in a message.';
 /** The tray of a live `app`: `saved` gives the words kept for a chat that isn't open, and `soon` has the page drawn. */
-export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'call' | 'completeQueuedDraft' | 'endOfChat' | 'toast'>, inbox: InboxPort, saved: (chatId: string) => string, soon: () => void): FileTray {
+export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'call' | 'completeQueuedDraft' | 'endOfChat' | 'toast' | 'sideChats'>, inbox: InboxPort, saved: (chatId: string) => string, soon: () => void): FileTray {
     let waking = false;
     const tray = new FileTray({
         inbox,
@@ -152,7 +155,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         calling: chatId => app.call?.takes(chatId) === true && app.call.current().kind === 'on',
         working: chatId => {
             // After a reconnect too: a message sent into a run that's on tells it of no file.
-            if (app.state.turn !== 'idle' || inbox.mayWork())
+            if ((app.sideChats?.turn(chatId) ?? app.state.turn) !== 'idle' || inbox.mayWork())
                 return true;
             const isSoon = isComing(app, inbox, chatId);
             // Nothing else may be heard once that moment is over.
@@ -167,7 +170,8 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
         untold: chatId => inbox.untold(chatId),
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
-        queued: chatId => !app.delivery.restoredQueue && app.delivery.entries(chatId).some(item => item.phase === 'queued'),
+        // A message in a side chat waits for the same word, asked for in this one.
+        queued: chatId => !app.delivery.restoredQueue && [chatId, ...app.state.chats.map(chat => chat.id).filter(id => !inbox.takes(id))].some(id => app.delivery.entries(id).some(item => item.phase === 'queued')),
         writtenFor: chatId => app.delivery.writtenFor(chatId),
         choosing: () => app.delivery.choosing(),
         deliver: ({ chatId, text, written, isForChoice }) => {
@@ -188,9 +192,9 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
         asks: chatId => {
             if (app.ui.route !== 'chat' || app.ui.chatId !== chatId)
-                app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in the chat: a file in the agent’s inbox may hold a secret.`, true);
+                app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in ${homeChat(app)}: a file in the agent’s inbox may hold a secret.`, true);
         },
-        worded: (word, isAsked) => app.toast(word === 'gone' ? NOT_KEPT_BACK : `${UNWORDED[word]}${isAsked ? ', so nothing has gone. The question is in the chat again.' : '.'}`, true),
+        worded: (word, isAsked) => app.toast(word === 'gone' ? NOT_KEPT_BACK : `${UNWORDED[word]}${isAsked ? `, so nothing has gone. The question is in ${homeChat(app)} again.` : '.'}`, true),
         stopped: (why, hasWords) => {
             // The owner took the file out themselves, and is told that already.
             if (why !== 'removed')
@@ -201,7 +205,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
     app.delivery.boxEnded = isTaken => tray.choiceEnded(isTaken);
     inbox.guard((chatId, isSound) => {
         const why = tray.stops(chatId, isSound);
-        return why === null ? '' : HELD[why];
+        return why === null ? '' : why === 'secret' && !inbox.takes(chatId) ? HELD_ELSEWHERE : HELD[why];
     });
     return tray;
 }

@@ -35,12 +35,15 @@ const SYSTEM_READ: [&str; 8] = [
 
 /// The paths the broker reads and writes: its stores and state (each
 /// made first, if absent: a rule needs a path), its run directories'
-/// temp directory, its socket directory, and `/dev/null`.
+/// temp directory, its socket directory, and `/dev/null`; and what tracing
+/// left, once it's off, while it's still there to be removed.
 fn writable(config: &Config, redaction: Option<&RedactionConfig>) -> Vec<PathBuf> {
     let mut paths = crate::broker_user::broker_dirs(config, redaction);
     paths.extend(crate::broker_user::state_dirs(config));
     paths.extend(crate::broker_user::state_files(config));
     paths.push(std::env::temp_dir());
+    // With tracing off it's no store, so it's in none of those.
+    paths.extend(crate::trace_store::still_left(config));
     paths.extend(config.socket.as_path().parent().map(Path::to_path_buf));
     paths.push(PathBuf::from("/dev/null"));
     paths
@@ -297,6 +300,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What tracing left, once it's off, is in the broker's reach only while
+    /// it's still there after its start: then it can be removed while it
+    /// serves. (In a child, and outside the temp directory, which is always in
+    /// reach.)
+    #[test]
+    fn what_tracing_left_can_still_be_removed_once_confined() {
+        use std::time::Duration;
+        let outside = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| !home.starts_with(std::env::temp_dir()) && home.is_dir());
+        let Some(outside) = outside else {
+            return;
+        };
+        let home = outside.join(format!(".hatchling-confine-left-{}", std::process::id()));
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = home.join("vault");
+        config.scheduler.root = home.join("schedules");
+        let left = home.join("schedules.trace");
+        let lists = |config: &Config| writable(config, None).contains(&left);
+        assert!(!lists(&config), "nothing is there");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("body"), b"b").unwrap();
+        config.scheduler.trace.clone_from(&left);
+        let traced = writable(&config, None)
+            .iter()
+            .filter(|it| **it == left)
+            .count();
+        assert_eq!(traced, 1, "a store, listed once");
+        config.scheduler.trace = PathBuf::new();
+        assert!(lists(&config));
+        let code = if hatchling_sys::landlock::landlock_abi().is_none() {
+            0
+        } else {
+            let alone = crate::trace_store::alone();
+            match fork().unwrap() {
+                ForkResult::Parent { child } => {
+                    drop(alone);
+                    child_exit_code(child.wait_deadline(Duration::from_secs(10)).unwrap())
+                }
+                ForkResult::Child => {
+                    drop(alone);
+                    if !matches!(confine_broker(&config, None), Ok(true)) {
+                        exit_child(1);
+                    }
+                    if crate::trace_store::remove_left(&config).is_err() {
+                        exit_child(2);
+                    }
+                    if left.join("body").exists() {
+                        exit_child(3);
+                    }
+                    exit_child(0);
+                }
+            }
+        };
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(code, 0, "1: not confined; 2: refused; 3: still there");
     }
 
     /// Confined, the broker writes its stores, makes its state, and can't

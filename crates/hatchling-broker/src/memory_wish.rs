@@ -832,16 +832,21 @@ fn owners_own(found: &Found, number: Option<u64>, snapshot: &Snapshot, facts: &F
         && !crate::memory_loop::described(facts, [found.words.as_str()])
 }
 
-/// Whose memory a wish is written to. A chat whose memory is kept apart has to
-/// be named here to be written to at all, so nothing said in it can reach what
-/// every chat shares because an argument was forgotten.
+/// The memory every chat shares, the only one a lasting wish is written to: the
+/// night keeps them, and it reads the main chat alone. None is made of a side
+/// chat's own (WO-082), so a caller that has that one can't write a wish at
+/// all.
 #[derive(Clone, Copy)]
-pub(crate) enum Place<'a> {
-    /// The owner's own, which every chat of theirs is given.
-    Shared(&'a crate::Config),
+pub(crate) struct Shared<'a>(&'a crate::Config);
+
+impl<'a> Shared<'a> {
+    /// The memory `config` names, when every chat shares it.
+    pub(crate) fn of(config: &'a crate::Config) -> Option<Self> {
+        config.memory.own.is_none().then_some(Self(config))
+    }
 }
 
-/// Keeps a wish, `proposal`, in `place` with `record`, at `now`: the one place
+/// Keeps a wish, `proposal`, in what every chat shares with `record`, at `now`: the one place
 /// where one is written. The run said that it takes the place of `older`, as
 /// it was given it: that one is set aside when it may be
 /// ([`crate::memory_stead`]), and else is told of beside it.
@@ -850,13 +855,12 @@ pub(crate) enum Place<'a> {
 ///
 /// As [`crate::memory_keep::keep_as`].
 pub(crate) fn keep(
-    place: Place<'_>,
+    Shared(config): Shared<'_>,
     proposal: &Checked,
     mut record: hatchling_memory::KeptRecord,
     now: i64,
     older: Option<&MemoryItem>,
 ) -> Result<crate::memory_keep::Keeping, hatchling_memory::Error> {
-    let Place::Shared(config) = place;
     let said_at = record.said_at_secs.unwrap_or_default();
     record.beside = older.map(|older| older.id.clone());
     let kept = crate::memory_keep::keep_as(config, proposal, record, now, None)?;

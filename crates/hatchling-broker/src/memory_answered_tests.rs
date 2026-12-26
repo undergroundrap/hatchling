@@ -10,6 +10,7 @@ fn message(id: u64, at: i64, text: &str) -> Message {
         at,
         conversation: 0,
         chat: String::new(),
+        apart: false,
         to: String::new(),
         marked: false,
         cut: None,

@@ -64,4 +64,11 @@ test('starting an idea starts its conversation first, then puts its text in the 
     const archived = app({ ok: true, message: '' }, [chat('main', null, true)], 'main');
     await startIdea(archived, 'idea-9', 'An idea');
     assert.deepEqual(archived.did, [['prefill', 'An idea']]);
+    // Connected to Hatchling, it's the main chat's, whichever chat was open, and the text goes there (WO-078).
+    for (const [open, moves] of [['side', [['navigate', 'chat', 'main']]], ['main', []]]) {
+        const live = { ...app({ ok: true, message: '' }, [chat('main'), chat('side')], open), sideChats: {} };
+        live.navigate = (route, id) => { live.did.push(['navigate', route, id]); };
+        await startIdea(live, 'idea-9', 'An idea');
+        assert.deepEqual(live.did, [['start', 'main', 'idea-9'], ...moves, ['prefill', 'An idea']]);
+    }
 });

@@ -58,7 +58,22 @@ pub mod call_ops;
 pub mod cell;
 pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, SpeechPart, spawn_cell};
 pub mod channel;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_ops;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_reach;
 pub mod chat_run;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_status;
 pub mod cli;
 pub mod conversation_store;
 pub mod conversation_taint;
@@ -86,6 +101,11 @@ pub use custody::{AccountBook, HandleRejection};
 pub use device::{DeviceEndpoint, open_device_endpoint, pairing_refusals, serve_device};
 pub mod environment;
 pub mod error;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail estimates by what's learned here"
+)]
+mod event_tokens;
 pub mod feed_page;
 pub mod feed_run;
 #[allow(
@@ -194,6 +214,11 @@ pub use output_gate::{RedactionConfig, Rules, RulesHandle, RulesWorker};
 pub mod prices;
 pub mod probe_memory;
 pub mod prompt_parts;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the run's trail says a refusal in these words"
+)]
+mod refusal_words;
 pub mod review_queue;
 pub mod run_launcher;
 pub mod run_record;
@@ -223,6 +248,7 @@ mod room_ops;
 )]
 mod room_session;
 pub mod said;
+pub mod said_finds;
 pub mod said_ops;
 pub mod said_rank;
 pub mod said_search;
@@ -305,8 +331,8 @@ pub mod windows_setup;
 pub use config::{
     ArtifactConfig, ChannelAccountSpec, Config, DEFAULT_MAX_CONNECTIONS, EgressAllowlist,
     EgressConfig, FollowupScope, GoalsAction, GoalsConfig, MAX_MAX_CONNECTIONS, MemoryAction,
-    MemoryConfig, MemoryGrant, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig, VaultConfig,
-    WebConfig,
+    MemoryConfig, MemoryGrant, OwnMemory, SchedulerConfig, SearchLog, SkillConfig, SpaceConfig,
+    VaultConfig, WebConfig,
 };
 pub use error::Error;
 pub use goals_ops::{handle_goals_op, handle_query_op};

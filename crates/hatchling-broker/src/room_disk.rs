@@ -1600,6 +1600,8 @@ pub fn kept_apart(
     apart.extend(crate::broker_user::state_dirs(config));
     apart.extend(crate::broker_user::state_files(config));
     apart.extend(crate::sweep::state_dirs(config, redaction));
+    // Removed whole, with tracing off.
+    apart.extend(config.scheduler.traces_left());
     apart.extend(crate::keeper::keeper_dirs(config, keyring));
     apart.extend(config.socket.as_path().parent().map(Path::to_path_buf));
     apart.retain(|path| !path.as_os_str().is_empty());

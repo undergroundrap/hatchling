@@ -4,7 +4,7 @@
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
 use hatchling_vault::fault::{Step, fail_nth};
-use hatchling_vault::{MasterKey, Secret, Store};
+use hatchling_vault::{MasterKey, SealedVault, Secret, Store};
 
 use super::super::said::{Before, Said, tests::new};
 use super::super::{IN_FLIGHT, INDEX, SLOTS, slot, tests::kept};
@@ -17,8 +17,10 @@ const STAYS: &str = "The dentist is on Friday.";
 const LATER: &str = "The hall is free.";
 const RUN: &str = "run-0123456789abcdef0123456789abcdef";
 
-fn vault<'k>(config: &Config, key: &'k MasterKey) -> SealedVault<'k> {
-    SealedVault::open_in(&config.scheduler.conversation, key, Store::CONVERSATION).unwrap()
+fn vault<'k>(config: &Config, key: &'k MasterKey) -> Entries<'k> {
+    SealedVault::open_in(&config.scheduler.conversation, key, Store::CONVERSATION)
+        .unwrap()
+        .into()
 }
 
 /// What entry `name` has, as JSON.
@@ -363,7 +365,7 @@ fn an_entry_lost_with_no_message_kept_closes_too() {
         assert!(answered(&store, &mut talk, text, None));
     }
     assert_eq!(reads(&store, STAYS), (vec![0], 1));
-    let gone = said.forget_what_says(|_| false, &|said| said == GOES);
+    let gone = said.forget_what_says(|_| false, &|said| said == GOES, &|_| true);
     assert!(!gone.unwrap().unread);
     assert_eq!(reads(&store, STAYS), (vec![0], 0));
     loses(&config, &key, "gone");
@@ -612,13 +614,12 @@ fn no_run_is_at_work_as_the_broker_starts() {
     use super::super::at_work;
     let (config, _scratch, key) = kept("open-starts");
     let store = ConversationStore::of(&config, &key).unwrap();
-    let root = config.scheduler.conversation.as_path();
     store
         .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
         .unwrap();
-    assert!(at_work::of(root).is_some_and(|run| run.id == RUN));
+    assert!(at_work::of(&store.run_slot()).is_some_and(|run| run.id == RUN));
     store.hold_interrupted(200, |_| {}).unwrap();
-    assert!(at_work::of(root).is_none());
+    assert!(at_work::of(&store.run_slot()).is_none());
 }
 
 /// A lost entry is written anew before a run is at work, whichever was

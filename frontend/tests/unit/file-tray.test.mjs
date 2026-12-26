@@ -76,7 +76,13 @@ function app(options = {}) {
             case 'start_call':
                 order.push(action.action);
                 return action.action === 'start_call' ? { result: 'call_started', call_id: 'call-1' } : { result: 'message_accepted', message_id: 'going' };
+            case 'manage_chats':
+                return options.side === undefined ? { result: 'refused', reason: 'unavailable' } : { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: options.side, title: 'Taxes', opened_at: 1790000000, memory: 'shared' }] } };
             case 'send_message':
+                if (action.chat_id !== 'local') {
+                    order.push(`${action.chat_id} ${action.text}`);
+                    return { result: 'message_accepted', message_id: `side-${order.length}` };
+                }
                 if (options.message?.() !== undefined)
                     return options.message();
                 order.push(`message ${action.text}`);
@@ -113,11 +119,16 @@ function app(options = {}) {
     const saved = chatId => drafts.get(chatId) ?? '';
     const context = {
         ui, delivery, call: options.call, model: adapter.model, recoverComposer: (chatId, text) => {
-            ui.draft = [text, ui.draft].filter(Boolean).join('\n\n');
+            const both = [text, chatId === ui.chatId ? ui.draft : saved(chatId)].filter(Boolean).join('\n\n');
+            if (chatId === ui.chatId)
+                ui.draft = both;
+            else
+                drafts.set(chatId, both);
             // As the app does, which draws what's in the box.
             tray.step();
         }, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
+        sideChats: options.side === undefined ? undefined : adapter.sideChats,
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
                 ui.draft = ui.draft.trim() === text ? '' : ui.draft;
@@ -1176,6 +1187,68 @@ test('why a call was held back is let go of once the question is answered or put
         assert.equal(isDismissed, false);
     }
 });
+test('while a file that holds a secret waits for a word, a message in a side chat waits too: its run uses the same computer', async () => {
+    const one = app({ side: 'chat-taxes' });
+    await flush();
+    assert.deepEqual(one.adapter.getSnapshot().chats.map(chat => chat.id), ['main', 'chat-taxes']);
+    one.delivery.enqueue('chat-taxes', 'Before', []);
+    await flush();
+    assert.deepEqual(one.order, ['chat-taxes Before'], 'nothing waits yet');
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.ui.chatId = 'chat-taxes';
+    one.delivery.enqueue('chat-taxes', 'After', []);
+    await flush();
+    assert.deepEqual([one.order.filter(what => what.startsWith('chat-')), one.tray.waits('chat-taxes'), one.delivery.entries('chat-taxes').at(-1).phase], [['chat-taxes Before'], 'secret', 'queued']);
+    // The question is the main chat's, and so is the answer.
+    assert.equal(one.tray.stage('main'), 'secret');
+    assert.equal(one.tray.stage('chat-taxes'), null);
+    assert.equal(one.tray.send('chat-taxes', 'After'), false, 'it takes no files, so its words are the outbox’s');
+    one.ui.chatId = 'main';
+    one.tray.anyway();
+    one.tray.step();
+    await flush();
+    assert.deepEqual(one.order.filter(what => what.startsWith('chat-')), ['chat-taxes Before', 'chat-taxes After']);
+});
+test('a button pressed in a side chat asks for the word in the main one, and what’s written meanwhile leaves the question there', async () => {
+    const one = app({ side: 'chat-taxes' });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.tray.hold();
+    assert.equal(one.tray.asker('main'), null);
+    one.ui.chatId = 'chat-taxes';
+    assert.equal(one.tray.stops('chat-taxes', false), 'secret');
+    assert.deepEqual([one.tray.asker('main'), one.tray.asker('chat-taxes')], ['press', null]);
+    assert.match(one.toasts.at(-1), /, in the main chat: a file/u);
+    assert.equal(one.tray.send('chat-taxes', 'Meanwhile'), false);
+    assert.equal(one.tray.asker('main'), 'press', 'still asked');
+});
+test('a message in a side chat waits till the broker is told of the file the owner allowed, and is asked about in the main one', async () => {
+    const words = [{ result: 'refused', reason: 'unavailable' }, undefined];
+    const one = app({ side: 'chat-taxes', isHeld: isWord, word: () => words.shift() });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.delivery.enqueue('chat-taxes', 'Sum these', []);
+    await flush();
+    assert.equal(one.tray.asker('main'), 'outbox');
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.tray.waits('chat-taxes'), one.delivery.entries('chat-taxes').at(-1).phase, one.held.length], ['telling', 'queued', 1]);
+    const pressed = await one.adapter.execute({ type: 'chat.send', chatId: 'chat-taxes', text: 'By another way' });
+    assert.match(pressed.message, /being told of the file you allowed/u);
+    one.go();
+    await flush();
+    assert.deepEqual([one.toasts.at(-1), one.tray.asker('main'), one.tray.waits('chat-taxes')], ['Hatchling couldn’t be told of the file you allowed, so nothing has gone. The question is in the main chat again.', 'outbox', 'secret']);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order.filter(what => what.startsWith('chat-')), one.told], [['chat-taxes Sum these'], ['file-1', 'file-1']]);
+    assert.deepEqual(one.inbox.untold('main'), ['file-1'], 'its run isn’t told: that’s for the main chat’s next');
+});
 const isWord = action => action.action === 'tell_of_file';
 /** A page with a file with a secret in, and `Read it` waiting for the owner's word on it. */
 async function asked(options = {}) {
@@ -1623,4 +1696,69 @@ test('a message with a file sent after a new conversation is asked for goes into
         assert.match(one.why() ?? '', isElsewhere ? /more than one new conversation/u : /^$/u);
         one.stop();
     }
+});
+/** What went to the side chat. */
+const aside = one => one.order.filter(said => said.startsWith('chat-taxes '));
+const whyAside = one => whySentBack({ delivery: one.delivery, ui: { chatId: 'chat-taxes', draft: one.drafts.get('chat-taxes') ?? '', attachmentNames: [] } });
+/** `Sum these`, sent in a side chat while a file waits for the owner's word and a choice of a model is on its way. */
+async function sentAside() {
+    const one = await choosing({ side: 'chat-taxes' });
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    await one.pick();
+    one.delivery.enqueue('chat-taxes', 'Sum these', []);
+    await flush();
+    assert.deepEqual([aside(one), one.tray.asker('main'), one.tray.waits('chat-taxes')], [[], 'outbox', 'secret']);
+    return one;
+}
+test('a message in a side chat waits for both the word on a file and the choice of a model, and goes once, whichever comes first', async () => {
+    for (const isWordFirst of [true, false]) {
+        const one = await sentAside();
+        for (const isWordNow of [isWordFirst, !isWordFirst]) {
+            assert.deepEqual([aside(one), one.delivery.entries('chat-taxes')[0].phase], [[], 'queued']);
+            if (isWordNow)
+                one.tray.anyway();
+            else
+                await one.choose(true);
+            await flush();
+        }
+        one.tray.step();
+        await flush();
+        assert.deepEqual([aside(one), one.ui.draft, one.drafts.size, one.stage(), one.delivery.hasUnsent], [['chat-taxes Sum these'], '', 0, null, false]);
+        one.stop();
+    }
+});
+test('the model not taken, a side chat\'s message is back in its own box, and nothing is asked in the main one for it', async () => {
+    for (const isAllowed of [true, false]) {
+        const one = await sentAside();
+        if (isAllowed)
+            one.tray.anyway();
+        await flush();
+        await one.choose(false);
+        assert.deepEqual([aside(one), one.ui.draft, one.drafts.get('chat-taxes'), one.delivery.hasUnsent], [[], '', 'Sum these', false]);
+        assert.match(whyAside(one), /change of model/u);
+        assert.deepEqual([one.stage(), one.why()], [null, null]);
+        // The word given stands, and one not given is still waited for.
+        assert.equal(one.tray.waits('chat-taxes'), isAllowed ? null : 'secret');
+        one.stop();
+    }
+});
+test('a message with a file in the main chat and one in a side chat, for a model not taken, are each back in their own box', async () => {
+    const one = await choosing({ side: 'chat-taxes', holds: action => action.action === 'begin_file_in' });
+    one.context.tray = one.tray;
+    one.tray.add('main', [file('a.txt')]);
+    await one.pick();
+    one.send('Look at it');
+    one.delivery.enqueue('chat-taxes', 'Sum these', []);
+    await flush();
+    assert.equal(one.stage(), 'files');
+    await one.choose(false);
+    assert.deepEqual([one.ui.draft, one.names(), one.drafts.get('chat-taxes'), one.stage()], ['Look at it', ['a.txt'], 'Sum these', null]);
+    assert.match(one.why(), /change of model wasn’t confirmed\. (?!.*on its way from this box)/u);
+    assert.match(whyAside(one), /change of model/u);
+    one.letGo(action => action.action !== 'set_model');
+    await flush();
+    assert.deepEqual([messages(one), aside(one)], [[], []]);
+    one.stop();
 });

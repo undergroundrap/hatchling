@@ -23,17 +23,22 @@
 //!   and its number is one that was given. This entry is never more than
 //!   [`AHEAD`] past the index, but for the one being written, so when it is,
 //!   the numbers go on from here ([`ConversationStore::gone_on`]).
+//! - **Each chat has its own** (WO-078), as each numbers its exchanges by
+//!   itself, and it goes with the chat. What's told by a side chat's is what's
+//!   beside its own index: from where on its runs are given it
+//!   ([`super::given`]) goes on with them, and nothing of the main chat's is
+//!   touched, whose numbers alone the memory loop and the owner's last
+//!   clean-up go by.
 //!
 //! It holds one number: no words, and none of who said what when.
 
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
-use super::{CARRIED, Carried, ConversationStore, Index};
+use super::{CARRIED, Carried, ConversationStore, Entries, Index};
 
 /// The entry.
-const NUMBERS: &str = "numbers";
+pub(super) const NUMBERS: &str = "numbers";
 
 /// How many numbers it's written ahead of the one that needs it.
 const AHEAD: u64 = 64;
@@ -55,9 +60,9 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be read, when that may pass.
-    fn below(vault: &SealedVault<'_>) -> Result<u64, String> {
+    fn below(vault: &Entries<'_>) -> Result<u64, String> {
         // One read, as it's asked before each index.
-        let secret = match vault.fetch(&Self::name(NUMBERS)?) {
+        let secret = match vault.fetch(&vault.name(NUMBERS)?) {
             Ok(secret) => secret,
             Err(hatchling_vault::Error::NotFound { .. }) => return Ok(0),
             Err(error) if Self::never_opens(&error) => {
@@ -75,7 +80,7 @@ impl ConversationStore<'_> {
 
     /// How far each entry that says so has the numbers got: 0 for one that
     /// isn't there, or that never will read.
-    fn told(vault: &SealedVault<'_>) -> [Result<u64, String>; 3] {
+    fn told(vault: &Entries<'_>) -> [Result<u64, String>; 3] {
         [
             Self::below(vault),
             Self::past_those_set_aside(vault),
@@ -89,7 +94,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be told for now.
-    pub(super) fn past_all(vault: &SealedVault<'_>) -> Result<u64, String> {
+    pub(super) fn past_all(vault: &Entries<'_>) -> Result<u64, String> {
         Self::told(vault)
             .into_iter()
             .try_fold(0, |most, told| told.map(|told| most.max(told)))
@@ -98,7 +103,7 @@ impl ConversationStore<'_> {
     /// [`Self::past_all`] by those that can be read now, for a new
     /// conversation: that's the owner's way out of a store that doesn't read,
     /// so it starts all the same.
-    pub(super) fn past_those_told(vault: &SealedVault<'_>) -> u64 {
+    pub(super) fn past_those_told(vault: &Entries<'_>) -> u64 {
         Self::told(vault)
             .into_iter()
             .filter_map(|told| {
@@ -114,7 +119,7 @@ impl ConversationStore<'_> {
     /// `index`, as it goes on where its numbers went back: those it holds were
     /// given before. Called with the store locked before a number is given.
     /// Logged when it can't be written: the next one tries again.
-    pub(super) fn gone_on(&self, vault: &SealedVault<'_>, index: Index) -> Index {
+    pub(super) fn gone_on(&self, vault: &Entries<'_>, index: Index) -> Index {
         match self.renumbered(vault, &index) {
             Ok(None) => index,
             Ok(Some(renumbered)) => renumbered,
@@ -137,7 +142,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be told, or written: the store is as it was, then.
-    fn renumbered(&self, vault: &SealedVault<'_>, index: &Index) -> Result<Option<Index>, String> {
+    fn renumbered(&self, vault: &Entries<'_>, index: &Index) -> Result<Option<Index>, String> {
         let below = Self::below(vault)?;
         // One more, as this is written before the index: a stop between the
         // two leaves it so.
@@ -154,13 +159,20 @@ impl ConversationStore<'_> {
             .saturating_add(rounds.saturating_mul(index.slots));
         Self::carry_on(vault, went_back, index.next)?;
         if index.kept > 0 {
+            // Which conversation it is stays as it's told beside the index
+            // there is.
+            let talk = self
+                .noted_beside(vault, went_back)?
+                .and_then(|open| open.talk);
             let noted = self.noted_beside(vault, &index)?;
             let mut open = noted.unwrap_or_else(|| Open::of(&index));
+            open.talk = open.talk.or(talk);
             for number in index.next.saturating_sub(index.kept)..index.next {
                 open.skip(number);
             }
             self.write_open(vault, &open)?;
         }
+        Self::move_given(vault, went_back, index.next)?;
         Self::write_index(vault, &index)?;
         tracing::warn!(
             held = index.kept,
@@ -184,7 +196,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't be read now, or written.
-    fn carry_on(vault: &SealedVault<'_>, index: &Index, next: u64) -> Result<(), String> {
+    fn carry_on(vault: &Entries<'_>, index: &Index, next: u64) -> Result<(), String> {
         // One that never reads carries none, as the chat's start says.
         let Some(Ok(carried)) = Self::read_json::<Carried>(vault, CARRIED)? else {
             return Ok(());
@@ -209,7 +221,7 @@ impl ConversationStore<'_> {
 
     /// Notes that numbers below `next` are given, ahead of the index that says
     /// so: nothing when it's noted already. Logged when it can't be.
-    pub(super) fn reserve(vault: &SealedVault<'_>, next: u64) {
+    pub(super) fn reserve(vault: &Entries<'_>, next: u64) {
         let noted = Self::below(vault).and_then(|below| {
             if next <= below {
                 return Ok(());

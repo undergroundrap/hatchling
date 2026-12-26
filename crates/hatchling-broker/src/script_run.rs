@@ -300,6 +300,20 @@ impl<R: Run> Run for ScriptRun<R> {
         }
     }
 
+    fn begun(&self) {
+        match self {
+            Self::Script(_) => {}
+            Self::Other(run) => run.begun(),
+        }
+    }
+
+    fn apart(&self) -> bool {
+        match self {
+            Self::Script(_) => false,
+            Self::Other(run) => run.apart(),
+        }
+    }
+
     fn answered(&self) -> bool {
         match self {
             Self::Script(_) => false,

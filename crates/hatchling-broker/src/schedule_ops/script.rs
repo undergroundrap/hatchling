@@ -381,12 +381,14 @@ impl SealedScheduleStore<'_> {
 }
 
 /// Creates the schedule of `script` that the owner approved, called `name`,
-/// at `when`, as theirs, at `now`. All it may ever do is post in their chat.
+/// at `when`, as theirs, at `now`.
+///
+/// All it may ever do is post in their main chat: `asked_in` is the side chat
+/// it was asked in, when it was in one, which its schedule keeps (WO-078).
 pub fn create(
-    config: &Config,
-    key: &dyn OpensStores,
+    (config, key): (&Config, &dyn OpensStores),
     when: &ScheduleSpec,
-    name: &str,
+    (name, asked_in): (&str, Option<&str>),
     script: &ProposedScript,
     now: Timestamp,
 ) -> ScheduleResult {
@@ -421,6 +423,7 @@ pub fn create(
         ..ScheduledScript::default()
     });
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
+    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
     match store.insert_script(&schedule, script.text().as_bytes()) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {

@@ -50,3 +50,31 @@ body.has-browser-session .conversation-location { max-width: min(100%, 220px); }
   .chat-view:has(> .floating-agent-toggle) .chat-toolbar.conversation-toolbar { padding-top: 56px; flex-basis: 102px; min-height: 102px; }
   .chat-view:has(> .floating-agent-toggle) .conversation-location { max-width: 100%; }
 }
+/* What a chat in the list is at, one mark to a line, all under each other: the agent at work, a message that waits its turn, a question for the owner, or something new. */
+.chat-mark { position: relative; display: grid; place-items: center; flex: 0 0 22px; height: 22px; margin-right: 2px; color: var(--muted); }
+.chat-mark.is-asking { color: var(--accent); }
+.main-chat-link .chat-mark { margin: 0 -6px 0 auto; }
+.main-chat-link .chat-outbox-count + .chat-mark { margin-left: 0; }
+.chat-mark .unread-dot { margin: 0; }
+/* Something new in a chat that's at something too: at its mark's corner. */
+.chat-mark:not(.is-new) .unread-dot { position: absolute; top: 0; right: -1px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--bg); }
+/* The way to another chat, at the end of the line that names it. */
+.chat-way { flex: 0 0 auto; margin-left: auto; }
+/* It stands right under the buttons of the last message, which the line may not come near, as one with words alone does. */
+.turn-state:has(> .chat-way) { margin-top: 0; }
+.waits-for { min-width: 0; overflow-wrap: anywhere; }
+.delete-chat-words { display: grid; gap: 10px; margin-top: 10px; color: var(--muted); line-height: 1.6; }
+.delete-chat-words strong { color: var(--text); }
+/* What a side chat shares (WO-082): the choice, what it keeps, and the quiet word beside a separate one's name. */
+.chat-separate { flex-shrink: 0; color: var(--muted); font-size: var(--text-xs); }
+.chat-separate.button { color: var(--muted); }
+.chat-memory h2 { margin-bottom: var(--space-2); font-size: calc(15px * var(--ui-scale, 1)); }
+.sharing-choice { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.sharing-choice > legend { padding: 0; margin-bottom: var(--space-2); font-weight: 550; }
+.sharing-option { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
+.sharing-option > input { flex-shrink: 0; margin-top: .25em; }
+.sharing-option > span { display: flex; flex-direction: column; min-width: 0; }
+.chat-memory-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.chat-memory-entry { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.chat-memory-entry > div { min-width: 0; overflow-wrap: anywhere; }
+.chats-keeping > .button { margin-inline-end: var(--space-2); }

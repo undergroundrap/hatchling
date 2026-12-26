@@ -109,12 +109,12 @@ export const KEEP_COMMANDS: readonly DataCommand[] = [
 export const RESET_COMMANDS: readonly DataCommand[] = [
     {
         title: 'New conversation',
-        note: 'Clears the conversation, what you wrote in earlier ones, and the records of what the model was sent. Everything else stays, the files in your agent’s computer too.',
+        note: 'Clears the main chat and every side chat, what you wrote in earlier conversations, and the records of what the model was sent. Everything else stays, the files in your agent’s computer too.',
         command: 'sudo hatchling-broker reset conversation',
     },
     {
         title: 'Reset the agent',
-        note: 'Clears its conversation, what you wrote in earlier ones, its memory, goals, schedules and work, the Library, and everything in its computer: the files you gave it too. Your API keys, sign-ins and security keys stay.',
+        note: 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals, schedules and work, the Library, and everything in its computer: the files you gave it too. Your API keys, sign-ins and security keys stay.',
         command: 'sudo hatchling-broker reset agent',
     },
     {

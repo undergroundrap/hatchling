@@ -58,7 +58,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         listed: () => listed,
         loop: () => loop,
         usage: () => usage,
-        forgotten: () => forgotten,
+        forgotten: () => forgotten, inChats: () => [],
         restore: restore ?? ((id) => { asked.push(`restore ${id}`); return Promise.resolve({ ok: true, message: 'restored' }); }),
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
         setLoopReads: (server, on) => { asked.push(`set_loop_reads ${server} ${on}`); return Promise.resolve({ ok: true, message: 'reads' }); },

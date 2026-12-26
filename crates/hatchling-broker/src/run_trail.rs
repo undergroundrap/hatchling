@@ -112,6 +112,8 @@ pub struct Trail {
     /// Whether an estimate of the call in flight was told and not yet
     /// replaced by a count ([`Self::writing`], [`Self::settle`]).
     estimated: std::cell::Cell<bool>,
+    /// What an event of the call in flight is taken to carry.
+    rate: std::cell::Cell<crate::event_tokens::Rate>,
     /// The session's model calls, as forwarded, when the broker keeps
     /// traces (WO-060), and when it started.
     trace: Option<(crate::run_trace::Recorder, i64)>,
@@ -165,6 +167,7 @@ impl Trail {
             chat_id: None,
             output_tokens: 0,
             estimated: std::cell::Cell::new(false),
+            rate: std::cell::Cell::new(crate::event_tokens::Rate::ONE_EACH),
             input_tokens: 0,
             budget: None,
             trace: None,
@@ -181,6 +184,21 @@ impl Trail {
         self
     }
 
+    /// Notes that a model call is about to be asked: it may not go, or get no
+    /// reply, and then what its server said to the one before isn't why the
+    /// run has no answer (#1276). Its estimate goes by what the last calls to
+    /// its model taught (#961).
+    pub(crate) fn asks_its_model(&self) {
+        if self.chat {
+            if let Some(own) = self.own_connection() {
+                self.rate.set(crate::event_tokens::of(&own));
+            }
+        }
+        if let Some(run) = &self.run {
+            run.asks_its_model();
+        }
+    }
+
     /// Notes what `response`, to `request` sent at `sent` and answered at
     /// `at`, says of Hatchling's key, and of its model's calls (#1444): for
     /// the run, and for what waits on its model ([`crate::model_hold`]). Only
@@ -191,7 +209,8 @@ impl Trail {
     /// is told. On its last try such a run holds nothing: once it had one,
     /// it's the limit that's met, and not a call too large for it. An error in
     /// place of the answer is none, whatever its status
-    /// ([`crate::no_answer`]).
+    /// ([`crate::no_answer`]). A status that says why there's no answer, or
+    /// such an error, is noted for the run (#1276).
     pub(crate) fn key_told(
         &self,
         request: &hatchling_egress::EgressRequest,
@@ -199,19 +218,14 @@ impl Trail {
         sent: i64,
         at: i64,
     ) {
-        let own = self
-            .own_model
-            .as_ref()
-            .and_then(|(endpoint, name)| crate::model_hold::Connection::of(endpoint, name))
-            .filter(|own| own.is_at(&request.destination));
-        let Some(own) = own.filter(|_| {
-            crate::usage::is_model_call(&request.method, &request.path)
-                && !self.other_model(request)
-        }) else {
+        let Some(own) = self.own_call(request) else {
             return;
         };
-        let answered = (200..300).contains(&response.status)
-            && !crate::no_answer::failed_unsaid(&response.body);
+        let is_success = (200..300).contains(&response.status);
+        let failed = is_success
+            .then(|| crate::no_answer::failed_unsaid(&response.body))
+            .flatten();
+        let answered = is_success && failed.is_none();
         let had_answer = self
             .run
             .as_ref()
@@ -239,6 +253,8 @@ impl Trail {
         }
         if let Some(run) = &self.run {
             run.key_told(refused);
+            let by_status = || crate::held_check::ServerSaid::of(response.status);
+            run.server_told(failed.map_or_else(by_status, |failed| failed.said));
             // Close to that time no answer says it's worth waiting for, and
             // the agent has asked for minutes by then. On its last try it's
             // turned away for any 429.
@@ -252,6 +268,24 @@ impl Trail {
                 run.model_answered();
             }
         }
+    }
+
+    /// The run's model at its server, when the session is a run's.
+    fn own_connection(&self) -> Option<crate::model_hold::Connection> {
+        let (endpoint, name) = self.own_model.as_ref()?;
+        crate::model_hold::Connection::of(endpoint, name)
+    }
+
+    /// That one, when `request` is a run's call to its own model.
+    fn own_call(
+        &self,
+        request: &hatchling_egress::EgressRequest,
+    ) -> Option<crate::model_hold::Connection> {
+        self.own_connection().filter(|own| {
+            own.is_at(&request.destination)
+                && crate::usage::is_model_call(&request.method, &request.path)
+                && !self.other_model(request)
+        })
     }
 
     /// The trail, telling the owner's `app` each step a chat run starts
@@ -288,7 +322,7 @@ impl Trail {
             } else {
                 None
             };
-            app.step_with(tool, self.tokens(), loading);
+            app.step_with(self.side(), tool, self.tokens(), loading);
         }
         self.step = Some(step);
     }
@@ -356,13 +390,15 @@ impl Trail {
 
     /// Tells a chat's app what its model has written so far while a
     /// streamed reply comes, as an estimate: the run's count before this
-    /// call and `events`, the call's events so far, a token each, about
-    /// what a model on this machine streams. The call's real count
-    /// replaces it when it ends ([`Self::count`]) (WO-064).
+    /// call and `events`, the call's events so far, each at the tokens the
+    /// calls before it taught that one of its model's carries, or one, about
+    /// what a model on this machine streams ([`crate::event_tokens`]). The
+    /// call's real count replaces it when it ends ([`Self::count`]) (WO-064).
     pub fn writing(&self, events: u64) {
         if self.chat {
             if let Some(app) = &self.app {
-                if app.estimate(self.output_tokens.saturating_add(events)) {
+                let wrote = self.rate.get().tokens_in(events);
+                if app.estimate(self.side(), self.output_tokens.saturating_add(wrote)) {
                     self.estimated.set(true);
                 }
             }
@@ -376,9 +412,15 @@ impl Trail {
     pub fn settle(&self) {
         if self.estimated.replace(false) {
             if let Some(app) = &self.app {
-                app.step_with(None, Some(self.output_tokens), None);
+                app.step_with(self.side(), None, Some(self.output_tokens), None);
             }
         }
+    }
+
+    /// The side chat the run answers, when it does one (WO-078).
+    fn side(&self) -> Option<&str> {
+        let main = crate::api_ops::LOCAL_CHAT;
+        self.chat_id.as_deref().filter(|chat| *chat != main)
     }
 
     /// The tokens the run's model has written so far: none before any.
@@ -404,7 +446,7 @@ impl Trail {
             return;
         }
         if let Some(app) = &self.app {
-            app.joined(count);
+            app.joined(self.side(), count);
         }
     }
 
@@ -624,6 +666,15 @@ impl Trail {
         }) {
             crate::probe_memory::note(&model, request, response, at);
         }
+        // What its server says it wrote, against its events (#961).
+        if (200..300).contains(&response.status) {
+            if let Some((own, (tokens, events))) = self
+                .own_call(request)
+                .zip(crate::usage::stated_in_stream(&response.body))
+            {
+                crate::event_tokens::learn(&own, tokens, events);
+            }
+        }
         let counted = crate::usage::count_asking(&self.usage, request, response, at, ask);
         if let Some((input, output)) = counted {
             // The largest prompt yet: what filled it, from the request the
@@ -652,7 +703,7 @@ impl Trail {
                     } else {
                         self.tokens()
                     };
-                    app.step_with(None, tokens, None);
+                    app.step_with(self.side(), None, tokens, None);
                 }
             }
         }
@@ -670,7 +721,7 @@ impl Trail {
     fn turned_away(&mut self) {
         if self.chat {
             if let Some(app) = &self.app {
-                app.busy(self.tokens());
+                app.busy(self.side(), self.tokens());
             }
             self.step = None;
         }
@@ -931,13 +982,14 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
 /// broker's own words (#834).
 ///
 /// Never what the call carried, and within [`MAX_REFUSAL_BYTES`]. None
-/// when it has none to give: only a memory use's are said, so far.
+/// when it has none to give: [`crate::refusal_words`] lists whose are said.
 #[must_use]
 pub fn said_of(response: &SessionResponse) -> Option<String> {
-    let SessionResponse::Memory(result) = response else {
-        return None;
+    let said = if let SessionResponse::Memory(result) = response {
+        crate::memory_keep::said_of(result)?
+    } else {
+        crate::refusal_words::of(response)?.into()
     };
-    let said = crate::memory_keep::said_of(result)?;
     // The last character's end within the bound: a bounded scan, never a
     // search back that could run on.
     let end = said
@@ -1582,6 +1634,7 @@ mod tests {
                     loading,
                     estimated: false,
                     busy: false,
+                    chat_id: None,
                 } = event.body
                 {
                     Some((tool, tokens, loading))
@@ -1752,6 +1805,7 @@ mod tests {
                     loading: None,
                     estimated: true,
                     busy: false,
+                    chat_id: None,
                 } = event.body
                 {
                     tokens
@@ -1939,6 +1993,80 @@ mod tests {
         later.key_told(&own, &turned("3600"), now + 4_002, now + 4_003);
         assert!(held(now + 4_004), "a limit is over for every call");
         assert_eq!(hit.used_up(), None, "it had an answer: it ends as any");
+    }
+
+    /// What a run's own model's server answers a call with is known when it
+    /// says why there's none, by its status or by an error that came in place
+    /// of an answer; the next call it asks, and any other reply, ends that.
+    /// Nothing else it asks for says any (#1276).
+    #[test]
+    fn a_run_is_known_by_what_its_server_said_to_its_last_call() {
+        use crate::held_check::ServerSaid;
+        const SERVER: &str = "trail.said.test:443";
+        let hit = crate::held_check::HeldHit::default();
+        let trail = |own| {
+            Trail::new(None, "run", "cell")
+                .asking(Some("https://trail.said.test/v1"), Some("mine"))
+                .own_model(own)
+                .in_run(hit.clone())
+        };
+        let mine = trail(true);
+        let now = 1_798_034_700;
+        let own = model_call(SERVER, "mine");
+        let mut models = model_call(SERVER, "mine");
+        models.path = s("/v1/models");
+        for (trail, request) in [
+            (&mine, model_call("elsewhere.said.test:443", "mine")),
+            (&mine, model_call(SERVER, "other")),
+            (&mine, models),
+            (&trail(false), own.clone()),
+        ] {
+            trail.key_told(&request, &reply(404, b"{}"), now, now);
+            assert_eq!(hit.server_said(), None, "{}", request.path);
+        }
+        for (status, said) in [
+            (404, Some(ServerSaid::NoSuchModel)),
+            (500, Some(ServerSaid::Fault)),
+            (503, Some(ServerSaid::Fault)),
+            (529, Some(ServerSaid::Fault)),
+            (599, Some(ServerSaid::Fault)),
+            (499, None),
+            (600, None),
+            (400, None),
+            (403, None),
+            (405, None),
+            (410, None),
+            (429, None),
+            (200, None),
+        ] {
+            mine.key_told(&own, &reply(502, b"{}"), now, now);
+            mine.key_told(&own, &reply(status, b"{}"), now, now);
+            assert_eq!(hit.server_said(), said, "{status}");
+        }
+        // A relay says 200 before it knows, and its error comes in the reply.
+        for (body, said) in [
+            (
+                &b"data: {\"error\":{\"code\":502}}\n\n"[..],
+                Some(ServerSaid::Fault),
+            ),
+            (b"{\"error\":{\"message\":\"busy\"}}", Some(ServerSaid::Fault)),
+            (
+                b"data: {\"error\":{\"code\":404}}\n\n",
+                Some(ServerSaid::NoSuchModel),
+            ),
+            (b"{\"error\":{\"code\":429}}", None),
+            (
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\ndata: {\"error\":{}}\n\n",
+                None,
+            ),
+        ] {
+            mine.key_told(&own, &reply(200, body), now, now);
+            assert_eq!(hit.server_said(), said, "{}", String::from_utf8_lossy(body));
+        }
+        mine.key_told(&own, &reply(404, b"{}"), now, now);
+        mine.asks_its_model();
+        assert_eq!(hit.server_said(), None, "the next call may get no reply");
+        Trail::new(None, "run", "cell").asks_its_model();
     }
 
     /// An error that comes with success, before anything the model said, is no
@@ -2157,6 +2285,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
     }
 
+    /// A chat run's estimate goes by what its model's server said of the
+    /// calls before: ten tokens in each event, here (#961). It's learned from
+    /// a call its server counted in a stream, whichever run made it, and used
+    /// from the next on. A call another server answered teaches nothing, nor
+    /// does one that isn't a run's, or failed.
+    #[test]
+    fn an_estimate_goes_by_what_an_event_carried_before() {
+        const SERVER: &str = "trail.carries.test:443";
+        let request = model_call(SERVER, "mine");
+        let stream = |tokens: u64| {
+            let events =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"a few words\"}}]}\n\n".repeat(3);
+            let end = format!(
+                "data: {{\"model\":\"mine\",\"choices\":[],\"usage\":{{\"prompt_tokens\":4,\"completion_tokens\":{tokens}}}}}\n\ndata: [DONE]\n\n"
+            );
+            format!("{events}{end}").into_bytes()
+        };
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let trail = |own| {
+            Trail::new(None, "run", "cell")
+                .asking(Some("https://trail.carries.test/v1"), Some("mine"))
+                .own_model(own)
+        };
+        let (app, bus) = attached();
+        let mut chat = trail(true).of_chat(true).telling(app);
+        let elsewhere = model_call("elsewhere.carries.test:443", "mine");
+        trail(false).count(&request, &reply(200, &stream(400)), now);
+        trail(true).count(&elsewhere, &reply(200, &stream(400)), now);
+        trail(true).count(&model_call(SERVER, "other"), &reply(200, &stream(400)), now);
+        trail(true).count(&request, &reply(500, &stream(400)), now);
+        chat.asks_its_model();
+        chat.writing(3);
+        chat.count(&request, &reply(200, &stream(40)), now);
+        chat.asks_its_model();
+        chat.writing(2);
+        // Another run's call teaches it too: from the next one it asks.
+        trail(true).count(&request, &reply(200, &stream(4)), now);
+        chat.writing(4);
+        chat.settle();
+        chat.asks_its_model();
+        chat.writing(6);
+        assert_eq!(estimates_told(&bus), [3, 80, 64]);
+    }
+
     /// A run's call to its own server, on this machine or hosted, is for
     /// its model; a call to any other server isn't held to one, nor is a
     /// listing, nor any call in a session that isn't a run's.
@@ -2286,7 +2458,9 @@ mod tests {
             bus.after(None)
                 .into_iter()
                 .filter_map(|event| {
-                    if let hatchling_core::ui::UiEventBody::MessagesJoined { count } = event.body {
+                    if let hatchling_core::ui::UiEventBody::MessagesJoined { count, .. } =
+                        event.body
+                    {
                         Some(count)
                     } else {
                         None
@@ -2316,6 +2490,39 @@ mod tests {
         counted.note(tool_of(&asking), &given);
         assert_eq!(counted.summary(), None, "nothing was used");
         assert!(matches!(ending_of(&given), Ending::Done));
+    }
+
+    /// What a side chat's run does is told as that chat's (WO-078): its
+    /// steps, the messages it took, its tokens and its wait. The main chat's
+    /// names none, so an app that knows no other reads it as it did.
+    #[test]
+    fn a_side_chats_run_names_its_chat_in_all_its_told() {
+        use hatchling_core::ui::UiEventBody;
+        for (chat, named) in [("chat-1", Some(s("chat-1"))), ("local", None)] {
+            let (app, bus) = attached();
+            let mut trail = Trail::new(None, "run", "cell")
+                .of_chat(true)
+                .in_chat(Some(s(chat)))
+                .telling(app);
+            trail.joined(2);
+            trail.starting(Some(ToolUse::GoalsRead));
+            trail.writing(9);
+            trail.settle();
+            let told: Vec<_> = bus
+                .after(None)
+                .into_iter()
+                .map(|event| {
+                    let (UiEventBody::AgentStep { chat_id, .. }
+                    | UiEventBody::MessagesJoined { chat_id, .. }) = event.body
+                    else {
+                        unreachable!("nothing else is told")
+                    };
+                    chat_id
+                })
+                .collect();
+            assert!(told.len() >= 3, "{told:?}");
+            assert!(told.iter().all(|chat| *chat == named), "{told:?}");
+        }
     }
 
     /// Each use is counted by how it ended, under its tool, in the order
@@ -2427,6 +2634,10 @@ mod tests {
         // Neither refused nor failed, or no words for it: nothing said.
         trail.note(memory, &SessionResponse::Memory(MemoryResult::Proposed));
         trail.note(
+            Some(ToolUse::GoalsRead),
+            &SessionResponse::Query(QueryResult::Denied),
+        );
+        trail.note(
             Some(ToolUse::Network),
             &SessionResponse::Egress(EgressResult::Denied),
         );
@@ -2443,6 +2654,10 @@ mod tests {
                 said(
                     ToolUse::MemoryPropose,
                     "Hatchling couldn't do it: its log says why"
+                ),
+                said(
+                    ToolUse::Network,
+                    "Hatchling doesn't let this run make that request"
                 ),
             ]
         );

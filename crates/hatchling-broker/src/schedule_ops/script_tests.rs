@@ -48,10 +48,9 @@ impl World {
             tz: String::from("UTC"),
         };
         let made = create(
-            &self.config,
-            &self.key,
+            (&self.config, &self.key),
             &when,
-            "Rain check",
+            ("Rain check", None),
             &script,
             at(NOW),
         );
@@ -241,7 +240,13 @@ fn another_script_of_the_same_file_replaces_the_one_before() {
             expr: String::from("30 8 * * *"),
             tz: String::from("UTC"),
         };
-        create(&world.config, &world.key, &when, "Mended", &script, at(NOW))
+        create(
+            (&world.config, &world.key),
+            &when,
+            ("Mended", None),
+            &script,
+            at(NOW),
+        )
     };
     let old = world.make();
     let ScheduleResult::Created { id: other } = made("/workspace/other.py", TEXT) else {
@@ -451,6 +456,12 @@ fn without_a_scheduler_no_script_is_kept() {
         at: String::from("2026-10-01T09:00"),
         tz: String::from("UTC"),
     };
-    let made = create(&world.config, &world.key, &when, "x", &script, at(NOW));
+    let made = create(
+        (&world.config, &world.key),
+        &when,
+        ("x", None),
+        &script,
+        at(NOW),
+    );
     assert_eq!(made, ScheduleResult::Denied);
 }

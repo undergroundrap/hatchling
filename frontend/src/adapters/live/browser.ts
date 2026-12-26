@@ -15,7 +15,7 @@ import { siteShown } from '../../session/site.js';
 import type { ActivityRow, ActivityThread, BrowserTask, BrowserTaskState, Message } from '../../protocol/models.js';
 import type { Actor, BrowserAction, BrowserFrame, BrowserSession, BrowserState, CodeState, Control, Handoff } from './protocol/generated.js';
 import { imageUrl } from './artifacts.js';
-import { appChat } from './chat.js';
+import { appChat } from './chat-id.js';
 import { controlAfter, drives, switching } from './control.js';
 import { clockTime, count, quoted } from './text.js';
 const STATES: Readonly<Record<BrowserState, BrowserTaskState>> = { queued: 'queued', running: 'running', parked: 'parked', completed: 'completed', failed: 'failed', cancelled: 'cancelled' };

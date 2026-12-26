@@ -1,0 +1,854 @@
+//! The owner's side chats (WO-078): the list of them, and what the broker
+//! holds of each while it runs.
+//!
+//! - **The main chat isn't in the list.** It's always there, and its entries
+//!   are named as they were before there were others.
+//! - **A chat is found only through the list,** as the store can't say what
+//!   it holds. So the list has a chat before its first entry is written, and
+//!   until its last is gone: a stop in between leaves nothing unnamed.
+//! - **A chat that's removed is marked first,** and goes once its run has
+//!   ended. A stop at any point is finished at the next start.
+//! - **A list that can't be read removes nothing.** The main chat works, no
+//!   side chat is served, and none is opened, which would write over it, until
+//!   the next start. Doctor says so ([`unread_in`]).
+//! - **A title is the owner's.** It's in no error and no log line here.
+
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use hatchling_channel::LocalHub;
+use hatchling_core::ui::ChatMemory;
+use hatchling_scheduler::Timestamp;
+use hatchling_vault::OpensStores;
+use serde::{Deserialize, Serialize};
+
+use super::given::GIVEN;
+use super::going::GOING;
+use super::numbers::NUMBERS;
+use super::open::{NOTED, OPEN};
+use super::said::Said;
+use super::{
+    AtStart, CARRIED, ConversationStore, Entries, HELD_WORDS, IN_FLIGHT, INDEX, INTERRUPTED, SLOTS,
+    STORE, UNANSWERED, WAITED, WAITING, at_work,
+};
+use crate::Config;
+use crate::memory_sealed::{piece_of, remove_own, remove_piece};
+use crate::schedule_ops::SealedScheduleStore;
+use crate::trace_store::{Forgotten, forget_deleted_chat, forget_unlisted_chats};
+
+/// What of a deleted chat couldn't all be removed, for now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each part of a chat stays or goes by itself"
+)]
+struct Stayed {
+    /// Its line in the list, which has what the owner called it: it goes last.
+    name: bool,
+    /// What was said in it.
+    messages: bool,
+    /// What it asked to remember or forget that still waits for the owner.
+    asked: bool,
+    /// What it asked the owner to decide, when it was kept separate (WO-082).
+    decided: bool,
+    /// What its runs' models were sent (#1427).
+    traces: bool,
+    /// What tracing, now off, had kept of runs: not said to be this chat's,
+    /// and no reason for its line to stay.
+    left: bool,
+}
+
+impl Stayed {
+    /// All of it: nothing could be tried.
+    const ALL: Self = Self {
+        name: true,
+        messages: true,
+        asked: true,
+        decided: true,
+        traces: true,
+        left: false,
+    };
+
+    /// What the owner is told of it in the main chat, each part that may
+    /// still be there by name, and what tracing left: nothing when all went.
+    fn told(self) -> Option<String> {
+        let parts: Vec<&str> = [
+            (self.name, "its name"),
+            (self.messages, "its messages"),
+            (self.asked, "what it asked to remember or forget"),
+            (self.decided, "what you decided in it"),
+            (self.traces, "what its runs' models were sent"),
+        ]
+        .into_iter()
+        .filter_map(|(stayed, part)| stayed.then_some(part))
+        .collect();
+        let mut said = Vec::new();
+        if let Some((last, first)) = parts.split_last() {
+            let and = if first.is_empty() { "" } else { " and " };
+            said.push(format!(
+                "The chat you deleted isn't all gone: {}{and}{last} may still be on this computer.",
+                first.join(", ")
+            ));
+        }
+        if self.left {
+            said.push(String::from(TRACING_LEFT));
+        }
+        if said.is_empty() {
+            return None;
+        }
+        said.push(String::from(TRIES_AGAIN));
+        Some(said.join(" "))
+    }
+}
+
+/// What the owner is told of what tracing left, as a chat was deleted.
+pub const TRACING_LEFT: &str = "Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer.";
+
+/// What comes after what couldn't go.
+const TRIES_AGAIN: &str = "Hatchling tries again when it next starts, and its log says why.";
+
+/// The most side chats there are, less those being removed.
+pub const MOST: usize = 32;
+
+/// The most lines the list has, those being removed among them: past it none
+/// is opened, however few there are.
+const MOST_LISTED: usize = 2 * MOST;
+
+/// The most characters a side chat's title has.
+pub const MOST_TITLE_CHARS: usize = 60;
+
+/// What a side chat's id starts with. No entry of the main chat's does.
+const PREFIX: &str = "chat-";
+
+/// The entry that lists them.
+const LIST: &str = "chats";
+
+/// A side chat, as the list has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    /// The broker's id for it.
+    pub id: String,
+    /// What the owner calls it.
+    pub title: String,
+    /// When it was opened, in Unix seconds.
+    pub opened_at: i64,
+    /// Whether it's being removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub going: bool,
+    /// What it shares (WO-082): nothing, unless its line plainly says so.
+    #[serde(default = "separate", deserialize_with = "memory_said")]
+    pub memory: ChatMemory,
+}
+
+/// What a line shares that doesn't say.
+const fn separate() -> ChatMemory {
+    ChatMemory::Separate
+}
+
+/// What a line of the list says that its chat shares. Anything but the one
+/// word for it is [`ChatMemory::Separate`], a later version's among them, and
+/// costs the owner neither that line nor the list.
+fn memory_said<'de, D: serde::Deserializer<'de>>(said: D) -> Result<ChatMemory, D::Error> {
+    let said = serde_json::Value::deserialize(said)?;
+    Ok(if said == "shared" {
+        ChatMemory::Shared
+    } else {
+        ChatMemory::Separate
+    })
+}
+
+/// The list, as it's kept: in the order they were opened.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct List {
+    chats: Vec<Listed>,
+}
+
+/// Why what the owner asked of their side chats wasn't done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// It's the main chat.
+    MainChat,
+    /// The list can't be read.
+    Unreadable,
+    /// No conversation is kept here, so there are none.
+    Off,
+    /// The title is empty, too long, or more than one line.
+    Title,
+    /// There are [`MOST`] already.
+    Full,
+    /// So many are still being removed that the list has no room for more.
+    Going,
+    /// There's no such side chat.
+    Unknown,
+    /// The store couldn't, for the reason given: never with a title in it.
+    Store(String),
+}
+
+impl From<String> for Refused {
+    fn from(reason: String) -> Self {
+        Self::Store(reason)
+    }
+}
+
+/// Whether `id` is one the broker makes for a side chat.
+pub(crate) fn is_id(id: &str) -> bool {
+    id.strip_prefix(PREFIX).is_some_and(|hex| {
+        hex.len() == crate::approval::TOKEN_BYTES * 2
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// The side chat whose the entry `name` is: none for the main chat's, and for
+/// the install's own.
+pub(super) fn id_in(name: &str) -> Option<&str> {
+    let id = name.get(..PREFIX.len() + crate::approval::TOKEN_BYTES * 2)?;
+    let rest = name.get(id.len()..)?;
+    (is_id(id) && rest.starts_with('-')).then_some(id)
+}
+
+/// `said` as a title, without the space around it: none when it isn't one.
+fn title_of(said: &str) -> Option<String> {
+    let title = said.trim();
+    let one_line = !title
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+    (!title.is_empty() && title.chars().count() <= MOST_TITLE_CHARS && one_line)
+        .then(|| title.to_owned())
+}
+
+/// The file that says the list couldn't be read, in the owner's directory:
+/// it's there only while that's so.
+const UNREAD_FILE: &str = "chats-unread";
+
+/// Whether the broker last found that the list of side chats in it can't be
+/// read, as it kept that in `dir` for doctor.
+///
+/// # Errors
+///
+/// Why that isn't known.
+pub(crate) fn unread_in(dir: &Path) -> std::io::Result<bool> {
+    dir.join(UNREAD_FILE).try_exists()
+}
+
+impl ConversationStore<'_> {
+    /// The list in the install's own entries, `vault`: an empty one when
+    /// there's none.
+    fn list_in(vault: &Entries<'_>) -> Result<List, String> {
+        let list = Self::read_whole::<List>(vault, LIST)?.unwrap_or_default();
+        let mut ids = std::collections::BTreeSet::new();
+        if !list
+            .chats
+            .iter()
+            .all(|chat| is_id(&chat.id) && ids.insert(chat.id.as_str()))
+        {
+            return Err(String::from("the list of side chats names what isn't one"));
+        }
+        Ok(list)
+    }
+
+    /// The side chats there are, those being removed too, in the order they
+    /// were opened.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    pub fn side_chats(&self) -> Result<Vec<Listed>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Self::list_in(&self.install()?)?.chats)
+    }
+
+    /// The ids of the side chats there are, those being removed too. `None`
+    /// when no list was kept: that says nothing of which there were, as the
+    /// last one deleted leaves a list with none in it.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    fn side_chat_ids(&self) -> Result<Option<std::collections::BTreeSet<String>>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.install()?;
+        if Self::read_whole::<List>(&vault, LIST)?.is_none() {
+            return Ok(None);
+        }
+        let ids = Self::list_in(&vault)?.chats.into_iter().map(|chat| chat.id);
+        Ok(Some(ids.collect()))
+    }
+
+    /// Writes the list as `change` makes it, in one write: nothing when it
+    /// refuses.
+    fn change_list<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Listed>) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.install()?;
+        let mut list = Self::list_in(&vault).map_err(|error| {
+            tracing::error!(%error, "the list of side chats can't be read: nothing in it is changed");
+            Refused::Unreadable
+        })?;
+        let done = change(&mut list.chats)?;
+        Self::write_json(&vault, LIST, &list)?;
+        Ok(done)
+    }
+
+    /// Removes every entry a side chat can have, the memory of its own among
+    /// them (WO-082), and what a write of one had written when it was cut
+    /// short: one already gone is fine.
+    ///
+    /// # Errors
+    ///
+    /// Why one can't be removed, or that this is the main chat's store.
+    fn remove_side_chat(&self) -> Result<(), String> {
+        if self.side.is_none() {
+            return Err(String::from("the main chat can't be removed"));
+        }
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        for side in [
+            IN_FLIGHT,
+            INTERRUPTED,
+            UNANSWERED,
+            WAITING,
+            WAITED,
+            CARRIED,
+            HELD_WORDS,
+            GIVEN,
+            GOING,
+            OPEN,
+            NOTED,
+            INDEX,
+            NUMBERS,
+        ] {
+            Self::remove_side(&vault, side)?;
+        }
+        (0..SLOTS).try_for_each(|slot| Self::clear_slot(&vault, slot))?;
+        let is_it = |chat: &str| self.side.as_deref() == Some(chat);
+        for file in std::fs::read_dir(self.root).map_err(|error| error.to_string())? {
+            let file = file.map_err(|error| error.to_string())?.file_name();
+            let Some(name) = file.to_str() else {
+                continue;
+            };
+            if piece_of(name).and_then(id_in).is_some_and(is_it) {
+                remove_piece(self.root, name)?;
+            }
+        }
+        remove_own(&vault, self.root, is_it)?;
+        at_work::starts(&self.run_slot());
+        Ok(())
+    }
+
+    /// Removes the memory of side chats that aren't in the list any more
+    /// (WO-082): how many entries, none when no list was kept.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read, and then nothing goes, or an entry can't
+    /// be removed.
+    fn remove_unlisted_memory(&self) -> Result<usize, String> {
+        let Some(ids) = self.side_chat_ids()? else {
+            return Ok(0);
+        };
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.install()?;
+        remove_own(&vault, self.root, |chat| !ids.contains(chat))
+    }
+}
+
+/// A side chat the broker serves.
+#[derive(Debug, Clone)]
+pub struct Side {
+    /// Its id.
+    pub id: String,
+    /// Where its messages wait, and its replies go.
+    pub hub: LocalHub,
+    /// What was kept of it when the broker started.
+    pub start: Arc<AtStart>,
+}
+
+impl Side {
+    /// Whether it's being removed: its run is to stop, and then it goes.
+    #[must_use]
+    pub fn is_going(&self) -> bool {
+        self.hub.is_closed()
+    }
+}
+
+/// The side chats of one broker's owner.
+pub struct SideChats<'k> {
+    config: &'k Config,
+    keys: &'k dyn OpensStores,
+    main: LocalHub,
+    sides: Mutex<Vec<Side>>,
+    /// The list couldn't be read as the broker started: nothing is done with
+    /// it until the next start, as the chats in it aren't served.
+    unread: bool,
+}
+
+impl std::fmt::Debug for SideChats<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SideChats")
+            .field("sides", &self.all().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'k> SideChats<'k> {
+    /// The side chats `config`'s store lists, as the broker starts, beside
+    /// the `main` chat's hub. What was kept of each is read now, before any
+    /// message is taken there, and one a stop left half removed goes. With
+    /// no store there are none.
+    #[must_use]
+    pub fn at_start(config: &'k Config, keys: &'k dyn OpensStores, main: &LocalHub) -> Self {
+        let (chats, listed) = Self::read(config, keys, main.clone());
+        for chat in listed {
+            if let Some(store) = chats.store() {
+                let store = store.in_chat(Some(chat.id.clone()));
+                let shares = chat.memory == ChatMemory::Shared;
+                let start = AtStart::read(&store, config).of_side(&store, shares);
+                chats.serve(chat.id, start);
+            }
+        }
+        chats
+    }
+
+    /// The side chats a broker starts with: [`Self::at_start`], beside the
+    /// `main` chat's hub. With none, no chat is answered here, and none is
+    /// served: one a stop left half removed goes all the same.
+    #[must_use]
+    pub fn starting(
+        config: &'k Config,
+        keys: &'k dyn OpensStores,
+        main: Option<&LocalHub>,
+    ) -> Option<Self> {
+        let Some(main) = main else {
+            let none = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let _not_served = Self::read(config, keys, none);
+            return None;
+        };
+        Some(Self::at_start(config, keys, main))
+    }
+
+    /// The side chats the list has, none served yet, those left half removed
+    /// gone by now, and doctor told whether it could be read.
+    fn read(config: &'k Config, keys: &'k dyn OpensStores, main: LocalHub) -> (Self, Vec<Listed>) {
+        let mut chats = Self {
+            config,
+            keys,
+            main,
+            sides: Mutex::default(),
+            unread: false,
+        };
+        let mut listed = chats.store().map_or_else(Vec::new, |store| {
+            store.side_chats().unwrap_or_else(|error| {
+                tracing::error!(%error, "the side chats can't be read: none is shown, and none is removed");
+                chats.unread = true;
+                Vec::new()
+            })
+        });
+        chats.tell_doctor();
+        for chat in listed.iter().filter(|chat| chat.going) {
+            // Said when it was deleted, and logged each time since.
+            let _stay = chats.let_go(&chat.id);
+        }
+        listed.retain(|chat| !chat.going);
+        chats.forget_unlisted();
+        (chats, listed)
+    }
+
+    /// Forgets the traces of side chats that aren't in the list any more, and
+    /// what one kept for itself as it was being removed (WO-082). When
+    /// the list can't be read, or none was kept, which they are isn't known,
+    /// and nothing goes.
+    fn forget_unlisted(&self) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        match store.remove_unlisted_memory() {
+            Ok(0) => {}
+            Ok(entries) => {
+                tracing::info!(
+                    entries,
+                    "forgot what deleted side chats had kept for themselves"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "what deleted side chats kept for themselves may still be there: the next start tries again");
+            }
+        }
+        let forgotten = store.side_chat_ids().and_then(|ids| {
+            ids.map_or(Ok(0), |ids| {
+                let is_gone = |chat: &str| chat.starts_with(PREFIX) && !ids.contains(chat);
+                forget_unlisted_chats(self.config, self.keys, is_gone)
+            })
+        });
+        match forgotten {
+            Ok(0) => {}
+            Ok(runs) => tracing::info!(runs, "forgot the traces deleted side chats had left"),
+            Err(error) => {
+                tracing::warn!(%error, "traces of deleted side chats may still be there: the next start tries again");
+            }
+        }
+    }
+
+    /// Keeps for doctor whether the list could be read: a file that's there
+    /// when it couldn't.
+    fn tell_doctor(&self) {
+        if !self.config.scheduler.enabled() {
+            return;
+        }
+        let dir = self.config.scheduler.owner_dir();
+        let file = dir.join(UNREAD_FILE);
+        let kept = if self.unread {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .and_then(|()| {
+                    let mut new = std::fs::OpenOptions::new();
+                    new.create(true).truncate(true).write(true).mode(0o600);
+                    new.open(&file).map(drop)
+                })
+        } else {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                Ok(()) | Err(_) => Ok(()),
+            }
+        };
+        if let Err(error) = kept {
+            tracing::warn!(%error, "whether the side chats could be read wasn't kept for doctor");
+        }
+    }
+
+    /// The main chat's store, with the list in it.
+    fn store(&self) -> Option<ConversationStore<'k>> {
+        ConversationStore::of(self.config, self.keys)
+    }
+
+    fn held(&self) -> MutexGuard<'_, Vec<Side>> {
+        self.sides.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn serve(&self, id: String, start: AtStart) -> Side {
+        let side = Side {
+            id,
+            hub: self.main.beside(),
+            start: Arc::new(start),
+        };
+        crate::approval_board::board(self.config).chat_opened(&side.id);
+        self.held().push(side.clone());
+        side
+    }
+
+    /// Those served now, one that's going among them until its run ended.
+    #[must_use]
+    pub fn all(&self) -> Vec<Side> {
+        self.held().clone()
+    }
+
+    /// Whether the list couldn't be read as the broker started: then which
+    /// chats there are isn't known.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.unread
+    }
+
+    /// The side chat `id`, unless it's going or there's none.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<Side> {
+        self.held()
+            .iter()
+            .find(|side| side.id == id && !side.is_going())
+            .cloned()
+    }
+
+    /// The store, or why there's nothing to do with the list in it.
+    fn listed(&self) -> Result<ConversationStore<'k>, Refused> {
+        if self.unread {
+            return Err(Refused::Unreadable);
+        }
+        self.store().ok_or(Refused::Off)
+    }
+
+    /// The side chats there are, less those that are going, in the order
+    /// they were opened.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be given.
+    pub fn list(&self) -> Result<Vec<Listed>, Refused> {
+        let mut listed = self.listed()?.side_chats().map_err(|error| {
+            tracing::error!(%error, "the list of side chats can't be read");
+            Refused::Unreadable
+        })?;
+        listed.retain(|chat| !chat.going);
+        Ok(listed)
+    }
+
+    /// Opens a side chat the owner calls `title`, which shares as chats do
+    /// when nothing else is said: listed first, so none of its entries is
+    /// ever written unnamed.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't opened: then nothing changed.
+    pub fn open(&self, title: &str) -> Result<Side, Refused> {
+        let opened = self.open_listed(title, ChatMemory::Shared);
+        opened.map(|(side, _)| side)
+    }
+
+    /// [`Self::open`], sharing what `memory` says, with its line in the list.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_listed(&self, title: &str, memory: ChatMemory) -> Result<(Side, Listed), Refused> {
+        let title = title_of(title).ok_or(Refused::Title)?;
+        let id = crate::approval::random_hex(PREFIX)
+            .map_err(|error| Refused::Store(format!("no id can be made: {error}")))?;
+        let listed = Listed {
+            id: id.clone(),
+            title,
+            opened_at: Timestamp::now().as_second(),
+            going: false,
+            memory,
+        };
+        self.listed()?.change_list(|chats| {
+            if chats.iter().filter(|chat| !chat.going).count() >= MOST {
+                return Err(Refused::Full);
+            }
+            if chats.len() >= MOST_LISTED {
+                return Err(Refused::Going);
+            }
+            chats.push(listed.clone());
+            Ok(())
+        })?;
+        Ok((self.serve(id, AtStart::default()), listed))
+    }
+
+    /// Calls the side chat `id` `title` from now on: its line in the list.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't: then nothing changed.
+    pub fn rename(&self, id: &str, title: &str) -> Result<Listed, Refused> {
+        let title = title_of(title).ok_or(Refused::Title)?;
+        self.listed()?.change_list(|chats| {
+            let chat = chats
+                .iter_mut()
+                .find(|chat| chat.id == id && !chat.going)
+                .ok_or(Refused::Unknown)?;
+            chat.title = title;
+            Ok(chat.clone())
+        })
+    }
+
+    /// Has the side chat `id` share what `memory` says from its next run on
+    /// (WO-082): its line in the list first, then its run is stopped, so none
+    /// started since has what's no longer its to have. One that shares just
+    /// that already is left as it is, and so is its run.
+    ///
+    /// From separate to shared the agent starts afresh there: no run that
+    /// shares is given what was said before ([`super::given`]). That's noted
+    /// before the list says that the chat shares, and the owner is told of it
+    /// there, when something was said.
+    ///
+    /// # Errors
+    ///
+    /// Why it doesn't: then the chat shares what it did, and has all that its
+    /// next run would be given.
+    pub fn set_memory(&self, id: &str, memory: ChatMemory) -> Result<Listed, Refused> {
+        self.set_memory_then(id, memory, || {})
+    }
+
+    /// [`Self::set_memory`], with what goes on `meanwhile`: once the list says
+    /// it, and before the chat goes by it.
+    fn set_memory_then(
+        &self,
+        id: &str,
+        memory: ChatMemory,
+        meanwhile: impl FnOnce(),
+    ) -> Result<Listed, Refused> {
+        let mut changed = false;
+        let was = self.list()?.into_iter().find(|chat| chat.id == id);
+        let was = was.ok_or(Refused::Unknown)?.memory;
+        let side = self.get(id);
+        let afresh = was == ChatMemory::Separate && memory == ChatMemory::Shared;
+        let list = self.listed()?;
+        let (mut said, went) = if afresh {
+            let said = self.store_of(id)?.start_afresh()?;
+            // Before the list says it too: a run that finds there that the
+            // chat shares finds what waited sent before.
+            (said, side.as_ref().map(|side| side.hub.start_afresh()))
+        } else {
+            (false, None)
+        };
+        let set = list.change_list(|chats| {
+            let chat = chats
+                .iter_mut()
+                .find(|chat| chat.id == id && !chat.going)
+                .ok_or(Refused::Unknown)?;
+            changed = chat.memory != memory;
+            chat.memory = memory;
+            Ok(chat.clone())
+        });
+        if let (Err(_), Some(side), Some(went)) = (&set, &side, went) {
+            side.hub.goes_on(went);
+        }
+        let listed = set?;
+        meanwhile();
+        if let Some(side) = side.filter(|_| changed) {
+            // Once more, for what was sent and told until now.
+            if afresh {
+                let _went = side.hub.start_afresh();
+                said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
+            }
+            self.stop(&side);
+            if said {
+                crate::approval_board::board(self.config).tell_in(Some(id), super::AFRESH);
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Removes the side chat `id`: marked in the list first, then closed, so
+    /// nothing more is sent, shown or kept there. The app is told nothing more
+    /// of it, its run is stopped, and what it asked the owner is taken back.
+    /// The chat's loop lets it go once that run has ended ([`Self::finish`]).
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't: then nothing changed.
+    pub fn remove(&self, id: &str) -> Result<(), Refused> {
+        self.listed()?.change_list(|chats| {
+            let chat = chats
+                .iter_mut()
+                .find(|chat| chat.id == id && !chat.going)
+                .ok_or(Refused::Unknown)?;
+            chat.going = true;
+            Ok(())
+        })?;
+        for side in self.all().iter().filter(|side| side.id == id) {
+            side.hub.close();
+            crate::app_stream::stream(self.config).forget_chat(id);
+            self.stop(side);
+        }
+        crate::approval_board::board(self.config).forget_chat(id);
+        Ok(())
+    }
+
+    /// Stops the run `side` has in flight, if it has one. What that run had
+    /// asked to do later is held for the owner, as at their Stop.
+    pub(crate) fn stop(&self, side: &Side) {
+        let stopped = crate::follow_ups::stop(&side.hub);
+        crate::schedule_ops::hold_asked_by_each(&self.config.scheduler, self.keys, &stopped);
+    }
+
+    /// Lets go of the side chat `id`, marked to go, with no run of its going
+    /// ([`Self::let_go`]). The owner is told what of it didn't all go.
+    pub fn finish(&self, id: &str) {
+        if let Some(told) = self.let_go(id).told() {
+            crate::approval_board::board(self.config).tell_owner(&told);
+        }
+    }
+
+    /// Removes what there is of the side chat `id`: what the owner wrote in it
+    /// (WO-081) and nothing they wrote in another, its entries, the memories it
+    /// asked to keep or forget that still wait for the owner, its runs'
+    /// traces, and its line in the list last. What was scheduled in it goes
+    /// on, and names it as it answers in the main chat. One that can't all go
+    /// keeps its line, and is served no more: the next start does the rest.
+    /// What stays of it.
+    fn let_go(&self, id: &str) -> Stayed {
+        let mut stayed = Stayed::ALL;
+        let gone = self.listed().and_then(|store| {
+            let listed = store.side_chats()?;
+            let line = listed.iter().find(|chat| chat.id == id);
+            if let Some(chat) = line {
+                self.name_in_schedules(chat);
+            }
+            // Each is tried, whatever became of the others: what the owner
+            // wrote first, which may note something in the chat's entries.
+            let said = self.forget_said(id);
+            let entries = self
+                .store_of(id)
+                .and_then(|store| Ok(store.remove_side_chat()?));
+            let scheduler = &self.config.scheduler;
+            let waiting = crate::review_queue::let_go_of_chat(scheduler, self.keys, id);
+            let is_apart = line.is_some_and(|chat| chat.memory == ChatMemory::Separate);
+            let decided = crate::decisions::forget_words(&scheduler.decisions_log(), id, is_apart);
+            let traces = forget_deleted_chat(self.config, self.keys, id);
+            stayed = Stayed {
+                name: true,
+                messages: said.is_err() || entries.is_err(),
+                asked: waiting.is_err(),
+                decided: decided.is_err(),
+                traces: traces.is_err(),
+                left: traces == Ok(Forgotten::TracingLeft),
+            };
+            said?;
+            entries?;
+            waiting.map_err(|error| error.to_string())?;
+            decided.map_err(|error| error.to_string())?;
+            traces?;
+            store.change_list(|chats| {
+                chats.retain(|chat| chat.id != id);
+                Ok(())
+            })?;
+            stayed.name = false;
+            Ok(())
+        });
+        if let Err(error) = gone {
+            tracing::error!(
+                ?error,
+                "a side chat isn't all removed: the next start does the rest"
+            );
+        }
+        self.held().retain(|side| side.id != id);
+        stayed
+    }
+
+    /// Keeps on each schedule asked for in `chat`, which is going, what the
+    /// owner called it. One it can't be kept on answers without saying: what
+    /// was said in the chat is removed all the same.
+    fn name_in_schedules(&self, chat: &Listed) {
+        let scheduler = &self.config.scheduler;
+        if !scheduler.enabled() {
+            return;
+        }
+        let store = SealedScheduleStore::new(&scheduler.root, self.keys);
+        if let Err(error) = store.chat_deleted(&chat.id, &chat.title) {
+            tracing::warn!(%error, "a schedule asked for in a deleted chat won't say so");
+        }
+    }
+
+    /// Deletes what the owner wrote in the side chat `id`, from the one list of
+    /// every chat's (WO-081).
+    ///
+    /// # Errors
+    ///
+    /// Why some of it may still be there: what can't be read now is tried
+    /// again.
+    fn forget_said(&self, id: &str) -> Result<(), String> {
+        let Some(said) = Said::of(self.config, self.keys) else {
+            return Ok(());
+        };
+        if said.forget_chat(id)?.waits {
+            return Err(String::from(
+                "some of the owner's messages can't be read, and may be of the chat",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The store of the side chat `id`.
+    fn store_of(&self, id: &str) -> Result<ConversationStore<'k>, Refused> {
+        Ok(self.listed()?.in_chat(Some(id.to_owned())))
+    }
+}
+
+#[cfg(test)]
+#[path = "side_chats_tests.rs"]
+mod tests;

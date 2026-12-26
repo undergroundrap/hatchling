@@ -656,3 +656,23 @@ test('on a phone each thing to press in General is a finger high', () => {
     const css = readFileSync(new URL('../../src/styles/refinements.css', import.meta.url), 'utf8');
     assert.match(css, /\.settings-pane\[data-section='general'\] :is\(\.button, select, input:not\(\[type='checkbox'\]\)\),[^{]*\{\s*min-height: var\(--control-touch\);/u);
 });
+test('while a message waits for another chat\'s run, the model says that it answers with what\'s in use then, and Settings is drawn again as that ends', () => {
+    const ctx = context(), waits = {};
+    const facts = () => { const line = byId(generalTab(ctx, navigation()), 'model-waits'); return line === undefined ? null : text(line); };
+    assert.equal(facts(), null, 'nothing is said of it where there are no side chats');
+    ctx.state.chats = [{ id: 'main', title: 'Main' }, { id: 'chat-taxes', title: 'Taxes' }, { id: 'chat-garden', title: 'Garden' }];
+    ctx.sideChats = { waitsFor: id => waits[id] ?? null, turn: () => 'working' };
+    const seen = () => JSON.stringify(generalReads(ctx)), atRest = seen();
+    assert.equal(facts(), null, 'one that\'s answered now has its model already');
+    waits['chat-taxes'] = 'main';
+    assert.equal(facts(), 'What you sent in “Taxes” waits its turn. The model in use then answers it.');
+    const one = seen();
+    assert.notEqual(one, atRest);
+    waits['chat-garden'] = 'main';
+    assert.equal(facts(), 'What you sent in 2 chats waits its turn. The model in use then answers it.');
+    assert.notEqual(seen(), one);
+    Object.assign(waits, { main: 'chat-taxes', 'chat-taxes': null, 'chat-garden': null });
+    assert.equal(facts(), 'What you sent in the main chat waits its turn. The model in use then answers it.');
+    waits.main = null;
+    assert.deepEqual([facts(), seen()], [null, atRest]);
+});

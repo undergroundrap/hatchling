@@ -119,7 +119,7 @@ function openPlace(ctx: AppContext, { opens }: Happening): void {
             ctx.openThread(opens.item);
             return;
         case 'chat': {
-            ctx.navigate('chat', 'main');
+            ctx.navigate('chat', opens.chat ?? 'main');
             const message = opens.item === '' ? null : ctx.showMessage(opens.item);
             if (message === null)
                 return;

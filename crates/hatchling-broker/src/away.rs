@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::ui::{
     AwayAfter, GoalOp, GrantOp, KeptOp, MAX_AWAY_DAYS, PausedBy, ProfileOp, ReviewOp, SaidOp,
-    SignInOp, SkillsOp, SuggestionOp, UiAction,
+    SideChatOp, SignInOp, SkillsOp, SuggestionOp, UiAction,
 };
 use hatchling_core::{ScheduleOp, SkillOp};
 use hatchling_scheduler::Timestamp;
@@ -176,7 +176,7 @@ pub const fn counts(action: &UiAction) -> bool {
         UiAction::CallSound { .. }
         | UiAction::ReadScheduleScript { .. }
         | UiAction::OpenArtifact { .. }
-        | UiAction::ListDecisions {}
+        | UiAction::ListDecisions { .. }
         | UiAction::ListCovered {}
         | UiAction::ReadUsage {}
         | UiAction::ReadModel {}
@@ -196,6 +196,7 @@ pub const fn counts(action: &UiAction) -> bool {
         UiAction::ManageGrants { op } => !matches!(op, GrantOp::List | GrantOp::ListBlocked),
         UiAction::ManageProfiles { op } => !matches!(op, ProfileOp::List),
         UiAction::ManageSignIns { op } => !matches!(op, SignInOp::List),
+        UiAction::ManageChats { op } => !matches!(op, SideChatOp::List),
         UiAction::ManageGoals { op } => !matches!(op, GoalOp::List),
         UiAction::ManageSaid { op } => !matches!(op, SaidOp::List { .. }),
         UiAction::ManageSkills { op } => !matches!(op, SkillsOp::List),
@@ -208,7 +209,7 @@ pub const fn counts(action: &UiAction) -> bool {
                 | KeptOp::Loop
                 | KeptOp::Document
                 | KeptOp::Usage
-                | KeptOp::RecentlyForgotten
+                | KeptOp::RecentlyForgotten { .. }
         ),
     }
 }

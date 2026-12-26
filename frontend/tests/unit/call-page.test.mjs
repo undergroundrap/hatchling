@@ -458,7 +458,9 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
     const held = page(on({ phase: 'listening' }));
     held.tray = { waits: () => 'secret' };
-    assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word/u);
+    assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word, in the chat\./u);
+    const beside = { ...held, sideChats: {}, state: { ...held.state, chats: [{ id: 'main' }, { id: 'chat-taxes' }] } };
+    assert.match(text(callNote(beside)), /waits for your word, in the main chat\./u, 'which one, as there are others');
     assert.doesNotMatch(text(callNote(held)), /Listening/u);
     held.tray = { waits: () => 'telling' };
     assert.match(text(callNote(held)), /hears only silence for a moment: Hatchling is being told of the file you allowed\./u);

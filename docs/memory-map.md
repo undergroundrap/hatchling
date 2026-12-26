@@ -31,7 +31,7 @@ Hatchling never forgets a memory on its own: forgetting is always your click.
 
 Each night the memory loop says of each message of yours what it made of it. A long one, or three or more sent in one go, may be pasted text, and it can't tell: so it isn't read as your own words, though you may have typed it all, and the page says how many there were. Under **Tidy memory in the background**, **What it left out** lists the newest 40 it kept nothing of though there was something in them, each with its day and why: it mattered only that day, it would have been a guess, the words weren't yours, or it was passed over twice. **Show what you said** opens the message, as long as it's still kept. The list itself holds none of your words.
 
-**A lasting wish** ("From now on write prices as 40 euros") is kept in your exact words, and Hatchling says so in the chat with **Forget**. It waits on this page for you instead when it may be only for a time ("until Friday", "for now"), isn't in English, or when something you said just before it or later may change it. In the list it says when you said it. Two wishes that may not go together both stay, and the notice names the other one.
+**A lasting wish** ("From now on write prices as 40 euros") is kept in your exact words, and Hatchling says so in the chat with **Forget**. It waits on this page for you instead when it may be only for a time ("until Friday", "for now"), isn't in English, or when something you said just before it or later may change it. In the list it says when you said it. Two wishes that may not go together both stay, and the notice names the other one. Only what you say in the main chat is read for one, not in a side chat.
 
 ## The tidy card
 

@@ -853,9 +853,12 @@ impl Writer<'_> {
         let run = Some(crate::memory_keep::by_loop(self.run));
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
         let kept = if let Some(said_at) = judged.said_at {
-            let place = crate::memory_wish::Place::Shared(self.config);
+            let Some(shared) = crate::memory_wish::Shared::of(self.config) else {
+                tracing::error!("a lasting wish isn't kept in a side chat's own memory");
+                return Did::Failed;
+            };
             let record = KeptRecord::wish(run, said_at, self.now);
-            crate::memory_wish::keep(place, proposal, record, now, as_read)
+            crate::memory_wish::keep(shared, proposal, record, now, as_read)
         } else {
             let record = KeptRecord::automatic(run, None, self.now);
             crate::memory_keep::keep_as(self.config, proposal, record, now, as_read)

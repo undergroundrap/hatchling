@@ -50,7 +50,7 @@ pub fn handle_memory_op(
     let scope = bind_scope(scope_str, principal).map_err(|reason| Error::SessionProtocol {
         reason: format!("invalid memory scope: {reason}"),
     })?;
-    let store = crate::memory_sealed::open_published(&config.root)
+    let store = crate::memory_sealed::open_published(config.place())
         .map_err(|source| Error::Memory { source })?;
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -221,10 +221,14 @@ pub fn recall_budgeted_noting(
         return Ok(MemoryResult::Denied);
     }
     let tag = parse_tag(tag)?;
-    let only = id.as_deref().map(parse_id).transpose()?;
+    // The model writes this id, not the agent: nothing is kept under one that
+    // no memory can have, and asking for it doesn't end the run's session.
+    let Ok(only) = id.as_deref().map(str::parse::<MemoryId>).transpose() else {
+        return reply_of(hatchling_memory::Recalled::default(), &[]);
+    };
     let words =
         hatchling_memory::recall_index::query_terms(query.as_deref().or(ask).unwrap_or_default());
-    let store = crate::memory_sealed::open_published(&config.root)
+    let store = crate::memory_sealed::open_published(config.place())
         .map_err(|source| Error::Memory { source })?;
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -269,7 +273,7 @@ pub fn recall_budgeted_noting(
                 .map(|item| item.id.as_str().to_owned()),
         )
         .collect();
-    if let Err(error) = crate::memory_sealed::note_recalled(&config.root, &given, now_secs) {
+    if let Err(error) = crate::memory_sealed::note_recalled(config.place(), &given, now_secs) {
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
     noted.extend(given);
@@ -602,6 +606,7 @@ mod paging_tests {
                     action: MemoryAction::ContextRead,
                 },
             ],
+            own: None,
         }
     }
 
@@ -873,7 +878,7 @@ mod paging_tests {
             Some(String::from("local")),
             40,
         );
-        crate::memory_sealed::open_published(&config.root)
+        crate::memory_sealed::open_published(config.place())
             .unwrap()
             .keep(
                 &p,
@@ -925,6 +930,93 @@ mod paging_tests {
         let _ = std::fs::remove_dir_all(&config.root);
     }
 
+    /// What a run reads and writes is its place's alone (WO-082), by every
+    /// request there is: a separate chat's finds nothing of what's shared, not
+    /// by its id, nor is it told that it's there, and leaves nothing in it. What
+    /// it was given is noted in its own.
+    #[test]
+    fn a_separate_chats_requests_reach_its_own_memory_alone() {
+        let shared = {
+            let mut config = config("places");
+            config.grants.push(MemoryGrant {
+                scope: String::from("user"),
+                action: MemoryAction::Remove,
+            });
+            config
+        };
+        let apart = MemoryConfig {
+            own: Some(crate::config::OwnMemory {
+                conversation: shared.root.join("conversation"),
+                chat: format!("chat-{:064x}", 1),
+            }),
+            ..shared.clone()
+        };
+        let (p, s) = principal();
+        let user = || String::from("user");
+        let recall = |id: &str| MemoryOp::Recall {
+            scope: user(),
+            id: id.to_owned(),
+        };
+        let by_tag = MemoryOp::RecallByTag {
+            scope: user(),
+            tag: String::from("t"),
+            after: None,
+        };
+        let remove = MemoryOp::Remove {
+            scope: user(),
+            id: String::from("a"),
+        };
+        let budgeted = |query: Option<&str>, id: Option<&str>| MemoryOp::RecallBudgeted {
+            tag: String::from("t"),
+            index_bytes: 4096,
+            full_bytes: 4096,
+            query: query.map(str::to_owned),
+            id: id.map(str::to_owned),
+        };
+        let ask = |config: &MemoryConfig, op: &MemoryOp| {
+            format!("{:?}", handle_memory_op(config, op, &p, &s).unwrap())
+        };
+        write(&shared, "a", "Quince from outside.");
+        let told = [
+            recall("a"),
+            by_tag.clone(),
+            remove,
+            budgeted(None, None),
+            budgeted(Some("quince"), None),
+            budgeted(None, Some("a")),
+        ]
+        .map(|op| {
+            let said = ask(&apart, &op);
+            ["outside", "removed: true", "left_out: 1"].map(|words| said.contains(words))
+        });
+        assert_eq!(told, [[false; 3]; 6], "its words, that it went, or a count");
+        assert!(
+            ask(&shared, &recall("a")).contains("outside"),
+            "still there"
+        );
+        write(&apart, "a", "Quince of its own.");
+        write(&apart, "b", "Only its own.");
+        for op in [by_tag, budgeted(Some("quince"), None)] {
+            let (its, all) = (ask(&apart, &op), ask(&shared, &op));
+            assert!(its.contains("of its own") && !its.contains("outside"));
+            assert!(
+                all.contains("outside") && !all.contains("of its own"),
+                "the shared one is found in what's shared, and it alone"
+            );
+        }
+        assert_eq!(ask(&shared, &recall("b")), "NotFound");
+        let ids = [String::from("a"), String::from("b")].into();
+        let given = |config: &MemoryConfig| {
+            let recalls = crate::memory_sealed::recalls_of(config.place(), &ids).unwrap();
+            recalls.values().map(|given| given.times).sum::<u64>()
+        };
+        let before = given(&shared);
+        ask(&apart, &budgeted(None, None));
+        assert_eq!(given(&shared), before);
+        assert!(given(&apart) > 0);
+        let _ = std::fs::remove_dir_all(&shared.root);
+    }
+
     /// A recall whose index can't list every memory says what the rest are
     /// about (#1108), and one that lists them all says nothing of them.
     #[test]
@@ -932,7 +1024,7 @@ mod paging_tests {
         let config = config("subjects");
         let (p, s) = principal();
         let record = hatchling_memory::KeptRecord::agent_words(None, None, None, 40);
-        let store = crate::memory_sealed::open_published(&config.root).unwrap();
+        let store = crate::memory_sealed::open_published(config.place()).unwrap();
         for n in 0..60 {
             store
                 .keep(
@@ -991,7 +1083,7 @@ mod paging_tests {
             None,
             40,
         );
-        let store = crate::memory_sealed::open_published(&config.root).unwrap();
+        let store = crate::memory_sealed::open_published(config.place()).unwrap();
         for (id, words) in [
             ("kept-1", "Their cat is Biscuit."),
             ("kept-2", "They live in York."),
@@ -1118,6 +1210,38 @@ mod paging_tests {
         let _ = std::fs::remove_dir_all(&config.root);
     }
 
+    /// An id is the model's to write: one that no memory can have, such as a
+    /// message's, finds nothing, and the session goes on.
+    #[test]
+    fn a_read_of_an_id_no_memory_can_have_finds_nothing() {
+        let config = config("read-odd-id");
+        let (p, s) = principal();
+        write(&config, "kept-1", "Their dentist is Dr Lee.");
+        let read = |id: &str| {
+            let ask = MemoryOp::RecallBudgeted {
+                tag: String::from("t"),
+                index_bytes: 512,
+                full_bytes: 2048,
+                query: None,
+                id: Some(id.to_owned()),
+            };
+            match handle_memory_op(&config, &ask, &p, &s) {
+                Ok(MemoryResult::Recalled {
+                    index_json,
+                    items_json,
+                    ..
+                }) => Some((index_json.len(), items_json.len())),
+                _ => None,
+            }
+        };
+        let long = "a".repeat(10_000);
+        for id in ["said/14", "", "../x", "kept 1", "id kept-1", &long, "é"] {
+            assert_eq!(read(id), Some((0, 0)), "{id:.20}");
+        }
+        assert_eq!(read("kept-1"), Some((1, 1)));
+        let _ = std::fs::remove_dir_all(&config.root);
+    }
+
     /// A search ranks by its words, a read gives the one item it names, and
     /// what the run is for ranks the rest (v39).
     #[test]
@@ -1211,8 +1335,6 @@ mod paging_tests {
             unreachable!("a recall's answer");
         };
         assert!(items_json.is_empty() && index_json.is_empty());
-        // A malformed id ends the session, as every op's does.
-        assert!(handle_memory_op(&config, &ask(None, Some("../x"), 2048), &p, &s).is_err());
         let _ = std::fs::remove_dir_all(&config.root);
     }
 }
