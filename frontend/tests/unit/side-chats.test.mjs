@@ -304,7 +304,7 @@ test('what the agent does is the run that’s on, not the message that waits for
 });
 test('back after a break, the status doesn’t say that nothing runs while a run may', () => {
     const thread = { id: 'was', chatId: 'main', state: 'interrupted', name: 'was', statusTitle: 'Not known now', subtitle: 'Nothing heard of it since the connection was lost.' };
-    const state = { ...app().state, threads: [thread], browserTasks: [], turn: 'idle' };
+    const state = { ...app().state, chats: [{ id: 'main' }, { id: 'chat-taxes' }], threads: [thread], browserTasks: [], turn: 'idle' };
     const at = isUnheard => agentStatus(state, { kind: 'ready', detail: '' }, [], null, () => false, isUnheard);
     const { label, kind, threadId } = at(id => id === 'main');
     assert.deepEqual([label, kind, threadId], ['Not known now', 'waiting', 'was']);
@@ -313,6 +313,12 @@ test('back after a break, the status doesn’t say that nothing runs while a run
     const endedAt = '2026-12-26T10:00:00Z';
     const done = { ...thread, id: 'done', state: 'completed', statusTitle: 'Answered' }, over = { ...thread, id: 'over', statusTitle: 'Over', endedAt };
     assert.equal(agentStatus({ ...state, threads: [done, over, thread] }, { kind: 'ready', detail: '' }, [], null, () => false, () => true).threadId, 'was');
+    // What was asked there may be too old to be among the threads.
+    const none = agentStatus({ ...state, threads: [done] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'chat-taxes');
+    assert.deepEqual([none.label, none.kind, none.threadId], ['Not known now', 'waiting', null]);
+    // Nor is it said who drives a browser there, while one of another chat's is.
+    const drives = (chatId, isUnheard) => agentStatus({ ...state, browserTasks: [{ id: 'web', state: 'running', controller: 'agent', statusTitle: 'Working', step: '', ...(chatId === undefined ? {} : { chatId }) }] }, { kind: 'ready', detail: '' }, [], null, () => false, isUnheard).label;
+    assert.deepEqual([drives('main', id => id === 'main'), drives('chat-taxes', id => id === 'main'), drives(undefined, id => id === 'main'), drives('main', () => false)], ['Not known now', 'Working', 'Working', 'Working']);
     // Work that's seen comes first.
     const works = { ...thread, id: 'works', chatId: 'chat-taxes', state: 'running', statusTitle: 'Thinking' };
     assert.equal(agentStatus({ ...state, threads: [thread, works] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'main').threadId, 'works');

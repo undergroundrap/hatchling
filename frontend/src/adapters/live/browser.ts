@@ -17,7 +17,7 @@ import type { Actor, BrowserAction, BrowserFrame, BrowserSession, BrowserState, 
 import { imageUrl } from './artifacts.js';
 import { appChat } from './chat-id.js';
 import { controlAfter, drives, switching } from './control.js';
-import { clockTime, count, quoted } from './text.js';
+import { UNHEARD, clockTime, count, quoted } from './text.js';
 const STATES: Readonly<Record<BrowserState, BrowserTaskState>> = { queued: 'queued', running: 'running', parked: 'parked', completed: 'completed', failed: 'failed', cancelled: 'cancelled' };
 const ENDED: ReadonlySet<BrowserState> = new Set(['completed', 'failed', 'cancelled']);
 const STEPS: Readonly<Record<Control, string | null>> = {
@@ -163,20 +163,22 @@ export class BrowserDesk {
     messages(): Message[] {
         return [...this.#desks.values()].flatMap(desk => typeof desk.session.chat_id === 'string' ? [{ id: `browser:${desk.session.session_id}`, chatId: appChat(desk.session.chat_id), time: clockTime(desk.firstSeen), source: null, reaction: null, kind: 'browser', role: 'agent', taskId: desk.session.session_id } satisfies Message] : []);
     }
-    /** Each session's action log, as an activity thread. */
-    threads(): ActivityThread[] {
+    /** Each session's action log, as an activity thread. Who drives one isn't said while the app hears nothing of its chat, as `isUnheard` says. */
+    threads(isUnheard: (chatId: string | null) => boolean): ActivityThread[] {
         return [...this.#desks.values()].map(desk => {
             const id = desk.session.session_id;
             const rows: ActivityRow[] = desk.log.map((entry, index) => ({ id: `${id}:action-${index + 1}`, workId: `${id}:action-${index + 1}`, laneId: id, title: entry.narration, subtitle: entry.by === 'user' ? 'Done by you' : 'Done by hatchling', icon: 'globe', report: quoted(entry.narration), startedAt: entry.at, endedAt: entry.at, durationMs: null, outputFailed: false, status: 'success', phase: 'action' }));
             const ended = ENDED.has(desk.session.state);
+            const unheard = isUnheard(typeof desk.session.chat_id === 'string' ? appChat(desk.session.chat_id) : null);
+            const driver = unheard ? UNHEARD.title : DRIVERS[desk.control];
             const ignored = desk.ignored === 0 ? '' : ` ${count(desk.ignored, 'action', 'actions')} arrived from whoever was not driving and ${desk.ignored === 1 ? 'was' : 'were'} not shown.`;
             const summary = `${count(rows.length, 'action', 'actions')} on the page.${ignored}`;
             return {
                 id: `browser:${id}`,
                 name: 'Browser session',
-                subtitle: `${count(rows.length, 'action', 'actions')} logged · ${ended ? 'session ended' : DRIVERS[desk.control].toLowerCase()}`,
-                statusTitle: ended ? 'Session ended' : DRIVERS[desk.control],
-                state: desk.session.state === 'failed' ? 'failed' : ended ? 'completed' : 'running',
+                subtitle: `${count(rows.length, 'action', 'actions')} logged · ${ended ? 'session ended' : driver.toLowerCase()}`,
+                statusTitle: ended ? 'Session ended' : driver,
+                state: desk.session.state === 'failed' ? 'failed' : ended ? 'completed' : unheard ? 'interrupted' : 'running',
                 verdict: null,
                 summary,
                 finishMessage: summary,

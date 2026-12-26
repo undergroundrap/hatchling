@@ -31,13 +31,14 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
         return { label: 'Waiting for confirmation', detail: 'No sensitive action continues before approval.', kind: 'waiting', icon: 'shield', threadId: active?.id ?? null };
     if (active)
         return { label: active.statusTitle, detail: active.subtitle, kind: 'working', icon: 'run', threadId: active.id };
-    const browser = state.browserTasks.find((task) => task.state === 'running' || task.state === 'parked');
+    const browser = state.browserTasks.find((task) => (task.state === 'running' || task.state === 'parked') && !(task.chatId !== undefined && isUnheard(task.chatId)));
     if (browser)
         return { label: browser.controller === 'user' ? 'Waiting for you' : browser.state === 'parked' ? 'Waiting for confirmation' : browser.statusTitle, detail: browser.step, kind: browser.controller === 'user' || browser.state === 'parked' ? 'waiting' : 'working', icon: 'browser', threadId: null };
     // Work that went on as the connection ended, and wasn't heard of since: it may go on still, so nothing says that none does.
-    const unheard = state.threads.find(thread => thread.state === 'interrupted' && !thread.endedAt && isUnheard(thread.chatId ?? ''));
+    // It goes by the chat: what was asked there may be too old to be among the threads.
+    const unheard = state.chats.find(chat => isUnheard(chat.id));
     if (unheard)
-        return { label: unheard.statusTitle, detail: unheard.subtitle, kind: 'waiting', icon: 'refresh', threadId: unheard.id };
+        return { label: 'Not known now', detail: 'Nothing heard of the agent since the connection was lost.', kind: 'waiting', icon: 'refresh', threadId: state.threads.find(thread => thread.chatId === unheard.id && thread.state === 'interrupted' && !thread.endedAt)?.id ?? null };
     if (state.turn === 'working')
         return { label: 'Working on it', detail: 'Waiting for the first concrete activity update.', kind: 'working', icon: 'run', threadId: null };
     // The owner's pause (WO-070) holds back only what runs without them: what's theirs is said first.

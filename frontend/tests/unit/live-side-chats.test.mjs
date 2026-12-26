@@ -525,6 +525,8 @@ test('what went on as the connection ended is known while it’s away, and back 
     ends();
     assert.equal(drawn.at(-1), null, 'the page hears that it’s over');
     assert.deepEqual(at(), [null, { waitedFor: null, at: 'back' }, null], 'Hatchling says none is on, so nothing waits for it either');
+    assert.deepEqual(titles(), [['chat-taxes', 'Not known now', 'interrupted'], ['main', 'Over', 'interrupted']], 'and what it did last isn’t shown as going on again');
+    assert.ok(live.state().threads.find(({ chatId }) => chatId === 'main').endedAt);
     // What it said meanwhile is on its way: the end may be among it.
     live.status('working');
     const seq = live.seq();
@@ -535,6 +537,44 @@ test('what went on as the connection ended is known while it’s away, and back 
     assert.deepEqual(at()[0], { waitedFor: null, at: 'catching up' });
     live.changed();
     assert.deepEqual(at()[0], { waitedFor: null, at: 'back' });
+});
+test('after a break nothing says who drives a browser, or that subagents work, until the agent is heard of', async () => {
+    const live = await stand(TAXES);
+    const session = (session_id, chat_id, state = 'running') => live.event({ kind: 'browser_session', session_id, title: 'Find a bag', site: 'shop.example.invalid', step: 'Searching', state, last_confirmed: '', chat_id });
+    const at = id => { const { statusTitle, subtitle, state } = live.state().threads.find(thread => thread.id.endsWith(id)); return [statusTitle, subtitle, state]; };
+    const all = () => ['web-main', 'web-taxes', 'web-none', 'web-over', 'run-1', 'run-0'].map(at);
+    const child = (run_id, body) => live.event({ kind: 'activity', state: 'pending', event: { event_id: `${run_id}:${body.event}`, run_id, ts: sampleTime(5), child_id: `child-of-${run_id}`, parent_run_id: run_id, ...body } });
+    const SPAWNED = { event: 'subagent_spawned', task_brief_hash: 'a'.repeat(64), budget_steps: 4, capabilities: [], depth: 1 };
+    live.said('local', 'm1', { author: 'user' });
+    live.status('working');
+    session('web-main', 'local');
+    session('web-taxes', 'chat-taxes');
+    session('web-none', null);
+    session('web-over', 'local', 'completed');
+    child('run-0', SPAWNED);
+    child('run-0', { event: 'subagent_killed', steps_spent: 1, reason: 'parent_killed' });
+    child('run-1', SPAWNED);
+    const seen = [
+        ['Hatchling is driving', '0 actions logged · hatchling is driving', 'running'],
+        ['Hatchling is driving', '0 actions logged · hatchling is driving', 'running'],
+        ['Hatchling is driving', '0 actions logged · hatchling is driving', 'running'],
+        ['Session ended', '0 actions logged · session ended', 'completed'],
+        ['Subagents working', '1 subagent started · 1 still working', 'running'],
+        ['Subagents ended', '1 subagent started · all have ended', 'completed'],
+    ];
+    assert.deepEqual(all(), seen);
+    const unheard = ['Not known now', '0 actions logged · not known now', 'interrupted'];
+    // Nothing went on in the other chat. What names no chat may be the main one's.
+    const lost = [unheard, seen[1], unheard, seen[3], ['Not known now', '1 subagent started · not known now', 'interrupted'], seen[5]];
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual(all(), lost);
+    assert.equal(live.state().threads.find(({ id }) => id === 'run-1').summary, 'Nothing heard of it since the connection was lost.');
+    live.adapter.chatSession.reconnect();
+    live.transport.open();
+    await flush();
+    assert.deepEqual(all(), lost);
+    live.event({ kind: 'agent_step', tokens: 4 });
+    assert.deepEqual(all(), seen);
 });
 test('what was answered before the connection was lost stays answered', async () => {
     const live = await stand(TAXES);

@@ -129,8 +129,8 @@ export class Surfaces {
     browserTasks(): BrowserTask[] {
         return this.desk.tasks();
     }
-    threads(): ActivityThread[] {
-        return this.desk.threads();
+    threads(isUnheard: (chatId: string | null) => boolean): ActivityThread[] {
+        return this.desk.threads(isUnheard);
     }
     messages(): Message[] {
         return this.desk.messages();
