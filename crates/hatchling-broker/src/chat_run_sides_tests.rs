@@ -737,6 +737,15 @@ fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
     assert!(!read.contains("sorrel"));
 }
 
+/// #1507: a chat that keeps nothing says of nothing that it waits.
+#[test]
+fn a_chat_that_keeps_nothing_has_nothing_waiting() {
+    use hatchling_core::ToolUse;
+    for tool in [None, Some(ToolUse::MemoryWrite)] {
+        assert!(!Keeps::still_asks(&(), tool), "nothing waits");
+    }
+}
+
 /// Everything a run for `request` is started with, as its launch makes it.
 fn started_with(config: &crate::Config, key: &dyn OpensStores, request: &RunRequest) -> String {
     let given = crate::chat_reach::Given::now(config, key, request);

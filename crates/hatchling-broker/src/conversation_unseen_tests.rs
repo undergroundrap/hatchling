@@ -472,6 +472,31 @@ fn whats_forgotten_isnt_told_again() {
     assert_eq!(told(&store), [""; 0]);
 }
 
+/// The list is brought in line when only what was told says it, so the gone
+/// one takes no place of another, and when only what no app was sent does.
+#[test]
+fn a_forget_of_either_kind_is_listed() {
+    let (dir, key) = fresh("told-either");
+    let store = ConversationStore::at(&dir.0, &key);
+    let tells = |text: &str| {
+        let number = store.hold_unseen(&answer(text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    };
+    tells("the bread");
+    tells("the dentist at three");
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    let more: Vec<String> = (1..MOST_TOLD).map(|at| format!("loaf {at}")).collect();
+    for text in &more {
+        tells(text);
+    }
+    assert_eq!(told(&store).len(), MOST_TOLD);
+    assert_eq!(told(&store).first().unwrap(), "the bread");
+    let late = store.hold_unseen(&answer("the dentist, moved", 1)).unwrap();
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store.seen(&[late]).unwrap();
+    assert_eq!(told(&store).last(), more.last());
+}
+
 /// A new conversation leaves nothing of what was told, nor the list of it.
 #[test]
 fn a_new_conversation_leaves_no_list_of_what_was_told() {
