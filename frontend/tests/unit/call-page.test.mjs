@@ -455,7 +455,8 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.deepEqual(speaking.asked, ['hush', false]);
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
-    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready' })))), /You can talk already/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /^Getting ready\. You’re muted/u);
     const held = page(on({ phase: 'listening' }));
     held.tray = { waits: () => 'secret' };
     assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word, in the chat\./u);

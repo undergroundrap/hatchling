@@ -13,13 +13,14 @@ import { iconButton } from '../../components/ui.js';
 const DOING: Readonly<Record<CallPhase, string>> = {
     microphone: 'Waiting for you to allow the microphone…',
     starting: 'Starting the call…',
-    getting_ready: 'Getting Hatchling’s voice ready…',
+    getting_ready: 'You can talk already. Hatchling hears it as soon as it’s ready.',
     listening: 'Listening. Just talk.',
     working: 'Working on it. You can keep talking.',
     speaking: 'Speaking. It isn’t listening until it’s done.',
 };
 /** Where it would say to talk, to an owner who's muted. */
 const MUTED: Readonly<Partial<Record<CallPhase, string>>> = {
+    getting_ready: 'Getting ready. You’re muted.',
     listening: 'You’re muted.',
     working: 'Working on it. You’re muted.',
     speaking: 'Speaking. You’re muted.',
