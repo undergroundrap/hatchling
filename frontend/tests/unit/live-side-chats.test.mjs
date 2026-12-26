@@ -565,16 +565,38 @@ test('after a break nothing says who drives a browser, or that subagents work, u
     assert.deepEqual(all(), seen);
     const unheard = ['Not known now', '0 actions logged · not known now', 'interrupted'];
     // Nothing went on in the other chat. What names no chat may be the main one's.
-    const lost = [unheard, seen[1], unheard, seen[3], ['Not known now', '1 subagent started · not known now', 'interrupted'], seen[5]];
+    const subagents = ['Not known now', '1 subagent started · not known now', 'interrupted'];
+    const back = [unheard, seen[1], unheard, seen[3], subagents, seen[5]];
+    const again = async () => { live.adapter.chatSession.reconnect(); live.transport.open(); await flush(); };
+    const run = () => live.state().threads.find(({ id }) => id === 'run-1');
+    assert.equal(run().pendingSteps.length, 1);
     live.transport.handlers.closed('Gone.');
-    assert.deepEqual(all(), lost);
-    assert.equal(live.state().threads.find(({ id }) => id === 'run-1').summary, 'Nothing heard of it since the connection was lost.');
-    live.adapter.chatSession.reconnect();
-    live.transport.open();
-    await flush();
-    assert.deepEqual(all(), lost);
+    assert.deepEqual(all(), [unheard, unheard, unheard, seen[3], subagents, seen[5]], 'away, no browser is seen, whatever its chat does');
+    assert.deepEqual([run().summary, run().pendingSteps], ['Nothing heard of it since the connection was lost.', []], 'nobody paused its step');
+    await again();
+    assert.deepEqual(all(), back);
     live.event({ kind: 'agent_step', tokens: 4 });
     assert.deepEqual(all(), seen);
+    // A session that's heard of itself is known, before its chat's run is.
+    const HEARD = {
+        session: () => session('web-main', 'local'),
+        action: () => live.event({ kind: 'browser_action', session_id: 'web-main', by: 'user', narration: 'x' }),
+        handoff: () => live.event({ kind: 'browser_control', session_id: 'web-main', handoff: 'takeover', frame_sequence: 0 }),
+    };
+    for (const [what, hear] of Object.entries(HEARD)) {
+        live.transport.handlers.closed('Gone.');
+        await again();
+        assert.equal(at('web-main')[0], 'Not known now', what);
+        hear();
+        assert.deepEqual([at('web-main')[2], at('web-none')[2]], ['running', 'interrupted'], what);
+        live.event({ kind: 'agent_step', tokens: 4 });
+    }
+    // With no chat at work, what's done in the background isn't seen either while the app is away.
+    live.status('idle');
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual([at('web-none')[0], at('run-1')[0]], ['Not known now', 'Not known now']);
+    await again();
+    assert.deepEqual([at('web-none')[0], at('run-1')[0]], ['Hatchling is driving', 'Subagents working']);
 });
 test('what was answered before the connection was lost stays answered', async () => {
     const live = await stand(TAXES);

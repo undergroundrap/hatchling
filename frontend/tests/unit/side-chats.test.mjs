@@ -316,9 +316,9 @@ test('back after a break, the status doesn’t say that nothing runs while a run
     // What was asked there may be too old to be among the threads.
     const none = agentStatus({ ...state, threads: [done] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'chat-taxes');
     assert.deepEqual([none.label, none.kind, none.threadId], ['Not known now', 'waiting', null]);
-    // Nor is it said who drives a browser there, while one of another chat's is.
-    const drives = (chatId, isUnheard) => agentStatus({ ...state, browserTasks: [{ id: 'web', state: 'running', controller: 'agent', statusTitle: 'Working', step: '', ...(chatId === undefined ? {} : { chatId }) }] }, { kind: 'ready', detail: '' }, [], null, () => false, isUnheard).label;
-    assert.deepEqual([drives('main', id => id === 'main'), drives('chat-taxes', id => id === 'main'), drives(undefined, id => id === 'main'), drives('main', () => false)], ['Not known now', 'Working', 'Working', 'Working']);
+    // Nor is it said who drives a browser that nothing is heard of, while one that is comes first.
+    const drives = (id, was) => agentStatus({ ...state, threads: [thread, { id, state: was, statusTitle: '', subtitle: '' }], browserTasks: [{ id: 'web', chatId: 'main', state: 'running', controller: 'user', statusTitle: 'You have control', step: '' }] }, { kind: 'ready', detail: '' }, [], null, () => false, () => true).label;
+    assert.deepEqual([drives('browser:web', 'interrupted'), drives('browser:web', 'completed'), drives('browser:other', 'interrupted')], ['Not known now', 'Waiting for you', 'Waiting for you']);
     // Work that's seen comes first.
     const works = { ...thread, id: 'works', chatId: 'chat-taxes', state: 'running', statusTitle: 'Thinking' };
     assert.equal(agentStatus({ ...state, threads: [thread, works] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'main').threadId, 'works');

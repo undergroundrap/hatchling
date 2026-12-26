@@ -229,6 +229,8 @@ export class LiveAdapter implements ProtocolAdapter {
             const isOpen = this.#client.connection().kind === 'ready';
             if (isOpen && !this.#isOpen)
                 work.reopened();
+            if (!isOpen && this.#isOpen)
+                this.#surfaces.desk.lost();
             this.#isOpen = isOpen;
             this.#publish();
         });
@@ -614,9 +616,9 @@ export class LiveAdapter implements ProtocolAdapter {
     #build(): AppState {
         const covered = this.#covered.thread();
         const { work } = this.#surfaces;
-        // Work that names no chat may be any chat's.
-        const isUnheard = (chatId: string | null): boolean => chatId === null ? work.chats().some(isUnheard) : this.#missed(chatId) !== null;
-        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), isUnheard), ...this.#surfaces.threads(isUnheard), ...(covered === undefined ? [] : [covered])];
+        // Work that names no chat may be any chat's, and in the background none may be at work.
+        const isUnheard = (chatId: string | null): boolean => chatId === null ? !this.#isOpen || work.chats().some(isUnheard) : this.#missed(chatId) !== null;
+        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), isUnheard), ...this.#surfaces.threads(chatId => !this.#isOpen || isUnheard(chatId)), ...(covered === undefined ? [] : [covered])];
         return {
             skills: [...this.#skills.skills()],
             websitePermissions: this.#sites.grants().map(grant => ({ host: grant.target, policy: 'allow' as const, grant: { key: grant.key, scope: grant.scope === 'day' ? 'day' as const : 'always' as const, madeAt: grant.made_at, endsAt: grant.ends_at ?? null, covering: grant.state === 'covering' } })),

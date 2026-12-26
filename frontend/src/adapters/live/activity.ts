@@ -603,7 +603,7 @@ function project(run: Run, isUnheard: boolean): ActivityThread {
         endedAt: null,
         evidenceArtifactId: null,
         lanes,
-        pendingSteps: working.map(workingStep),
+        pendingSteps: unheard ? [] : working.map(workingStep),
     };
 }
 function callRow(laneId: string, caller: string, call: Call): ActivityRow {

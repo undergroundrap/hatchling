@@ -31,7 +31,8 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
         return { label: 'Waiting for confirmation', detail: 'No sensitive action continues before approval.', kind: 'waiting', icon: 'shield', threadId: active?.id ?? null };
     if (active)
         return { label: active.statusTitle, detail: active.subtitle, kind: 'working', icon: 'run', threadId: active.id };
-    const browser = state.browserTasks.find((task) => (task.state === 'running' || task.state === 'parked') && !(task.chatId !== undefined && isUnheard(task.chatId)));
+    // Its own record says when nothing is heard of a session.
+    const browser = state.browserTasks.find((task) => (task.state === 'running' || task.state === 'parked') && !state.threads.some(thread => thread.id === `browser:${task.id}` && thread.state === 'interrupted'));
     if (browser)
         return { label: browser.controller === 'user' ? 'Waiting for you' : browser.state === 'parked' ? 'Waiting for confirmation' : browser.statusTitle, detail: browser.step, kind: browser.controller === 'user' || browser.state === 'parked' ? 'waiting' : 'working', icon: 'browser', threadId: null };
     // Work that went on as the connection ended, and wasn't heard of since: it may go on still, so nothing says that none does.
