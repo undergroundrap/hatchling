@@ -778,6 +778,8 @@ fn spaces_are_denied_without_a_store_and_admissions_per_session_are_bounded() {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         },
         "run-x",

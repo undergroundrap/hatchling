@@ -529,6 +529,8 @@ pub fn seat_request(
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     }
 }
@@ -927,6 +929,15 @@ impl<'scope> CellLauncher<'scope, '_> {
     ) -> Result<CellRun<'scope>, String> {
         let given = Given::now(self.config, self.key, request);
         let (run, scoped) = launch_parts(self.config, request, given.reach());
+        // Known before its session is there, so nothing it reads is missed
+        // (#1506). The chat keeps count of its own.
+        let known = (!request.chat).then(|| request.clone());
+        let scoped = move |token: &str, socket: SocketPath| {
+            if let Some(request) = &known {
+                crate::outside_reads::began(token, request);
+            }
+            scoped(token, socket)
+        };
         // Its cell runs before the chat can note what it was given.
         if request.chat {
             hit.waits_for_marks();
@@ -1528,6 +1539,11 @@ fn scheduled_run_with(
         &request.records,
         hatchling_core::run_record::carried_budget(bounds.history_bytes),
     );
+    // And what schedules said (#1506), to its own share.
+    let schedules_said = hatchling_core::schedule_said::fitted(
+        &request.schedules_said,
+        hatchling_core::schedule_said::MOST_OF_ALL,
+    );
     let given = hatchling_core::conversation::Conversation {
         earlier: request.earlier.clone(),
         exchanges: request.history.clone(),
@@ -1535,7 +1551,8 @@ fn scheduled_run_with(
     .within(&hatchling_core::conversation::Bounds {
         history_bytes: bounds
             .history_bytes
-            .saturating_sub(hatchling_core::run_record::carried_bytes(&records)),
+            .saturating_sub(hatchling_core::run_record::carried_bytes(&records))
+            .saturating_sub(hatchling_core::schedule_said::bytes(&schedules_said)),
         ..bounds
     });
     ScheduledRun {
@@ -1567,6 +1584,7 @@ fn scheduled_run_with(
         history: given.exchanges,
         earlier: given.earlier,
         records,
+        schedules_said,
         builders: run_artifacts(config, request).builders,
         // When it starts, said on this machine, so its agent never guesses
         // the day.
@@ -2281,6 +2299,8 @@ pub(crate) mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: Past::Shared,
         }
     }
@@ -2470,6 +2490,48 @@ pub(crate) mod tests {
             hatchling_core::conversation::parse_history(&history, &left).unwrap(),
             run.history
         );
+    }
+
+    /// What schedules said is fitted to its bound, and taken out
+    /// of the history's room as the records are (#1506).
+    #[test]
+    fn what_schedules_said_is_fitted_and_taken_out_of_the_historys_room() {
+        use hatchling_core::conversation::{Bounds, ChatExchange};
+        use hatchling_core::schedule_said::{MOST_OF_ALL, ScheduleSaid, bytes, fitted};
+        let mut asked = request(Vec::new());
+        asked.chat = true;
+        // To the byte: with anything beside them, one goes.
+        let room = Bounds::LEAST.history_bytes;
+        asked.history = vec![
+            ChatExchange {
+                user: "x".repeat(room / 8),
+                assistant: "y".repeat(room / 8),
+            };
+            4
+        ];
+        let config = config();
+        let without = scheduled_run(&config, &asked);
+        assert!(without.schedules_said.is_empty());
+        let said = |n: usize| {
+            ScheduleSaid::new(
+                String::from("now"),
+                None,
+                &format!("{n} {}", "z".repeat(1500)),
+            )
+        };
+        asked.schedules_said = (0..7).map(said).collect();
+        let run = scheduled_run(&config, &asked);
+        let fits = fitted(&asked.schedules_said, MOST_OF_ALL);
+        assert_eq!(run.schedules_said, fits);
+        assert!(!run.schedules_said.is_empty() && run.schedules_said.len() < 7);
+        assert_eq!(run.schedules_said.last(), asked.schedules_said.last());
+        assert!(run.history.len() < without.history.len());
+        let left = Bounds {
+            history_bytes: room - bytes(&run.schedules_said),
+            ..Bounds::LEAST
+        };
+        let history = serde_json::to_string(&run.history).unwrap();
+        assert!(hatchling_core::conversation::parse_history(&history, &left).is_ok());
     }
 
     /// A run is told the tool groups the operator turned on, so its
@@ -3086,6 +3148,48 @@ pub(crate) mod tests {
         });
     }
 
+    /// A run that isn't the chat's is known before its session is there, and
+    /// not before its launch, as one that read nothing (#1506). The chat's
+    /// own isn't: the chat keeps count of those.
+    #[test]
+    fn a_background_run_is_known_before_it_can_read() {
+        use crate::outside_reads::what;
+        let (config, _scratch, keys) =
+            crate::conversation_store::tests::kept_running("run-launch-known");
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for (chat, cell) in [(true, "run-1506c"), (false, "run-1506b")] {
+                let dir = helper_dir(&format!("launch-known-{chat}"));
+                let asked = RunRequest {
+                    chat,
+                    depth: 0,
+                    by: hatchling_scheduler::TaskBy::Owner,
+                    ..request(Vec::new())
+                };
+                let run = launcher.launch_by(&asked, &HeldHit::default(), |_, _, scoped| {
+                    assert_eq!(what(cell), (true, None));
+                    let _ = scoped(cell, run_socket());
+                    let task = (!chat).then(|| String::from("t"));
+                    assert_eq!(what(cell), (chat, task), "before its session");
+                    Ok(helper_run(
+                        Path::new("/bin/sh"),
+                        &dir,
+                        Duration::from_secs(30),
+                    ))
+                });
+                drop(run.unwrap());
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
     /// A side chat's run that its chat didn't note in time isn't served, and
     /// nor is one that was over first: nothing looked again at what that chat
     /// shares (WO-082). The main chat's is, and both are once they're noted.
@@ -3624,6 +3728,7 @@ pub(crate) mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
@@ -4976,6 +5081,7 @@ echo the answer
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
@@ -5027,6 +5133,7 @@ echo the answer
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),

@@ -18,7 +18,8 @@ use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence, OccurrenceState,
     Parked, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo, Services,
-    Store, TickReport, Timestamp, WaitNotice, validate, validate_followup, validate_space_task,
+    Store, TaskBy, TickReport, Timestamp, WaitNotice, validate, validate_followup,
+    validate_space_task,
 };
 
 /// An in-memory store.
@@ -376,6 +377,8 @@ impl FakeLauncher {
 #[derive(Default)]
 struct FakeDelivery {
     delivered: RefCell<Vec<(String, String)>>,
+    /// Whether each answer it was given was asked for in a side chat.
+    asides: RefCell<Vec<bool>>,
     attempts: RefCell<usize>,
     fail: usize,
     /// Each wait for memory it told of.
@@ -387,6 +390,17 @@ struct FakeDelivery {
 }
 
 impl Delivery for FakeDelivery {
+    fn deliver_scheduled(
+        &self,
+        channel: &str,
+        text: &str,
+        run: Option<&str>,
+        aside: bool,
+    ) -> Result<bool, String> {
+        self.asides.borrow_mut().push(aside);
+        self.deliver_answer(channel, text, run, false)
+    }
+
     fn deliver(&self, channel: &str, text: &str) -> Result<(), String> {
         let attempt = {
             let mut attempts = self.attempts.borrow_mut();
@@ -1662,6 +1676,8 @@ fn a_hook_fires_on_its_event_and_delivers_to_its_channel() {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         }
     );
@@ -1987,7 +2003,37 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
                 parked.iter().map(|parked| parked.text.clone()).collect()
             };
             assert_eq!(said, [expected]);
+            let asides = world.delivery.asides.borrow();
+            assert!(!asides.is_empty() && asides.iter().all(|aside| *aside));
         }
+    }
+}
+
+/// #1506: a run is told whether its task is the owner's own, and the delivery
+/// that an answer was asked for in no side chat, with its schedule there and
+/// once that's gone.
+#[test]
+fn an_answer_says_where_it_was_asked_and_its_run_by_whom() {
+    for (theirs, removed) in [(true, false), (false, true)] {
+        let mut world = World::new();
+        let hourly = cron("0 * * * *", "UTC");
+        let mut asked = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+        asked.task_shown = theirs;
+        let _ = world.store.schedules.borrow_mut().insert("s".into(), asked);
+        world.tick("2026-09-21T13:00:00Z");
+        let [run]: [RunRequest; 1] = world.requests().try_into().unwrap();
+        let by = if theirs {
+            TaskBy::Owner
+        } else {
+            TaskBy::Another
+        };
+        assert_eq!(run.by, by);
+        if removed {
+            let _ = world.store.schedules.borrow_mut().remove("s");
+        }
+        world.launcher.run(0).finish(Ok("the summary"));
+        world.tick("2026-09-21T13:01:00Z");
+        assert_eq!(*world.delivery.asides.borrow(), [false]);
     }
 }
 

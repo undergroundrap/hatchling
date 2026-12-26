@@ -83,6 +83,8 @@ pub(crate) fn runs_under(config: &Config) -> Vec<(&'static str, Config)> {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     let socket: hatchling_core::SocketPath =

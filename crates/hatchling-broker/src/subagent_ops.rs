@@ -184,6 +184,8 @@ fn child_config_with(
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     // What of its chat's its parent has, it has: the parent's own memory
@@ -737,6 +739,7 @@ fn child_run_with(
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
         builders: BTreeMap::new(),
         // A subagent has no person there: it gets no computer.
         tools: Some(crate::run_launcher::run_tools(config, capabilities, false)),
@@ -984,6 +987,8 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
@@ -1022,6 +1027,8 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();

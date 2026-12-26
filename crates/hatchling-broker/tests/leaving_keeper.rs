@@ -384,6 +384,8 @@ fn request(task: String) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     }
 }
@@ -1556,6 +1558,7 @@ fn a_hit_kills_the_brokers_long_lived_cell() -> Result<(), String> {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
         builders: std::collections::BTreeMap::new(),
         tools: None,
         now: String::new(),

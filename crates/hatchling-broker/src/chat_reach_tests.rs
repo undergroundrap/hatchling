@@ -32,6 +32,8 @@ fn asked(side: Option<&str>, chat: bool) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: Past::Shared,
     }
 }

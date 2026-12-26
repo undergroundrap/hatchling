@@ -20,6 +20,9 @@ fn said(text: &str) -> Said {
         notice: false,
         run: Some(format!("run-{text}")),
         text: text.to_owned(),
+        asked: None,
+        from_outside: false,
+        aside: false,
     }
 }
 
@@ -513,4 +516,140 @@ fn a_new_conversation_leaves_no_list_of_what_was_told() {
     store.start_new(|| {}).unwrap();
     assert!(!is_listed());
     assert_eq!(told(&store), [""; 0]);
+}
+
+/// #1506: what the owner forgot isn't told by what a schedule was asked
+/// either, and what was asked for in a side chat, seen or not, is told to no
+/// run: that chat may be kept separate.
+#[test]
+fn no_run_is_told_what_was_asked_aside_or_forgotten() {
+    let (dir, key) = fresh("schedules-asked");
+    let store = ConversationStore::at(&dir.0, &key);
+    let hold = |said: &Said| store.hold_unseen(said).unwrap();
+    let asked = |text: &str| Said {
+        asked: Some(String::from("Remind me of the dentist.")),
+        ..answer(text, 1)
+    };
+    let aside = |text: &str| Said {
+        aside: true,
+        ..answer(text, 1)
+    };
+    let sent = [
+        hold(&asked("It's time.")),
+        hold(&aside("The rent.")),
+        hold(&answer("Rain.", 1)),
+    ];
+    store.seen(&sent).unwrap();
+    hold(&asked("Time again."));
+    hold(&aside("The rent, late."));
+    let texts = || {
+        let said = store.schedules_said().unwrap().into_iter();
+        said.map(|said| said.text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(), ["It's time.", "Rain.", "Time again."]);
+    assert_eq!(told(&store), ["It's time.", "The rent.", "Rain."]);
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    assert_eq!(texts(), ["Rain."]);
+    assert_eq!(told(&store), ["The rent.", "Rain."]);
+}
+
+/// #1506: the chat's run is told what schedules said that no app was sent
+/// yet, and what one was, once each and oldest first: no notice, nothing a
+/// week old, and nothing the owner had forgotten.
+#[test]
+fn what_schedules_said_is_told_to_the_chat() {
+    let (dir, key) = fresh("schedules-said");
+    let store = ConversationStore::at(&dir.0, &key);
+    let texts = || {
+        let said = store.schedules_said().unwrap().into_iter();
+        said.map(|said| said.text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(), [""; 0]);
+    let hold = |said: &Said| store.hold_unseen(said).unwrap();
+    let bread = hold(&answer("the bread", 9));
+    store.seen(&[bread]).unwrap();
+    hold(&answer("old", TOLD_SECS));
+    hold(&Said {
+        notice: true,
+        ..answer("a notice", 1)
+    });
+    hold(&answer("the dentist at three", 8));
+    let rain = hold(&answer("rain", 7));
+    assert_eq!(texts(), ["the bread", "the dentist at three", "rain"]);
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    assert_eq!(texts(), ["the bread", "rain"]);
+    // A stop part way leaves one in both lists.
+    fail_nth(Step::TempWrite, 2);
+    assert!(store.seen(&[rain]).is_err());
+    assert_eq!(texts(), ["the bread", "rain"]);
+
+    // What was forgotten isn't known: none of it is told.
+    let vault = store.vault().unwrap();
+    let name = ConversationStore::name(TOLD_LIST).unwrap();
+    vault
+        .store(&name, &Secret::new(b"{".to_vec()).unwrap())
+        .unwrap();
+    assert!(store.schedules_said().is_err());
+    store.start_new(|| {}).unwrap();
+    assert_eq!(texts(), [""; 0], "a new conversation has none of it");
+}
+
+/// One kept by a release that didn't note whether its run read may hold
+/// words from outside.
+#[test]
+fn one_kept_before_that_was_noted_may_be_from_outside() {
+    let old = r#"{"at":"now","notice":false,"run":"run-1","text":"It rained."}"#;
+    let read: Said = serde_json::from_str(old).unwrap();
+    assert!(read.from_outside && read.aside);
+    assert_eq!(read.asked, None);
+}
+
+/// What a schedule's run says is kept with whether that run read from
+/// outside, and what the owner had asked of it (#1506).
+#[test]
+fn what_a_schedule_says_is_kept_with_what_its_run_read() {
+    use hatchling_scheduler::Delivery as _;
+    let (dir, key) = fresh("said-from");
+    let store = ConversationStore::at(&dir.0, &key);
+    let hub = LocalHub::new(OutputGate::disabled());
+    crate::api_ops::keep_for_the_app(&hub, &Arc::new(Bus::starting_at(1)));
+    let delivery = crate::schedule_ops::HubDelivery::new(Some(&hub)).held_until_seen(Some(&store));
+    let request = hatchling_scheduler::RunRequest {
+        depth: 0,
+        by: hatchling_scheduler::TaskBy::Owner,
+        ..crate::run_launcher::tests::request(Vec::new())
+    };
+    let [read, clean] = ["run-1506d", "run-1506e"];
+    crate::outside_reads::began(read, &request);
+    crate::outside_reads::began(clean, &request);
+    crate::outside_reads::read(read);
+    for run in [Some(read), Some(clean), Some("run-1506f"), None] {
+        delivery
+            .deliver_scheduled("local", "It rained.", run, false)
+            .unwrap();
+    }
+    // Asked for in a side chat, or nobody said where: no run is given it.
+    delivery
+        .deliver_scheduled("local", "The rent is due.", Some(clean), true)
+        .unwrap();
+    delivery
+        .deliver_answer("local", "The rent is due.", Some(clean), false)
+        .unwrap();
+    assert_eq!(held(&store).len(), 6, "the app is shown each all the same");
+    let kept: Vec<_> = store
+        .schedules_said()
+        .unwrap()
+        .into_iter()
+        .map(|said| (said.from_outside, said.asked))
+        .collect();
+    let asked = Some(String::from("t"));
+    assert_eq!(
+        kept,
+        [
+            (true, asked.clone()),
+            (false, asked),
+            (true, None),
+            (true, None)
+        ]
+    );
 }

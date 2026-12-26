@@ -1999,6 +1999,9 @@ pub struct HubDelivery<'a> {
     pausing: Option<&'a Path>,
     /// Where what's said in the chat is held until an app was sent it.
     unseen: Option<&'a ConversationStore<'a>>,
+    /// Whether what it says was asked for in a side chat, as far as is known:
+    /// only a schedule's answer says that it wasn't.
+    aside: bool,
 }
 
 impl<'a> HubDelivery<'a> {
@@ -2013,6 +2016,7 @@ impl<'a> HubDelivery<'a> {
             paid: false,
             pausing: None,
             unseen: None,
+            aside: true,
         }
     }
 
@@ -2029,12 +2033,20 @@ impl<'a> HubDelivery<'a> {
     /// same then.
     fn hold(&self, cleared: &hatchling_channel::Cleared) -> Option<u64> {
         let origin = cleared.origin();
+        // A script isn't known there, nor is any run after a restart.
+        let (from_outside, asked) = origin
+            .run
+            .as_deref()
+            .map_or((true, None), crate::outside_reads::what);
         self.unseen?
             .hold_unseen(&Said {
                 at: Timestamp::now().to_string(),
                 notice: origin.notice,
                 run: origin.run.clone(),
                 text: cleared.message().text.clone(),
+                asked,
+                from_outside,
+                aside: self.aside,
             })
             .inspect_err(|error| {
                 tracing::error!(%error, "what's said in the chat can't be held until an app is open: a restart may lose it");
@@ -2277,6 +2289,16 @@ impl Delivery for HubDelivery<'_> {
         out_of_steps: bool,
     ) -> Result<bool, String> {
         self.deliver_kept(channel, text, run, out_of_steps, &mut || {})
+    }
+
+    fn deliver_scheduled(
+        &self,
+        channel: &str,
+        text: &str,
+        run: Option<&str>,
+        aside: bool,
+    ) -> Result<bool, String> {
+        Self { aside, ..*self }.deliver_answer(channel, text, run, false)
     }
 
     fn deliver_kept(

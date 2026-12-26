@@ -726,6 +726,7 @@ fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
                 channel: page.to_owned(),
                 task: String::from("And now?"),
                 history: Vec::new(),
+                schedules_said: Vec::new(),
                 ..asked.clone()
             };
             assert_eq!(found(&later), [false; 3], "{page}");

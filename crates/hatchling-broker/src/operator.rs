@@ -702,6 +702,7 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
@@ -724,6 +725,8 @@ mod tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         };
         (run, request)

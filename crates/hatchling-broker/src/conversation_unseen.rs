@@ -87,6 +87,36 @@ pub struct Said {
     pub run: Option<String>,
     /// What was said.
     pub text: String,
+    /// What the schedule was asked, when that's known (#1506).
+    #[serde(default)]
+    pub asked: Option<String>,
+    /// Whether it may hold words from outside the owner's own
+    /// ([`crate::outside_reads`]): one kept before that was noted may.
+    #[serde(default = "may")]
+    pub from_outside: bool,
+    /// Whether it was asked for in a side chat, or that isn't known: the main
+    /// chat's run is never given what was said in one.
+    #[serde(default = "may")]
+    pub aside: bool,
+}
+
+impl Said {
+    /// Whether it, or what the schedule was asked, `says` something.
+    fn says(&self, says: impl Fn(&str) -> bool) -> bool {
+        says(&self.text) || self.asked.as_deref().is_some_and(says)
+    }
+
+    /// Whether a run of the main chat may be told of it at `now`: not a notice
+    /// of Hatchling's own, nor one asked for in a side chat, nor one past its
+    /// week.
+    fn is_for_a_run(&self, now: Timestamp) -> bool {
+        !self.notice && !self.aside && !is_past(self, now)
+    }
+}
+
+/// What isn't known may be.
+const fn may() -> bool {
+    true
 }
 
 /// What's kept: by number, oldest first.
@@ -268,7 +298,7 @@ impl ConversationStore<'_> {
         let mut gone = Vec::new();
         list.kept.retain(|(_, slot)| {
             let is_kept = Self::read_whole::<Said>(&vault, &told_entry(*slot))
-                .is_ok_and(|said| said.is_some_and(|said| !says(&said.text)));
+                .is_ok_and(|said| said.is_some_and(|said| !said.says(&says)));
             if !is_kept {
                 gone.push(*slot);
             }
@@ -279,7 +309,7 @@ impl ConversationStore<'_> {
             .filter(|(number, slot)| {
                 list.forgotten.contains(number)
                     || Self::read_whole::<Said>(&vault, &entry(*slot))
-                        .map_or(true, |said| said.is_some_and(|said| says(&said.text)))
+                        .map_or(true, |said| said.is_some_and(|said| said.says(&says)))
             })
             .map(|(number, _)| number)
             .collect();
@@ -289,6 +319,41 @@ impl ConversationStore<'_> {
         }
         gone.into_iter()
             .try_for_each(|slot| Self::remove_side(&vault, &told_entry(slot)))
+    }
+
+    /// What schedules said in the conversation open now, oldest first (#1506):
+    /// what no app was sent yet, and what one was, as long as it's kept.
+    /// Hatchling's own notices aren't among them, nor what was asked for in a
+    /// side chat, nor what the owner had forgotten since.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read: then what was forgotten isn't known either, so
+    /// none of it is given.
+    pub fn schedules_said(&self) -> Result<Vec<Said>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.install()?;
+        let forgotten = Self::read_whole::<Told>(&vault, TOLD_LIST)?
+            .unwrap_or_default()
+            .forgotten;
+        let list = Self::unseen_list(&vault)?;
+        let now = Timestamp::now();
+        let unseen: Vec<u64> = list.kept.iter().map(|(number, _)| *number).collect();
+        let mut said = Self::told_before(&vault, &unseen, now)?;
+        said.retain(|one| one.is_for_a_run(now));
+        for (number, slot) in &list.kept {
+            if forgotten.contains(number) {
+                continue;
+            }
+            match Self::read_whole::<Said>(&vault, &entry(*slot)) {
+                Ok(Some(one)) if one.is_for_a_run(now) => said.push(one),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, number, "what a schedule said can't be read: the chat's run isn't told of it");
+                }
+            }
+        }
+        Ok(said)
     }
 
     /// Keeps `said` until a client was sent it, and returns its number.
@@ -462,6 +527,9 @@ pub fn show(bus: &Bus, unseen: &Unseen) {
             notice: true,
             run: None,
             text: String::from(TOLD),
+            asked: None,
+            from_outside: false,
+            aside: true,
         };
         for said in std::iter::once(&notice).chain(&unseen.told) {
             show_one(bus, said, None);
@@ -487,6 +555,9 @@ pub fn show(bus: &Bus, unseen: &Unseen) {
         notice: true,
         run: None,
         text: format!("{UNSEEN}{lost}"),
+        asked: None,
+        from_outside: false,
+        aside: true,
     };
     for (number, said) in std::iter::once((NOTICE, &notice)).chain(left) {
         show_one(bus, said, Some(number));

@@ -608,13 +608,14 @@ impl Runs {
     /// The run in `cell` is answered with `response`: when that tells it of
     /// a skill, its site cards say it read one (#1078), and each skill's
     /// description is held (WO-069). One that can't be held taints it. A
-    /// list of none, or only a count of more, tells it nothing.
-    pub fn listed(&mut self, cell: &str, response: &SessionResponse) {
+    /// list of none, or only a count of more, tells it nothing. Whether one
+    /// can't be held.
+    pub fn listed(&mut self, cell: &str, response: &SessionResponse) -> bool {
         let SessionResponse::Skill(SkillResult::Listed { skills, .. }) = response else {
-            return;
+            return false;
         };
         if skills.is_empty() {
-            return;
+            return false;
         }
         self.served(cell, ToolUse::Skill);
         // Each is held, past one that can't be.
@@ -627,6 +628,7 @@ impl Runs {
         if let Some(run) = self.noted(cell) {
             run.told = run.told.max(told);
         }
+        told == Told::Unheld
     }
 
     /// An earlier run in the conversation of the run in `cell` was told of
@@ -799,9 +801,13 @@ pub fn read(cell: &str, tool: ToolUse) {
     shared().read(cell, tool);
 }
 
-/// [`Runs::listed`], of the broker's own.
+/// [`Runs::listed`], of the broker's own. What a run that isn't the chat's
+/// says goes by it too ([`crate::outside_reads`]).
 pub fn listed(cell: &str, response: &SessionResponse) {
-    shared().listed(cell, response);
+    let unheld = shared().listed(cell, response);
+    if unheld {
+        crate::outside_reads::read(cell);
+    }
 }
 
 /// [`Runs::hold_described`], of the broker's own.
@@ -1199,6 +1205,22 @@ mod tests {
         }
     }
 
+    /// A skill line that couldn't be held, told to a run before the chat
+    /// registers it, taints it once it's registered. Registered again, it
+    /// starts over.
+    #[test]
+    fn a_skill_line_not_held_taints_a_run_registered_later() {
+        let mut runs = Runs::new();
+        runs.described.known = false;
+        let notes = listing(vec![skill("notes", "Use for notes.")], 0);
+        assert!(runs.listed("cell-unheld", &notes));
+        assert!(!runs.listed("cell-unheld", &listing(Vec::new(), 0)));
+        runs.began("cell-unheld", false, false);
+        assert!(!runs.clean("cell-unheld"));
+        runs.began("cell-unheld", false, false);
+        assert!(runs.clean("cell-unheld"));
+    }
+
     /// What reaches a run before the chat registers it, as its session is
     /// served from before the chat learns its cell, is its own once it's
     /// registered: a page it read taints it, and what its site cards say
@@ -1221,17 +1243,6 @@ mod tests {
             }
         );
         assert!(runs.ended("cell-early"));
-        // A skill line it couldn't hold, told before, taints it too.
-        runs.described.known = false;
-        runs.listed(
-            "cell-unheld",
-            &listing(vec![skill("notes", "Use for notes.")], 0),
-        );
-        runs.began("cell-unheld", false, false);
-        assert!(!runs.clean("cell-unheld"));
-        // Registered again, a run starts over, as before.
-        runs.began("cell-unheld", false, false);
-        assert!(runs.clean("cell-unheld"));
         // Past MAX_EARLY runs not registered, the oldest is let go.
         let mut runs = Runs::new();
         runs.read("cell-first", ToolUse::WebPage);

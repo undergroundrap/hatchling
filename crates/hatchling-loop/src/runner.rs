@@ -270,6 +270,7 @@ pub struct Loop<'t, 'r, 'm> {
     ledger: Option<Arc<StepLedger>>,
     prior_turns: Vec<(String, String)>,
     earlier: Option<String>,
+    schedules_said: Option<String>,
     record: Option<String>,
     unfinished: Option<Unfinished<'m>>,
     answer_checks: Vec<(AnswerCheck<'m>, bool)>,
@@ -291,6 +292,7 @@ impl std::fmt::Debug for Loop<'_, '_, '_> {
             .field("memory_provider", &self.memory_provider.is_some())
             .field("prior_turns", &self.prior_turns.len())
             .field("earlier", &self.earlier.is_some())
+            .field("schedules_said", &self.schedules_said.is_some())
             .field("record", &self.record.is_some())
             .field("unfinished", &self.unfinished.is_some())
             .field("more", &self.more.is_some())
@@ -322,6 +324,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             ledger: None,
             prior_turns: Vec::new(),
             earlier: None,
+            schedules_said: None,
             record: None,
             unfinished: None,
             answer_checks: Vec::new(),
@@ -682,6 +685,16 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         }
     }
 
+    /// What the owner's schedules said in the chat (#1506), its JSON put in
+    /// its envelope (`hatchling_prompt::schedules_said`): one
+    /// [`Message::Assistant`] after the prior turns. It's in the agent's role,
+    /// never the person's: nobody asked for anything by it.
+    #[must_use]
+    pub fn with_schedules_said(mut self, said: Option<&str>) -> Self {
+        self.schedules_said = said.map(hatchling_prompt::schedules_said);
+        self
+    }
+
     /// The broker's records of the runs this one continues (WO-053), their
     /// JSON put in its envelope (`hatchling_prompt::carried_records`): one
     /// [`Message::Assistant`] after the prior turns and before the request.
@@ -845,6 +858,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             history.push(Message::User(user.clone()));
             history.push(Message::Assistant(assistant.clone()));
         }
+        history.extend(self.schedules_said.clone().map(Message::Assistant));
         history.extend(self.record.clone().map(Message::Assistant));
         history.extend(self.now.clone().map(Message::Note));
         history.push(Message::User(request));
@@ -1435,19 +1449,26 @@ mod tests {
         let agent_loop = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
             .with_earlier(Some("Earlier: call me Sam.".to_owned()))
             .with_prior_turns(vec![("Hi.".to_owned(), "Hello, Sam.".to_owned())])
+            .with_schedules_said(Some("[1]"))
             .with_records(Some("[]"));
         let model = FakeModel::new(vec![ModelAction::Text("Sure.".to_owned())]);
         agent_loop.run(&model, "Keep going.".to_owned()).unwrap();
         let seen = model.seen_histories();
         let history = seen.first().expect("model saw one history");
-        assert_eq!(history.len(), 6, "{history:?}");
+        assert_eq!(history.len(), 7, "{history:?}");
         assert!(matches!(history.get(3), Some(Message::Assistant(text)) if text == "Hello, Sam."));
+        // And what schedules said between them (#1506), in the same role.
         assert!(
-            matches!(history.get(4), Some(Message::Assistant(text)) if *text == hatchling_prompt::carried_records("[]"))
+            matches!(history.get(4), Some(Message::Assistant(text)) if *text == hatchling_prompt::schedules_said("[1]"))
         );
-        assert!(matches!(history.get(5), Some(Message::User(text)) if text == "Keep going."));
+        assert!(
+            matches!(history.get(5), Some(Message::Assistant(text)) if *text == hatchling_prompt::carried_records("[]"))
+        );
+        assert!(matches!(history.get(6), Some(Message::User(text)) if text == "Keep going."));
         // Without one, nothing is added.
-        let plain = Loop::new(&registry, hatchling_prompt::PromptKind::Chat).with_records(None);
+        let plain = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_schedules_said(None)
+            .with_records(None);
         let model = FakeModel::new(vec![ModelAction::Text("Sure.".to_owned())]);
         plain.run(&model, "Thanks.".to_owned()).unwrap();
         assert_eq!(model.seen_histories().first().map(Vec::len), Some(2));
