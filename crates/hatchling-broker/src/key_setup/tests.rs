@@ -397,14 +397,16 @@ const HELD_LINE: &str =
     "The security key can't be used: another program is using the security key (hidraw0).";
 
 /// A key that was held, and is taken out once the hints were due, is missing
-/// from then on: where to plug one in is said then, once.
+/// from then on: where to plug one in is said once it's been missing so long,
+/// and not as it's taken out.
 #[test]
 fn a_held_key_taken_out_late_still_gets_the_port_hint() {
     let (_scratch, vault, config) = vault("setup-held-out");
     let mut bench = Bench::new_keys(1, &[]);
     bench.held = Some("another program is using the security key (hidraw0)");
     bench.held_for = Cell::new(HINT_AFTER + 1);
-    let nothing: Vec<&[usize]> = vec![&[]; usize::try_from(HINT_AFTER).unwrap() * 2];
+    let looks = usize::try_from(HINT_AFTER).unwrap();
+    let nothing: Vec<&[usize]> = vec![&[]; looks * 3];
     let run = run_with(&vault, &config, &mut bench, &[], &nothing);
     let text = run.said.text();
     let at = |line: &str| {
@@ -415,6 +417,33 @@ fn a_held_key_taken_out_late_still_gets_the_port_hint() {
     assert!(at(NO_KEY) < at("Plug in a security key."));
     assert!(at("Plug in a security key.") < at(not_seen(false)));
     assert!(matches!(&run.done, Err(Error::Usage { reason }) if reason.contains("no key arrived")));
+    // Out for a shorter time than that, it's only said to be missing.
+    bench.held_for = Cell::new(HINT_AFTER + 1);
+    let run = run_with(&vault, &config, &mut bench, &[], &nothing[..looks * 2 - 2]);
+    let text = run.said.text();
+    assert!(text.contains("Plug in a security key.") && !text.contains(not_seen(false)));
+}
+
+/// The first key left in while its owner fetches the other isn't a key that's
+/// missing: the hints wait until none has been in for so long.
+#[test]
+fn a_key_left_in_a_while_brings_no_hint_as_its_taken_out() {
+    let (_scratch, vault, config) = vault("setup-left-in");
+    let mut bench = Bench::new_keys(2, &[0]);
+    let looks = usize::try_from(HINT_AFTER).unwrap();
+    let mut swaps: Vec<&[usize]> = vec![&[0]; looks + 5];
+    swaps.extend(vec![&[] as &[usize]; looks - 5]);
+    let answers = ["", "yes", "one key"];
+    let run = run_with(&vault, &config, &mut bench, &answers, &swaps);
+    let text = run.said.text();
+    assert_eq!(text.matches("Plug in a security key.").count(), 1);
+    assert!(!text.contains(not_seen(false)) && !text.contains(NO_KEY));
+    swaps.extend(vec![&[] as &[usize]; 10]);
+    bench.plugged.replace(vec![0]);
+    let run = run_with(&vault, &config, &mut bench, &answers, &swaps);
+    let text = run.said.text();
+    assert_eq!(text.matches(not_seen(false)).count(), 1);
+    assert_eq!(text.matches(NO_KEY).count(), 1);
 }
 
 /// Adding a second key later says of one that another program holds that
@@ -433,6 +462,12 @@ fn a_second_key_another_program_holds_is_said_to_be_held() {
     .done
     .unwrap();
     bench.held = Some("another program is using the security key (hidraw0)");
+    // Never let go of, it isn't said to be missing at the end either.
+    let run = run_with(&vault, &config, &mut bench, &["yes"], &[&[], &[]]);
+    assert!(
+        matches!(&run.done, Err(Error::Usage { reason }) if reason.starts_with("the second key can't be used"))
+    );
+    bench.plugged.replace(vec![0]);
     let run = run_with(
         &vault,
         &config,

@@ -65,7 +65,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// How long it looks before it asks again: five minutes.
 const LOOKS: u32 = 600;
-/// How many looks with nothing there before saying what to check.
+/// How many looks in a row with nothing there before saying what to check.
 const HINT_AFTER: u32 = 30;
 
 /// How many wrong tries before a step stops.
@@ -493,6 +493,8 @@ fn register_next(
     let mut said = None;
     let (mut said_port, mut said_app) = (false, false);
     let mut looks = 0;
+    // Looks in a row that found no key at all, and none that can be used.
+    let (mut missing, mut unusable) = (0, 0);
     let mut refused = 0;
     loop {
         // One look: a key that isn't registered yet is taken from it.
@@ -539,14 +541,15 @@ fn register_next(
             said = Some(plain);
         }
         looks += 1;
-        // Where to plug it in is no help for one that's in, nor lost if that
-        // one is taken out later.
-        let is_late = looks >= HINT_AFTER && !any;
-        if is_late && !is_held && !said_port {
+        // Where to plug it in is no help for one that's in. Taken out, it's
+        // missing from then on: the owner may be fetching the other.
+        missing = if any || is_held { 0 } else { missing + 1 };
+        unusable = if any { 0 } else { unusable + 1 };
+        if missing >= HINT_AFTER && !said_port {
             setup.say(not_seen(setup.wsl));
             said_port = true;
         }
-        if is_late && !said_app {
+        if unusable >= HINT_AFTER && !said_app {
             setup.say(NO_KEY);
             said_app = true;
         }
@@ -832,6 +835,7 @@ fn add_second(
 ) -> Result<(), Error> {
     setup.say(SWAP);
     let mut said = None;
+    let mut what = "no second key arrived";
     for _ in 0..LOOKS {
         let (new, any) = {
             let mut keys = setup.devices.every_key();
@@ -874,12 +878,16 @@ fn add_second(
             setup.say(&format!("Registered: {}.", label.as_str()));
             return Ok(());
         }
-        let plain = ring::held_back(&*setup.devices)
-            .filter(|_| !any)
-            .map_or_else(
-                || String::from("Waiting for your other key."),
-                |why| cant_be_used(&why),
-            );
+        let held_back = ring::held_back(&*setup.devices).filter(|_| !any);
+        what = if held_back.is_some() {
+            "the second key can't be used"
+        } else {
+            "no second key arrived"
+        };
+        let plain = held_back.map_or_else(
+            || String::from("Waiting for your other key."),
+            |why| cant_be_used(&why),
+        );
         if said.as_ref() != Some(&plain) {
             setup.say(&plain);
             said = Some(plain);
@@ -889,9 +897,7 @@ fn add_second(
         }
     }
     Err(Error::Usage {
-        reason: String::from(
-            "no second key arrived; run this again when you have it: the vault is as it was",
-        ),
+        reason: format!("{what}; run this again when you have it: the vault is as it was"),
     })
 }
 

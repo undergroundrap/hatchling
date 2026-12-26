@@ -624,7 +624,9 @@ pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let look = || hatchling_sys::cgroup::delegation_problem(Path::new(parent));
     let (left, back) = restored(
         look(),
-        || ran("systemctl", "daemon-reload"),
+        || {
+            ran("systemctl", "daemon-reload");
+        },
         || {
             settled(
                 look,
@@ -703,10 +705,11 @@ fn became(
 ///
 /// Only a cgroup that is there and lacks a controller is tried: `reapply`
 /// has systemd apply the unit's settings again, and `again` looks after
-/// it. Any other problem is left as it was found, and nothing is run.
+/// it, however that ended: a systemd that's slow to say so may do it yet.
+/// Any other problem is left as it was found, and nothing is run.
 fn restored(
     first: Option<hatchling_sys::cgroup::DelegationProblem>,
-    reapply: impl FnOnce() -> bool,
+    reapply: impl FnOnce(),
     again: impl FnOnce() -> Option<hatchling_sys::cgroup::DelegationProblem>,
 ) -> (
     Option<hatchling_sys::cgroup::DelegationProblem>,
@@ -715,9 +718,7 @@ fn restored(
     use hatchling_sys::cgroup::DelegationProblem;
     match first {
         Some(DelegationProblem::ParentLacks(missing)) => {
-            if !reapply() {
-                return (Some(DelegationProblem::ParentLacks(missing)), Vec::new());
-            }
+            reapply();
             match again() {
                 None => (None, missing),
                 still => (still, Vec::new()),
@@ -3696,13 +3697,7 @@ mod tests {
         let lacks = || Some(ParentLacks(vec!["cpu"]));
         // Put right: nothing is left, and what came back is named.
         let (reapplied, looked) = (Cell::new(0), Cell::new(0));
-        let reapply = |ok: bool| {
-            let reapplied = &reapplied;
-            move || {
-                reapplied.set(reapplied.get() + 1);
-                ok
-            }
-        };
+        let reapply = || reapplied.set(reapplied.get() + 1);
         let again = |found: Option<hatchling_sys::cgroup::DelegationProblem>| {
             let looked = &looked;
             move || {
@@ -3710,32 +3705,23 @@ mod tests {
                 found
             }
         };
-        assert_eq!(
-            restored(lacks(), reapply(true), again(None)),
-            (None, vec!["cpu"])
-        );
+        assert_eq!(restored(lacks(), reapply, again(None)), (None, vec!["cpu"]));
         assert_eq!((reapplied.get(), looked.get()), (1, 1));
-        // systemd couldn't be asked: it is as it was, and isn't looked at.
-        assert_eq!(
-            restored(lacks(), reapply(false), again(None)),
-            (lacks(), Vec::new())
-        );
-        assert_eq!((reapplied.get(), looked.get()), (2, 1));
         // Asked, and still short: what the second look found is left.
         let still = Some(ParentLacks(vec!["cpu", "memory"]));
         assert_eq!(
-            restored(lacks(), reapply(true), again(still.clone())),
+            restored(lacks(), reapply, again(still.clone())),
             (still, Vec::new())
         );
-        assert_eq!((reapplied.get(), looked.get()), (3, 2));
+        assert_eq!((reapplied.get(), looked.get()), (2, 2));
         // Nothing wrong, or something a reload can't give: nothing is run.
         for other in [None, Some(NotCgroup2), Some(TreeLacks(vec!["cpu"]))] {
             assert_eq!(
-                restored(other.clone(), reapply(true), again(None)),
+                restored(other.clone(), reapply, again(None)),
                 (other, Vec::new())
             );
         }
-        assert_eq!((reapplied.get(), looked.get()), (3, 2));
+        assert_eq!((reapplied.get(), looked.get()), (2, 2));
     }
 
     /// After systemd is asked, the cgroup is looked at until nothing is
