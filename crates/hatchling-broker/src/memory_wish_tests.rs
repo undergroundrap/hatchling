@@ -1026,3 +1026,17 @@ fn a_wish_is_shown_without_its_words() {
     assert!(shown.starts_with("Found { message: ") && shown.ends_with(", .. }"));
     assert!(shown.contains('7') && !shown.contains("boat"));
 }
+
+/// So is what the broker knows beyond it: by how much of it there is.
+#[test]
+fn what_a_wish_is_held_to_is_shown_by_how_much_it_is() {
+    let wishes = Wishes {
+        owners_words: true,
+        guidance: Some(Vec::new()),
+        night_from: Some(3),
+        ..Wishes::default()
+    };
+    let shown = format!("{wishes:?}");
+    assert!(shown.starts_with("Wishes { owners_words: true, sent: "));
+    assert!(shown.ends_with("guidance: Some(0), night_from: Some(3) }"));
+}

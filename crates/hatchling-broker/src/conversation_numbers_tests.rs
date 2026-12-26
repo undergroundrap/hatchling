@@ -539,6 +539,9 @@ fn what_was_answered_since_leaves_no_record_behind() {
     ConversationStore::carry_on(&vault, &index, 126).unwrap();
     let after = ConversationStore::carried_in(&vault).unwrap();
     assert!(after == Carried::default(), "nothing is left of it");
+    // Nor in the store, where what's read passes over it.
+    let stored = ConversationStore::read_json::<Carried>(&vault, CARRIED).unwrap();
+    assert!(stored.is_some_and(|stored| stored == Ok(Carried::default())));
 }
 
 /// "Delete what I wrote in this one" still reaches what was written before the
