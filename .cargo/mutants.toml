@@ -238,11 +238,6 @@ exclude_re = [
     # it may start at is `end - room`, the passage's own start, and `room`
     # bytes from there are the whole passage.
     "hatchling-broker/src/said_rank\\.rs:.*replace > with >= in excerpt$",
-    # `said::chat_of`: the main chat's name, the only one there is, is the
-    # empty string (`conversation_store::said::MAIN`), so the replacement by
-    # `""` is the same function. Its other replacement, by a name, is caught.
-    # To go when a chat has a name of its own (WO-082).
-    "hatchling-broker/src/said\\.rs:.*replace chat_of -> &'static str with \"\"$",
     # `Fresh::of`: `whole > given` -> `<`. `given` is the lesser of `whole`
     # and `self.exchanges`, so `<` never holds and `said` is always taken.
     # Where `>` holds, `given` is `self.exchanges`: then `gone` is 0, and
