@@ -30,7 +30,7 @@ use rustix::fs::{FlockOperation, flock};
 
 use crate::Bus;
 use crate::ctap2::Ctap2Error;
-use crate::ctaphid::{Hid, REPORT, TouchNotice, TransportError};
+use crate::ctaphid::{CHANNEL_BUSY, Hid, REPORT, TouchNotice, TransportError};
 use crate::device::{Device, PinPrompt};
 
 /// The CTAPHID usage page.
@@ -111,10 +111,13 @@ impl Locked {
                 Err(error) => return Err(format!("cannot lock {node}: {error}")),
             }
         }
-        Err(format!(
-            "another program is using the security key ({node}): close it, and try again"
-        ))
+        Err(in_use(node))
     }
+}
+
+/// What's said of the key at `node` when another program has it.
+fn in_use(node: &str) -> String {
+    format!("another program is using the security key ({node}): close it, and try again")
 }
 
 impl Drop for Locked {
@@ -339,6 +342,9 @@ fn usable<K>(answers: Vec<(String, Result<K, Ctap2Error>)>) -> Result<Vec<K>, St
             Ok(key) => keys.push(key),
             Err(Ctap2Error::Transport(TransportError::NotCtap2)) => {
                 too_old = Some(format!("{node}: {}", TransportError::NotCtap2));
+            }
+            Err(Ctap2Error::Transport(TransportError::Device(CHANNEL_BUSY))) => {
+                return Err(in_use(&node));
             }
             Err(error) => return Err(format!("{node}: {error}")),
         }
@@ -612,6 +618,14 @@ mod tests {
             ),
         ]);
         assert!(broken.unwrap_err().starts_with("hidraw2: "));
+        // A key that another program holds without the lock.
+        let busy = Err(Ctap2Error::Transport(TransportError::Device(CHANNEL_BUSY)));
+        assert_eq!(
+            usable::<u8>(vec![(String::from("hidraw3"), busy)]),
+            Err(String::from(
+                "another program is using the security key (hidraw3): close it, and try again"
+            ))
+        );
     }
 
     #[test]

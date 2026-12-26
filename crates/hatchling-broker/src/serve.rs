@@ -68,6 +68,13 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // of one (killed, or stopped with its close not run) is closed now, as
     // root, before the vault keeper waits to be unlocked.
     let _stale = crate::room_disk::close_stale(crate::room_disk::here(), hatchling_sys::euid());
+    // Another WSL distro that started first took a controller cells need:
+    // given back now, while this has no key yet, or the spawner stops the
+    // broker at every start. One lost while the vault waits is `unlock`'s.
+    crate::doctor::cell_limits_at_start(
+        crate::cell::env_value(std::env::var(env::HATCHLING_CELL_CGROUP.name)).as_deref(),
+        hatchling_sys::euid(),
+    );
     // The vault keeper starts first, while the broker has one thread
     // (WO-017): it loads (or provisions on first run) the master key,
     // checks the stores, and hands the broker the keys of its own stores.

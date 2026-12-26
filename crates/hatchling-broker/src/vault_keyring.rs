@@ -1224,27 +1224,34 @@ pub(crate) fn opening(
         }
     }
     drop(keys);
-    let why = devices.unreachable();
     let code = if plugged_in {
         ask(OPEN_NOT_REGISTERED)?
-    } else if (why == NONE_PLUGGED || why.is_empty()) && devices.under_wsl() {
+    } else if let Some(why) = held_back(devices) {
+        // A key that's there and can't be reached is said as it is.
+        ask(&format!(
+            "{why}. Run this again when that's fixed, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:"
+        ))?
+    } else if devices.under_wsl() {
         if ask(OPEN_NOT_ATTACHED)?.trim().eq_ignore_ascii_case("code") {
             ask(OPEN_BACKUP_CODE)?
         } else {
             return Err(stopped());
         }
-    } else if why == NONE_PLUGGED || why.is_empty() {
-        ask(OPEN_NO_KEY)?
     } else {
-        // A key that's there and can't be reached is said as it is.
-        ask(&format!(
-            "{why}. Run this again when that's fixed, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:"
-        ))?
+        ask(OPEN_NO_KEY)?
     };
     match code.trim() {
         "" => Err(stopped()),
         code => keyring.recover(code).map_err(vault_error),
     }
+}
+
+/// Why a key that's plugged in can't be reached, as the last look found
+/// it: another program is using it, it may not be opened, two are in.
+/// `None` where none is plugged in.
+pub(crate) fn held_back(devices: &dyn Devices) -> Option<String> {
+    let why = devices.unreachable();
+    (!why.is_empty() && why != NONE_PLUGGED).then_some(why)
 }
 
 /// How the operator authorizes a change to the keys, asked once: a
@@ -1259,7 +1266,14 @@ fn authorization(
     if devices.plugged_in().is_some() {
         return Ok(None);
     }
-    let answer = ask(AUTHORIZE_CODE_PROMPT)?;
+    // One that's there and can't be reached is said as it is: a backup code
+    // spent on a key another program holds is spent for nothing.
+    let answer = match held_back(devices) {
+        Some(why) => ask(&format!(
+            "{why}. To authorize, run this again when that's fixed, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:"
+        ))?,
+        None => ask(AUTHORIZE_CODE_PROMPT)?,
+    };
     let code = answer.trim();
     Ok((!code.is_empty()).then(|| Zeroizing::new(code.to_owned())))
 }
@@ -4206,6 +4220,40 @@ pub(crate) mod tests {
         Keyring::load(config.keyring.as_deref().unwrap())
             .unwrap()
             .tier()
+    }
+
+    /// A key that's plugged in and held by another program.
+    struct InUse(&'static str);
+
+    impl Devices for InUse {
+        fn plugged_in(&mut self) -> Option<&mut dyn Authenticator> {
+            None
+        }
+
+        fn unreachable(&self) -> String {
+            self.0.to_owned()
+        }
+    }
+
+    /// To authorize a change, a key that's in and can't be used is said to
+    /// be, before a backup code is asked for: one spent then is spent for
+    /// nothing. With none in, the owner is asked to plug one in.
+    #[test]
+    fn a_key_thats_held_is_said_before_a_code_is_spent() {
+        let busy = "another program is using the security key (hidraw0)";
+        for (why, says) in [(busy, Some(busy)), (NONE_PLUGGED, None), ("", None)] {
+            assert_eq!(held_back(&InUse(why)).as_deref(), says);
+            let mut asked = Vec::new();
+            let code = authorization(&mut answers(&["a code"], &mut asked), &mut InUse(why));
+            assert!(code.unwrap().is_some(), "a code typed is still taken");
+            let prompt = asked.first().unwrap();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(prompt == AUTHORIZE_CODE_PROMPT, says.is_none());
+            if let Some(says) = says {
+                assert!(prompt.starts_with(says) && prompt.contains("run this again when"));
+                assert!(!prompt.contains("plug one in") && prompt.contains("it is used up"));
+            }
+        }
     }
 
     #[test]

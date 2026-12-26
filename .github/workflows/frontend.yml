@@ -23,8 +23,8 @@ defaults:
 jobs:
   validate:
     runs-on: ubuntu-26.04
-    # The e2e suite alone takes about 12 minutes; apt has taken 8 more.
-    timeout-minutes: 30
+    # The e2e suite takes 20 to 28 minutes, going by the machine; apt has taken 8 more.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

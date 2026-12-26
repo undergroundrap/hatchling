@@ -18,7 +18,7 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, held = null, heard = null;
+    let socket, isAway = false, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, held = null, heard = null;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
@@ -122,6 +122,12 @@ BROKER = """(() => {
             say({ type: 'action_result', request_id: choice.id, result: isTaken ? { result: 'model', model } : { result: 'refused', reason: 'unavailable' } });
         },
         choosing: () => choice !== null,
+        // The network goes, and with it the connection: none opens until it's back.
+        away: now => {
+            isAway = now;
+            if (now)
+                socket.dispatchEvent(new Event('close'));
+        },
         // It answers no message from here on: whether one arrived isn't known.
         silent: () => { isSilent = true; },
         // Nothing can be written there, or it can again.
@@ -149,7 +155,7 @@ BROKER = """(() => {
         constructor() {
             super();
             socket = this;
-            setTimeout(() => this.dispatchEvent(new Event('open')));
+            setTimeout(() => this.dispatchEvent(new Event(isAway ? 'close' : 'open')));
         }
         send(text) {
             const frame = JSON.parse(text);
@@ -518,6 +524,41 @@ class SideChatTests(unittest.TestCase):
         self.go('Main chat')
         expect(self.words).to_contain_text('All done.')
         expect(main.locator('.unread-dot')).to_have_count(0)
+
+    def test_after_a_break_it_is_connected_again_by_itself_and_claims_nothing_meanwhile(self):
+        self.open(TAXES, GARDEN)
+        self.go('Taxes')
+        self.send('Sort these')
+        self.broker("broker.status('working', 'chat-taxes'); broker.status('working', 'local', 'chat-taxes');")
+        stop, banner = self.page.locator('#stop-turn'), self.page.locator('.connection-banner')
+        main = self.page.get_by_role('button', name='Main chat', exact=True)
+        expect(stop).to_be_visible()
+        expect(self.page.locator('.turn-elapsed')).to_have_count(1)
+        expect(main.locator('.chat-mark.is-waiting')).to_be_visible()
+        self.broker('broker.away(true);')
+        # Whether it's still going can't be seen from here, and it can't be stopped.
+        expect(self.page.locator('.turn-state')).to_have_text('Hatchling was working when the connection ended. You’ll see what came of it once the app is connected again.')
+        expect(stop).to_be_hidden()
+        expect(self.page.locator('.turn-elapsed')).to_have_count(0)
+        expect(main.locator('.chat-mark')).to_have_count(0)
+        expect(banner).to_contain_text('The app keeps trying.')
+        self.box.fill('One more')
+        self.box.press('Enter')
+        self.assertEqual([one[0] for one in self.asked()], ['send'], 'what is sent waits for the connection')
+        # The network is back: nobody presses anything.
+        self.broker('broker.away(false);')
+        expect(banner).to_have_count(0)
+        # Hatchling said nothing of the job since: no end of it was missed, so it can be stopped.
+        expect(self.page.locator('#turn-unseen')).to_have_text('Hatchling was working when the connection ended, and hasn’t said since that it’s done.')
+        expect(stop).to_be_visible()
+        expect(self.page.locator('.turn-elapsed')).to_have_count(0)
+        self.broker("broker.status('working', 'chat-taxes');")
+        expect(self.page.locator('#turn-unseen')).to_have_count(0)
+        expect(stop).to_be_visible()
+        expect(self.page.locator('.turn-elapsed')).to_have_count(1)
+        expect(self.words).to_contain_text('One more')
+        self.page.wait_for_function("() => window.__broker.asked.length === 2")
+        self.assertEqual(self.asked()[-1], ['send', 'chat-taxes', 'One more'])
 
     def unread(self):
         # Found by the chat's own name, which what's new in it doesn't change.

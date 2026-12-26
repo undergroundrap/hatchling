@@ -73,6 +73,23 @@ export class ChatWork {
         const work = this.#of(chatId);
         return work.state !== 'idle' || (work.isUnsure && work.mightWork);
     }
+    /** Whether a run was on in the chat as the connection was lost, and nothing is heard of it since it's back. */
+    isUnheard(chatId: string): boolean {
+        return this.#of(chatId).state === 'idle' && this.mayWork(chatId);
+    }
+    /** The chat whose run it waits for, or did as the connection was lost. */
+    waitedFor(chatId: string): string | null {
+        const work = this.#of(chatId);
+        return work.waitsFor ?? work.waited;
+    }
+    /** The broker says that no run is on in the chat. */
+    nothingOn(chatId: string): void {
+        if (this.isUnheard(chatId))
+            this.#of(chatId).mightWork = false;
+        for (const work of this.#chats.values())
+            if (work.waited === chatId)
+                work.waited = null;
+    }
     turn(chatId: string): TurnState {
         return TURNS[this.#of(chatId).state];
     }

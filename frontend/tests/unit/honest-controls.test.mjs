@@ -42,7 +42,7 @@ const context = (mode, route) => ({
     state: { mode, clock: '2026-12-07T00:00:00Z', chats: [{ ...SIDE, id: 'main', title: 'Main' }, SIDE], settings: { keepChatPanelVisible: true }, connectors: [], websitePermissions: [], signedInSites: [], artifacts: [], publications: [], jobs: [], permissions: [] },
     delivery: { connection: { kind: 'ready', detail: '' }, count: () => 0, attention: () => false },
     approvals: { pending: () => [] },
-    ...(mode === 'live' ? { sideChats: { list: () => ({ kind: 'read' }), turn: () => 'idle', waitsFor: () => null, sharing: () => 'shared' } } : {}),
+    ...(mode === 'live' ? { sideChats: { list: () => ({ kind: 'read' }), turn: () => 'idle', waitsFor: () => null, missed: () => null, sharing: () => 'shared' } } : {}),
 });
 test('a real install’s side chats can be added, renamed and deleted, and not pinned or archived yet, as the demo’s can', () => {
     const live = said(renderSidebar(context('live', 'chat')));

@@ -13,13 +13,14 @@ import { iconButton } from '../../components/ui.js';
 const DOING: Readonly<Record<CallPhase, string>> = {
     microphone: 'Waiting for you to allow the microphone…',
     starting: 'Starting the call…',
-    getting_ready: 'Getting Hatchling’s voice ready…',
+    getting_ready: 'You can talk already. Hatchling hears it as soon as it’s ready.',
     listening: 'Listening. Just talk.',
     working: 'Working on it. You can keep talking.',
     speaking: 'Speaking. It isn’t listening until it’s done.',
 };
 /** Where it would say to talk, to an owner who's muted. */
 const MUTED: Readonly<Partial<Record<CallPhase, string>>> = {
+    getting_ready: 'Getting ready. You’re muted.',
     listening: 'You’re muted.',
     working: 'Working on it. You’re muted.',
     speaking: 'Speaking. You’re muted.',
@@ -53,12 +54,12 @@ export function callForm({ width, height, room, isChat }: {
         return 'card';
     return isChat && height > TOP_ROOM ? 'top' : 'row';
 }
-/** The Call button, where a call can be made now and none is on: in a wide window at the chat's top right, where the card then comes, and on a phone in the composer. */
+/** The Call button, where a call can be made now, which the app doesn't ask for until it knows what it missed, and none is on: in a wide window at the chat's top right, where the card then comes, and on a phone in the composer. */
 export function callButton(ctx: AppContext, place: 'top' | 'composer'): HTMLElement | null {
     const port = ctx.call;
     // A side chat says that calls are in the main one.
     const isSide = isSideChat(ctx, ctx.ui.chatId);
-    if (port === undefined || (innerWidth > PHONE) !== (place === 'top') || !(isSide || port.takes(ctx.ui.chatId)) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || pauseOf(ctx) !== null)
+    if (port === undefined || (innerWidth > PHONE) !== (place === 'top') || !(isSide || port.takes(ctx.ui.chatId)) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || ctx.inbox?.caughtUp() === false || pauseOf(ctx) !== null)
         return null;
     return leadsOn(iconButton('phone', 'Call Hatchling', () => isSide ? onlyInMain(ctx, 'call') : port.start(), 'call-button'), 'call-start');
 }
