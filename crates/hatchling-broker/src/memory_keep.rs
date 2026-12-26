@@ -2198,6 +2198,18 @@ fn earlier<'a>(
     words
 }
 
+/// Whether nothing is kept any more as the memory `id`, where `config` keeps
+/// what's remembered. One that can't be looked for is taken for kept.
+pub(crate) fn is_gone(config: &Config, id: &str) -> bool {
+    let Ok(id) = id.parse::<MemoryId>() else {
+        return false;
+    };
+    let now = crate::memory_forget::now_secs();
+    open(config)
+        .and_then(|(principal, store)| store.recall(&principal, &MemoryScope::User, &id, now))
+        .is_ok_and(|item| item.is_none())
+}
+
 /// The owner's principal, as their agent presents it, and the store.
 pub(crate) fn open(
     config: &Config,

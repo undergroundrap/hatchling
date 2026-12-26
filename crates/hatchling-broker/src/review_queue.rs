@@ -22,9 +22,10 @@
 //!   when the owner deletes that chat ([`let_go_of_chat`]). They agreed to none
 //!   of it. What another chat or run asked too ([`also_asked`]) waits on, and
 //!   goes with the last of them.
-//! - What says a memory the owner forgets goes with it, waiting or decided
-//!   ([`let_go_of_what_says`]): the page would show them its words again, or
-//!   offer to keep them.
+//! - What says a memory the owner asks to forget goes with it, waiting or
+//!   decided ([`let_go_of_what_says`]): the page would show them its words
+//!   again, or offer to keep them. So does a forget that waits, of a memory
+//!   that's gone. Choosing one in a tidy isn't asking that: its words may stay.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -622,12 +623,15 @@ pub struct LetGo {
     pub unread: bool,
 }
 
-/// Removes what `says` a memory the owner forgets: each that asks to remember
-/// it, waiting or decided, and each forget of it they decided.
+/// Removes what `says` a memory the owner forgets, and the forgets that wait
+/// of one that `is_gone`, given its id.
+///
+/// Of the first, each that asks to remember it goes, waiting or decided, and
+/// each forget of it they decided. The second go whatever they say.
 ///
 /// Waiting, one press would have it kept again, and either way the page would
-/// go on showing its words. A forget that still waits stays: it's of another
-/// memory, which is still kept.
+/// go on showing its words. A forget that waits of a memory that's still kept
+/// stays: they're still to say whether that goes.
 ///
 /// # Errors
 ///
@@ -636,6 +640,7 @@ pub fn let_go_of_what_says(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
     says: &dyn Fn(&str) -> bool,
+    is_gone: &dyn Fn(&str) -> bool,
 ) -> Result<LetGo, Error> {
     if !scheduler.enabled() {
         return Ok(LetGo::default());
@@ -645,8 +650,13 @@ pub fn let_go_of_what_says(
     let mut waited = 0_u32;
     let unread = let_go(&vault, |_, item| {
         let waits = item.state == ReviewState::Waiting;
-        let of_it = matches!(item.kind, ReviewKind::Remember)
-            || (matches!(item.kind, ReviewKind::Forget) && !waits);
+        let forgets = matches!(item.kind, ReviewKind::Forget);
+        if forgets && waits {
+            let target = item.target.as_deref();
+            let id = target.and_then(|target| target.strip_prefix("memory:"));
+            return Ok(id.is_some_and(is_gone));
+        }
+        let of_it = forgets || matches!(item.kind, ReviewKind::Remember);
         let goes = of_it && says(&item.change);
         if goes && waits {
             waited = waited.saturating_add(1);

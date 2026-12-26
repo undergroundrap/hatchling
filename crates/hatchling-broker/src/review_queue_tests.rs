@@ -556,9 +556,10 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
 }
 
 /// What says a memory the owner forgot: each ask to remember it goes, waiting
-/// or decided, and each forget of it they decided. A forget that waits, what a
-/// loop asks of another kind, and what says something else stay. Only those
-/// that waited are counted, and one that can't be read stays and is told of.
+/// or decided, and each forget of it they decided. A forget that waits goes
+/// with its memory alone, whatever it says. What a loop asks of another kind
+/// and what says something else stay. Only the asks to remember it that waited
+/// are counted, and one that can't be read stays and is told of.
 #[test]
 fn what_says_a_forgotten_memory_goes_from_the_page() {
     use ReviewKind::{Forget, Remember, Unresolved};
@@ -567,12 +568,15 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
     let asked_of = std::cell::Cell::new(0_u32);
     let asks = |kind, words: &str| {
         let cited = [String::from("chat:a")];
+        asked_of.set(asked_of.get() + 1);
+        let id = format!("m{}", asked_of.get());
+        let target = format!("memory:{id}");
         let asked = Proposal {
             kind,
+            target: Some(&target),
             ..proposal(words, &cited)
         };
-        asked_of.set(asked_of.get() + 1);
-        let detail = serde_json::json!({ "id": format!("m{}", asked_of.get()), "content": words });
+        let detail = serde_json::json!({ "id": id, "content": words });
         queued(propose_with(&scheduler, &key, &asked, Some(&detail), at(T0)).unwrap())
     };
     let decides = |id: &str, approve| {
@@ -584,8 +588,9 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
         asks(Remember, "tea"),
         asks(Remember, "tea"),
         asks(Forget, "tea"),
+        asks(Forget, "the owner's drink"),
     ];
-    let [_, _, yes, forgot] = &goes;
+    let [_, _, yes, forgot, _] = &goes;
     decides(yes, true);
     decides(forgot, true);
     let stays = [
@@ -594,7 +599,7 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
         asks(Remember, "milk"),
     ];
     let is_tea = |text: &str| text == "tea";
-    let let_go = || let_go_of_what_says(&scheduler, &key, &is_tea).unwrap();
+    let let_go = || let_go_of_what_says(&scheduler, &key, &is_tea, &|id| id == "m5").unwrap();
     let two = LetGo {
         waited: 2,
         unread: false,
@@ -627,7 +632,8 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
     assert_eq!(let_go(), one);
     assert!(detail(&scheduler, &key, &last).unwrap().is_none());
     // With scheduling off there's no page.
-    let off = let_go_of_what_says(&SchedulerConfig::disabled(), &key, &is_tea).unwrap();
+    let off = SchedulerConfig::disabled();
+    let off = let_go_of_what_says(&off, &key, &is_tea, &|_| true).unwrap();
     assert_eq!(off, LetGo::default());
 }
 
