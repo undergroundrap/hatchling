@@ -1285,3 +1285,18 @@ fn that_a_run_has_begun_is_written_once() {
     store.begin_held(|| true).unwrap();
     assert!(std::fs::read(&path).unwrap() == before, "written again");
 }
+
+/// Only the main chat's exchanges are set aside for the memory loop, and only
+/// while that's on: a side chat's never are, from whichever store it's reached
+/// (WO-078).
+#[test]
+fn a_side_chats_exchanges_are_never_set_aside() {
+    let (config, _scratch, key) = kept("said-beside-aside");
+    let mut store = ConversationStore::of(&config, &key).unwrap();
+    for on in [true, false] {
+        store.aside = on;
+        assert_eq!(store.beside(None).aside, on);
+        let side = store.beside(Some(String::from("chat-a")));
+        assert!(!side.aside, "a side chat sets some aside");
+    }
+}
