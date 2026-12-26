@@ -43,10 +43,15 @@
 //! outside, never both, and keeps the rest as `waiting`. While there's
 //! something left that it may read, the state says so (`more`), and the run
 //! right after it adds its counts to its own ([`LoopState::goes_on`]).
+//!
+//! **What a run didn't answer for waits a night** (WO-081): an exchange it
+//! was given and said nothing of is among `waiting`, and `left_out` until the
+//! night is over. Then it's in `again`: read once more, and after that it
+//! counts as read, whatever comes of it ([`crate::memory_answered`]).
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
-use hatchling_core::ui::LoopDropped;
+use hatchling_core::ui::{LoopAnswers, LoopDropped, LoopLeft};
 use hatchling_memory::{
     KeptRecord, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
 };
@@ -87,6 +92,9 @@ pub struct Applied {
     /// Why, for the owner's report (#1458). None of an earlier version's.
     #[serde(default, skip_serializing_if = "LoopDropped::is_none")]
     pub reasons: LoopDropped,
+    /// What it made of each message (WO-081). None of an earlier version's.
+    #[serde(default, skip_serializing_if = "LoopAnswers::is_none")]
+    pub answers: LoopAnswers,
     /// Claims skipped: a target changed since the snapshot.
     pub stale: usize,
     /// Claims that couldn't be written: the store's failure, a full queue,
@@ -155,6 +163,21 @@ pub struct LoopState {
     /// past it (#1458).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost: Option<Lost>,
+    /// Those of `waiting` that a run of this night didn't answer for (WO-081):
+    /// not read again before the next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<u64>,
+    /// Those of `waiting` that one of an earlier night didn't: read once more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<u64>,
+    /// The first exchange that was new as this night began (WO-081): a wish
+    /// from before it was passed over then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_from: Option<u64>,
+    /// What that run left out, and those it followed (WO-081): when it was
+    /// said and why, never what it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LoopLeft>,
 }
 
 /// A damaged record of the agent's ideas, set aside (#1458): what only it
@@ -184,6 +207,9 @@ impl LoopState {
             Self {
                 read_to: None,
                 waiting: Vec::new(),
+                left_out: Vec::new(),
+                again: Vec::new(),
+                night_from: None,
                 // Of the numbers there were before.
                 failing: None,
                 ..self
@@ -225,6 +251,17 @@ impl LoopState {
         Some(number) > self.read_to || self.waiting.contains(&number)
     }
 
+    /// As it is for a run that starts at `now`: with a new night, those left
+    /// out in the last are read once more (WO-081).
+    #[must_use]
+    pub fn tonight(mut self, now: u64) -> Self {
+        if !self.goes_on(now) {
+            self.again.append(&mut self.left_out);
+            self.night_from = Some(self.read_to.map_or(0, |to| to.saturating_add(1)));
+        }
+        self
+    }
+
     /// Whether a run at `now` goes on with its last one's night (#1458): that
     /// one left something, and ended less than [`QUIET_SECS`] ago, when no
     /// chat of the owner's can have come between them and gone quiet.
@@ -239,7 +276,7 @@ impl LoopState {
     /// As it is after a run that read those of `unread` it could, up to
     /// `read`, none when it's to be read again, and `applied` as it did at
     /// `now`. `next` are those it may read, but left for the night's other
-    /// part (#1458).
+    /// part (#1458), and `made` what became of each message (WO-081).
     ///
     /// A run that read nothing says there's nothing `more`: right after it,
     /// another would find what it found.
@@ -249,10 +286,32 @@ impl LoopState {
         read: Option<u64>,
         unread: &[Unread],
         next: &[u64],
-        applied: Applied,
+        (applied, made): (Applied, &crate::memory_answered::Made),
         now: u64,
     ) -> Self {
-        let (read_to, waiting) = self.having_read(read, unread);
+        // Read again whole when it read nothing: then none was passed over.
+        let missed: &[u64] = if read.is_some() { &made.missed } else { &[] };
+        let answered: Vec<Unread> = unread
+            .iter()
+            .map(|(number, could)| (*number, *could && !missed.contains(number)))
+            .collect();
+        let (read_to, waiting) = self.having_read(read, &answered);
+        let still = |numbers: &[u64]| -> Vec<u64> {
+            let mut still = numbers.to_vec();
+            still.retain(|number| waiting.contains(number));
+            still
+        };
+        let left_out = still(&[self.left_out.as_slice(), missed].concat());
+        let again = still(&self.again);
+        let goes_on = self.goes_on(now);
+        let mut left = if goes_on {
+            self.left.clone()
+        } else {
+            Vec::new()
+        };
+        left.extend(made.left.iter().cloned());
+        let over = left.len().saturating_sub(crate::memory_answered::MAX_LEFT);
+        left.drain(..over);
         // Runs refused for the other part's window are still counted (#799).
         let failing = self.failing.filter(|failing| {
             failing
@@ -263,7 +322,7 @@ impl LoopState {
             read_to,
             waiting,
             last_run: Some(now),
-            applied: if self.goes_on(now) {
+            applied: if goes_on {
                 self.applied.and(applied)
             } else {
                 applied
@@ -272,8 +331,12 @@ impl LoopState {
             failing,
             skipped: self.skipped.clone(),
             lost: self.lost,
+            left_out,
+            again,
+            night_from: self.night_from,
+            left,
         };
-        after.more = read.is_some() && after.leaves(unread, next);
+        after.more = read.is_some() && after.leaves(&answered, next);
         after
     }
 
@@ -350,6 +413,7 @@ pub fn after_refused(
             let over = next.skipped.len().saturating_sub(MAX_SKIPPED);
             next.skipped.drain(..over);
             (next.read_to, next.waiting) = state.having_read(Some(to), unread);
+            next.again.retain(|number| next.waiting.contains(number));
             next.failing = None;
             next.more = next.leaves(unread, left);
         }
@@ -428,6 +492,7 @@ impl Applied {
     #[must_use]
     pub const fn and(self, more: Self) -> Self {
         let (a, b) = (self.reasons, more.reasons);
+        let (c, d) = (self.answers, more.answers);
         Self {
             merged: self.merged + more.merged,
             corrected: self.corrected + more.corrected,
@@ -444,6 +509,17 @@ impl Applied {
                 secret: a.secret.saturating_add(b.secret),
                 unfit: a.unfit.saturating_add(b.unfit),
                 tidying: a.tidying.saturating_add(b.tidying),
+            },
+            answers: LoopAnswers {
+                found: c.found.saturating_add(d.found),
+                already_kept: c.already_kept.saturating_add(d.already_kept),
+                only_that_day: c.only_that_day.saturating_add(d.only_that_day),
+                guess: c.guess.saturating_add(d.guess),
+                not_theirs: c.not_theirs.saturating_add(d.not_theirs),
+                nothing: c.nothing.saturating_add(d.nothing),
+                again: c.again.saturating_add(d.again),
+                unanswered: c.unanswered.saturating_add(d.unanswered),
+                pasted: c.pasted.saturating_add(d.pasted),
             },
             stale: self.stale + more.stale,
             failed: self.failed + more.failed,
@@ -590,7 +666,12 @@ impl Writer<'_> {
                 if waits {
                     self.wait(judged)
                 } else {
-                    self.keep(judged, Did::Kept, None)
+                    // What a wish may take the place of, as the run read it.
+                    let older = judged
+                        .stead
+                        .as_ref()
+                        .and_then(|older| given.memories.get(older).map(|(_, item)| item));
+                    self.keep(judged, Did::Kept, older)
                 }
             }
             LoopClaim::Check { memory, why, .. } => self.ask(memory, why, snapshot, given),
@@ -769,10 +850,23 @@ impl Writer<'_> {
         let Some(proposal) = &judged.proposal else {
             return Did::Failed;
         };
-        let record =
-            KeptRecord::automatic(Some(crate::memory_keep::by_loop(self.run)), None, self.now);
+        let run = Some(crate::memory_keep::by_loop(self.run));
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
-        match crate::memory_keep::keep_as(self.config, proposal, record, now, as_read) {
+        let kept = if let Some(said_at) = judged.said_at {
+            let Some(shared) = crate::memory_wish::Shared::of(self.config) else {
+                tracing::error!("a lasting wish isn't kept in a side chat's own memory");
+                return Did::Failed;
+            };
+            let record = KeptRecord::wish(run, said_at, self.now);
+            crate::memory_wish::keep(shared, proposal, record, now, as_read)
+        } else {
+            let record = KeptRecord::automatic(run, None, self.now);
+            crate::memory_keep::keep_as(self.config, proposal, record, now, as_read)
+        };
+        if kept.is_ok() {
+            crate::memory_keep::no_longer_waits(self.config, self.key, &proposal.content);
+        }
+        match kept {
             Ok(
                 Keeping::Kept { .. }
                 | Keeping::Replaced { retired: true, .. }
@@ -810,16 +904,19 @@ impl Writer<'_> {
             Verdict::Wait(Waits::BeforeCuration) => crate::memory_keep::Heard::Earlier,
             Verdict::Wait(Waits::IdeasUnread) => crate::memory_keep::Heard::IdeasUnread,
             Verdict::Wait(Waits::ReadFromOutside) => crate::memory_keep::Heard::MaybeAnothers,
+            Verdict::Wait(Waits::Dated) => crate::memory_keep::Heard::Dated,
+            Verdict::Wait(Waits::AgainstGuidance) => crate::memory_keep::Heard::Against,
+            Verdict::Wait(Waits::MaybeTurned) => crate::memory_keep::Heard::Turned,
             Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
                 crate::memory_keep::Heard::Outside
             }
         };
-        match crate::memory_keep::wait_for_review(
-            self.config,
-            self.key,
+        let said_at = judged.said_at.filter(|at| *at > 0);
+        match crate::memory_keep::wait_for_review_said(
+            (self.config, self.key),
             proposal,
             &from,
-            heard,
+            (heard, said_at),
             false,
         ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,

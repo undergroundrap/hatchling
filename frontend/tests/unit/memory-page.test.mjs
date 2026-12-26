@@ -28,6 +28,8 @@ class FakeElement extends FakeNode {
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
 globalThis.Node = FakeNode;
+globalThis.HTMLDetailsElement = class extends FakeElement {
+};
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { FORGOTTEN_ID, renderMemory } = await import('../../dist/app/features/memory/memory.js');
@@ -60,6 +62,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         restore: restore ?? ((id) => { asked.push(`restore ${id}`); return Promise.resolve({ ok: true, message: 'restored' }); }),
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
         setLoopReads: (server, on) => { asked.push(`set_loop_reads ${server} ${on}`); return Promise.resolve({ ok: true, message: 'reads' }); },
+        showLeft: id => { asked.push(`show_left ${id}`); return Promise.resolve({ ok: id !== 'said/9', message: 'gone' }); },
         runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
         of: (id) => details[id],
         retry: () => { asked.push('retry'); return Promise.resolve(); },
@@ -159,7 +162,7 @@ test('no memory on this install says so, and lists nothing', () => {
     assert.match(said, /Hatchling keeps no memory on this install\./);
     assert.doesNotMatch(said, /Nothing kept yet|couldn’t read/);
 });
-const DETAIL = { kind: 'About you', why: null, howToApply: null, description: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [], earlier: [], loopAsked: null };
+const DETAIL = { kind: 'About you', why: null, howToApply: null, description: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, bringsBack: null, automatic: true, byLoop: false, merged: [], earlier: [], loopAsked: null };
 test('a memory due says who asked: the owner, or the memory loop and its reason (#857)', () => {
     const owners = text(page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, due: true } } }).root);
     assert.match(owners, /Is this still so\? You asked to be asked by now\./);
@@ -177,7 +180,7 @@ test('a memory due says who asked: the owner, or the memory loop and its reason 
 });
 test('the memory loop says what it last did, and the owner switches it', async () => {
     const said = 'Tidied 2 hours ago: merged 2, corrected 1.';
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said, elsewhere: null, reads: null } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said, elsewhere: null, left: [], reads: null } });
     const text_ = text(root);
     assert.match(text_, /Tidied 2 hours ago: merged 2, corrected 1\./);
     assert.match(text_, /Tidy memory in the background/);
@@ -190,7 +193,7 @@ test('the memory loop says what it last did, and the owner switches it', async (
     assert.deepEqual(toasts, [['off', false]]);
 });
 test('what the memory loop passes over is said, with the owner’s say over it (#806)', async () => {
-    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: 'It hasn’t read 2 messages.', reads: { server: 'a.example:443', name: 'a.example', on: false } };
+    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: 'It hasn’t read 2 messages.', left: [], reads: { server: 'a.example:443', name: 'a.example', on: false } };
     const { root, asked, toasts } = page({ loop });
     assert.match(text(root), /It hasn’t read 2 messages\./);
     const label = 'Read all my messages with a.example';
@@ -202,8 +205,40 @@ test('what the memory loop passes over is said, with the owner’s say over it (
     assert.deepEqual(asked, ['set_loop_reads a.example:443 true']);
     assert.deepEqual(toasts, [['reads', false]]);
     // Nothing waits: nothing is said, and nothing offered.
-    const none = page({ loop: { ...loop, elsewhere: null, reads: null } });
+    const none = page({ loop: { ...loop, elsewhere: null, left: [], reads: null } });
     assert.doesNotMatch(text(none.root), /hasn’t read|Read all my messages/);
+});
+test('what the memory loop left out is listed with its day and why, and a message is shown when asked (WO-081)', async () => {
+    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: null, reads: null };
+    const left = [
+        { why: 'It mattered that day.', day: 'Nov 3, 2026', message: 'said/7', words: null },
+        { why: 'It mattered that day.', day: 'Nov 3, 2026', message: 'said/9', words: null },
+        { why: 'It held a secret.', day: null, message: null, words: null },
+        { why: 'It was a guess.', day: 'Nov 2, 2026', message: 'said/5', words: `The <b>hall</b> is${String.fromCodePoint(0x200b)} free.` },
+    ];
+    const { root, asked, toasts } = page({ loop: { ...loop, left } });
+    const says = text(root);
+    assert.match(says, /What it left out \(4\)/u);
+    assert.match(says, /Nov 3, 2026: It mattered that day\./u);
+    assert.match(says, /It held a secret\.\s*That message isn’t kept\./u);
+    assert.match(says, /The <b>hall<\/b> is⟨U\+200B⟩ free\./u, 'as text, with what can’t be seen');
+    const shows = findAll(root, element => element.tagName === 'button' && text(element) === 'Show what you said');
+    assert.equal(shows.length, 2, 'not for one shown already, or not kept');
+    shows[0].fire('click');
+    shows[1].fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['show_left said/7', 'show_left said/9']);
+    assert.deepEqual(toasts, [['gone', true]], 'only what went wrong is said');
+    assert.doesNotMatch(text(page({ loop: { ...loop, left: [] } }).root), /What it left out/u);
+    // Drawn anew as a message is shown, it stays as it was.
+    const list = node => findAll(node, element => element.getAttribute('id') === 'memory-loop-left')[0];
+    assert.equal(list(root).open, false);
+    const { getElementById } = document;
+    for (const open of [true, false]) {
+        document.getElementById = id => id === 'memory-loop-left' ? Object.assign(new HTMLDetailsElement('details'), { open }) : null;
+        assert.equal(list(page({ loop: { ...loop, left } }).root).open, open);
+    }
+    document.getElementById = getElementById;
 });
 test('the memory loop not read, or no memory, says nothing; not readable, says so', () => {
     for (const kind of ['unread', 'off']) {
@@ -221,6 +256,37 @@ test('a memory the loop tidied is labelled, with what it merged', () => {
     assert.match(said, /It merged these, as saying the same: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
+});
+test('the wish a newer one took the place of is shown under it, to bring back or forget (WO-081)', async () => {
+    const newer = { ...DETAIL, replaces: 'Answer in <b>German</b>.', bringsBack: 'user/kept-0' };
+    const restored = [];
+    let answer;
+    const shown = { memory: [ENTRY], details: { [ENTRY.id]: newer }, restore: id => { restored.push(id); return new Promise(resolve => { answer = resolve; }); } };
+    const { root, toasts } = page(shown);
+    const says = text(root);
+    assert.match(says, /It took the place of “Answer in <b>German<\/b>\.”, which the agent isn’t given now\./u, 'as text');
+    assert.doesNotMatch(says, /It replaced/u);
+    buttonNamed(root, 'Bring it back').fire('click');
+    // On its way, a second press sends nothing.
+    assert.ok(buttonNamed(page(shown).root, 'Bring it back').attributes.has('disabled'));
+    buttonNamed(root, 'Bring it back').fire('click');
+    assert.deepEqual(restored, ['user/kept-0']);
+    answer({ ok: true, message: 'back' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(toasts, [['back', false]]);
+    assert.ok(!buttonNamed(page(shown).root, 'Bring it back').attributes.has('disabled'));
+    // Forgotten from its place: only it, and only once it's confirmed.
+    const { root: again, asked, ctx } = page(shown);
+    const ran = [];
+    ctx.run = command => { ran.push(command); return Promise.resolve({ ok: true, message: '' }); };
+    buttonNamed(again, 'Forget the older one').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(asked.some(each => each.startsWith('confirm Forget “Answer in')));
+    assert.deepEqual(ran, [{ type: 'memory.delete', id: 'user/kept-0' }]);
+    // A correction's older words aren't offered.
+    const corrected = page({ memory: [ENTRY], details: { [ENTRY.id]: { ...newer, bringsBack: null } } }).root;
+    assert.equal(buttonNamed(corrected, 'Bring it back'), undefined);
+    assert.match(text(corrected), /It replaced “/u);
 });
 test('a memory corrected twice shows what came before, back to the first (#1153)', () => {
     const chained = { ...DETAIL, replaces: 'Their cat is Miso.', earlier: ['Their cat is Biscuit.', `They have a${String.fromCodePoint(0x200b)} cat.`] };
@@ -268,13 +334,13 @@ test('a waiting tidy\'s box is read aloud with its words\' hidden characters as 
     assert.deepEqual(labels, ['Forget: bus⟨U+200B⟩']);
 });
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, left: [], reads: null } });
     buttonNamed(root, 'Tidy now').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(asked, ['run_loop']);
     assert.deepEqual(toasts, [['soon', false]]);
     // Off, there's nothing to run now: no button.
-    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, reads: null } });
+    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, left: [], reads: null } });
     assert.equal(buttonNamed(off.root, 'Tidy now'), undefined);
 });
 test('the memory map shows the bar by source in words, a row per scope, and how much the agent can be shown (WO-062)', () => {

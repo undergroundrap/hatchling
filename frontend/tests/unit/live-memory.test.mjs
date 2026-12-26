@@ -141,7 +141,7 @@ test('trying again reads what is kept, then the mode and the memory loop, and sa
     await live.retry();
     assert.equal(live.listed(), 'read');
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/b']);
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.', elsewhere: null, reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.', elsewhere: null, left: [], reads: null });
 });
 test('the memory loop is said in a few words: when it last ran and what it did, never what it read', () => {
     assert.deepEqual([0, 59, 60, 119, 3599, 3600, 7200, 86399, 86400, 3 * 86400].map(ago => since(AT - ago, AT)), [
@@ -166,10 +166,10 @@ test('the memory loop is switched only by the owner, and every answer is said', 
     assert.deepEqual(live.loop(), { kind: 'unread' });
     assert.deepEqual(await live.setLoop(false), { ok: true, message: 'The memory loop is off: nothing is tidied in the background.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop', on: false } });
-    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, left: [], reads: null });
     assert.equal(changes(), 1);
     assert.deepEqual(await live.setLoop(true), { ok: true, message: 'The memory loop is on: an hour after you last chat, it tidies your memory.' });
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.', elsewhere: null, reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.', elsewhere: null, left: [], reads: null });
     // Not switched: it's as it was, and the owner is told why.
     assert.deepEqual(await live.setLoop(false), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
     assert.match((await live.setLoop(false)).message, /something else/);
@@ -296,13 +296,14 @@ test('a kept memory\'s details read in the page\'s words', () => {
         confirmed_at: AT + 86400, check_by: '2000-01-01', due: true, replaces: 'They use miles.',
     })), {
         recorded: true, kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', description: 'Units for measurements', absence: false,
-        origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
+        origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', bringsBack: null, automatic: false,
         byLoop: false, merged: [], earlier: [], loopAsked: null,
     });
     assert.deepEqual([{ from: 'not_recorded' }, { from: 'edit' }].map(from => detailOf(kept('user/b', 'x', true, { from })).recorded), [false, true]);
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { recorded: false, kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], earlier: [], loopAsked: null });
+    assert.deepEqual(plain, { recorded: false, kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, bringsBack: null, automatic: false, byLoop: false, merged: [], earlier: [], loopAsked: null });
     // #1153: what a chain of corrections retired before, the nearest first.
+    assert.equal(detailOf(kept('user/e', 'Answer in English.', true, { replaces: 'Answer in German.', brings_back: 'user/f' })).bringsBack, 'user/f');
     const chained = detailOf(kept('user/d', 'Their cat is Tofu.', false, { replaces: 'Their cat is Miso.', earlier: ['Their cat is Biscuit.', 'They have a cat.'] }));
     assert.deepEqual([chained.replaces, chained.earlier], ['Their cat is Miso.', ['Their cat is Biscuit.', 'They have a cat.']]);
     // #857: the loop asked, and why.
@@ -536,7 +537,7 @@ test('the memory loop\'s time is read from the computer\'s clock by default', as
     const client = new FakeClient([looped({ last_run: Math.floor(Date.now() / 1000) - 7200, merged: 1 })]);
     const live = new LiveMemory(client, () => { }, () => 'r1');
     await live.setLoop(true);
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, left: [], reads: null });
 });
 test('the owner\'s memory is read as one document when asked, and each answer is said (WO-059)', async () => {
     const text = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n';
@@ -620,7 +621,7 @@ test('the MEMORY file is saved or previewed by the broker, and each answer is sa
 const beside = (answers, isAny = false) => {
     const client = new FakeClient(answers);
     const told = [];
-    const said = { stayed: (...what) => told.push(what), isAny: () => said.any, any: isAny };
+    const said = { stayed: (...what) => told.push(what), isAny: () => said.any, any: isAny, show: id => { told.push(id); return Promise.resolve(said.answer); }, shown: id => said.words.get(id) ?? null, answer: { ok: true, message: '' }, words: new Map() };
     return { client, told, said, live: new LiveMemory(client, () => { }, () => 'r', () => AT, said) };
 };
 test('a memory forgotten says how many of the owner’s messages went with it, and that some stayed (WO-081)', async () => {
@@ -719,4 +720,46 @@ test('the map\'s words: sources, sizes, ages and shares', () => {
     assert.equal(healthOf(measured({ items: 4, shown: 4 })), 'Hatchling can show the agent all of your memory at once.');
     assert.equal(healthOf(measured({ items: 4, shown: 2, never_recalled: 1, idle: 2 })), 'Hatchling can show the agent about half of your memory at once. 1 memory has never been used, and 2 haven’t been used in 90 days.');
     assert.equal(healthOf(measured({ items: 4, shown: 1, idle: 3 })), 'Hatchling can show the agent about a quarter of your memory at once. 3 haven’t been used in 90 days.');
+});
+test('what the memory loop left out is listed, the newest first, and what a message says only once it was asked for (WO-081)', async () => {
+    const left = [
+        { why: 'unanswered' }, { why: 'secret', at: AT - 86400 }, { why: 'only_that_day', at: AT, message: 'said/7' },
+    ];
+    const { live, told, said } = beside([looped({ left })]);
+    await live.setLoop(true);
+    assert.deepEqual(live.loop().left, [
+        { why: 'It mattered that day, not later.', day: 'Nov 3, 2026', message: 'said/7', words: null },
+        { why: 'It held a secret.', day: 'Nov 2, 2026', message: null, words: null },
+        { why: 'It passed over this message twice.', day: null, message: null, words: null },
+    ]);
+    assert.deepEqual(await live.showLeft('said/7'), { ok: true, message: '' });
+    assert.deepEqual(told, ['said/7']);
+    said.words.set('said/7', 'The hall is free.');
+    assert.deepEqual(live.loop().left.map(({ words }) => words), ['The hall is free.', null, null]);
+    // Deleted since, it says nothing any more.
+    said.words.clear();
+    assert.equal(live.loop().left[0].words, null);
+    said.answer = { ok: false, message: 'Gone.' };
+    assert.deepEqual(await live.showLeft('said/7'), { ok: false, message: 'Gone.' });
+    // Alone, with no messages beside it, there's none to show.
+    const alone = surface([looped({ left })]).live;
+    await alone.setLoop(true);
+    assert.equal(alone.loop().left[0].words, null);
+    assert.equal((await alone.showLeft('said/7')).ok, false);
+});
+test('the memory loop says which messages it passed over, once and twice (WO-081)', () => {
+    const report = answers => ({ on: true, last_run: AT - 7200, merged: 0, corrected: 0, kept: 1, asked: 0, waiting: 0, answers });
+    const says = answers => loopSaid(report(answers), AT).replace('Tidied 2 hours ago: kept 1.', '');
+    assert.equal(says({ found: 3, nothing: 2, again: 0, unanswered: 0 }), '');
+    assert.equal(says({ again: 1 }), ' It passed over 1 message, and reads it once more the next night.');
+    assert.equal(says({ again: 2, unanswered: 1 }), ' It passed over 2 messages, and reads them once more the next night. It passed over 1 message twice, and doesn’t read it again.');
+    assert.equal(says({ unanswered: 3 }), ' It passed over 3 messages twice, and doesn’t read them again.');
+    assert.equal(says({ pasted: 1 }), ' 1 message was long, or in three or more parts, so it may be pasted text, and wasn’t read as your own words.');
+    assert.equal(says({ again: 1, pasted: 2 }), ' It passed over 1 message, and reads it once more the next night. 2 messages were long, or in three or more parts, so they may be pasted text, and weren’t read as your own words.');
+});
+test('a lasting wish says when the owner said it, and another memory of the loop doesn’t (WO-081)', () => {
+    const from = { from: 'loop' };
+    const wish = kept('user/a', 'Write prices as 40 euros.', false, { from, said_at: AT });
+    assert.equal(detailOf(wish).origin, 'Kept by the memory loop: you said so on Nov 3, 2026');
+    assert.equal(detailOf({ ...wish, said_at: undefined }).origin, 'Kept by the memory loop');
 });

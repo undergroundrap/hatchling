@@ -87,6 +87,32 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 
 **Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. In Chinese, Japanese or Thai, which put no space between words, a whole clause counts as one term: a forget there usually finds no message that says it, and reports none. The owner can delete it on the Memory page. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both. That version knows none of the new entries either: its own night reads the exchanges an unfinished deletion left, and those of the open conversation whose message was deleted.
 
+## Slice C: how it works
+
+**Every message is answered for.** The nightly run hands back, beside what it proposes, one line for each of the owner's messages it was given: the lasting wishes in it, word for word, or why nothing was kept. One left out is sent back once with those missing named. What's still missing costs nothing else: the rest counts, and the message is read once more the next night, not by the run right after. Passed over again, it's "not answered for". A run reads at most 40 exchanges; the run right after reads the rest. One exception: a message shaped like a paste, and so three or more sent in one go, isn't read as the owner's words and has no answer of its own. The Memory page says how many there were.
+
+**A missing answer costs no claim.** When the first output's claims stand by themselves and only an answer is missing, that output is held. A repair that's refused, that doesn't come (out of steps, time or money), that has fewer claims than it, or fewer wishes, or that answers for fewer messages, leaves the step with it. Only wishes in the owner's exact words and answers that hold are counted.
+
+**What it left out is shown** on the Memory page: how many for each reason, and the newest 40 with their day, each a press away from what was said. Neither the report, the loop's own state nor a log holds a word of it.
+
+**A lasting wish is kept in the owner's words.** Under all of the maintainer's five conditions, also from a conversation that read from outside ([the trust boundary](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words) has them in full, with what's left):
+
+1. The run that found it was given nothing of what was read.
+2. The words are the owner's, exactly: whole sentences of one message.
+3. The message isn't marked, and holds no secret.
+4. It goes against no guidance the owner approved; else it waits.
+5. It's one of the day's 20, and the chat says so, with Forget. Wishes take their places first, before corrections and other memories.
+
+Guidance the run puts in its own words waits when a wish of its message waits, when its sentence or a short one beside it has a time in it, or when it may have been taken back. When the run names no wish, it isn't compared with what the owner approved. And once a wish is kept, a card that still asks for the same words moves to "Decided" on the Memory page.
+
+**A newer wish takes an older one's place without asking** (the maintainer decided on 2026-12-24) when both were kept by this rule, the newer was said later, the run named the older one, and code sees that they may not go together. The older one is set aside, not deleted, and one press brings it back. Any doubt keeps both, and the notice names the other ([the conditions](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words)). "From today on" isn't a day that makes a wish wait, and two wishes that both say it don't share a word by that.
+
+**Stricter than that,** each only making a wish wait: one message of the run's that may hold another's words, a wish in quote marks, no kept message to compare it with (keeping them turned off), a second reading, any day, date, hour or span in it, or in a short sentence beside it, but "from now on" and "from today on" ([a short list](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words) says what's lasting all the same, as "every morning" and "after each change"), a language code can't read, a sentence just before it that may turn it, and anything the owner said since in the main chat that the run wasn't given and that may change it.
+
+**An exchange's number is given once.** What was said is told apart by numbers, so a lost index must not begin them anew (`conversation_numbers.rs`).
+
+**Known limits:** the night reads the main chat alone, so nothing said in a side chat, shared or separate, becomes a lasting wish by itself, and "never mind" said there takes none back.
+
 ## Threat model
 
 | Attack | What stops it |
@@ -137,7 +163,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] The run for tainted chats is given no answer of the agent's and no message shaped like a paste, and all it finds waits for the owner, or isn't done: a memory it would keep or correct waits, and a merge or a question about one is left to the next clean run.
 - [ ] Every exchange passed over in the first run is read in the second or the next night, once.
 
-**C** (the next pull request: nothing of it is built yet)
+**C**
 
 - [ ] A run that leaves a message out is sent back once with the ones missing, and what's still missing shows as "not answered for".
 - [ ] "Already kept" must name a memory that exists.
@@ -146,6 +172,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] A wish with one word changed is refused by code.
 - [ ] A wish from a marked message, or against guidance the owner approved, waits.
 - [ ] In a tainted chat a wish is kept without asking only when the run that finds it was given none of what was read, and the next chat says so with Forget.
+- [ ] A wish for a limited time, or that starts on a day, waits, and so does one the owner may have taken back since.
 
 Each new guard fails its test when it's removed.
 

@@ -8,6 +8,9 @@ use super::*;
 /// A run where the agent has no ideas.
 static NO_IDEAS: Ideas = Ideas::none();
 
+/// A run of which nothing is known that a lasting wish is held to.
+static NO_WISHES: crate::memory_wish::Wishes = crate::memory_wish::Wishes::none();
+
 /// 2026-11-28T00:00:00Z.
 const NOW: u64 = 1_795_824_000;
 
@@ -153,6 +156,7 @@ fn facts(run: &Run) -> Facts<'_> {
         described: &[],
         ideas: Some(&NO_IDEAS),
         before: Before::default(),
+        wishes: &NO_WISHES,
     }
 }
 
@@ -163,7 +167,7 @@ fn quoted(quote: &str) -> serde_json::Value {
 fn judged_with(claims: &serde_json::Value, run: &Run, facts: &Facts<'_>) -> Vec<Judged> {
     let output = json!({"claims": claims}).to_string();
     let checked = hatchling_core::memory_loop::check(&output, &run.snapshot).unwrap();
-    judge(checked, &run.snapshot, facts)
+    judge(checked, &[], &run.snapshot, facts)
 }
 
 fn verdicts(claims: &serde_json::Value) -> Vec<Verdict> {
@@ -897,7 +901,7 @@ fn a_check_applies_and_outside_only_is_dropped_last() {
     ]})
     .to_string();
     let checked = hatchling_core::memory_loop::check(&claims, &outside).unwrap();
-    let judged = judge(checked, &outside, &facts(&run));
+    let judged = judge(checked, &[], &outside, &facts(&run));
     assert_eq!(judged.len(), 2);
     assert_eq!(judged.first().unwrap().verdict, Verdict::Apply);
     assert!(matches!(

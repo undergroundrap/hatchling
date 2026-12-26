@@ -163,6 +163,7 @@ pub mod ingress;
 pub use ingress::{Ingress, open_ingress};
 pub mod listener;
 pub mod machine;
+pub mod memory_answered;
 pub mod memory_apply;
 pub mod memory_curated;
 pub mod memory_document;
@@ -174,6 +175,7 @@ pub mod memory_keep;
     reason = "the run launcher and the skill runner share it"
 )]
 mod memory_kills;
+pub mod memory_lasting;
 pub mod memory_loop;
 pub mod memory_loop_report;
 pub mod memory_mode;
@@ -182,8 +184,11 @@ pub mod memory_proposal;
 pub mod memory_refused;
 pub mod memory_sealed;
 pub mod memory_seat;
+pub mod memory_stead;
 pub mod memory_tidy;
+pub mod memory_told;
 pub mod memory_usage;
+pub mod memory_wish;
 pub mod metered;
 pub mod model_add;
 pub mod model_choice;

@@ -2106,6 +2106,124 @@ fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wish that took another's place, forgotten by the agent (WO-081): the older
+/// one doesn't go with it, and each can be restored.
+#[test]
+fn a_wish_the_agent_forgets_takes_no_older_one_with_it() {
+    let (config, dir, _bus) = broker("in-place", "Please forget that.");
+    let now = now_secs();
+    let at = i64::try_from(now).unwrap();
+    let wish = |words: &str, said: u64, older: Option<&MemoryItem>| {
+        let wish = crate::memory_proposal::check_wish(words).unwrap().0;
+        let record = hatchling_memory::KeptRecord::wish(None, said, now);
+        let place = crate::memory_wish::Shared::of(&config).unwrap();
+        assert!(crate::memory_wish::keep(place, &wish, record, at, older).is_ok());
+        for (id, _) in crate::memory_keep::recalled(&config, now).unwrap() {
+            crate::memory_told::told(&config, &id);
+        }
+        kept(&config).into_iter().next().unwrap()
+    };
+    let older = wish("Answer in German.", now - 200, None);
+    let newer = wish("Answer in English.", now - 100, Some(&older));
+    assert_eq!(words(&config), ["Answer in English."]);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let forgot = forget_now(&config, None, (&store, &principal), &newer, now);
+    assert!(matches!(forgot, Ok(Forgot::Done)));
+    let gone = |item: &MemoryItem| store.recall(&principal, &MemoryScope::User, &item.id, now);
+    assert!(gone(&older).unwrap().is_none() && gone(&newer).unwrap().is_none());
+    let mut listed: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, ["Answer in English.", "Answer in German."]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a wish took the place of can't be read: the wish is forgotten all the
+/// same, and can be restored, as any other.
+#[test]
+fn a_damaged_wish_behind_another_stops_no_forget() {
+    let (config, dir, _bus) = broker("in-place-damaged", "Please forget that.");
+    let now = now_secs();
+    let at = i64::try_from(now).unwrap();
+    let wish = |words: &str, said: u64, older: Option<&MemoryItem>| {
+        let wish = crate::memory_proposal::check_wish(words).unwrap().0;
+        let record = hatchling_memory::KeptRecord::wish(None, said, now);
+        let place = crate::memory_wish::Shared::of(&config).unwrap();
+        assert!(crate::memory_wish::keep(place, &wish, record, at, older).is_ok());
+        for (id, _) in crate::memory_keep::recalled(&config, now).unwrap() {
+            crate::memory_told::told(&config, &id);
+        }
+        kept(&config).into_iter().next().unwrap()
+    };
+    let older = wish("Answer in German.", now - 200, None);
+    let newer = wish("Answer in English.", now - 100, Some(&older));
+    crate::memory_sealed::damage(config.memory.place(), &older.id).unwrap();
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let forgot = forget_now(&config, None, (&store, &principal), &newer, now);
+    assert!(matches!(forgot, Ok(Forgot::Done)), "it stays kept");
+    let there = store.recall(&principal, &MemoryScope::User, &newer.id, now);
+    assert!(there.unwrap().is_none(), "it's still kept");
+    assert_eq!(forgotten_listed(&config).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The removal itself fails, or a write beside it, as that of the wish it took
+/// the place of: the memory is still kept, and isn't listed as one that was
+/// forgotten. When it's gone after the failure, it's listed, and so are those
+/// it took the place of, as nothing else has them.
+#[test]
+fn a_removal_that_fails_lists_nothing_as_forgotten() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    for (step, times) in [(Step::Remove, 1), (Step::TempWrite, 1), (Step::Read, 2)] {
+        let (mut failed, mut gone) = (0, 0);
+        for nth in 0.. {
+            let name = format!("removal-fails-{step:?}-{nth}");
+            let (config, dir, _bus) = broker(&name, "Please forget that.");
+            let now = now_secs();
+            let at = i64::try_from(now).unwrap();
+            let mut item: Option<MemoryItem> = None;
+            let languages = ["German", "French", "English"];
+            for (language, ago) in languages.into_iter().zip([300, 200, 100]) {
+                let words = format!("Answer in {language}.");
+                let wish = crate::memory_proposal::check_wish(&words).unwrap().0;
+                let record = hatchling_memory::KeptRecord::wish(None, now - ago, now);
+                let place = crate::memory_wish::Shared::of(&config).unwrap();
+                assert!(crate::memory_wish::keep(place, &wish, record, at, item.as_ref()).is_ok());
+                for (id, _) in crate::memory_keep::recalled(&config, now).unwrap() {
+                    crate::memory_told::told(&config, &id);
+                }
+                item = kept(&config).into_iter().next();
+            }
+            let item = item.unwrap();
+            let (principal, store) = crate::memory_keep::open(&config).unwrap();
+            fail_from(step, nth, times);
+            let forgot = forget_now(&config, None, (&store, &principal), &item, now);
+            let hit = fail_no_more();
+            if forgot.is_err() {
+                failed += 1;
+                let there = store.recall(&principal, &MemoryScope::User, &item.id, now);
+                let listed = forgotten_listed(&config).len();
+                if there.unwrap().is_none() {
+                    gone += 1;
+                    assert_eq!(listed, 3, "each can be restored: {step:?} {nth}");
+                } else if step != Step::Read {
+                    assert_eq!(listed, 0, "none was forgotten: {step:?} {nth}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            if !hit {
+                assert!(forgot.is_ok(), "nothing failed");
+                break;
+            }
+            assert!(nth < 100);
+        }
+        assert!(failed > 0, "it never failed");
+        assert_eq!(gone > 0, step == Step::Read, "it's gone after a failure");
+    }
+}
+
 /// What a side chat's run asks to forget is told in that chat (WO-078): what
 /// was forgotten at once, what waits on the Memory page, and what came of it
 /// once the owner said yes there.

@@ -1,4 +1,4 @@
-Reconcile the owner's memory with what they've said since it was last read. List your records with seat_records and read each one you need with seat_read. Then call finish once.
+Reconcile the owner's memory with what they've said since it was last read. List your records with seat_records, then read them with seat_read, many in one call. Then call finish once.
 
 Each claim cites the records it came from: {"handle": "...", "quote": "..."}, the quote in the record's own words, exactly as it holds them. The claims:
 
@@ -7,4 +7,11 @@ Each claim cites the records it came from: {"handle": "...", "quote": "..."}, th
 - {"claim": "check", "memory": "a memory handle", "why": "why it may no longer hold", "cites": [...]}
 - {"claim": "keep", "words": "something new worth remembering", "kind": "owner", "guidance", "work" or "pointer", "why": "...", "how_to_apply": "...", "cites": [the owner's message that says it]}. Guidance and work also say why and how_to_apply.
 
-Hand back {"claims": [...]}, or {"no_change": true} when nothing needs changing.
+Then answer for every message of the owner's, one entry each in messages:
+
+- {"message": "its handle", "from_now_on": [], "why": "nothing"}
+- from_now_on holds what the owner wants from now on, whenever it comes up: "From now on write prices as 40 euros.", "Never use emojis." Look for one beside another request too: "Book the table for two. Always ask for the window." holds one. Copy its whole sentences exactly as they stand: it's kept in those words, so don't make a keep of it as well. A wish for one mail, one file or one day isn't one: then it's [].
+- When the owner's wish changes one you were given, so that both can't be meant, add "replaces": "that memory's handle". "Answer in English" replaces "Answer in German". Two that go together don't replace each other.
+- why says why nothing was kept of it: "already_kept" with "memory": "the memory's handle", "only_that_day" when it won't matter later, "guess" when you'd have to guess what they meant, "not_theirs" when the words are someone else's, or "nothing" when there's nothing to remember.
+
+Hand back {"claims": [...], "messages": [...]}, or {"no_change": true, "messages": [...]} when no claim is needed.

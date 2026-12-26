@@ -853,15 +853,38 @@ fn forget_now_since(
     if !crate::memory_sealed::note_forgotten(place, item, now)? {
         return Ok(Forgot::Full);
     }
-    let removed = store.remove_as_read(principal, &MemoryScope::User, item);
-    if !matches!(removed, Ok(Rewrite::Done)) {
+    // The wishes it took the place of can be restored by themselves (WO-081).
+    let stay = crate::memory_stead::keep_restorable(place, (store, principal), item, now);
+    let removed = match &stay {
+        Ok(_) => store.remove_as_read(principal, &MemoryScope::User, item),
+        // What it took the place of can't be kept to be restored: nothing is
+        // forgotten.
+        Err(_) => Ok(Rewrite::Changed),
+    };
+    // After a failure it can be gone all the same. Then nothing but the list of
+    // what can be restored has it, or the wishes it took the place of.
+    let not_done = match &removed {
+        Ok(Rewrite::Done) => false,
+        Ok(Rewrite::Changed | Rewrite::Gone) => true,
+        Err(_) => matches!(
+            store.recall(principal, &MemoryScope::User, &item.id, now),
+            Ok(Some(_))
+        ),
+    };
+    if not_done {
         // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(place, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
+        // Of one that's gone already, only this list still has them.
+        if let (Ok(stay), Ok(Rewrite::Changed) | Err(_)) = (&stay, &removed) {
+            crate::memory_stead::not_forgotten(place, stay, now);
+        }
     }
+    let stay = stay?;
     match removed? {
         Rewrite::Done => {
+            crate::memory_stead::let_go((store, principal), &stay);
             turned_logged(place, &item.id);
             crate::memory_refused::refuse_logged(
                 &config.scheduler.owners(),
@@ -1084,9 +1107,11 @@ fn shortened(mut listed: ForgottenMemory, bytes: usize) -> ForgottenMemory {
     listed
 }
 
-/// Keeps `id`, a memory the agent forgot, again as it was: given to runs
-/// from the next, and its words may be kept automatically again. The
-/// owner's alone, from their Memory page.
+/// Keeps `id`, a memory the agent forgot, again as it was.
+///
+/// It's given to runs from the next, and its words may be kept automatically
+/// again. The owner's alone, from their Memory page. So is a lasting wish set aside for a
+/// newer one that's still kept (WO-081, [`crate::memory_stead`]).
 ///
 /// It's put back before it's let go from what may be restored, so one cut
 /// short loses nothing. One already kept under its id, as it was (a forget
@@ -1107,6 +1132,9 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
     let place = config.memory.place();
     let _forgetting = forgetting();
     let now = now_secs();
+    if let Some(answered) = back_from_aside(place, (&store, &principal), &id, now) {
+        return answered;
+    }
     let forgotten = match crate::memory_sealed::forgotten(place, now) {
         Ok(all) => match all.into_iter().find(|forgotten| forgotten.item.id == id) {
             Some(forgotten) => forgotten,
@@ -1150,6 +1178,33 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
     turned_logged(place, &id);
     tracing::info!(memory_id = %id, "a memory the agent forgot was restored");
     KeptResult::Restored
+}
+
+/// The owner's answer when `id` is a wish set aside, brought back or not: none
+/// when it isn't one.
+fn back_from_aside(
+    place: Place<'_>,
+    held: (&MemoryStore, &MemoryPrincipal),
+    id: &hatchling_memory::MemoryId,
+    now: u64,
+) -> Option<KeptResult> {
+    match crate::memory_stead::bring_back(held, id, now) {
+        Ok(None) => None,
+        Ok(Some(true)) => {
+            // From a forget of the other one cut short, it's there too.
+            if let Err(error) = crate::memory_sealed::take_forgotten(place, id, now) {
+                tracing::error!(%error, memory_id = %id, "a wish brought back is still listed as one to restore");
+            }
+            turned_logged(place, id);
+            tracing::info!(memory_id = %id, "a wish set aside was brought back");
+            Some(KeptResult::Restored)
+        }
+        Ok(Some(false)) => Some(KeptResult::Failed),
+        Err(error) => {
+            tracing::error!(%error, memory_id = %id, "a wish set aside wasn't brought back");
+            Some(KeptResult::Failed)
+        }
+    }
 }
 
 /// Notes that the memory `id` was forgotten or restored just now (#1147),

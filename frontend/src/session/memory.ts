@@ -37,6 +37,8 @@ export interface MemoryDetail {
     readonly due: boolean;
     /** The words of the memory it replaced. */
     readonly replaces: string | null;
+    /** The id of the wish it took the place of, while that one can be brought back (WO-081): its words are in `replaces`. */
+    readonly bringsBack: string | null;
     /** Whether Hatchling kept it automatically, from what the owner said, without their approval (WO-057). */
     readonly automatic: boolean;
     /** Whether the memory loop kept it or changed it (WO-058). */
@@ -55,6 +57,17 @@ export interface MemoryDetail {
      */
     readonly loopAsked: string | null;
 }
+/** Something the owner said that the memory loop left out (WO-081). */
+export interface LoopLeftView {
+    /** Why, in the page's words. */
+    readonly why: string;
+    /** The day they said it: null when that isn't known. */
+    readonly day: string | null;
+    /** Which of their messages it is: null when it isn't kept. */
+    readonly message: string | null;
+    /** What that message says, once they asked to see it: null before. */
+    readonly words: string | null;
+}
 /**
  * What the memory loop last did, and whether it runs (WO-058), as last read:
  * not yet, read, couldn't be, or no memory on this install.
@@ -72,6 +85,8 @@ export type MemoryLoopView = {
      * server than the one in use (#806), in the page's words: null when none.
      */
     readonly elsewhere: string | null;
+    /** What it left out, the newest first (WO-081). */
+    readonly left: readonly LoopLeftView[];
     /**
      * Whether it may give the model server in use any message: offered once
      * some wait, and while it's on. Null otherwise.
@@ -326,6 +341,8 @@ export interface MemoryDetailsPort {
     setLoop(on: boolean): Promise<CommandResult>;
     /** Whether the memory loop may give `server` any message, or only those that went to it (#806): only the owner's own click sets it. */
     setLoopReads(server: string, on: boolean): Promise<CommandResult>;
+    /** Show what the owner's message `id`, that the memory loop left something of out, says (WO-081). */
+    showLeft(id: string): Promise<CommandResult>;
     /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. */
     runLoop(): Promise<CommandResult>;
     /** The owner's memory as one document (WO-059), as last read. */

@@ -188,7 +188,10 @@ impl ConversationStore<'_> {
     ///
     /// The numbers move by whole rounds of slots, so what's past those says how
     /// far ahead of the index it was written, also when a stop came after it
-    /// was moved and the index wasn't.
+    /// was moved and the index wasn't. Any other distance is that of one moved
+    /// before a stop, and answered since beside the index as it was: it's
+    /// written as over now, as the index may move by fewer rounds than it did,
+    /// or not at all.
     ///
     /// # Errors
     ///
@@ -198,17 +201,20 @@ impl ConversationStore<'_> {
         let Some(Ok(carried)) = Self::read_json::<Carried>(vault, CARRIED)? else {
             return Ok(());
         };
-        let ahead = carried
-            .next
-            .checked_sub(index.next)
-            .map(|ahead| ahead % index.slots);
-        // Kept for the next exchange at the most.
-        let Some(ahead @ 0..=1) = ahead else {
+        let Some(ahead) = carried.next.checked_sub(index.next) else {
             return Ok(());
         };
-        let carried = Carried {
-            next: next.saturating_add(ahead),
-            ..carried
+        let carried = match ahead % index.slots {
+            // Kept for the next exchange at the most.
+            ahead @ 0..=1 => Carried {
+                next: next.saturating_add(ahead),
+                ..carried
+            },
+            _ => Carried {
+                next: 0,
+                records: Vec::new(),
+                ..carried
+            },
         };
         Self::write_side(vault, CARRIED, &carried.fitted()?)
     }

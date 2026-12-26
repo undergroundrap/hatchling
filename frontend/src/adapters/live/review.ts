@@ -48,7 +48,7 @@ const OUTCOMES: Readonly<Record<ReviewItem['state'], string>> = {
     waiting: '',
     approved: 'You approved it. It’s applied the next time that work runs, once Hatchling has checked nothing it would change has changed.',
     rejected: 'You rejected it. Nothing changed.',
-    stale: 'What it would change has changed since, so it won’t be applied.',
+    stale: 'This isn’t needed any more: it has been kept since, or what it would change has changed.',
 };
 const APPROVED = 'Approved. It’s applied the next time that work runs.';
 /** A memory approved: the broker kept it as it was approved. */

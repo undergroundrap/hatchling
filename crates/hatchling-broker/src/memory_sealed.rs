@@ -966,6 +966,23 @@ pub(crate) fn remove_empty(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// Damages the memory `id` where it stands: for a test of one that can't be
+/// read.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+#[cfg(test)]
+pub fn damage(place: Place<'_>, id: &MemoryId) -> Result<(), hatchling_memory::Error> {
+    let sealed = published(place)?;
+    for space in sealed.spaces()? {
+        if sealed.ids(&space)?.contains(id) {
+            sealed.put(&space, id, b"{")?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes `bytes` as the list of what the agent forgot: for a test of one
 /// that can't be read (#1143).
 ///

@@ -240,12 +240,20 @@ fn provenance(item: &MemoryItem) -> String {
                 .kind
                 .map_or_else(String::new, |kind| format!("{}; ", kind_words(kind))),
             crate::utc_day(record.kept_at_secs),
-            match record.kept_by {
-                crate::KeptBy::Owner => ", approved by the owner",
+            match (record.kept_by, record.said_at_secs) {
+                (crate::KeptBy::Owner, _) => String::from(", approved by the owner"),
+                // A lasting wish, word for word (WO-081): with its day, a run
+                // sees which of two is the newer.
+                (crate::KeptBy::Automatic, Some(said)) => format!(
+                    " in the owner's own words, said in chat on {}",
+                    crate::utc_day(said)
+                ),
                 // What the owner said this turn, kept by the broker's rule
                 // (WO-057): read as unapproved, models doubted the owner's
                 // own words (#1113).
-                crate::KeptBy::Automatic => " from what the owner said in chat",
+                (crate::KeptBy::Automatic, None) => {
+                    String::from(" from what the owner said in chat")
+                }
             },
             crate::utc_day(record.confirmed_at_secs)
         ),

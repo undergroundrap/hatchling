@@ -36,6 +36,27 @@ pub fn machine_stamp(at: Timestamp) -> String {
     )
 }
 
+/// The day of `at`, in Unix seconds, on this machine's calendar, as someone
+/// says it: `18 December`. The year too, of another than `now`'s.
+#[must_use]
+pub fn day(at: i64, now: Timestamp) -> String {
+    let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+    Timestamp::from_second(at).map_or_else(
+        |_| String::from("a day that isn't known"),
+        |at| day_of(&at.to_zoned(zone.clone()), &now.to_zoned(zone)),
+    )
+}
+
+/// `day`, as it's said on `today`.
+fn day_of(day: &jiff::Zoned, today: &jiff::Zoned) -> String {
+    let format = if day.year() == today.year() {
+        "%-d %B"
+    } else {
+        "%-d %B %Y"
+    };
+    day.strftime(format).to_string()
+}
+
 /// The day of `at`, in Unix seconds, on this machine's calendar, and how
 /// long before `now` it was, as someone says it: `18 December, 6 days ago`.
 /// The year too, of another than `now`'s.
@@ -51,11 +72,7 @@ fn day_and_age_in(at: i64, now: Timestamp, zone: &TimeZone) -> String {
         return String::from("a day that isn't known");
     };
     let (day, today) = (at.to_zoned(zone.clone()), now.to_zoned(zone.clone()));
-    let said = if day.year() == today.year() {
-        day.strftime("%-d %B")
-    } else {
-        day.strftime("%-d %B %Y")
-    };
+    let said = day_of(&day, &today);
     let ago = today
         .date()
         .since(day.date())
@@ -133,7 +150,9 @@ mod tests {
             let at = now.as_second() - ago;
             assert_eq!(day_and_age(at, now), day_and_age_in(at, now, &zone));
         }
-        assert!(day_and_age(now.as_second(), now).ends_with(" December, today"));
+        let today = day(now.as_second(), now);
+        assert!(today.ends_with(" December"));
+        assert_eq!(day_and_age(now.as_second(), now), format!("{today}, today"));
     }
 
     #[test]

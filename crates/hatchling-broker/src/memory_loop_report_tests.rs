@@ -1,4 +1,7 @@
-use hatchling_core::ui::{Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopDropped, LoopReport};
+use hatchling_core::ui::{
+    Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopAnswers, LoopDropped, LoopLeft, LoopLeftWhy,
+    LoopReport,
+};
 use hatchling_memory::{KeptRecord, MemoryId};
 use hatchling_scheduler::background::Store as _;
 use hatchling_vault::MasterKey;
@@ -31,7 +34,7 @@ fn broker(name: &str) -> (Config, std::path::PathBuf, MasterKey) {
 
 fn report(config: &Config, key: &MasterKey, op: &KeptOp) -> Option<LoopReport> {
     if let KeptResult::Loop { report } = handle(config, key, op) {
-        Some(report)
+        Some(*report)
     } else {
         None
     }
@@ -83,6 +86,16 @@ fn the_report_says_what_the_last_run_did() {
         }),
         "on, and never run"
     );
+    let answers = LoopAnswers {
+        found: 3,
+        unanswered: 1,
+        ..LoopAnswers::default()
+    };
+    let left = vec![LoopLeft {
+        why: LoopLeftWhy::Unanswered,
+        at: Some(1_794_000_000),
+        message: Some(String::from("said/1025")),
+    }];
     let ran = LoopState {
         last_run: Some(1_795_000_000),
         applied: Applied {
@@ -98,10 +111,12 @@ fn the_report_says_what_the_last_run_did() {
                 unsaid: 5,
                 ..LoopDropped::default()
             },
+            answers,
             stale: 8,
             failed: 9,
         },
         more: true,
+        left: left.clone(),
         ..LoopState::default()
     };
     crate::memory_apply::keep_state(&config.scheduler, &key, &ran).unwrap();
@@ -124,6 +139,8 @@ fn the_report_says_what_the_last_run_did() {
                 ..LoopDropped::default()
             },
             more: true,
+            answers,
+            left,
             ..LoopReport::default()
         })
     );

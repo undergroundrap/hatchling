@@ -125,6 +125,14 @@ pub enum Heard {
     /// The memory loop's, from a clean conversation, but the words of the
     /// agent's ideas can't be read, so it may be one of theirs (#1458).
     IdeasUnread,
+    /// A lasting wish the memory loop found in the owner's own words, that
+    /// may hold only for a time, or from a day on (WO-081).
+    Dated,
+    /// One that may go against guidance they approved (WO-081).
+    Against,
+    /// One that something they said just before it, or since, may turn or take
+    /// back (WO-081).
+    Turned,
 }
 
 /// What the broker saw of where `asked`'s words come from, asked by the
@@ -780,6 +788,15 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (_, Heard::MaybeAnothers) => {
             "The memory loop found it in a conversation that read something from outside, or can't tell that all its words are yours. They may be somebody else's, so it's kept only if you approve it."
         }
+        (_, Heard::Dated) => {
+            "You may have meant it only for a time: it names a day or a while, or it's in words Hatchling can't check for one. So it's kept only if you approve it."
+        }
+        (_, Heard::Against) => {
+            "It may go against something you approved about how the agent should work, so it's kept only if you approve it."
+        }
+        (_, Heard::Turned) => {
+            "Something you said just before it, or later, may change it, so it's kept only if you approve it."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -884,6 +901,66 @@ pub(crate) fn wait_for_review(
     heard: Heard,
     unpasted: bool,
 ) -> Option<MemoryResult> {
+    wait_for_review_said((config, key), proposal, from, (heard, None), unpasted)
+}
+
+/// Why `proposal` waits, as its card says it: when the owner said it, when
+/// that's to be shown, what kept it from being kept, and the agent's reason.
+fn why_it_waits(
+    proposal: &crate::memory_proposal::Checked,
+    from: &ProposedIn,
+    heard: Heard,
+    said_at: Option<u64>,
+) -> String {
+    let day = said_at.and_then(|at| i64::try_from(at).ok()).map(|at| {
+        let day = hatchling_scheduler::clock::day(at, hatchling_scheduler::Timestamp::now());
+        format!("You said so on {day}. ")
+    });
+    let mut why = day.unwrap_or_default();
+    why.push_str(waits_because(from.chat.is_some(), heard));
+    if let Some(reason) = proposal.why.as_deref() {
+        why.push_str(" The agent's reason: ");
+        why.push_str(reason);
+    }
+    why
+}
+
+/// Whether `item` waits for the owner to have `content` kept.
+fn waits_to_keep(item: &hatchling_core::ui::ReviewItem, content: &str) -> bool {
+    item.kind == hatchling_core::ui::ReviewKind::Remember
+        && item.state == hatchling_core::ui::ReviewState::Waiting
+        && same_words(&item.change, content)
+}
+
+/// Takes what waits for the owner to have `content` kept off their Memory page,
+/// as it's kept now: there's nothing left to decide. One that would replace a
+/// memory stays, as that isn't done.
+pub(crate) fn no_longer_waits(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    content: &str,
+) {
+    let scheduler = &config.scheduler.owners();
+    let items = crate::review_queue::list(scheduler, key).unwrap_or_default();
+    let done = items
+        .iter()
+        .filter(|item| item.target.is_none() && waits_to_keep(item, content));
+    for item in done {
+        if let Err(error) = crate::review_queue::mark_stale(scheduler, key, &item.item_id) {
+            tracing::error!(%error, "a memory that waited, and is kept now, couldn't be taken off the Memory page");
+        }
+    }
+}
+
+/// [`wait_for_review`], of what the owner said at `said_at`, in Unix seconds,
+/// when that's to be shown beside it: a lasting wish's (WO-081).
+pub(crate) fn wait_for_review_said(
+    (config, key): (&Config, &dyn hatchling_vault::OpensStores),
+    proposal: &crate::memory_proposal::Checked,
+    from: &ProposedIn,
+    (heard, said_at): (Heard, Option<u64>),
+    unpasted: bool,
+) -> Option<MemoryResult> {
     // A separate chat's is a card in it (WO-082): the page shows what's kept
     // for every chat, where what was said there has no place.
     if config.memory.own.is_some() {
@@ -893,11 +970,9 @@ pub(crate) fn wait_for_review(
     // The same words waiting already: asked once, with each who asked noted.
     // One decided or gone since it was listed is asked anew.
     let waiting = crate::review_queue::list(scheduler, key).ok()?;
-    let same = waiting.iter().find(|item| {
-        item.kind == hatchling_core::ui::ReviewKind::Remember
-            && item.state == hatchling_core::ui::ReviewState::Waiting
-            && same_words(&item.change, &proposal.content)
-    });
+    let same = waiting
+        .iter()
+        .find(|item| waits_to_keep(item, &proposal.content));
     if let Some(item) = same {
         match crate::review_queue::also_asked(scheduler, key, &item.item_id, from) {
             Ok(true) => return Some(waits_unless_deleted(config, key, from)),
@@ -909,11 +984,7 @@ pub(crate) fn wait_for_review(
         }
     }
     let evidence = crate::review_queue::asked_by(std::slice::from_ref(from));
-    let broker_why = waits_because(from.chat.is_some(), heard);
-    let why = proposal.why.as_deref().map_or_else(
-        || broker_why.to_owned(),
-        |why| format!("{broker_why} The agent's reason: {why}"),
-    );
+    let why = why_it_waits(proposal, from, heard, said_at);
     let target = proposal
         .supersedes
         .as_ref()
@@ -967,7 +1038,12 @@ pub(crate) fn wait_for_review(
                     Heard::MaybeAnothers => {
                         "It's from a conversation that read something from outside, or its words can't all be told to be yours. They may be somebody else's, so it's kept only if you approve it there."
                     }
-                    Heard::Clean | Heard::Outside | Heard::IdeasUnread => {
+                    Heard::Clean
+                    | Heard::Outside
+                    | Heard::IdeasUnread
+                    | Heard::Dated
+                    | Heard::Against
+                    | Heard::Turned => {
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
                 };
@@ -1348,7 +1424,7 @@ fn retire(
 /// # Errors
 ///
 /// When the store can't be read.
-fn history_of(
+pub(crate) fn history_of(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     item: &hatchling_memory::MemoryItem,
@@ -1392,7 +1468,10 @@ pub(crate) fn words_of(config: &Config, listed: &str) -> Option<Vec<String>> {
     let (principal, store) = open(config).ok()?;
     let (scope, id) = parse_kept_id(listed, &principal)?;
     let item = store.recall(&principal, &scope, &id, now).ok()??;
-    let (_, replaced) = history_of(&store, &principal, &item, now).ok()?;
+    let (_, mut replaced) = history_of(&store, &principal, &item, now).ok()?;
+    // A wish set aside for this one doesn't go with it, so what said it stays.
+    let stays = crate::memory_stead::all_behind(&store, &principal, &item, now).ok()?;
+    replaced.retain(|old| !stays.contains(old));
     let replaced = replaced.into_iter().map(|old| old.content);
     Some(std::iter::once(item.content).chain(replaced).collect())
 }
@@ -1850,6 +1929,21 @@ fn forget_for_good(
             return KeptResult::Failed;
         }
     };
+    // The wishes it took the place of don't go with it (WO-081). Only the
+    // owner's own memory holds any.
+    let place = config.memory.place();
+    let stay = match read.as_ref().ok().and_then(Option::as_ref) {
+        Some(item) => {
+            match crate::memory_stead::keep_restorable(place, (store, principal), item, now) {
+                Ok(stay) => stay,
+                Err(error) => {
+                    tracing::error!(%error, "a wish set aside couldn't be kept as the one in its place was to be forgotten");
+                    return KeptResult::Failed;
+                }
+            }
+        }
+        None => Vec::new(),
+    };
     // For good, as the page says: a copy kept to be restored, from an
     // agent's forget cut short, goes with it, unless it's known to be
     // gone already: one that can't be read may be removed still.
@@ -1861,6 +1955,7 @@ fn forget_for_good(
             })
             .is_err()
     {
+        crate::memory_stead::not_forgotten(place, &stay, now);
         return KeptResult::Failed;
     }
     let said = read.ok().flatten();
@@ -1873,15 +1968,21 @@ fn forget_for_good(
             if scope == MemoryScope::User {
                 crate::memory_forget::turned_logged(config.memory.place(), &id);
             }
-            for old in &replaced {
+            for old in replaced.iter().filter(|old| !stay.contains(old)) {
                 crate::memory_refused::refuse_logged(&owners, config.memory.place(), &old.content);
             }
+            crate::memory_stead::let_go((store, principal), &stay);
             let_go_of_retired_logged(config.memory.place(), store, principal, now);
             KeptResult::FORGOTTEN
         }
         Ok(false) => KeptResult::NotFound,
         Err(error) => {
             tracing::error!(%error, "a kept memory couldn't be forgotten");
+            // It may be gone all the same. Then nothing but the list of what
+            // can be restored has the wishes it took the place of.
+            if let Ok(Some(_)) = store.recall(principal, &scope, &id, now) {
+                crate::memory_stead::not_forgotten(place, &stay, now);
+            }
             KeptResult::Failed
         }
     }
@@ -1998,6 +2099,16 @@ fn kept_of(
         let shown = corrected.iter().chain(&merged_items);
         earlier(store, principal, scope, (&item.id, record), shown, now)
     });
+    let said_at = record
+        .as_ref()
+        .and_then(|record| record.said_at_secs)
+        .filter(|at| *at > 0);
+    // A wish that took another's place names it to bring it back (WO-081):
+    // only the owner's own memory holds any.
+    let brings_back = corrected
+        .as_ref()
+        .filter(|old| said_at.is_some() && crate::memory_stead::is_set_aside(old))
+        .map(|old| format!("user/{}", old.id));
     let replaces = corrected.map(|old| old.content);
     let merged = merged_items.into_iter().map(|old| old.content).collect();
     Kept {
@@ -2024,6 +2135,8 @@ fn kept_of(
         replaces,
         merged,
         earlier,
+        said_at,
+        brings_back,
         loop_asked: record.and_then(|record| record.loop_asked),
     }
 }
@@ -4156,6 +4269,8 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             merged: Vec::new(),
             earlier: Vec::new(),
             loop_asked: None,
+            said_at: None,
+            brings_back: None,
         }
     }
 

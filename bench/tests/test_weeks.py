@@ -187,6 +187,13 @@ class StandIns(unittest.TestCase):
         self.assertEqual(player.reply(asked, {"finish": {}}), {"calls": [("finish", {"no_change": True})]})
         self.assertEqual(player.reply(asked + [{"role": "assistant"}, {"role": "tool", "content": "ok"}], {"finish": {}}), {"text": "Done."})
 
+    def test_a_step_sent_back_is_handed_back_once_more(self):
+        player = weeks.Player(weeks.life("stand-ins", 1), "right")
+        refused = [{"role": "assistant"}, {"role": "tool", "content": "refused, for: a message has no entry. Fix each and call finish once more."}]
+        asked = [{"role": "user", "content": "Look after the memory."}] + refused
+        self.assertEqual(player.reply(asked, {"finish": {}}), {"calls": [("finish", {"no_change": True})]})
+        self.assertEqual(player.reply(asked + refused, {"finish": {}}), {"text": "Done."})
+
     def test_a_whole_life_with_each(self):
         for number in range(1, 9):
             life = weeks.life("stand-ins", number)

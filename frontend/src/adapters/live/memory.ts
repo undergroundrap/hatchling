@@ -9,7 +9,7 @@ import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
 import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
-import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, SaidKept, UiEvent } from './protocol/generated.js';
+import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopLeft, LoopReport, MemoryUsage, SaidKept, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 /** What the broker says became of the owner's messages as a memory was forgotten (WO-081). */
 interface Went {
@@ -69,6 +69,23 @@ function leftOut(report: LoopReport): string {
     const all = parts.reduce((sum, [n]) => sum + n, 0);
     return all === 0 ? '' : ` It left out ${all}: ${parts.map(([n, why]) => `${n} ${why}`).join(', ')}.`;
 }
+/** Why the memory loop left something out (WO-081), in the page's words. */
+const LEFT: Readonly<Record<LoopLeft['why'], string>> = {
+    only_that_day: 'It mattered that day, not later.',
+    guess: 'Keeping it would have been a guess.',
+    not_theirs: 'The words may not be your own.',
+    unsaid: 'What it would have kept isn’t quite what you said.',
+    refused: 'You’d said no to it.',
+    secret: 'It held a secret.',
+    unfit: 'It isn’t worded so it can be kept.',
+    unanswered: 'It passed over this message twice.',
+};
+/** The messages the memory loop passed over, or that may be pasted (WO-081), in the page's words: empty when none. */
+function passedOver(report: LoopReport): string {
+    const again = report.answers?.again ?? 0, unanswered = report.answers?.unanswered ?? 0, pasted = report.answers?.pasted ?? 0;
+    const count = (n: number): string => n === 1 ? '1 message' : `${n} messages`;
+    return `${again === 0 ? '' : ` It passed over ${count(again)}, and reads ${again === 1 ? 'it' : 'them'} once more the next night.`}${unanswered === 0 ? '' : ` It passed over ${count(unanswered)} twice, and doesn’t read ${unanswered === 1 ? 'it' : 'them'} again.`}${pasted === 0 ? '' : ` ${pasted === 1 ? '1 message was' : `${pasted} messages were`} long, or in three or more parts, so ${pasted === 1 ? 'it' : 'they'} may be pasted text, and ${pasted === 1 ? 'wasn’t' : 'weren’t'} read as your own words.`}`;
+}
 /**
  * What the memory loop last did, in the page's words (WO-058): "Tidied 2
  * hours ago: merged 2, corrected 1." Only its counts, never what it read.
@@ -88,7 +105,7 @@ export function loopSaid(report: LoopReport, now: number): string {
     const did = parts.filter(([n]) => n > 0).map(([, words]) => words);
     // Applied nothing: what it proposed and Hatchling refused isn't "nothing
     // needed changing" (#857).
-    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.${leftOut(report)}${report.more ? ' It hasn’t read everything yet.' : ''}`;
+    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.${leftOut(report)}${passedOver(report)}${report.more ? ' It hasn’t read everything yet.' : ''}`;
 }
 /** A model server's `host:port` as the page names it: its host, and its port when that says more. */
 export function serverNamed(server: string): string {
@@ -231,7 +248,8 @@ function originOf(kept: Kept): string {
         case 'approval': return 'Approved by you';
         case 'not_recorded': return 'Where it came from isn’t recorded';
         case 'edit': return 'Written by you in your MEMORY file';
-        case 'loop': return 'Kept by the memory loop';
+        // In the owner's own words (WO-081), it says when they said them.
+        case 'loop': return typeof kept.said_at === 'number' ? `Kept by the memory loop: you said so on ${dayOf(kept.said_at)}` : 'Kept by the memory loop';
     }
 }
 /** What the Memory page says of a kept memory beyond its words. */
@@ -247,6 +265,7 @@ export function detailOf(kept: Kept): MemoryDetail {
         confirmed: kept.confirmed_at === undefined || kept.confirmed_at === null || kept.confirmed_at === kept.kept_at ? null : `Last confirmed ${dayOf(kept.confirmed_at)}`,
         due: kept.due ?? false,
         replaces: kept.replaces ?? null,
+        bringsBack: kept.brings_back ?? null,
         automatic: kept.kept_by === 'automatic',
         // The memory loop's (WO-058): it says so since v28 (WO-062); before,
         // kept automatically by a background run. A chat's is from its chat,
@@ -273,6 +292,10 @@ export interface SaidBeside {
     stayed(alike: number, messages: readonly SaidKept[]): void;
     /** Whether any is kept. */
     isAny(): boolean;
+    /** Reads what the message `id` says, so that `shown` gives it. */
+    show(id: string): Promise<CommandResult>;
+    /** What the message `id` says, once it was read and as long as it's there. */
+    shown(id: string): string | null;
 }
 export class LiveMemory implements MemoryDetailsPort {
     readonly #client: LiveClient;
@@ -300,7 +323,7 @@ export class LiveMemory implements MemoryDetailsPort {
     readonly #said: SaidBeside;
     /** The hosted model's server the loop's report named last, whose say over the owner's messages is theirs to give (#806). */
     #server: string | null = null;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000), said: SaidBeside = { stayed: () => undefined, isAny: () => false }) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000), said: SaidBeside = { stayed: () => undefined, isAny: () => false, show: () => Promise.resolve({ ok: false, message: '' }), shown: () => null }) {
         this.#client = client;
         this.#said = said;
         this.#changed = changed;
@@ -379,6 +402,10 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#forgotten = outcome?.result === 'recently_forgotten' ? { kind: 'read', entries: outcome.forgotten.map(forgottenOf) } : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
         this.#changed();
     }
+    /** Whether `id` is a wish set aside for one that's kept, which can be brought back (WO-081). */
+    isBehind(id: string): boolean {
+        return [...this.#details.values()].some(({ bringsBack }) => bringsBack === id);
+    }
     async restore(id: string): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'restore', id });
         if (typeof outcome === 'string')
@@ -395,9 +422,12 @@ export class LiveMemory implements MemoryDetailsPort {
     /** Off, the server's say is offered while some wait for it, and while messages are kept that a search for it holds back (WO-081). */
     loop(): MemoryLoopView {
         const loop = this.#loop, server = this.#server;
-        if (loop.kind === 'read' && loop.reads === null && server !== null && this.#said.isAny())
-            return { ...loop, reads: { server, name: serverNamed(server), on: false } };
-        return loop;
+        if (loop.kind !== 'read')
+            return loop;
+        const left = loop.left.map(each => ({ ...each, words: each.message === null ? null : this.#said.shown(each.message) }));
+        if (loop.reads === null && server !== null && this.#said.isAny())
+            return { ...loop, left, reads: { server, name: serverNamed(server), on: false } };
+        return { ...loop, left };
     }
     async setLoop(on: boolean): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'set_loop', on });
@@ -477,7 +507,16 @@ export class LiveMemory implements MemoryDetailsPort {
         const server = this.#server = report.server ?? null;
         const on = report.reads_all === true;
         const reads = server !== null && (on || elsewhere !== null) ? { server, name: serverNamed(server), on } : null;
-        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), elsewhere, reads };
+        const left = (report.left ?? []).toReversed().map(each => ({
+            why: LEFT[each.why],
+            day: typeof each.at === 'number' ? dayOf(each.at) : null,
+            message: each.message ?? null,
+            words: null,
+        }));
+        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), elsewhere, left, reads };
+    }
+    async showLeft(id: string): Promise<CommandResult> {
+        return await this.#said.show(id);
     }
     /** What the memory loop last did, as the broker says it (WO-058). */
     async #readLoop(): Promise<void> {
