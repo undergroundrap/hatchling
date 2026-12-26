@@ -2169,8 +2169,9 @@ fn a_damaged_wish_behind_another_stops_no_forget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The removal itself fails, or a write beside it: the memory is still kept,
-/// and isn't listed as one that was forgotten.
+/// The removal itself fails, or a write beside it, as that of the wish it took
+/// the place of: the memory is still kept, and isn't listed as one that was
+/// forgotten.
 #[test]
 fn a_removal_that_fails_lists_nothing_as_forgotten() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
@@ -2181,11 +2182,20 @@ fn a_removal_that_fails_lists_nothing_as_forgotten() {
             let (config, dir, _bus) = broker(&name, "Please forget that.");
             let now = now_secs();
             let at = i64::try_from(now).unwrap();
-            let (tea, _) = crate::memory_proposal::check_wish("Answer in English.").unwrap();
-            let record = hatchling_memory::KeptRecord::wish(None, now - 100, now);
-            let place = crate::memory_wish::Shared::of(&config).unwrap();
-            assert!(crate::memory_wish::keep(place, &tea, record, at, None).is_ok());
-            let item = kept(&config).into_iter().next().unwrap();
+            let mut item: Option<MemoryItem> = None;
+            let languages = ["German", "French", "English"];
+            for (language, ago) in languages.into_iter().zip([300, 200, 100]) {
+                let words = format!("Answer in {language}.");
+                let wish = crate::memory_proposal::check_wish(&words).unwrap().0;
+                let record = hatchling_memory::KeptRecord::wish(None, now - ago, now);
+                let place = crate::memory_wish::Shared::of(&config).unwrap();
+                assert!(crate::memory_wish::keep(place, &wish, record, at, item.as_ref()).is_ok());
+                for (id, _) in crate::memory_keep::recalled(&config, now).unwrap() {
+                    crate::memory_told::told(&config, &id);
+                }
+                item = kept(&config).into_iter().next();
+            }
+            let item = item.unwrap();
             let (principal, store) = crate::memory_keep::open(&config).unwrap();
             fail_from(step, nth, 1);
             let forgot = forget_now(&config, None, (&store, &principal), &item, now);

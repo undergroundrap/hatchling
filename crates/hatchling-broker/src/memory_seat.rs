@@ -660,7 +660,8 @@ impl MemoryRun<'_, '_> {
         let given: BTreeSet<u64> = there
             .iter()
             .filter(|(number, there)| {
-                self.reads.unread.contains(&(*number, true)) && self.read(*number, &there.exchange)
+                // It has the words of those alone that it could read.
+                self.read(*number, &there.exchange)
             })
             .map(|(number, _)| *number)
             .collect();

@@ -866,6 +866,10 @@ fn forget_now_since(
         if let Err(error) = crate::memory_sealed::take_forgotten(place, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
+        // Of one that's gone already, only this list still has them.
+        if let (Ok(stay), Ok(Rewrite::Changed) | Err(_)) = (&stay, &removed) {
+            crate::memory_stead::not_forgotten(place, stay, now);
+        }
     }
     let stay = stay?;
     match removed? {

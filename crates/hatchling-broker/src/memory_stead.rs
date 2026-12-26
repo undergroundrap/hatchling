@@ -228,11 +228,29 @@ pub(crate) fn keep_restorable(
         let Some(kept) = chosen(older) else {
             continue;
         };
-        if !crate::memory_sealed::note_forgotten(place, &kept, now)? {
-            tracing::warn!(memory_id = %older.id, "a wish set aside goes with the one that took its place: no more can be kept to be restored");
+        match crate::memory_sealed::note_forgotten(place, &kept, now) {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(memory_id = %older.id, "a wish set aside goes with the one that took its place: no more can be kept to be restored");
+            }
+            Err(error) => {
+                not_forgotten(place, &all, now);
+                return Err(error);
+            }
         }
     }
     Ok(all)
+}
+
+/// Takes `set_aside` out of what can be restored again, when what took their
+/// place wasn't forgotten after all: nor were they. The caller holds the
+/// forget lock.
+pub(crate) fn not_forgotten(place: Place<'_>, set_aside: &[MemoryItem], now: u64) {
+    for older in set_aside {
+        if let Err(error) = crate::memory_sealed::take_forgotten(place, &older.id, now) {
+            tracing::error!(%error, "a wish set aside is listed as forgotten, and isn't");
+        }
+    }
 }
 
 /// Removes `set_aside` from the store, once [`keep_restorable`] kept them and

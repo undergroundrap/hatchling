@@ -693,6 +693,83 @@ fn what_the_run_makes_of_a_wish_waits_as_that_does() {
     }
 }
 
+/// What the run was given whole after a wish, it chose with: though it says a word
+/// of the wish, it holds nothing back.
+#[test]
+fn a_later_message_the_run_was_given_holds_nothing_back() {
+    let mut owner = Owner::new("wish-heard");
+    owner.sends(WISH, false);
+    owner.sends("The prices of the chairs look good.", false);
+    owner.new_conversation();
+    let mut run = owner.run();
+    let said = answers(&[answer(0, &[WISH], None), answer(1, &[], Some("nothing"))]);
+    let applied = ends(&mut run, &said, "run-1");
+    assert_eq!((applied.kept, applied.waiting), (1, 0));
+}
+
+/// A wish waits beside guidance of the owner's that shares a word with it, and not
+/// beside what else is kept of them.
+#[test]
+fn only_guidance_holds_a_wish_back() {
+    use hatchling_memory::MemoryKind;
+    for (kind, came) in [(MemoryKind::Guidance, (0, 1)), (MemoryKind::Owner, (1, 0))] {
+        let mut owner = Owner::new(&format!("wish-beside-{kind:?}"));
+        let words = "Never write prices with the sign.";
+        let mut proposal = crate::memory_proposal::check_wish(words).unwrap().0;
+        proposal.kind = kind;
+        let now = unix_now();
+        let record = hatchling_memory::KeptRecord::owner_words(now);
+        let at = i64::try_from(now).unwrap();
+        crate::memory_keep::keep_as(&owner.config, &proposal, record, at, None).unwrap();
+        owner.sends(WISH, false);
+        owner.new_conversation();
+        let mut run = owner.run();
+        let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+        assert_eq!((applied.kept, applied.waiting), came, "{kind:?}");
+    }
+}
+
+/// A wish that waits says on its card when the owner said it, and nothing when
+/// that isn't known.
+#[test]
+fn a_wish_that_waits_says_the_day_it_was_said() {
+    for (dated, name) in [(true, "wish-day"), (false, "wish-no-day")] {
+        let mut owner = Owner::new(name);
+        owner.reads_outside();
+        if dated {
+            owner.sends(WISH, true);
+        } else {
+            owner.says(WISH);
+        }
+        owner.new_conversation();
+        let mut run = owner.run();
+        let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+        drop(run);
+        assert_eq!((applied.kept, applied.waiting), (0, 1));
+        let waits = crate::review_queue::list(&owner.config.scheduler.owners(), owner.key);
+        let says: Vec<bool> = waits
+            .unwrap()
+            .iter()
+            .map(|item| item.why.starts_with("You said so on "))
+            .collect();
+        assert_eq!(says, [dated]);
+    }
+}
+
+/// While the skill descriptions the broker holds can't be read, what the owner
+/// wrote can't be told from them: a wish waits.
+#[test]
+fn a_wish_waits_while_the_skills_descriptions_cant_be_read() {
+    let mut owner = Owner::new("wish-described");
+    owner.reads_outside();
+    owner.sends(WISH, false);
+    owner.new_conversation();
+    let mut run = owner.run();
+    owner.store().spoil_described().unwrap();
+    let applied = ends(&mut run, &answers(&[answer(0, &[WISH], None)]), "run-1");
+    assert_eq!((applied.kept, applied.waiting), (0, 1));
+}
+
 /// Once a wish is kept, a card that asks for its words is taken away, and no
 /// other: nor one that asks for them in another memory's place.
 #[test]

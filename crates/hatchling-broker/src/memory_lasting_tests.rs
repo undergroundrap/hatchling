@@ -1,11 +1,14 @@
 use super::*;
 
-/// Each of `wishes` is taken as `lasting`. Which one isn't is said by its
-/// place in the list.
+/// Each of `wishes` is taken as `lasting`. Those that aren't are named by their
+/// places in the list.
 fn all_are(wishes: &[&str], lasting: bool) {
-    for (at, wish) in wishes.iter().enumerate() {
-        assert_eq!(is_lasting(wish), lasting, "wish {at}");
-    }
+    let each = wishes.iter().enumerate();
+    let others: Vec<usize> = each
+        .filter(|(_, wish)| is_lasting(wish) != lasting)
+        .map(|(at, _)| at)
+        .collect();
+    assert!(others.is_empty(), "wishes {others:?}");
 }
 
 #[test]
@@ -154,6 +157,13 @@ fn a_wish_with_no_time_in_it_is_lasting() {
             "Don't fall back to English.",
             "Never suggest fall colours.",
             "Write phone numbers as 555-12-34.",
+            "Write phone numbers as 555-1234.",
+            "Round prices up from 2.60.",
+            "Round prices up from 40.20.",
+            "Round prices up from 25.00.",
+            "Round fractions up from 45/60.",
+            "Change my times from am to pm.",
+            "Keep the packing list up-to-date.",
             "From now on 19:30, please, like on a station clock.",
             "Write 19:30, please, like on a station clock. That goes for everything you write me: am and pm only mix me up.",
             "No am and pm for me, ever, they only mix me up. 19:30, like on a station clock.",
@@ -183,6 +193,14 @@ fn a_wish_in_another_language_isnt_told_to_be_lasting() {
         ],
         false,
     );
+}
+
+/// A name or a "Danke!" beside a wish holds no time. Two words that don't read as
+/// English may.
+#[test]
+fn a_piece_of_two_words_is_told_by_itself() {
+    all_are(&["Rook! From now on be brief."], true);
+    all_are(&["From now on be brief! Tylko dzi\u{15b}."], false);
 }
 
 /// The month isn't the verb.
@@ -219,6 +237,7 @@ fn a_message_reads_when_its_english_or_short() {
         ("My dog is called Rook.", true),
         ("To byl on i jego pies.", true),
         ("Een hond is een hond.", false),
+        ("Das mit dem Deutsch.", false),
         ("Das mit dem Deutsch doch nicht.", false),
     ] {
         assert_eq!(is_read(said), reads, "one of them");
@@ -342,6 +361,8 @@ fn a_time_in_the_sentence_beside_it_bounds_a_wish() {
         // With more it may, and in doubt it waits: "Thanks, for today."
         ("Good day until Friday. ", "", true),
         ("Good for this week. ", "", true),
+        ("Good today. ", "", true),
+        ("Good morning dear friend. ", "", true),
         ("Good morning, today. ", "", true),
         ("Good morning, just today. ", "", true),
         ("Good morning Rook, just this week. ", "", true),

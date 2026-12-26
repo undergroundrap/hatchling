@@ -340,6 +340,23 @@ fn a_wish_inside_quote_marks_waits() {
     }
 }
 
+/// A single quote mark is an apostrophe too: it closes a quote only at a word's
+/// end, and a quote that's closed holds nothing after it.
+#[test]
+fn a_wish_after_a_closed_quote_is_the_owners() {
+    for (at, (before, own)) in [
+        ("I read 'Rook' to Ana.", true),
+        ("I don't know. She wrote 'Hello.", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = said(&[&format!("{before} From now on be brief.")]);
+        let kept = ruled(&said, &said.facts(), 10, "From now on be brief.") == Verdict::Apply;
+        assert_eq!(kept, own, "case {at}");
+    }
+}
+
 /// What a skill's description says is never kept without asking, though the
 /// owner sent the same words.
 #[test]
@@ -461,6 +478,8 @@ fn a_wish_read_after_newer_ones_waits_only_when_they_share_a_word() {
     assert_eq!(read_later(Vec::new()), Verdict::Apply);
     assert_eq!(read_later(vec![wish(dollars, at + 60)]), newer);
     assert_eq!(read_later(vec![wish(dollars, at - 60)]), Verdict::Apply);
+    // When it was said isn't known: then it's as new as when it was kept.
+    assert_eq!(read_later(vec![wish(dollars, 0)]), newer);
     let of_tea = wish("From now on remind me of tea.", at + 60);
     assert_eq!(read_later(vec![of_tea]), Verdict::Apply);
     let kept_since = guidance(dollars, KeptRecord::automatic(None, None, at + 60));
@@ -759,6 +778,7 @@ fn a_wish_that_the_sentence_before_may_turn_waits() {
     for turned in [
         "Don't do this. Use tables.",
         "Things I hate: long answers. Use tables.",
+        "On my list: long answers. Use tables.",
         "Never do the following:\n\nUse tables.",
         "Such things are bad.\nUse tables.",
         "Use tables. Actually no, scratch that.",
@@ -912,6 +932,44 @@ fn guidance_that_waits_leaves_its_place_in_the_day() {
     let judged = crate::memory_loop::judge(checked, &[], &said.snapshot, &facts);
     let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
     assert_eq!(verdicts, [Verdict::Wait(Waits::Dated), Verdict::Apply]);
+}
+
+/// What the run says of a wish beside it is said already, and takes no place in
+/// the day. The wish is listed before what else is kept.
+#[test]
+fn what_says_a_wish_again_is_dropped_and_takes_no_place_in_the_day() {
+    let said = said(&[&format!("{WISH} My dog is called Rook.")]);
+    let facts = Facts {
+        tainted: false,
+        keeps_left: 2,
+        ..said.facts()
+    };
+    let keep = |words: &str, kind, quote: &str| LoopClaim::Keep {
+        words: words.to_owned(),
+        kind,
+        why: Some(String::from("They said so.")),
+        how_to_apply: Some(String::from("In what it writes.")),
+        cites: vec![Cited {
+            handle: String::from("message:chat/10-owner"),
+            quote: Some(quote.to_owned()),
+        }],
+    };
+    let checked = hatchling_core::seat::Checked {
+        grounded: vec![
+            keep("Write prices as 40 euros.", Kind::Guidance, WISH),
+            keep(
+                "The owner has a dog called Rook.",
+                Kind::Owner,
+                "My dog is called Rook.",
+            ),
+        ],
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let judged = crate::memory_loop::judge(checked, &[found(10, WISH)], &said.snapshot, &facts);
+    let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
+    let again = Verdict::Drop(Dropped::AlreadyKept);
+    assert_eq!(verdicts, [Verdict::Apply, again, Verdict::Apply]);
 }
 
 /// What the seat is told to look for is what code keeps: each example of a wish

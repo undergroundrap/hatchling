@@ -316,6 +316,57 @@ fn forgetting_the_newer_one_loses_no_older_one() {
     assert_eq!(given(&config), BTreeSet::from([first, second]));
 }
 
+/// The page's forget fails somewhere. While the newer one is still there, what it
+/// took the place of isn't listed as forgotten. Once it's gone they are, as
+/// nothing else has them, unless they couldn't be read to be listed.
+#[test]
+fn a_forget_that_fails_lists_the_older_ones_only_when_the_newer_is_gone() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let (mut there, mut gone) = (0, 0);
+    for step in [Step::Remove, Step::TempWrite, Step::Read] {
+        for nth in 0.. {
+            let (config, _scratch) = install(&format!("stead-forget-fails-{step:?}-{nth}"));
+            let first = wishes(&config, OLDER, SAID, None, true);
+            let second = wishes(&config, NEWER, SAID + DAY, Some(&first), true);
+            let french = "Answer in French.";
+            let third = wishes(&config, french, SAID + 2 * DAY, Some(&second), true);
+            fail_from(step, nth, 1);
+            let forgot = forget(&config, &third);
+            let hit = fail_no_more();
+            let mut listed = restorable(&config);
+            listed.sort();
+            let is_there = item(&config, &third).is_some();
+            if is_there {
+                assert_eq!(forgot, KeptResult::Failed);
+                assert!(listed.is_empty(), "none was forgotten: {step:?} {nth}");
+                there += 1;
+            } else if !hit || step != Step::Read {
+                let mut both = vec![first, second];
+                both.sort();
+                assert_eq!(listed, both, "each can be restored: {step:?} {nth}");
+                gone += usize::from(forgot == KeptResult::Failed);
+            }
+            if !hit {
+                assert_eq!(forgot, KeptResult::FORGOTTEN);
+                break;
+            }
+            assert!(nth < 100, "it never ends");
+        }
+    }
+    assert!(there > 0 && gone > 0, "it failed before and after");
+}
+
+/// The page shows the day a wish was said, and none when that isn't known.
+#[test]
+fn a_day_that_isnt_known_is_not_shown() {
+    for (said, shown) in [(SAID, Some(SAID)), (0, None)] {
+        let (config, _scratch) = install(&format!("stead-day-{said}"));
+        wishes(&config, OLDER, said, None, true);
+        let days: Vec<Option<u64>> = listed(&config).iter().map(|kept| kept.said_at).collect();
+        assert_eq!(days, [shown]);
+    }
+}
+
 /// Nor does the correction of the newer one, forgotten: what it corrected goes
 /// with it, as ever, and the wish that was set aside before waits to be
 /// restored.

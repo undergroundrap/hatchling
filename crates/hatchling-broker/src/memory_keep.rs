@@ -1929,10 +1929,11 @@ fn forget_for_good(
             return KeptResult::Failed;
         }
     };
-    // The wishes it took the place of don't go with it (WO-081).
+    // The wishes it took the place of don't go with it (WO-081). Only the
+    // owner's own memory holds any.
+    let place = config.memory.place();
     let stay = match read.as_ref().ok().and_then(Option::as_ref) {
-        Some(item) if scope == MemoryScope::User => {
-            let place = config.memory.place();
+        Some(item) => {
             match crate::memory_stead::keep_restorable(place, (store, principal), item, now) {
                 Ok(stay) => stay,
                 Err(error) => {
@@ -1941,7 +1942,7 @@ fn forget_for_good(
                 }
             }
         }
-        _ => Vec::new(),
+        None => Vec::new(),
     };
     // For good, as the page says: a copy kept to be restored, from an
     // agent's forget cut short, goes with it, unless it's known to be
@@ -1954,6 +1955,7 @@ fn forget_for_good(
             })
             .is_err()
     {
+        crate::memory_stead::not_forgotten(place, &stay, now);
         return KeptResult::Failed;
     }
     let said = read.ok().flatten();
@@ -1976,6 +1978,11 @@ fn forget_for_good(
         Ok(false) => KeptResult::NotFound,
         Err(error) => {
             tracing::error!(%error, "a kept memory couldn't be forgotten");
+            // It may be gone all the same. Then nothing but the list of what
+            // can be restored has the wishes it took the place of.
+            if let Ok(Some(_)) = store.recall(principal, &scope, &id, now) {
+                crate::memory_stead::not_forgotten(place, &stay, now);
+            }
             KeptResult::Failed
         }
     }
