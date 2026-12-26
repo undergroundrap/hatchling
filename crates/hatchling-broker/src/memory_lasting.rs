@@ -562,8 +562,9 @@ fn is_polite(said: &[String]) -> bool {
             "afternoon" | "day" | "evening" | "morning" | "night",
             rest @ ..,
         ] => rest.len() < 2 && !rest.iter().any(|word| has_a_time(word)),
-        ["for", "this"] | ["for", "this", "answer" | "help" | "one"] => true,
-        [
+        ["for", "this"]
+        | ["for", "this", "answer" | "help" | "one"]
+        | [
             "have",
             "a",
             "good" | "great" | "nice",
