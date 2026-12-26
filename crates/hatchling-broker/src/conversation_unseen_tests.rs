@@ -469,3 +469,21 @@ fn whats_forgotten_isnt_told_again() {
     store.forget_told(|_| true).unwrap();
     assert_eq!(told(&store), [""; 0]);
 }
+
+/// A new conversation leaves nothing of what was told, nor the list of it.
+#[test]
+fn a_new_conversation_leaves_no_list_of_what_was_told() {
+    let (dir, key) = fresh("told-new");
+    let store = ConversationStore::at(&dir.0, &key);
+    let bread = store.hold_unseen(&answer("the bread", 1)).unwrap();
+    store.seen(&[bread]).unwrap();
+    let is_listed = || {
+        let vault = store.install().unwrap();
+        let list = ConversationStore::read_whole::<Told>(&vault, TOLD_LIST);
+        list.unwrap().is_some()
+    };
+    assert!(is_listed());
+    store.start_new(|| {}).unwrap();
+    assert!(!is_listed());
+    assert_eq!(told(&store), [""; 0]);
+}
