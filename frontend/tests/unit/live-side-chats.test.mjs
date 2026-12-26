@@ -491,6 +491,32 @@ test('why a message waits is known again after a reconnect, once the run it wait
     live.status('working', { chat_id: 'chat-taxes' });
     assert.deepEqual(at().slice(1), ['working', null]);
 });
+test('what went on as the connection ended is known while it’s away, and back again until its run is heard of (#1497)', async () => {
+    const live = await stand(TAXES);
+    live.said('local', 'm1', { author: 'user' });
+    live.status('working');
+    live.said('chat-taxes', 'm2', { author: 'user' });
+    live.status('working', { chat_id: 'chat-taxes', waits_for: 'local' });
+    const again = async (more = {}) => { live.adapter.chatSession.reconnect(); live.transport.open(more); await flush(); };
+    const at = () => ['main', 'chat-taxes', 'chat-garden'].map(chatId => live.port.missed(chatId));
+    assert.deepEqual(at(), [null, null, null], 'connected, it’s seen');
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual(at(), [{ waitedFor: null, isBack: false }, { waitedFor: 'main', isBack: false }, null]);
+    await again();
+    assert.deepEqual(at(), [{ waitedFor: null, isBack: true }, { waitedFor: 'main', isBack: true }, null], 'Hatchling said nothing of its end');
+    // Gone a second time, before anything was heard.
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual(at()[0], { waitedFor: null, isBack: false });
+    await again();
+    live.event({ kind: 'agent_step', tokens: 4 });
+    assert.deepEqual(at(), [null, null, null], 'heard of: it’s shown as any other');
+    live.transport.handlers.closed('Gone.');
+    await again();
+    const stopping = live.port.stop('main');
+    await live.result(live.last('stop_run'), { result: 'nothing_to_stop', chat_id: 'local' });
+    assert.equal((await stopping).ok, true);
+    assert.equal(at()[0], null, 'Hatchling says none is on');
+});
 test('after a reconnect a chat that worked may still, until it’s heard of', () => {
     const work = new ChatWork();
     work.status('chat-a', 'working', null);

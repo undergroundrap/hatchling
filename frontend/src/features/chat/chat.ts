@@ -15,7 +15,7 @@ import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent, offersAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
-import { askedElsewhere, chatTurn, isSideChat, isUnseen, onlyInMain, unknownChat, waitingWords, waitsFor } from './side-chats.js';
+import { askedElsewhere, chatTurn, isSideChat, missedRun, missedWords, onlyInMain, unknownChat, waitingWords, waitsFor } from './side-chats.js';
 import { addFiles, fewEnough, fileTray, givenFileCard, offersFiles, pickFiles, wordlessNote } from './file-in.js';
 import { takeDrops } from './file-drop.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
@@ -358,8 +358,9 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const turn = chatTurn(ctx, ctx.ui.chatId);
     // A message that waits for another chat's run has none of its own to stop.
     const waited = turn === 'idle' ? null : waitsFor(ctx, ctx.ui.chatId);
-    const isAway = isUnseen(ctx, ctx.ui.chatId);
-    const working = waited === null && !isAway && turnAction(ctx.state.mode, turn) === 'stop';
+    const missed = missedRun(ctx, ctx.ui.chatId);
+    // Back again, one that was at work may be still: it can be stopped.
+    const working = missed === null ? waited === null && turnAction(ctx.state.mode, turn) === 'stop' : missed.isBack && missed.waitedFor === null;
     const stopButton = h('button', { class: 'stop-button glyph-only', id: 'stop-turn', 'data-focus-next': 'message-input main', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
     stopButton.addEventListener('click', () => {
         // The Command names no chat: it's the main one's.
@@ -401,8 +402,8 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const failed = item.phase === 'failed';
         area.append(h('div', { class: `file-import-status ${failed ? 'failed' : ''}`, role: 'status' }, h('span', { class: failed ? 'status-glyph' : 'status-glyph is-spinning' }, icon(failed ? 'warning' : 'refresh', 14)), h('span', {}, failed ? `${item.file.name}: ${item.error}` : `Preparing ${item.file.name}…`), failed ? button('Retry file', () => { void importLocalFile(ctx, item.id); }, { variant: 'link', id: `retry-import-${item.id}` }) : null, iconButton('close', `Remove ${item.file.name}`, () => { ctx.ui.fileImports.delete(item.id); ctx.render(); })));
     }
-    if (isAway)
-        area.append(h('div', { class: 'turn-state', id: 'turn-unseen', role: 'status' }, icon('pause', 14), 'Hatchling was working when the connection ended. You’ll see how it went once the app is connected again.'));
+    if (missed !== null)
+        area.append(h('div', { class: 'turn-state', id: 'turn-unseen', role: 'status' }, icon('pause', 14), missedWords(ctx, ctx.ui.chatId, missed)));
     else if (waited !== null)
         area.append(waitingWords(ctx, waited));
     else if (turn === 'working' && ctx.usage?.isAsking(ctx.ui.chatId) === true)

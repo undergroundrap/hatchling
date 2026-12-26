@@ -24,7 +24,7 @@ import type { AttentionPort } from '../../session/attention.js';
 import type { KeptListsPort } from '../../session/kept-lists.js';
 import type { ScheduleEditPort } from '../../session/schedule-edit.js';
 import type { ConversationPort } from '../../session/conversations.js';
-import type { SideChatsPort } from '../../session/side-chats.js';
+import type { MissedRun, SideChatsPort } from '../../session/side-chats.js';
 import type { UsagePort } from '../../session/usage.js';
 import type { SetupPort } from '../../session/setup.js';
 import type { ModelPort } from '../../session/model.js';
@@ -180,7 +180,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, only => this.#letGo(only));
         const [sides, { work }] = [this.#sides, this.#surfaces];
-        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
+        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), missed: chatId => this.#missed(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
         this.#chats = new ChatBook(sides);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
@@ -450,6 +450,14 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: false, message: forget ? `${NOT_STARTED[result.reason]} ${NOT_FORGOTTEN}` : NOT_STARTED[result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so the new conversation is not confirmed.' };
     }
+    /** What went on in a chat as the connection ended, and wasn't heard of since: once it's back, only when all that was kept is in. */
+    #missed(chatId: string): MissedRun | null {
+        const { work } = this.#surfaces;
+        const isOpen = this.#client.connection().kind === 'ready';
+        if (isOpen ? !work.isUnheard(chatId) : !work.mayWork(chatId))
+            return null;
+        return { waitedFor: work.waitedFor(chatId), isBack: isOpen && this.#client.caughtUp() };
+    }
     /** Stop the run of the chat `chatId` (WO-051): its whole tree ends at once, nothing it says after is shown, and the broker's notice in the chat says so. */
     async #stop(chatId: string): Promise<CommandResult> {
         const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'stop_run', chat_id: wireChat(chatId) });
@@ -458,8 +466,11 @@ export class LiveAdapter implements ProtocolAdapter {
         const result = reply.result;
         if (result.result === 'run_stopped')
             return { ok: true, message: 'Stopped.' };
-        if (result.result === 'nothing_to_stop')
+        if (result.result === 'nothing_to_stop') {
+            this.#surfaces.work.nothingOn(chatId);
+            this.#publish();
             return { ok: true, message: 'The agent had already finished.' };
+        }
         if (result.result === 'refused')
             return { ok: false, message: NOT_STOPPED[result.reason] };
         return { ok: false, message: 'Hatchling answered with something else, so the stop is not confirmed.' };

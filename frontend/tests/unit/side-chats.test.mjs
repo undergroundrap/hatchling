@@ -49,7 +49,7 @@ const statusShown = ctx => words(everything(renderContextPanel(ctx)).find(one =>
 const CHATS = [['main', 'Main'], ['chat-taxes', 'Taxes'], ['chat-garden', 'Garden']].map(([id, title]) => ({ id, title, channelId: null, pinned: false, archived: false, unread: false }));
 const asks = (id, chatId) => ({ id, chatId, title: `Ask ${id}`, description: `Ask ${id}`, status: 'pending', detail: '', askedAt: '' });
 /** An app at `chatId`, of whose chats `more` says what they're at. */
-function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {}, pending = [], connection = 'ready', draft = '', sides = CHATS } = {}) {
+function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {}, missed = {}, pending = [], connection = 'ready', draft = '', sides = CHATS } = {}) {
     const did = [];
     return {
         did,
@@ -57,12 +57,25 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         state: { mode: 'live', turn: 'working', clock: '2026-12-23T00:00:00Z', chats: sides, settings: { keepChatPanelVisible: true }, threads: [], messages: [], purchases: [], connectors: [], memories: [], browserTasks: [] },
         delivery: { connection: { kind: connection, detail: '' }, count: () => 0, left: () => ({ unsent: [], unsure: [] }), attention: () => false, entries: () => [], savedDrafts: () => [] },
         approvals: { pending: id => pending.filter(one => id === undefined || one.chatId === id) },
-        sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
+        sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, missed: id => missed[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
         navigate: (...where) => { did.push(['navigate', ...where]); },
         toast: (...said) => { did.push(['toast', ...said]); },
         dialogs: { confirm: (title, said, go, more) => { did.push(['confirm', title, said, more.label]); go(); }, open: (title, body) => { did.push(['open', title, words(body)]); return { body, hold: on => { did.push(['held', on]); }, close: () => { did.push(['closed']); } }; } },
     };
 }
+test('what went on as the connection ended is said as it was, and never that it goes on (#1497)', () => {
+    const line = (missed, asks = false) => chats.missedWords({ ...app(), usage: { isAsking: () => asks } }, 'main', missed);
+    const [run, waiting] = [null, 'chat-taxes'].map(waitedFor => isBack => ({ waitedFor, isBack }));
+    assert.deepEqual([line(run(false)), line(run(true)), line(run(false), true), line(run(true), true), line(waiting(false)), line(waiting(true), true)], [
+        'Hatchling was working when the connection ended. You’ll see what came of it once the app is connected again.',
+        'Hatchling was working when the connection ended, and hasn’t said since that it’s done.',
+        'Hatchling was waiting for your answer when the connection ended. You can answer once the app is connected again.',
+        'Hatchling was waiting for your answer when the connection ended, and hasn’t gone on since.',
+        'Your message was waiting for the agent to finish in “Taxes” when the connection ended. You’ll see what came of it once the app is connected again.',
+        'Your message was waiting for the agent to finish in “Taxes” when the connection ended. Nothing was heard of it since.',
+    ]);
+    assert.equal(chats.missedRun({ ...app(), sideChats: undefined }, 'main'), null, 'the demo has no connection to lose');
+});
 test('the list says whether there are none, they’re on their way, there can’t be any, or it couldn’t be read', () => {
     const note = (more, has = false) => { const said = chats.sideChatsNote(app(more), has); return said === null ? null : words(said); };
     assert.equal(note({}), 'Start a side chat to keep a topic separate.');

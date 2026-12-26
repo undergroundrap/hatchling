@@ -229,6 +229,15 @@ test('a memory that can’t be read, or a file with no room, stops it', async ()
     assert.match(full.said(), /^Nothing was saved\. Your MEMORY file would be over the 48 KB/u);
     assert.deepEqual(full.saves, []);
 });
+test('a connection that comes back by itself is said in the form too, not under a press, and only once (#1497)', async () => {
+    const made = await opened({ connection: 'offline' });
+    await made.give('Likes tea.');
+    made.connect('reconnecting');
+    made.connect('offline');
+    assert.match(made.said(), /isn’t connected.*Reconnect$/u, 'not yet');
+    made.connect('ready');
+    assert.deepEqual([made.said(), made.delivery.reconnects, made.listeners.size], ['Connected again. Nothing is saved yet.', 0, 0]);
+});
 test('not connected, nothing is sent, the words stay, and the way back is in the form', async () => {
     const made = await opened({ connection: 'offline', answers: [would(), saved('Likes tea.')] });
     await made.give('Likes tea.');

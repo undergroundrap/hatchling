@@ -987,6 +987,22 @@ test('files alone go on though a new conversation is asked for: they start nothi
     await flush();
     assert.deepEqual(one.order, ['begin a.txt', 'placed a.txt']);
 });
+test('words that waited for the connection aren’t sent into another conversation (#1497)', async () => {
+    for (const isAnother of [true, false]) {
+        const one = app();
+        const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');
+        start('n1');
+        await flush();
+        one.drop();
+        await flush();
+        one.delivery.enqueue('main', 'Look', []);
+        one.reconnect(isAnother ? 1 : undefined);
+        if (isAnother)
+            start('n2');
+        await flush();
+        assert.deepEqual([one.order, whySentBack(one.context) !== null], isAnother ? [[], true] : [['message Look'], false]);
+    }
+});
 test('a message with a file isn’t sent when the chat may be in another conversation after the connection was lost', async () => {
     const one = app();
     const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');

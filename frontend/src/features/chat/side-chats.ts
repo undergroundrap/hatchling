@@ -5,7 +5,7 @@
 // only ever that.
 import type { AppContext } from '../../app/context.js';
 import type { TurnState } from '../../protocol/models.js';
-import { calledChat } from '../../session/side-chats.js';
+import { calledChat, type MissedRun } from '../../session/side-chats.js';
 import type { TaskApproval } from '../../session/task-approvals.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
@@ -19,9 +19,17 @@ type Chats = Pick<AppContext, 'state' | 'sideChats'>;
 export function chatTurn(ctx: Chats, chatId: string): TurnState {
     return ctx.sideChats?.turn(chatId) ?? ctx.state.turn;
 }
-/** Whether what goes on in the chat `chatId` can't be seen, or stopped, from here: something did as the connection to Hatchling ended (#1497). */
-export function isUnseen(ctx: Chats & Pick<AppContext, 'delivery'>, chatId: string): boolean {
-    return ctx.state.mode === 'live' && ctx.delivery.connection.kind !== 'ready' && chatTurn(ctx, chatId) !== 'idle';
+/** What went on in the chat `chatId` as the connection to Hatchling ended, and can't be seen from here (#1497). */
+export function missedRun(ctx: Chats, chatId: string): MissedRun | null {
+    return ctx.sideChats?.missed(chatId) ?? null;
+}
+/** The line for that: what was so as the connection ended, and that nothing was heard since, never that it goes on. */
+export function missedWords(ctx: AppContext, chatId: string, { waitedFor, isBack }: MissedRun): string {
+    const isAsking = ctx.usage?.isAsking(chatId) === true;
+    const was = waitedFor !== null ? `Your message was waiting for the agent to finish in ${chatName(ctx, waitedFor)} when the connection ended` : isAsking ? 'Hatchling was waiting for your answer when the connection ended' : 'Hatchling was working when the connection ended';
+    if (isBack)
+        return waitedFor !== null ? `${was}. Nothing was heard of it since.` : isAsking ? `${was}, and hasn’t gone on since.` : `${was}, and hasn’t said since that it’s done.`;
+    return `${was}. ${waitedFor === null && isAsking ? 'You can answer' : 'You’ll see what came of it'} once the app is connected again.`;
 }
 /** The chat whose run a message in `chatId` waits for, if it waits for one. */
 export function waitsFor(ctx: Chats, chatId: string): string | null {

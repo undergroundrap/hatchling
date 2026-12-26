@@ -8,6 +8,7 @@
 // read again, nothing here is called unsaved or unchanged.
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
+import { unlessPressed } from '../../components/press.js';
 import { button, selectField, textareaField } from '../../components/ui.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { DocumentBullet, MemoryDetailsPort, MemorySave } from '../../session/memory.js';
@@ -412,7 +413,24 @@ function openForm(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, said: 
             draft.kind = select.value;
     });
     /** Says why nothing was saved: each time as something new, so it's read aloud again. */
-    const tell = (why: string | null, reconnects = true): void => { told.replaceChildren(...(why === null ? [] : [h('span', {}, why), ...(!reconnects || ctx.delivery.connection.kind === 'ready' ? [] : [again()])])); };
+    const tell = (why: string | null, reconnects = true): void => {
+        stop();
+        const offers = why !== null && reconnects && ctx.delivery.connection.kind !== 'ready';
+        told.replaceChildren(...(why === null ? [] : [h('span', {}, why), ...(offers ? [again()] : [])]));
+        // The app comes back by itself too, and then this isn't so any more.
+        if (!offers)
+            return;
+        const back = (): void => {
+            if (ctx.delivery.connection.kind === 'ready' && stop === ended)
+                tell(connected());
+        };
+        const unsubscribe = ctx.delivery.subscribe(() => { unlessPressed(back); });
+        const ended = (): void => { unsubscribe(); };
+        stop = ended;
+    };
+    /** Ends what listens for the connection. */
+    let stop = (): void => { };
+    const connected = (): string => `Connected again. ${draft.tried !== null ? `${MAYBE} ${FIND_OUT}` : 'Nothing is saved yet.'}`;
     /** The way back from here: the page's own is behind this. */
     const again = (): HTMLElement => button('Reconnect', () => {
         send.focus();
@@ -420,13 +438,13 @@ function openForm(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, said: 
         // Asked for at once, and answered later: said once it's one or the other.
         const look = (): void => {
             const { kind } = ctx.delivery.connection;
-            if (kind === 'reconnecting' && form.isConnected)
+            if (hasSaid || (kind === 'reconnecting' && form.isConnected))
                 return;
-            stop();
-            const isUnsure = draft.tried !== null;
-            tell(kind === 'ready' ? `Connected again. ${isUnsure ? `${MAYBE} ${FIND_OUT}` : 'Nothing is saved yet.'}` : `${isUnsure ? MAYBE : NOTHING} ${OFFLINE}`);
+            hasSaid = true;
+            tell(kind === 'ready' ? connected() : `${draft.tried !== null ? MAYBE : NOTHING} ${OFFLINE}`);
         };
-        const stop = ctx.delivery.subscribe(look);
+        let hasSaid = false;
+        stop = ctx.delivery.subscribe(look);
         void ctx.delivery.reconnect().then(look);
     }, { variant: 'link' });
     fixKind();

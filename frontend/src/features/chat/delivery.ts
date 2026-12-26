@@ -20,7 +20,7 @@ export interface OutboxItem {
     written?: WrittenFor;
     /** What its side chat was shown to share as the owner sent it: kept over a reload, and sent with it (WO-082). */
     shares?: ChatSharing | null;
-    /** It waited for a choice of a model, or for its files: another conversation may be open by now. */
+    /** It waited for a choice of a model, for its files or for the connection: another conversation may be open by now. */
     hasWaited?: boolean;
 }
 /** What's taken out of a chat's outbox for its message box, and why. */
@@ -190,7 +190,7 @@ export class ChatDelivery {
         const batchId = `${this.prefix}-${++this.serial}`;
         const { written, isForChoice } = waited ?? { written: this.writtenFor(chatId), isForChoice: this.choosing() };
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, shares: written?.shares ?? null, hasWaited: waited !== undefined });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, shares: written?.shares ?? null, hasWaited: waited !== undefined || this.connection.kind !== 'ready' });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;

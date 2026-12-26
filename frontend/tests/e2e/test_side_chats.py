@@ -536,9 +536,8 @@ class SideChatTests(unittest.TestCase):
         expect(self.page.locator('.turn-elapsed')).to_have_count(1)
         expect(main.locator('.chat-mark.is-waiting')).to_be_visible()
         self.broker('broker.away(true);')
-        expect(banner).to_contain_text('The connection to Hatchling ended. The app is trying again.')
         # Whether it's still going can't be seen from here, and it can't be stopped.
-        expect(self.page.locator('.turn-state')).to_have_text('Hatchling was working when the connection ended. You’ll see how it went once the app is connected again.')
+        expect(self.page.locator('.turn-state')).to_have_text('Hatchling was working when the connection ended. You’ll see what came of it once the app is connected again.')
         expect(stop).to_be_hidden()
         expect(self.page.locator('.turn-elapsed')).to_have_count(0)
         expect(main.locator('.chat-mark')).to_have_count(0)
@@ -549,8 +548,12 @@ class SideChatTests(unittest.TestCase):
         # The network is back: nobody presses anything.
         self.broker('broker.away(false);')
         expect(banner).to_have_count(0)
-        expect(self.page.locator('#turn-unseen')).to_have_count(0)
+        # Hatchling said nothing of the job since: no end of it was missed, so it can be stopped.
+        expect(self.page.locator('#turn-unseen')).to_have_text('Hatchling was working when the connection ended, and hasn’t said since that it’s done.')
+        expect(stop).to_be_visible()
+        expect(self.page.locator('.turn-elapsed')).to_have_count(0)
         self.broker("broker.status('working', 'chat-taxes');")
+        expect(self.page.locator('#turn-unseen')).to_have_count(0)
         expect(stop).to_be_visible()
         expect(self.page.locator('.turn-elapsed')).to_have_count(1)
         expect(self.words).to_contain_text('One more')

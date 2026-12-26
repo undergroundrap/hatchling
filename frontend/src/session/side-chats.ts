@@ -34,6 +34,13 @@ export function calledChat(chats: readonly {
 }
 /** What a side chat shares: what Hatchling remembers for all chats, or nothing from outside it (WO-082). */
 export type ChatSharing = 'shared' | 'separate';
+/** A run, or a message waiting for one, that went on as the connection to Hatchling ended, with nothing heard of it since. */
+export interface MissedRun {
+    /** The chat whose run the message waited for: null of a run. */
+    readonly waitedFor: string | null;
+    /** The app is connected again, and has all that Hatchling said meanwhile: no end of it was among that. */
+    readonly isBack: boolean;
+}
 export interface SideChatsPort {
     /** What the side chat `chatId` shares: null of the main chat, which always does, and of one that isn't listed. */
     sharing(chatId: string): ChatSharing | null;
@@ -50,6 +57,8 @@ export interface SideChatsPort {
     turn(chatId: string): TurnState;
     /** The chat whose run a message in `chatId` waits for, as one run goes at a time: none while it waits for no other. */
     waitsFor(chatId: string): string | null;
+    /** What went on in the chat `chatId` as the connection ended, and can't be seen from here: null when there's no such thing. */
+    missed(chatId: string): MissedRun | null;
     /** Stops the run of the chat `chatId`, and no other. */
     stop(chatId: string): Promise<CommandResult>;
     /** Those that went since this was last asked, each said once: not one whose delete was answered here. */
