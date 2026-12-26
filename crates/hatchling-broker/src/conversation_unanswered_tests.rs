@@ -3,6 +3,7 @@
 use hatchling_core::conversation::{Bounds, ChatExchange};
 use hatchling_core::ui::{ChatAuthor, UiEventBody};
 use hatchling_vault::OpensStores;
+use hatchling_vault::fault::{Step, fail_from, fail_no_more};
 
 use super::super::said::{New, Said};
 use super::super::side::SideChats;
@@ -271,6 +272,10 @@ fn a_stopped_request_stays_in_the_chat() {
         "no notice"
     );
     // All of them deleted, though it couldn't be finished: none is shown.
+    fail_from(Step::Remove, 0, usize::MAX);
+    assert!(said.clear().is_err() && fail_no_more(), "it was finished");
+    assert!(!said.read().unwrap().messages.is_empty(), "none is left");
+    assert_eq!(shown(&config, &store).len(), all.len() - 8);
     said.clear().unwrap();
     assert_eq!(shown(&config, &store).len(), all.len() - 8);
 }
@@ -378,6 +383,31 @@ fn one_a_restart_cut_off_is_not_shown_twice() {
     says(&config, &key, "", "two");
     answers(&store, &mut talk, "two", &Bounds::LEAST);
     assert_eq!(times(), (1, true));
+}
+
+/// Nor are two that restarts cut off one after the other, with no answer
+/// between.
+#[test]
+fn two_that_restarts_cut_off_are_each_shown_once() {
+    let (config, _scratch, key) = kept("unanswered-two-restarts");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let mut talk = Conversation::default();
+    says(&config, &key, "", "one");
+    answers(&store, &mut talk, "one", &Bounds::LEAST);
+    let mut lines = Vec::new();
+    for (n, text) in [(1, "cut off"), (2, "cut off again")] {
+        says(&config, &key, "", text);
+        let note = super::super::tests::noted(n, text);
+        let vault = store.vault().unwrap();
+        let wrote = ConversationStore::write_json(&vault, super::super::IN_FLIGHT, &note);
+        assert!(wrote.is_ok(), "it isn't noted");
+        lines = shown(&config, &store);
+    }
+    for text in ["cut off", "cut off again"] {
+        assert_eq!(lines.iter().filter(|line| line.1 == text).count(), 1);
+    }
+    let as_left = |text: &str| text == NO_ANSWER_KEPT || text == NO_ANSWER_KEPT_ALL;
+    assert!(!lines.iter().any(|(_, text)| as_left(text)), "it's told");
 }
 
 /// Nor is one that waited its turn as Hatchling stopped, nor a long paste a
