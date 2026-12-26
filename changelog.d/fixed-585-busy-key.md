@@ -1,0 +1,1 @@
+- **Hatchling says when another program has your security key** ([#585](https://github.com/undergroundrap/hatchling/issues/585)). On a busy computer it could say that you hadn't touched the key, when in truth another program was using it the whole time. Now it says to close that program and try again.

@@ -379,6 +379,7 @@ impl<H: Hid> Channel<H> {
             notice: self.notice.as_mut(),
             waited: false,
         };
+        let mut busy = false;
         let answer = loop {
             match exchange(&mut watching, self.id, CBOR, &payload, deadline) {
                 // Another program is talking to the key: it's its turn,
@@ -386,6 +387,7 @@ impl<H: Hid> Channel<H> {
                 Err(TransportError::Device(CHANNEL_BUSY))
                     if deadline.saturating_duration_since(Instant::now()) > BUSY_WAIT =>
                 {
+                    busy = true;
                     std::thread::sleep(BUSY_WAIT);
                 }
                 answer => break answer,
@@ -396,7 +398,14 @@ impl<H: Hid> Channel<H> {
             answer,
             Err(TransportError::Timeout | TransportError::Protocol(_))
         );
-        let answer = answer?;
+        let answer = match answer {
+            // The time went by behind the other program, the last wait may
+            // even have ended past it: nobody was asked for a touch.
+            Err(TransportError::Timeout) if busy && !waited => {
+                return Err(TransportError::Device(CHANNEL_BUSY));
+            }
+            answer => answer?,
+        };
         let (&status, rest) = answer
             .split_first()
             .ok_or(TransportError::Protocol("an empty CBOR answer"))?;
@@ -624,6 +633,28 @@ pub(crate) mod tests {
             UP_NEEDED
         );
         assert_eq!(told.get(), 0);
+    }
+
+    /// Time that runs out behind another program says so, whichever moment
+    /// it ran out at, and a late answer still isn't the next one's. Once the
+    /// key asked for a touch, it's the touch that didn't come.
+    #[test]
+    fn time_that_runs_out_behind_another_program_says_so() {
+        let busy = packets(CID, ERROR, &[CHANNEL_BUSY]).first().copied();
+        let asks = packets(CID, KEEPALIVE, &[UP_NEEDED]).first().copied();
+        let behind = Err(TransportError::Device(CHANNEL_BUSY));
+        for (answers, expected) in [
+            (vec![busy, None], behind),
+            (vec![busy, asks, None], Err(TransportError::Timeout)),
+            (vec![None], Err(TransportError::Timeout)),
+        ] {
+            let nonce = crate::pin::random::<8>().unwrap();
+            let mut hid = scripted(init_answer(nonce, CID));
+            hid.answers.extend(answers);
+            let mut channel = Channel::open(hid, nonce, Duration::from_secs(5)).unwrap();
+            assert_eq!(channel.cbor(4, &[], Duration::from_secs(5)), expected);
+            assert!(channel.stale, "the next takes a channel of its own");
+        }
     }
 
     /// The device's answer to INIT with `nonce`, giving `channel`.
