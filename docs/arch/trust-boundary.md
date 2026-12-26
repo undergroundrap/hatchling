@@ -859,16 +859,16 @@ An hour after the owner's last chat, the memory loop reads what was said since a
 
 A question isn't a wish. One found on a message's second reading, a night later, waits: what the owner said since may have changed it.
 
-**The main chat alone makes one.** The night reads no side chat (WO-078), so nothing said in one, shared or [separate](#a-side-chat-kept-separate), becomes a lasting wish by itself, nor changes one said in the main chat; a wish is kept in the memory all chats share, so a separate chat's runs aren't told of it.
+**The main chat alone makes one.** The night reads no side chat (WO-078), so nothing said in one, shared or [separate](#a-side-chat-kept-separate), becomes a lasting wish by itself, and the night changes none for what was said there. In a shared one the agent can correct or forget a wish while it answers, as it can any memory that all chats share, by the rules for those. A wish is kept in that shared memory, so a separate chat's runs aren't told of it.
 
-**A wish that isn't lasting waits, and so does one code can't tell** (`crates/hatchling-broker/src/memory_lasting.rs`). Kept, "From now on until Friday answer briefly" would be followed for good. Only "from now on" and "from today on" say when a wish starts and leave it lasting. Any other day, month or date, an hour ("from 17:00", "at 6 pm"), a span ("for the next two weeks", "the week I'm in Rome"), and any word that bounds it ("for now", "until", "while I'm away", "after the exam"), has it wait for the owner. So does "Never call me on Monday", which was meant for good: in doubt it waits. The sentence just before or after it counts too, when it has a time in it and is shorter than six words or starts with "only", "just", "but", "until", "till" or "for": "Write prices in euros. Only until Friday."
+**A wish that isn't lasting waits, and so does one code can't tell** (`crates/hatchling-broker/src/memory_lasting.rs`). Kept, "From now on until Friday answer briefly" would be followed for good. Only "from now on" and "from today on" say when a wish starts and leave it lasting. Any other day, month or date, an hour ("from 17:00", "at 6 pm"), a span ("for the next two weeks", "the week I'm in Rome"), and any word that bounds it ("for now", "until", "while I'm away", "after the exam"), has it wait for the owner. So does "Never call me on Monday", which was meant for good: in doubt it waits. The sentence just before or after it counts too, when it has a time in it and is shorter than six words or starts with "only", "just", "but", "until", "till" or "for": "Write prices in euros. Only until Friday." A bare greeting ("Good morning, Rook!") and "Thanks for this" say nothing of it; with a word more they do ("Thanks, just this week."), as does a longer sentence that goes on so after its thanks ("Thank you, but not after Friday.").
 
 What's lasting beside a word of time is a short closed list, and everything else waits:
 
 - **What comes again and again:** "every morning", "after each change", "before any change".
 - **What the agent does itself:** "before you" with answer, reply, send, post, delete, change, write, start, run, buy, book or commit. "While coding" and "once you're done" wait.
 - **"The current version".** "The current trip" waits.
-- **How a time is written:** "the month in letters", "in 24h format", and a number that no word makes a time ("under 2000 words", "write 19:30, never 7:30 pm").
+- **How a time is written:** "the month in letters", "the day goes first", "in 24h format", and a number that no word makes a time ("under 2000 words", "write 19:30, never 7:30 pm").
 
 In a language whose words for days code doesn't know it waits too, as every part of a wish has to have a word that's English and hardly anything else. So a wish in German or Japanese always waits.
 

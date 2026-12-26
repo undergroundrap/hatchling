@@ -197,9 +197,9 @@ const WHICH: [&str; 14] = [
     "when",
 ];
 
-/// Words after "the day" at the start of a sentence that leave it no time: "The
-/// day goes first." With any other it's one: "The day John arrives".
-const PLACED: [&str; 3] = ["comes", "first", "goes"];
+/// Where "the day" at the start of a sentence goes or comes when that's no time:
+/// "The day goes first."
+const PLACED: [&str; 2] = ["first", "last"];
 
 /// Before these, "fall" is the season. "This", "next" and "until" bound a wish
 /// by themselves.
@@ -510,13 +510,15 @@ pub(crate) fn has_a_time(words: &str) -> bool {
 /// how long they hold: "Only until Friday."
 ///
 /// That's when it has a time in it, and is short ([`SHORT`]) or starts with one
-/// of [`ONLY`]. A greeting or a thank-you says nothing of it ([`is_polite`]).
+/// of [`ONLY`], at once or after thanks: "Thank you, but not after Friday." A
+/// greeting or a thank-you says nothing of it ([`is_polite`]).
 pub(crate) fn has_a_time_beside(message: &str, words: &str) -> bool {
     let bounds = |piece: &str| {
         let said = crate::memory_loop::words(piece);
-        let only = said
-            .first()
-            .is_some_and(|first| ONLY.contains(&first.as_str()));
+        let first = said.first().map_or("", String::as_str);
+        let thanked = after_thanks(&said).map_or("", String::as_str);
+        // "Thanks for your help on Friday" says what for.
+        let only = ONLY.contains(&first) || (thanked != "for" && ONLY.contains(&thanked));
         let short = piece.split_whitespace().count() < SHORT && !is_polite(&said);
         (only || short) && has_a_time(piece)
     };
@@ -529,8 +531,18 @@ pub(crate) fn has_a_time_beside(message: &str, words: &str) -> bool {
     })
 }
 
+/// The first word after the thanks that `said`, a sentence's words, starts with.
+fn after_thanks(said: &[String]) -> Option<&String> {
+    match said {
+        [thanks, next, ..] if thanks == "thanks" => Some(next),
+        [thank, you, next, ..] if thank == "thank" && you == "you" => Some(next),
+        _ => None,
+    }
+}
+
 /// Whether `said`, a sentence's words, only greets or thanks: "Good morning,
-/// Rook!", "Thanks for this."
+/// Rook!", "Thanks for this." With anything more it may say how long a wish
+/// holds: "Thanks, just this week."
 fn is_polite(said: &[String]) -> bool {
     let said: Vec<&str> = said.iter().map(String::as_str).collect();
     match said.as_slice() {
@@ -538,10 +550,8 @@ fn is_polite(said: &[String]) -> bool {
             "good",
             "afternoon" | "day" | "evening" | "morning" | "night",
             rest @ ..,
-        ] => rest.len() < 2,
-        ["thanks", rest @ ..] | ["thank", "you", rest @ ..] => !rest
-            .iter()
-            .any(|word| ["only", "till", "until"].contains(word)),
+        ] => rest.len() < 2 && !rest.iter().any(|name| has_a_time(name)),
+        ["thanks", "for", "this"] | ["thank", "you", "for", "this"] => true,
         _ => false,
     }
 }
@@ -714,6 +724,17 @@ fn is_bounded(said: &[String]) -> bool {
             .any(|(at, word)| bounds(word, left.get(..at).unwrap_or_default(), &left))
 }
 
+/// Whether "the day" at the start of a sentence, with these two words after it,
+/// is a part of a date and no time: "The day first, then the month." It is one in
+/// "The day John arrives", "The day goes badly" and "The week first exams start".
+fn is_placed(next: Option<&str>, then: Option<&str>) -> bool {
+    match next {
+        Some("first") => then.is_none_or(|then| ["in", "then"].contains(&then)),
+        Some("comes" | "goes") => then.is_some_and(|then| PLACED.contains(&then)),
+        _ => false,
+    }
+}
+
 /// Whether `word` bounds the sentence `all`, with the words `before` it.
 fn bounds(word: &str, before: &[&str], all: &[&str]) -> bool {
     let after = |by: usize| all.get(before.len().saturating_add(by)).copied();
@@ -730,7 +751,7 @@ fn bounds(word: &str, before: &[&str], all: &[&str]) -> bool {
         // "The week I'm in Rome" is one of them, "the day first" is a format.
         let single = ["day", "month", "week", "year"].contains(&word);
         let one_of_them = next.is_some_and(|next| WHICH.contains(&next))
-            || (before.len() == 1 && !next.is_some_and(|next| PLACED.contains(&next)));
+            || (before.len() == 1 && !is_placed(next, after(2)));
         let the = single && last == "the" && one_of_them;
         return !EACH.contains(&last)
             && (the

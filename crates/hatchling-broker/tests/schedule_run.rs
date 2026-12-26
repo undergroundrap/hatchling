@@ -941,6 +941,15 @@ type SeatRun = (
     Option<hatchling_broker::memory_apply::Applied>,
 );
 
+/// What a night that read one message and found something in it says it made of
+/// each (WO-081).
+fn one_found() -> hatchling_core::ui::LoopAnswers {
+    hatchling_core::ui::LoopAnswers {
+        found: 1,
+        ..hatchling_core::ui::LoopAnswers::default()
+    }
+}
+
 /// The memory loop's seat in a real cell, `runs` times, with the owner
 /// having said `owner` in the conversation kept and a memory store of its
 /// own: how each run ended, and what the launcher and the last run say of
@@ -1083,6 +1092,7 @@ fn the_memory_loops_seat_runs_in_its_cell_and_what_it_finds_is_applied() {
                 Some(applies),
                 Some(Applied {
                     kept: 1,
+                    answers: one_found(),
                     ..Applied::default()
                 })
             ),
@@ -1250,6 +1260,7 @@ fn a_new_conversation_during_a_memory_run_doesnt_clean_what_it_read() {
         applied,
         Some(Applied {
             waiting: 1,
+            answers: one_found(),
             ..Applied::default()
         })
     );
@@ -1287,6 +1298,7 @@ fn a_conversation_started_anew_before_the_loop_runs_is_still_read() {
         applied,
         Some(Applied {
             waiting: 1,
+            answers: one_found(),
             ..Applied::default()
         })
     );
@@ -1329,10 +1341,12 @@ fn a_night_keeps_from_the_clean_conversation_and_waits_with_the_other() {
     });
     let kept = Applied {
         kept: 1,
+        answers: one_found(),
         ..Applied::default()
     };
     let waiting = Applied {
         waiting: 1,
+        answers: one_found(),
         ..Applied::default()
     };
     assert_eq!(
@@ -1414,6 +1428,7 @@ fn a_memory_window_refused_too_often_is_skipped() {
                     Outcome::Done,
                     Some(hatchling_broker::memory_apply::Applied {
                         kept: 1,
+                        answers: one_found(),
                         ..hatchling_broker::memory_apply::Applied::default()
                     })
                 )
