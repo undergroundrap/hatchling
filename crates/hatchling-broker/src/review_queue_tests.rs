@@ -555,6 +555,88 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
     let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
 }
 
+/// What says a memory the owner forgot: each ask to remember it goes, waiting
+/// or decided, and each forget of it they decided. A forget that waits goes
+/// with its memory alone, whatever it says. What a loop asks of another kind
+/// and what says something else stay. Only the asks to remember it that waited
+/// are counted, and one that can't be read stays and is told of.
+#[test]
+fn what_says_a_forgotten_memory_goes_from_the_page() {
+    use ReviewKind::{Forget, Remember, Unresolved};
+    let (root, scheduler) = store("says-goes");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    let asked_of = std::cell::Cell::new(0_u32);
+    let asks = |kind, words: &str| {
+        let cited = [String::from("chat:a")];
+        asked_of.set(asked_of.get() + 1);
+        let id = format!("m{}", asked_of.get());
+        let target = format!("memory:{id}");
+        let asked = Proposal {
+            kind,
+            target: Some(&target),
+            ..proposal(words, &cited)
+        };
+        let detail = serde_json::json!({ "id": id, "content": words });
+        queued(propose_with(&scheduler, &key, &asked, Some(&detail), at(T0)).unwrap())
+    };
+    let decides = |id: &str, approve| {
+        let decided = decide(&scheduler, &key, id, approve, at(T0 + 1)).unwrap();
+        assert!(matches!(decided, ReviewResult::Decided { .. }));
+    };
+    let goes = [
+        asks(Remember, "tea"),
+        asks(Remember, "tea"),
+        asks(Remember, "tea"),
+        asks(Forget, "tea"),
+        asks(Forget, "the owner's drink"),
+    ];
+    let [_, _, yes, forgot, _] = &goes;
+    decides(yes, true);
+    decides(forgot, true);
+    let stays = [
+        asks(Forget, "tea"),
+        asks(Unresolved, "tea"),
+        asks(Remember, "milk"),
+    ];
+    let is_tea = |text: &str| text == "tea";
+    let let_go = || let_go_of_what_says(&scheduler, &key, &is_tea, &|id| id == "m5").unwrap();
+    let two = LetGo {
+        waited: 2,
+        unread: false,
+    };
+    assert_eq!(let_go(), two);
+    let mut left = list(&scheduler, &key).unwrap();
+    left.reverse();
+    let left: Vec<String> = left.into_iter().map(|item| item.item_id).collect();
+    assert!(left == stays, "the wrong items are left");
+    for id in &goes {
+        assert!(detail(&scheduler, &key, id).unwrap().is_none());
+    }
+    // Once more there's nothing to take.
+    assert_eq!(let_go(), LetGo::default());
+    // With one that can't be read, the rest goes, and it says so.
+    let last = asks(Remember, "tea");
+    let [.., milk] = &stays;
+    let file = std::fs::read_dir(&root.0)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.contains(milk.as_str()) && !name.contains("detail")
+        });
+    std::fs::write(file.unwrap(), b"unread").unwrap();
+    let one = LetGo {
+        waited: 1,
+        unread: true,
+    };
+    assert_eq!(let_go(), one);
+    assert!(detail(&scheduler, &key, &last).unwrap().is_none());
+    // With scheduling off there's no page.
+    let off = SchedulerConfig::disabled();
+    let off = let_go_of_what_says(&off, &key, &is_tea, &|_| true).unwrap();
+    assert_eq!(off, LetGo::default());
+}
+
 /// An item that can't be read holds up nothing else of a deleted chat's: it
 /// keeps its place, and the log names it by its id alone.
 #[test]

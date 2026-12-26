@@ -24,7 +24,7 @@ pub fn handle(config: &Config, keys: &dyn OpensStores, op: &SaidOp) -> SaidResul
     let done = match op {
         SaidOp::List { find, after } => list(config, &store, find.as_deref(), after.as_deref()),
         SaidOp::Forget { id } => forget(&store, id),
-        SaidOp::ForgetAll => store.clear().map(|()| SaidResult::Forgotten),
+        SaidOp::ForgetAll => forget_all(config, keys, &store),
         SaidOp::Keep { on } => keep(config, &store, *on),
     };
     crate::said::tell_healed(config, &store);
@@ -32,6 +32,18 @@ pub fn handle(config: &Config, keys: &dyn OpensStores, op: &SaidOp) -> SaidResul
         tracing::error!(%error, "what the owner asked of their earlier messages wasn't all done");
         SaidResult::Failed
     })
+}
+
+/// Deletes them all, and with them what schedules told the owner that a
+/// restart would show again (#1505): it can repeat what they wrote.
+fn forget_all(
+    config: &Config,
+    keys: &dyn OpensStores,
+    store: &Said<'_>,
+) -> Result<SaidResult, String> {
+    let told = crate::conversation_store::ConversationStore::of_main(config, keys)
+        .map_or(Ok(()), |chat| chat.forget_told(|_| true));
+    store.clear().and(told).map(|()| SaidResult::Forgotten)
 }
 
 /// Those of `messages`, the first ones, that fit `room` bytes of an answer,

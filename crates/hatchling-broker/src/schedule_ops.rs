@@ -2372,7 +2372,9 @@ impl HubDelivery<'_> {
                 tracing::warn!(?error, "scheduled output couldn't be delivered");
                 // It's tried again, or kept for review: held once, not twice.
                 if let (Some(store), Some(number)) = (self.unseen, held) {
-                    let_go(store, &[number]);
+                    if let Err(error) = store.unsaid(&[number]) {
+                        tracing::warn!(%error, "what couldn't be delivered is still held: a restart shows it");
+                    }
                 }
                 String::from(if hub.attached() {
                     UNDELIVERED
@@ -5141,6 +5143,8 @@ mod tests {
             |_| (),
         );
         assert_eq!(held(), 0);
+        let told = store.unseen().unwrap().told.len();
+        assert_eq!(told, 1, "a restart shows it again (#1505)");
         // What the filter took out isn't held: its notice is.
         let hub = LocalHub::new(hatchling_channel::OutputGate::new(
             std::sync::Arc::new(Flags),

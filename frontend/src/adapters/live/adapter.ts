@@ -211,7 +211,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.ideas = this.#ideas;
         this.#said = new LiveSaid(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, undefined, () => sides.chats().map(({ chat_id: id, title }) => ({ id, title })));
         this.whatYouSaid = this.#said;
-        this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, this.#said);
+        this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, undefined, this.#said, () => void this.#review.refresh());
         this.memoryDetails = this.#memory;
         this.#review = new LiveReview(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.review = this.#review;

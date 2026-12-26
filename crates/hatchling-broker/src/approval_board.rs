@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use hatchling_artifact::PinnedRequest;
 use hatchling_channel::LocalHub;
+use hatchling_core::subagent::ToolUse;
 use hatchling_core::ui::{
     ChatAuthor, ChatMessage, ConfirmationField, ConfirmationItem, ConfirmationRequest, Decision,
     DecisionRecord, DecisionRejection, FieldSource, GrantScope, UiEventBody,
@@ -506,6 +507,25 @@ impl Board {
             board: Arc::clone(self),
             task: task.to_owned(),
         }
+    }
+
+    /// Whether a card of the kind `tool` asks for waits for the owner at `now`
+    /// (#1507), or of any kind with `None`: one asked in the side chat `chat`,
+    /// or outside every side chat with none.
+    #[must_use]
+    pub fn still_asks(&self, chat: Option<&str>, tool: Option<ToolUse>, now: i64) -> bool {
+        let asked = self.chats().asked.clone();
+        self.approvals.any_waits(now, |id, run| {
+            let its_kind = tool.is_none_or(|tool| match run {
+                Approved::Memory(_) => tool == ToolUse::MemoryPropose,
+                Approved::Schedule(_) => tool == ToolUse::SchedulePropose,
+                Approved::Activation(_) | Approved::Site(_) | Approved::Signed(_) => !matches!(
+                    tool,
+                    ToolUse::MemoryPropose | ToolUse::MemoryWrite | ToolUse::SchedulePropose
+                ),
+            });
+            its_kind && asked.get(id).map(String::as_str) == chat
+        })
     }
 
     /// The side chat `id` was deleted (WO-078): what was asked in it is taken
@@ -3342,6 +3362,65 @@ mod tests {
         );
         let shown = confirmation(&proposal("act-1", "a"), &pinned("an idea"), &requested);
         assert_eq!(shown.digest, requested.digest);
+    }
+
+    /// #1507: what waits for the owner is known by its kind, and by the chat
+    /// it was asked in, until it's decided or lapses.
+    #[test]
+    fn what_waits_is_known_by_its_kind_and_chat() {
+        let board = Arc::new(empty());
+        let ask = |words: &str, task: &str| {
+            let when = hatchling_core::ScheduleSpec::Cron {
+                expr: String::from("0 9 * * *"),
+                tz: String::from("UTC"),
+            };
+            let put = board.propose_schedule((&when, "at nine"), words, &[], task, false, 100);
+            put.unwrap()
+        };
+        let waits = |chat, tool| board.still_asks(chat, tool, 101);
+        let schedule = Some(ToolUse::SchedulePropose);
+        assert!(!waits(None, schedule));
+        assert!(!waits(None, None));
+        let first = ask("Water the plants.", "t1");
+        assert!(waits(None, schedule));
+        assert!(waits(None, None));
+        for other in [
+            ToolUse::MemoryPropose,
+            ToolUse::MemoryWrite,
+            ToolUse::WebPage,
+        ] {
+            assert!(!waits(None, Some(other)), "{other:?}");
+        }
+        let side = format!("chat-{:064x}", 7);
+        assert!(!waits(Some(&side), schedule), "the main chat's");
+        board
+            .decide(&first.id, 1, &first.digest, Decision::Deny, 101)
+            .unwrap();
+        assert!(!waits(None, schedule), "decided");
+        board.chat_opened(&side);
+        let asks_in = board.of_chat("t2", &side);
+        ask("Feed the cat.", "t2");
+        drop(asks_in);
+        assert!(waits(Some(&side), schedule));
+        assert!(!waits(None, schedule), "the side chat's");
+        let memory = Some(ToolUse::MemoryPropose);
+        assert!(!waits(None, memory));
+        let corgi = crate::memory_proposal::Checked::owner("has a corgi");
+        let asked = crate::memory_keep::ProposedIn::default();
+        board
+            .propose_memory((&corgi, "Asked for."), None, "t4", asked, 100)
+            .unwrap();
+        assert!(waits(None, memory));
+        assert!(!waits(None, schedule));
+        let idea = proposal("act-1", "a");
+        board
+            .propose_activation(&idea, &pinned("an idea"), "t3", 100)
+            .unwrap();
+        assert!(waits(None, Some(ToolUse::Artifact)));
+        assert!(!waits(None, Some(ToolUse::MemoryWrite)));
+        assert!(!waits(None, schedule));
+        let lapsed = 100 + UNWAITED_DECIDE_SECS;
+        assert!(!board.still_asks(None, None, lapsed));
     }
 }
 

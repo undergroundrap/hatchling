@@ -3330,12 +3330,15 @@ test('memory: listed into the snapshot, forgotten from the page, never added the
     answer(transport, last('list').request_id, { result: 'memory', outcome: { result: 'listed', kept: [{ id: 'user/kept-1', content: 'Their cat is Biscuit.', kept_at: 1793707200, approved: true }] } });
     await flush();
     assert.deepEqual(adapter.getSnapshot().memory.map(entry => [entry.id, entry.body]), [['user/kept-1', 'Their cat is Biscuit.']]);
+    const waits = () => transport.sent.filter(frame => frame.action?.action === 'manage_review').length;
+    const before = waits();
     const forgetting = adapter.execute({ type: 'memory.delete', id: 'user/kept-1' });
     assert.deepEqual(last('forget').action, { action: 'manage_memory', op: { op: 'forget', id: 'user/kept-1' } });
     answer(transport, last('forget').request_id, { result: 'memory', outcome: { result: 'forgotten' } });
     await flush();
     answer(transport, last('list').request_id, { result: 'memory', outcome: { result: 'listed', kept: [] } });
     assert.equal((await forgetting).ok, true);
+    assert.equal(waits(), before + 1, 'an ask to remember it may have gone too: what waits is read again');
     assert.deepEqual(adapter.getSnapshot().memory, []);
     assert.match((await adapter.execute({ type: 'memory.save', id: '', title: 't', body: 'b' })).message, /you approve its words/);
     // WO-059: a download is made on this device, and nothing is sent.

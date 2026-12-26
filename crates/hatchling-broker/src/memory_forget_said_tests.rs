@@ -129,6 +129,200 @@ fn what_said_a_memory_goes_with_it_and_stays_gone() {
     assert!(owner.has_kept(&left));
 }
 
+/// Asks to have `words` remembered, on the owner's Memory page.
+fn asks_to_remember(owner: &Owner, words: &str) {
+    let asked = crate::memory_proposal::Asked::about_owner(words);
+    let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+    let outside = crate::memory_keep::Heard::Outside;
+    let (config, key) = (&owner.config, &owner.key);
+    crate::memory_keep::wait_for_review(config, key, &proposal, &in_chat(), outside, true).unwrap();
+}
+
+/// What the Memory page shows, each with whether it waits, the newest first.
+fn on_the_page(owner: &Owner) -> Vec<(bool, String)> {
+    let shown = |item: ReviewItem| (item.state == ReviewState::Waiting, item.change);
+    waiting(owner).into_iter().map(shown).collect()
+}
+
+/// With a memory goes what the Memory page still says of it: what waits to
+/// have it remembered, which one press would keep again, and what was decided
+/// of it. So does an ask to forget it, which waits for nothing then. What's
+/// about something else stays, a forget of another memory among it.
+#[test]
+fn what_waits_to_be_remembered_goes_with_it() {
+    let owner = Owner::new("mf-asks");
+    let id = remembers(&owner, PARKING);
+    asks_to_remember(&owner, "The owner's parking spot is B14, on level 3.");
+    let [item] = &waiting(&owner)[..] else {
+        unreachable!("it doesn't wait alone");
+    };
+    let decided = decides(&owner, item, false);
+    assert!(matches!(decided, ReviewResult::Decided { .. }));
+    asks_to_remember(&owner, "Their parking spot, on level 3, is B14.");
+    asks_to_remember(&owner, "Their dentist is Dr. Vale.");
+    let bike = remembers(&owner, "Their bike is red.");
+    let cell = owner.sends("a", ASK);
+    // Neither is named here, so both wait.
+    for id in [&id, &bike] {
+        assert_eq!(
+            forgets(&owner, &cell, "Never mind.", id),
+            MemoryResult::Proposed
+        );
+    }
+    assert_eq!(on_the_page(&owner).len(), 5);
+    assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Forgotten);
+    let left = ["Their bike is red.", "Their dentist is Dr. Vale."];
+    let left = left.map(|words| (true, String::from(words)));
+    assert!(on_the_page(&owner) == left, "the page shows something else");
+    let told = owner.told().pop().unwrap();
+    assert!(told.contains(crate::said::WAITED), "nothing says it went");
+}
+
+/// The page is of what every chat shares: a separate chat's forget takes
+/// nothing off it, and doesn't say that something is there.
+#[test]
+fn a_separate_chats_forget_leaves_what_waits() {
+    let owner = Owner::new("mf-asks-apart");
+    asks_to_remember(&owner, PARKING);
+    let words = [String::from(PARKING)];
+    let (config, key) = (&owner.config, &owner.key);
+    let apart = |apart| Finds::Of {
+        here: String::from("a chat"),
+        apart,
+        others: BTreeSet::new(),
+    };
+    let went = crate::said::forget_with(config, key, &words, &[], &apart(true));
+    assert_eq!(went.asks, crate::review_queue::LetGo::default());
+    assert_eq!(on_the_page(&owner).len(), 1);
+    let went = crate::said::forget_with(config, key, &words, &[], &apart(false));
+    assert_eq!(went.asks.waited, 1);
+    assert_eq!(on_the_page(&owner).len(), 0);
+}
+
+/// #1505: what a schedule told the owner in the main chat goes by the same
+/// rule, but not for a separate chat, nor what says something else.
+#[test]
+fn a_forget_reaches_what_schedules_told() {
+    use crate::conversation_store::ConversationStore;
+    use crate::conversation_store::unseen::Said;
+    let owner = Owner::new("mf-told");
+    let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+    for text in [PARKING, "Water the plants."] {
+        let said = Said {
+            at: Timestamp::now().to_string(),
+            notice: false,
+            run: None,
+            text: text.to_owned(),
+        };
+        let number = store.hold_unseen(&said).unwrap();
+        store.seen(&[number]).unwrap();
+    }
+    let told = || {
+        let told = store.unseen().unwrap().told.into_iter();
+        told.map(|said| said.text).collect::<Vec<_>>()
+    };
+    let words = [String::from(PARKING)];
+    for (apart, left) in [(true, 2), (false, 1)] {
+        let finds = Finds::Of {
+            here: String::from("a chat"),
+            apart,
+            others: BTreeSet::new(),
+        };
+        let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
+        assert!(!went.unread);
+        assert_eq!(told().len(), left);
+    }
+    assert_eq!(told(), ["Water the plants."]);
+    let all = hatchling_core::ui::SaidOp::ForgetAll;
+    let gone = crate::said_ops::handle(&owner.config, &owner.key, &all);
+    assert_eq!(gone, hatchling_core::ui::SaidResult::Forgotten);
+    assert_eq!(told(), [""; 0]);
+}
+
+/// #1505: when what a schedule told them can't be taken away, the owner hears
+/// that something may still say it, though each of their messages was read:
+/// whichever write of a forget fails.
+#[test]
+fn a_forget_that_leaves_what_a_schedule_told_says_so() {
+    use crate::conversation_store::ConversationStore;
+    use crate::conversation_store::unseen::Said;
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut stayed = 0;
+    for write in 0..32 {
+        let owner = Owner::new(&format!("mf-told-stays-{write}"));
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let said = Said {
+            at: Timestamp::now().to_string(),
+            notice: false,
+            run: None,
+            text: PARKING.to_owned(),
+        };
+        let number = store.hold_unseen(&said).unwrap();
+        store.seen(&[number]).unwrap();
+        let finds = Finds::Of {
+            here: String::from("a chat"),
+            apart: false,
+            others: BTreeSet::new(),
+        };
+        let words = [String::from(PARKING)];
+        fail_nth(Step::TempWrite, write);
+        let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
+        let failed = fail_no_more();
+        let left = store.unseen().unwrap().told.len();
+        if left > 0 {
+            assert!(went.unread, "write {write}: nothing says it stayed");
+            stayed += 1;
+        }
+        if !failed {
+            assert_eq!((left, went.unread, went.asks.unread), (0, false, false));
+            assert!(stayed > 0, "no failed write left it there");
+            return;
+        }
+    }
+    unreachable!("a forget writes less than that");
+}
+
+/// Forgotten on the Memory page itself, what waits there goes too, and the
+/// chat says so: the page's answer has no word of it. What a separate chat has
+/// for itself takes nothing off the page all chats share, and says nothing.
+#[test]
+fn a_forget_on_the_page_tells_of_what_waited() {
+    let owner = Owner::new("mf-asks-page");
+    let key = crate::held_keys::published().unwrap();
+    let asks = || {
+        let asked = crate::memory_proposal::Asked::about_owner(PARKING);
+        let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
+        let outside = crate::memory_keep::Heard::Outside;
+        let asked = in_chat();
+        crate::memory_keep::wait_for_review(&owner.config, key, &proposal, &asked, outside, true)
+            .unwrap();
+    };
+    let waits = || {
+        let items = crate::review_queue::list(&owner.config.scheduler, key).unwrap();
+        items.len()
+    };
+    let forgets = |id: &str| {
+        let op = KeptOp::Forget { id: id.to_owned() };
+        let forgot = crate::memory_loop_report::handle(&owner.config, key, &op);
+        assert!(matches!(forgot, KeptResult::Forgotten { .. }));
+    };
+    let chat = format!("chat-{:064x}", 13);
+    board(&owner.config).chat_opened(&chat);
+    let own = with_own(&owner.config, &chat);
+    asks();
+    let before = owner.told().len();
+    forgets(&format!("{chat}/{}", keeps(&own, PARKING)));
+    assert_eq!((waits(), owner.told().len()), (1, before));
+    forgets(&format!("user/{}", remembers(&owner, PARKING)));
+    assert_eq!(waits(), 0);
+    let told = owner.told().pop().unwrap();
+    assert!(told.ends_with(crate::said::WAITED), "nothing says it went");
+    // With none that waits, nothing is said.
+    let before = owner.told().len();
+    forgets(&format!("user/{}", remembers(&owner, PARKING)));
+    assert_eq!(owner.told().len(), before);
+}
+
 /// One that waits for the owner takes nothing with it until they say yes:
 /// then the messages that say it go, and the one that asked, by then in
 /// another conversation. A no leaves all.

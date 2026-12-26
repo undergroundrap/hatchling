@@ -198,6 +198,7 @@ fn theyre_shown_under_a_notice_and_told_when_sent() {
         ..said("own")
     };
     let unseen = Unseen {
+        told: Vec::new(),
         said: vec![(4, said("a")), (6, own)],
         lost: 0,
     };
@@ -231,6 +232,7 @@ fn theyre_shown_under_a_notice_and_told_when_sent() {
         show(
             &bus,
             &Unseen {
+                told: Vec::new(),
                 said: Vec::new(),
                 lost,
             },
@@ -319,16 +321,196 @@ fn an_answer_no_app_was_sent_is_there_after_a_restart() {
     assert_eq!(held(&store).len(), 2, "until the scheduler next looks");
     crate::schedule_ops::let_go(&store, &hub.take_reached());
     let (hub, bus) = started();
-    assert_eq!(shown(&bus), []);
+    let again: Vec<String> = shown(&bus).into_iter().map(|(_, _, text)| text).collect();
+    assert_eq!(again, [TOLD, "It rained."], "#1505: but not the notice");
 
     let delivery = crate::schedule_ops::HubDelivery::new(Some(&hub)).held_until_seen(Some(&store));
     fail_next(Step::TempWrite);
     assert_eq!(delivery.deliver_verbatim("local", "all the same"), Ok(true));
-    assert_eq!(shown(&bus).len(), 1);
+    assert_eq!(shown(&bus).len(), 3);
     assert_eq!(held(&store), [""; 0]);
     hub.set_fallback(Box::new(|_: &hatchling_channel::Cleared| {
         Err(hatchling_channel::Error::Backend(String::from("gone")))
     }));
     assert!(delivery.deliver_verbatim("local", "lost").is_err());
+    let told = store.unseen().unwrap().told.len();
+    assert_eq!(told, 1, "what no one could take wasn't said");
     assert_eq!(held(&store), [""; 0]);
+}
+
+/// `text`, said by a run `ago` seconds before now.
+fn answer(text: &str, ago: i64) -> Said {
+    let at = Timestamp::from_second(Timestamp::now().as_second() - ago).unwrap();
+    Said {
+        at: at.to_string(),
+        ..said(text)
+    }
+}
+
+/// What was told, oldest first.
+fn told(store: &ConversationStore<'_>) -> Vec<String> {
+    let told = store.unseen().unwrap().told.into_iter();
+    told.map(|said| said.text).collect()
+}
+
+/// #1505: a schedule's answer an app was sent is told again after a restart,
+/// under a notice, before what no app was sent. A notice of Hatchling's own
+/// isn't, nor one that couldn't be delivered, nor one a week old.
+#[test]
+fn an_answer_an_app_was_sent_is_told_again() {
+    // Written out: by the constant alone, any length would do.
+    assert_eq!(TOLD_SECS, 604_800);
+    let (dir, key) = fresh("told");
+    let store = ConversationStore::at(&dir.0, &key);
+    let hold = |said: &Said| store.hold_unseen(said).unwrap();
+    let old = hold(&answer("old", TOLD_SECS));
+    let bread = hold(&answer("the bread", TOLD_SECS - 60));
+    let notice = hold(&Said {
+        notice: true,
+        ..answer("a notice", 1)
+    });
+    let failed = hold(&answer("not delivered", 1));
+    hold(&answer("not seen", 1));
+    store.unsaid(&[failed]).unwrap();
+    store.seen(&[old, bread, notice]).unwrap();
+    store.seen(&[bread]).unwrap();
+    assert_eq!(told(&store), ["the bread"]);
+    assert_eq!(held(&store), ["not seen"]);
+    let bus = Bus::starting_at(1);
+    let kept = store.unseen().unwrap();
+    show(&bus, &kept);
+    let says: Vec<_> = shown(&bus)
+        .into_iter()
+        .map(|(author, _, text)| (author, text))
+        .collect();
+    let expected = [
+        (ChatAuthor::System, TOLD),
+        (ChatAuthor::Agent, "the bread"),
+        (ChatAuthor::System, UNSEEN),
+        (ChatAuthor::Agent, "not seen"),
+    ];
+    assert_eq!(
+        says,
+        expected.map(|(author, text)| (author, text.to_owned()))
+    );
+    let only = Unseen {
+        said: Vec::new(),
+        ..kept
+    };
+    let bus = Bus::starting_at(1);
+    show(&bus, &only);
+    assert_eq!(shown(&bus).len(), 2, "with nothing unseen, no word of it");
+}
+
+/// The newest are kept, no slot is left behind, and the owner's new
+/// conversation takes them.
+#[test]
+fn the_newest_told_are_kept() {
+    let (dir, key) = fresh("told-most");
+    let store = ConversationStore::at(&dir.0, &key);
+    for at in 0..MOST_TOLD + 3 {
+        let number = store.hold_unseen(&answer(&at.to_string(), 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    }
+    let newest: Vec<String> = (3..MOST_TOLD + 3).map(|at| at.to_string()).collect();
+    assert_eq!(told(&store), newest);
+    let slots = || {
+        let vault = store.vault().unwrap();
+        let there = |slot: &u64| {
+            let name = ConversationStore::name(&told_entry(*slot)).unwrap();
+            vault.fetch(&name).is_ok()
+        };
+        (0..TOLD_SLOTS).filter(there).count()
+    };
+    assert_eq!(slots(), MOST_TOLD);
+    store.start_new(|| {}).unwrap();
+    assert_eq!(told(&store), [""; 0]);
+    assert_eq!(slots(), 0);
+}
+
+/// A stop after an answer is told and before it's let go of as unseen shows
+/// it once, as unseen.
+#[test]
+fn one_in_both_is_shown_once() {
+    let (dir, key) = fresh("told-both");
+    let store = ConversationStore::at(&dir.0, &key);
+    let number = store.hold_unseen(&answer("a", 1)).unwrap();
+    // The answer's and its list's are the first two: the third is the list
+    // of the unseen.
+    fail_nth(Step::TempWrite, 2);
+    assert!(store.seen(&[number]).is_err());
+    assert_eq!(
+        (held(&store), told(&store)),
+        (vec![String::from("a")], vec![])
+    );
+    store.seen(&[number]).unwrap();
+    assert_eq!(
+        (held(&store), told(&store)),
+        (vec![], vec![String::from("a")])
+    );
+}
+
+/// What the owner forgets takes what says it, and nothing else.
+#[test]
+fn whats_forgotten_isnt_told_again() {
+    let (dir, key) = fresh("told-forgotten");
+    let store = ConversationStore::at(&dir.0, &key);
+    for text in ["the dentist at three", "the bread"] {
+        let number = store.hold_unseen(&answer(text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    }
+    // Sent to an app, but the scheduler hasn't looked since.
+    let late = store.hold_unseen(&answer("the dentist, moved", 1)).unwrap();
+    let rain = store.hold_unseen(&answer("rain", 1)).unwrap();
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    assert_eq!(told(&store), ["the bread"]);
+    store.forget_told(|text| text.contains("snow")).unwrap();
+    assert_eq!(held(&store).len(), 2, "still shown until one is sent them");
+    store.seen(&[late, rain]).unwrap();
+    assert_eq!(told(&store), ["the bread", "rain"]);
+    store.forget_told(|_| true).unwrap();
+    assert_eq!(told(&store), [""; 0]);
+}
+
+/// The list is brought in line when only what was told says it, so the gone
+/// one takes no place of another, and when only what no app was sent does.
+#[test]
+fn a_forget_of_either_kind_is_listed() {
+    let (dir, key) = fresh("told-either");
+    let store = ConversationStore::at(&dir.0, &key);
+    let tells = |text: &str| {
+        let number = store.hold_unseen(&answer(text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    };
+    tells("the bread");
+    tells("the dentist at three");
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    let more: Vec<String> = (1..MOST_TOLD).map(|at| format!("loaf {at}")).collect();
+    for text in &more {
+        tells(text);
+    }
+    assert_eq!(told(&store).len(), MOST_TOLD);
+    assert_eq!(told(&store).first().unwrap(), "the bread");
+    let late = store.hold_unseen(&answer("the dentist, moved", 1)).unwrap();
+    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store.seen(&[late]).unwrap();
+    assert_eq!(told(&store).last(), more.last());
+}
+
+/// A new conversation leaves nothing of what was told, nor the list of it.
+#[test]
+fn a_new_conversation_leaves_no_list_of_what_was_told() {
+    let (dir, key) = fresh("told-new");
+    let store = ConversationStore::at(&dir.0, &key);
+    let bread = store.hold_unseen(&answer("the bread", 1)).unwrap();
+    store.seen(&[bread]).unwrap();
+    let is_listed = || {
+        let vault = store.install().unwrap();
+        let list = ConversationStore::read_whole::<Told>(&vault, TOLD_LIST);
+        list.unwrap().is_some()
+    };
+    assert!(is_listed());
+    store.start_new(|| {}).unwrap();
+    assert!(!is_listed());
+    assert_eq!(told(&store), [""; 0]);
 }

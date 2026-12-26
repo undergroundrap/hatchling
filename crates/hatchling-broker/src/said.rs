@@ -44,6 +44,7 @@ use crate::config::SchedulerConfig;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, New, Said};
 use crate::held_check::CheckFor;
+use crate::review_queue::LetGo;
 use crate::said_finds::Finds;
 
 /// The most bytes kept of a marked message: half of its start, half of its
@@ -621,6 +622,8 @@ pub struct Went {
     pub messages: u32,
     /// How many others mention it, or a part of it, and stayed.
     pub alike: u32,
+    /// What went of their Memory page's asks to remember it.
+    pub asks: LetGo,
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
     pub unread: bool,
@@ -637,9 +640,30 @@ pub struct Went {
 pub const MAY_STAY: &str =
     " Some of your messages couldn't be read, so one that says it may still be there.";
 
+/// What the owner is told when an ask to remember it waited for them.
+pub const WAITED: &str = " What waited on your Memory page for your OK to remember it is gone too.";
+
+/// What the owner is told when not all that waits there could be read or
+/// removed.
+pub const MAY_WAIT: &str = " Not all of what waits on your Memory page could be read, so an ask to remember it may still be there.";
+
 /// What the owner is told of their messages in chats that are kept apart from
 /// the one they forgot something in.
 pub const NOT_LOOKED_AT: &str = " Your messages kept apart from this chat weren't looked at: search for it on your Memory page, which has them all.";
+
+/// What the owner is told of what went of their Memory page's asks: nothing
+/// when none waited.
+#[must_use]
+pub fn told_of(asks: LetGo) -> String {
+    let mut told = String::new();
+    if asks.waited > 0 {
+        told.push_str(WAITED);
+    }
+    if asks.unread {
+        told.push_str(MAY_WAIT);
+    }
+    told
+}
 
 impl Went {
     /// What the owner is told of it, after what they're told of the memory:
@@ -654,6 +678,7 @@ impl Went {
                 let _ = write!(told, " {more} messages of yours went with it, for good.");
             }
         }
+        told.push_str(&told_of(self.asks));
         match self.alike {
             0 => {}
             1 => told.push_str(" One other mentions it or a part of it, and is still kept: search for it on your Memory page."),
@@ -726,6 +751,14 @@ impl<'a> Looked<'a> {
 /// hasn't read go by the same rule, so what they forgot isn't proposed again
 /// from one.
 ///
+/// What asks to remember it on their Memory page goes by the same rule
+/// ([`crate::review_queue::let_go_of_what_says`]), waiting or decided: one
+/// press there would have it kept again. That page is of what every chat
+/// shares, so a separate chat's forget neither reaches it nor tells of it,
+/// nor does the owner's own of what such a chat has for itself
+/// ([`forget_messages`]). So it is with what a schedule told them in the main
+/// chat, which is kept there for a restart to show again (#1505).
+///
 /// It's the owner's own forget that reaches here, done at their word or once
 /// they approved it. One that only waits deletes nothing.
 #[must_use]
@@ -736,17 +769,40 @@ pub fn forget_with(
     asking: &[u64],
     finds: &Finds,
 ) -> Went {
+    let its_own = matches!(finds, Finds::Of { apart: true, .. });
+    let (asks, answers_went) = if its_own {
+        (LetGo::default(), true)
+    } else {
+        (
+            asks_that_say(config, keys, words),
+            answers_that_say(config, keys, words),
+        )
+    };
+    let went = forget_messages(config, keys, words, asking, finds);
+    Went {
+        asks,
+        unread: went.unread || !answers_went,
+        ..went
+    }
+}
+
+/// [`forget_with`], but for the Memory page: of the messages alone.
+#[must_use]
+pub fn forget_messages(
+    config: &Config,
+    keys: &dyn OpensStores,
+    words: &[String],
+    asking: &[u64],
+    finds: &Finds,
+) -> Went {
     let Some(store) = Said::of(config, keys) else {
         return Went::default();
     };
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let says = |text: &str| says_one(&looked, text);
     let mut alike = 0_u32;
     let mut beyond = false;
     let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
-    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
-    let says = |text: &str| {
-        let folded = folded(text);
-        looked.iter().any(|looked| looked.all_in(text, &folded))
-    };
     let near = |text: &str| {
         let folded = folded(text);
         looked.iter().any(|looked| looked.near(text, &folded))
@@ -780,6 +836,7 @@ pub fn forget_with(
                 unread: gone.unread,
                 beyond,
                 stayed: stayed.into(),
+                ..Went::default()
             }
         }
         Err(error) => {
@@ -791,6 +848,42 @@ pub fn forget_with(
             }
         }
     }
+}
+
+/// Whether `text` says one of `looked`, all of it.
+fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
+    let folded = folded(text);
+    looked.iter().any(|looked| looked.all_in(text, &folded))
+}
+
+/// Takes what schedules told the owner that says `words`, which they forgot,
+/// out of what a restart shows again. Whether all of it went.
+fn answers_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> bool {
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let store = ConversationStore::of_main(config, keys);
+    let went = store.map_or(Ok(()), |store| {
+        store.forget_told(|text| says_one(&looked, text))
+    });
+    went.inspect_err(|error| {
+        tracing::error!(%error, "what a schedule told the owner of what they forgot may be shown again");
+    })
+    .is_ok()
+}
+
+/// Takes what says `words`, which the owner forgot, off their Memory page, and
+/// each forget that waits there of a memory that's gone: what became of it.
+fn asks_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> LetGo {
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let is_gone = |id: &str| crate::memory_keep::is_gone(config, id);
+    let says = |text: &str| says_one(&looked, text);
+    crate::review_queue::let_go_of_what_says(&config.scheduler.owners(), keys, &says, &is_gone)
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "an ask to remember what the owner forgot may still wait on the Memory page");
+            LetGo {
+                waited: 0,
+                unread: true,
+            }
+        })
 }
 
 #[cfg(test)]

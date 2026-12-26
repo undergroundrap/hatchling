@@ -39,8 +39,12 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     handle_op(config, key, op)
 }
 
-/// Forgets the owner's memory `id` for good, from their Memory page, and
-/// with it their messages that say it (WO-081).
+/// Forgets the owner's memory `id` for good, by their press in the app, and
+/// with it their messages that say it (WO-081), and what asks on their
+/// Memory page to remember it (#1504): that's told in the chat, whatever this
+/// is answered to.
+/// What a separate chat has for itself takes nothing off the page, which is of
+/// what every chat shares (WO-082).
 fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     let words = crate::memory_keep::words_of(config, id);
     let forgot = tidied(config, key, id);
@@ -49,7 +53,17 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     }
     // With words that couldn't be read, one that says it may be left.
     let says = words.as_deref().unwrap_or_default();
-    let went = crate::said::forget_with(config, key, says, &[], &crate::said_finds::Finds::All);
+    let all = crate::said_finds::Finds::All;
+    let went = if crate::memory_keep::is_of_a_chat(id) {
+        crate::said::forget_messages(config, key, says, &[], &all)
+    } else {
+        crate::said::forget_with(config, key, says, &[], &all)
+    };
+    let told = crate::said::told_of(went.asks);
+    if !told.is_empty() {
+        crate::approval_board::board(config)
+            .tell_owner(&format!("You had something forgotten.{told}"));
+    }
     KeptResult::Forgotten {
         messages: went.messages,
         alike: went.alike,

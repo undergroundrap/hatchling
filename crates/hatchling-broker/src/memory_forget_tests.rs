@@ -2383,9 +2383,13 @@ fn what_two_chats_asked_waits_until_both_are_deleted() {
     assert_eq!(told.len(), 2);
     assert!(told.iter().all(|(chat, _)| *chat == second));
     goes(&second);
+    // What was decided stays, but for what was forgotten: its words went.
     let left = review(&config, &key);
-    assert!(left.iter().all(|item| item.state != ReviewState::Waiting));
-    assert_eq!(left.len(), 2, "what was decided stays");
+    let [bike] = &left[..] else {
+        unreachable!("not one item is left");
+    };
+    assert_eq!(bike.state, ReviewState::Approved);
+    assert_eq!(bike.kind, ReviewKind::Remember);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

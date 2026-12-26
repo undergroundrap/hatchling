@@ -17,10 +17,15 @@
 //! **Append-only.** A waiting item is never removed, and a decided one is
 //! kept as it was decided. Only when the queue is full does the oldest
 //! decided item give way. A queue of waiting items alone refuses a new one,
-//! and the loop goes on without it. One exception: what a chat asked to be
-//! remembered or forgotten, and still waits, goes when the owner deletes that
-//! chat ([`let_go_of_chat`]). They agreed to none of it. What another chat or
-//! run asked too ([`also_asked`]) waits on, and goes with the last of them.
+//! and the loop goes on without it. Two exceptions:
+//! - What a chat asked to be remembered or forgotten, and still waits, goes
+//!   when the owner deletes that chat ([`let_go_of_chat`]). They agreed to none
+//!   of it. What another chat or run asked too ([`also_asked`]) waits on, and
+//!   goes with the last of them.
+//! - What says a memory the owner asks to forget goes with it, waiting or
+//!   decided ([`let_go_of_what_says`]): the page would show them its words
+//!   again, or offer to keep them. So does a forget that waits, of a memory
+//!   that's gone. Choosing one in a tidy isn't asking that: its words may stay.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -589,56 +594,125 @@ pub fn let_go_of_chat(
     }
     let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(scheduler, key)?;
-    let index: Vec<String> = match read_json(&vault, INDEX) {
+    let asked_here = asked_in(chat);
+    let_go(&vault, |id, mut item| {
+        let asked = item.state == ReviewState::Waiting
+            && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
+            && item.evidence.contains(&asked_here);
+        let mut others = askers(&item.evidence);
+        others.retain(|from| from.chat.as_deref() != Some(chat));
+        let goes = asked && others.is_empty();
+        if asked && !goes {
+            // What else it cites stays, as the messages that asked do.
+            let is_asker = |cites: &str| cites.starts_with("run:") || cites.starts_with("chat:");
+            item.evidence.retain(|cites| !is_asker(cites));
+            item.evidence.splice(..0, asked_by(&others));
+            write_json(&vault, &entry(id), &item)?;
+        }
+        Ok(goes)
+    })
+    .map(|_| ())
+}
+
+/// What went of the owner's Memory page with a memory they forgot.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LetGo {
+    /// How many of them waited for the owner.
+    pub waited: u32,
+    /// Whether one couldn't be read, so one that says it may still be there.
+    pub unread: bool,
+}
+
+/// Removes what `says` a memory the owner forgets, and the forgets that wait
+/// of one that `is_gone`, given its id.
+///
+/// Of the first, each that asks to remember it goes, waiting or decided, and
+/// each forget of it they decided. The second go whatever they say.
+///
+/// Waiting, one press would have it kept again, and either way the page would
+/// go on showing its words. A forget that waits of a memory that's still kept
+/// stays: they're still to say whether that goes.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written: some may have gone.
+pub fn let_go_of_what_says(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    says: &dyn Fn(&str) -> bool,
+    is_gone: &dyn Fn(&str) -> bool,
+) -> Result<LetGo, Error> {
+    if !scheduler.enabled() {
+        return Ok(LetGo::default());
+    }
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let mut waited = 0_u32;
+    let unread = let_go(&vault, |_, item| {
+        let waits = item.state == ReviewState::Waiting;
+        let forgets = matches!(item.kind, ReviewKind::Forget);
+        if forgets && waits {
+            let target = item.target.as_deref();
+            let id = target.and_then(|target| target.strip_prefix("memory:"));
+            return Ok(id.is_some_and(is_gone));
+        }
+        let of_it = forgets || matches!(item.kind, ReviewKind::Remember);
+        let goes = of_it && says(&item.change);
+        if goes && waits {
+            waited = waited.saturating_add(1);
+        }
+        Ok(goes)
+    })?;
+    Ok(LetGo { waited, unread })
+}
+
+/// Removes each item `goes` says does, given its id, and those that are in the
+/// index alone: whether some couldn't be read, so they stay.
+///
+/// Each item goes before what it needs to be applied, and its place in the
+/// index last: what a stop in between leaves is removed the next time.
+fn let_go(
+    vault: &SealedVault<'_>,
+    mut goes: impl FnMut(&str, ReviewItem) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let index: Vec<String> = match read_json(vault, INDEX) {
         Err(error) if crate::schedule_ops::damaged(&error) => {
             tracing::error!(
-                "the list of what waits on the Memory page is damaged: what a deleted chat asked may still be there"
+                "the list of what waits on the Memory page is damaged: what was to go from it may still be there"
             );
-            return Ok(());
+            return Ok(true);
         }
         index => index?.unwrap_or_default(),
     };
-    let asked_here = asked_in(chat);
+    let mut unread = false;
     let mut stay = Vec::with_capacity(index.len());
     for id in &index {
-        let mut goes = true;
-        let read = match read_json::<ReviewItem>(&vault, &entry(id)) {
+        let read = match read_json::<ReviewItem>(vault, &entry(id)) {
             // Not why: that may have its words.
             Err(error) if crate::schedule_ops::damaged(&error) => {
-                tracing::error!(item = %id, "an item on the Memory page can't be read: it stays as a chat is deleted");
+                tracing::error!(item = %id, "an item on the Memory page can't be read, so it stays there");
+                unread = true;
                 stay.push(id.as_str());
                 continue;
             }
             read => read?,
         };
-        if let Some(mut item) = read {
-            let asked = item.state == ReviewState::Waiting
-                && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
-                && item.evidence.contains(&asked_here);
-            let mut others = askers(&item.evidence);
-            others.retain(|from| from.chat.as_deref() != Some(chat));
-            goes = asked && others.is_empty();
-            if asked && !goes {
-                // What else it cites stays, as the messages that asked do.
-                let is_asker =
-                    |cites: &str| cites.starts_with("run:") || cites.starts_with("chat:");
-                item.evidence.retain(|cites| !is_asker(cites));
-                item.evidence.splice(..0, asked_by(&others));
-                write_json(&vault, &entry(id), &item)?;
-            }
-        }
-        if goes {
+        let gone = match read {
+            Some(item) => goes(id, item)?,
+            None => true,
+        };
+        if gone {
             for part in [entry(id), detail_entry(id)] {
-                remove(&vault, &part)?;
+                remove(vault, &part)?;
             }
         } else {
             stay.push(id.as_str());
         }
     }
     if stay.len() < index.len() {
-        write_json(&vault, INDEX, &stay)?;
+        write_json(vault, INDEX, &stay)?;
     }
-    Ok(())
+    Ok(unread)
 }
 
 /// Removes the entry `name`: one already gone is fine.

@@ -1,0 +1,1 @@
+- **A reminder is still in the chat after a restart** ([#1505](https://github.com/undergroundrap/hatchling/issues/1505)). What a schedule told you was let go of once an open app had it, whether or not you were there to read it, and a restart took it from the chat. The newest eight answers now stay for a week, each with the time it was said.

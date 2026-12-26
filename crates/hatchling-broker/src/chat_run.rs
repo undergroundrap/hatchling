@@ -45,6 +45,7 @@ use std::time::Duration;
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Compacted, Conversation};
 use hatchling_core::run_record::{Effect, MAX_CARRIED, RunRecord};
+use hatchling_core::subagent::ToolUse;
 use hatchling_core::unbuilt::Unbuilt;
 
 use hatchling_channel::{ChannelId, LocalHub, Message};
@@ -439,6 +440,12 @@ pub trait Keeps {
         Gives::All
     }
 
+    /// Whether something of the kind `tool` asks for waits for the owner, or
+    /// of any with `None` (#1507).
+    fn still_asks(&self, _tool: Option<ToolUse>) -> bool {
+        false
+    }
+
     /// Notes from where on a run that shares is given the conversation
     /// `sent_in`, before the exchange is kept in which the owner said `user`,
     /// by a run kept `apart` or not. Whether it's noted: that exchange isn't
@@ -526,6 +533,10 @@ impl<K: Keeps> Keeps for Option<K> {
 
     fn gives(&self) -> Gives {
         self.as_ref().map_or(Gives::All, Keeps::gives)
+    }
+
+    fn still_asks(&self, tool: Option<ToolUse>) -> bool {
+        self.as_ref().is_some_and(|keeps| keeps.still_asks(tool))
     }
 
     fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
@@ -1024,6 +1035,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         // What the runs it continues did, as the broker recorded it.
         let mut records = self.carried.clone();
         records.retain(|record| apart || !record.apart);
+        for record in &mut records {
+            record.leave_open(|tool| self.keeps.still_asks(tool));
+        }
         Given {
             past,
             history: kept.exchanges,
@@ -3935,7 +3949,7 @@ mod tests {
     /// What a chat's keep was given to carry, the last it was told, as
     /// [`SealedConversation`] keeps it.
     #[derive(Clone, Default)]
-    struct KeptCarry(std::rc::Rc<RefCell<Vec<Carry>>>);
+    struct KeptCarry(std::rc::Rc<RefCell<Vec<Carry>>>, bool);
 
     /// The records a chat's keep was told to carry, and whether none is
     /// from then on.
@@ -3954,6 +3968,37 @@ mod tests {
         fn taint(&self, _: u64) {}
         fn carried(&self, _: u64, records: &[RunRecord], withheld: bool, _: bool) {
             self.0.borrow_mut().push((records.to_vec(), withheld));
+        }
+        fn still_asks(&self, tool: Option<ToolUse>) -> bool {
+            self.1 && tool == Some(ToolUse::SchedulePropose)
+        }
+    }
+
+    /// #1507: a run that goes on from another is told of what that one asked
+    /// the owner for as long as it waits.
+    #[test]
+    fn what_no_longer_waits_isnt_told_as_asked() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut asked = left("run-000000000000000000001507", "first.md");
+        let tool = ToolUse::SchedulePropose;
+        asked.note(1, Effect::ApprovalAsked { tool });
+        for waits in [false, true] {
+            let keeps = KeptCarry(std::rc::Rc::default(), waits);
+            let launches = SpentSeen::default();
+            let carried = conversation_store::Carried::of(vec![asked.clone()], false);
+            let mut chat = Chat::<Spent, _>::resuming(
+                vec![send_local()],
+                hub.conversation(),
+                Conversation::default(),
+                Some(keeps),
+            )
+            .with_follow_ups(&hub)
+            .carrying(carried);
+            let done = spent(None, "run-000000000000000000001508");
+            run_through(&mut chat, &launches, done, KEEP_GOING_TEXT, 0);
+            let requests = launches.requests.borrow();
+            let given = &requests.first().unwrap().records;
+            assert_eq!(given.first().unwrap().entries.len(), 1 + usize::from(waits));
         }
     }
 
@@ -5308,10 +5353,7 @@ mod tests {
         );
         assert!(crate::conversation_taint::clean("run-wo057-first"));
         // Its session served a web page.
-        crate::conversation_taint::read(
-            "run-wo057-first",
-            hatchling_core::subagent::ToolUse::WebPage,
-        );
+        crate::conversation_taint::read("run-wo057-first", ToolUse::WebPage);
         assert!(!chat.is_tainted(), "not until it ends");
         assert_eq!(chat.step(|| None, 4, &first, &answers, now), Step::Answered);
         assert!(chat.is_tainted());
@@ -5493,10 +5535,7 @@ mod tests {
             chat.step(|| Some((message("read it"), 2)), 2, &failing, &answers, now),
             Step::Started
         );
-        crate::conversation_taint::read(
-            "run-wo057-failed",
-            hatchling_core::subagent::ToolUse::WebPage,
-        );
+        crate::conversation_taint::read("run-wo057-failed", ToolUse::WebPage);
         chat.step(|| None, 2, &failing, &answers, now);
         assert!(chat.is_tainted());
         assert_eq!(*recorded.2.borrow(), [2]);
@@ -5508,10 +5547,7 @@ mod tests {
             chat.step(|| Some((message("again"), 2)), 2, &left, &answers, now),
             Step::Started
         );
-        crate::conversation_taint::read(
-            "run-wo057-left",
-            hatchling_core::subagent::ToolUse::WebPage,
-        );
+        crate::conversation_taint::read("run-wo057-left", ToolUse::WebPage);
         // The owner starts a new conversation while it runs.
         chat.step(|| None, 3, &left, &answers, now);
         assert!(!chat.is_tainted());
