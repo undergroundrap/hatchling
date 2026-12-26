@@ -220,6 +220,9 @@ struct Watching<'a, H: ?Sized> {
     channel: [u8; 4],
     notice: Option<&'a mut TouchNotice>,
     waited: bool,
+    /// Another program had the key when it last answered us. A keepalive on
+    /// our channel ends that: the key is at work on our request.
+    busy: bool,
 }
 
 impl<H: Hid + ?Sized> Hid for Watching<'_, H> {
@@ -231,10 +234,12 @@ impl<H: Hid + ?Sized> Hid for Watching<'_, H> {
         let report = self.hid.receive(timeout)?;
         if let Some(report) = &report {
             // Channel, command, two bytes of length, then the status.
-            let wants_touch = report.get(..4) == Some(&self.channel[..])
-                && report.get(4) == Some(&KEEPALIVE)
-                && report.get(7) == Some(&UP_NEEDED);
-            if wants_touch && !self.waited {
+            let ours =
+                report.get(..4) == Some(&self.channel[..]) && report.get(4) == Some(&KEEPALIVE);
+            if ours {
+                self.busy = false;
+            }
+            if ours && report.get(7) == Some(&UP_NEEDED) && !self.waited {
                 self.waited = true;
                 if let Some(notice) = self.notice.as_mut() {
                     notice(Touch::Waiting);
@@ -378,8 +383,8 @@ impl<H: Hid> Channel<H> {
             channel: self.id,
             notice: self.notice.as_mut(),
             waited: false,
+            busy: false,
         };
-        let mut busy = false;
         let answer = loop {
             match exchange(&mut watching, self.id, CBOR, &payload, deadline) {
                 // Another program is talking to the key: it's its turn,
@@ -387,21 +392,21 @@ impl<H: Hid> Channel<H> {
                 Err(TransportError::Device(CHANNEL_BUSY))
                     if deadline.saturating_duration_since(Instant::now()) > BUSY_WAIT =>
                 {
-                    busy = true;
+                    watching.busy = true;
                     std::thread::sleep(BUSY_WAIT);
                 }
                 answer => break answer,
             }
         };
-        let waited = watching.waited;
+        let (waited, busy) = (watching.waited, watching.busy);
         self.stale = matches!(
             answer,
             Err(TransportError::Timeout | TransportError::Protocol(_))
         );
         let answer = match answer {
             // The time went by behind the other program, the last wait may
-            // even have ended past it: nobody was asked for a touch.
-            Err(TransportError::Timeout) if busy && !waited => {
+            // even have ended past it: a touch wasn't what was missing.
+            Err(TransportError::Timeout) if busy => {
                 return Err(TransportError::Device(CHANNEL_BUSY));
             }
             answer => answer?,
@@ -642,10 +647,16 @@ pub(crate) mod tests {
     fn time_that_runs_out_behind_another_program_says_so() {
         let busy = packets(CID, ERROR, &[CHANNEL_BUSY]).first().copied();
         let asks = packets(CID, KEEPALIVE, &[UP_NEEDED]).first().copied();
-        let behind = Err(TransportError::Device(CHANNEL_BUSY));
+        // At work on our request, and never says that it waits for a touch.
+        let works = packets(CID, KEEPALIVE, &[1]).first().copied();
+        let of_the_other = packets([9; 4], KEEPALIVE, &[1]).first().copied();
+        let behind = || Err(TransportError::Device(CHANNEL_BUSY));
         for (answers, expected) in [
-            (vec![busy, None], behind),
+            (vec![busy, None], behind()),
             (vec![busy, asks, None], Err(TransportError::Timeout)),
+            (vec![busy, works, None], Err(TransportError::Timeout)),
+            (vec![busy, works, busy, None], behind()),
+            (vec![busy, of_the_other, None], behind()),
             (vec![None], Err(TransportError::Timeout)),
         ] {
             let nonce = crate::pin::random::<8>().unwrap();

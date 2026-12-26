@@ -1820,13 +1820,23 @@ fn serve_run_session(
 
 /// Logs that the session of the run in `cell_id` ended over `error`: as a
 /// warning when the broker ended it and nobody had `stopped` the run. The
-/// owner hears of such a run only that its model couldn't be reached.
+/// owner hears only that something went wrong, or that the model couldn't
+/// be reached.
 fn session_ended(error: &Error, stopped: bool, cell_id: &CellId) {
     // Escaped: a protocol error can quote what the cell sent.
     tracing::debug!(?error, "scheduled run session ended");
-    let why = if stopped || matches!(error, Error::SessionIo { .. } | Error::HandshakeIo { .. }) {
-        // The connection is gone, as when a run is over.
+    // The broker stopped waiting for its hello, on a connection still there.
+    let silent = matches!(error, Error::HandshakeIo { source } if matches!(
+        source.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    // Otherwise the connection is gone, as when a run is over.
+    let gone = matches!(error, Error::SessionIo { .. } | Error::HandshakeIo { .. }) && !silent;
+    if stopped || gone {
         return;
+    }
+    let why = if silent {
+        "it didn't say hello in time"
     } else if matches!(
         error,
         Error::SessionProtocol { .. } | Error::HandshakeProtocol { .. }
@@ -4841,14 +4851,39 @@ echo the answer
 
     #[test]
     fn a_session_the_broker_ended_is_warned_of_and_one_that_is_over_isnt() {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+
         let cell_id: CellId = "run-ended".parse().unwrap();
         let io = || std::io::Error::other("gone");
+        let late = std::io::Error::from;
+        let silent = Some("it didn't say hello in time");
         let reason = || String::from("the cell's words");
         let sent = Some("it sent what the protocol doesn't allow");
         let own = Some("something of the broker's own failed");
         for (case, error, why) in [
             ("over", Error::SessionIo { source: io() }, None),
             ("never begun", Error::HandshakeIo { source: io() }, None),
+            (
+                "no hello",
+                Error::HandshakeIo {
+                    source: late(WouldBlock),
+                },
+                silent,
+            ),
+            (
+                "none in time",
+                Error::HandshakeIo {
+                    source: late(TimedOut),
+                },
+                silent,
+            ),
+            (
+                "late later on",
+                Error::SessionIo {
+                    source: late(TimedOut),
+                },
+                None,
+            ),
             ("a frame", Error::SessionProtocol { reason: reason() }, sent),
             (
                 "a hello",
