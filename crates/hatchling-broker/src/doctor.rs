@@ -181,7 +181,7 @@ fn checked(
     let cells = cells(lookup);
     let closed = close();
     let service = matches!(source, Source::File(path) if path == Path::new(SERVICE_SETTINGS));
-    let cgroup = lookup(env::HATCHLING_CELL_CGROUP.name).or_else(service_cell_cgroup);
+    let cgroup = lookup(env::HATCHLING_CELL_CGROUP.name).or_else(|| service_cell_cgroup(systemctl));
     let checks = [
         ("settings", check_settings(lookup)),
         (
@@ -515,14 +515,16 @@ fn cell_cgroup_in(environment: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The cgroup the service's unit gives its cells, if it does.
-pub(crate) fn service_cell_cgroup() -> Option<String> {
-    let shown = answered(
-        "systemctl",
-        &["show", "hatchling", "-p", "Environment", "--value"],
-        ANSWER_WITHIN,
-    )?;
+/// The cgroup the service's unit gives its cells, if it does: `ask` asks
+/// systemd ([`systemctl`]).
+pub(crate) fn service_cell_cgroup(ask: impl FnOnce(&[&str]) -> Option<Vec<u8>>) -> Option<String> {
+    let shown = ask(&["show", "hatchling", "-p", "Environment", "--value"])?;
     cell_cgroup_in(&String::from_utf8_lossy(&shown))
+}
+
+/// What `systemctl` printed for `arguments`, if it ended well in time.
+pub(crate) fn systemctl(arguments: &[&str]) -> Option<Vec<u8>> {
+    answered("systemctl", arguments, ANSWER_WITHIN)
 }
 
 /// What's wrong with the delegated cgroup at `parent`, if anything, and
@@ -651,20 +653,23 @@ pub(crate) fn cell_limits_at_start(parent: Option<&str>, uid: u32) {
     if uid == 0 {
         started_with(&right_at_start(
             cell_limits_seen(parent),
-            || service_cell_cgroup().as_deref() == parent,
+            parent,
+            || service_cell_cgroup(systemctl),
             || cell_limits_restored(parent),
         ));
     }
 }
 
 /// What becomes of the limits `seen` as the broker starts: `restored`, where
-/// something is wrong with them and they're the service's own (`is_own`).
+/// something is wrong with them and `parent` is the cgroup the service's
+/// unit gives (`own`).
 fn right_at_start(
     seen: CellLimits,
-    is_own: impl FnOnce() -> bool,
+    parent: Option<&str>,
+    own: impl FnOnce() -> Option<String>,
     restored: impl FnOnce() -> CellLimits,
 ) -> CellLimits {
-    if matches!(seen, CellLimits::Problem(..)) && is_own() {
+    if matches!(seen, CellLimits::Problem(..)) && own().as_deref() == parent {
         restored()
     } else {
         seen
@@ -3817,22 +3822,51 @@ mod tests {
     #[test]
     fn a_start_puts_right_only_the_services_own_cgroup() {
         let asked = std::cell::Cell::new(0);
-        let start = |seen: CellLimits, own: bool| {
+        let start = |seen: CellLimits, own: Option<&str>| {
             asked.set(0);
             right_at_start(
                 seen,
+                Some("/c"),
                 || {
                     asked.set(asked.get() + 1);
-                    own
+                    own.map(String::from)
                 },
                 || CellLimits::Restored(vec!["cpu"]),
             )
         };
         let wrong = || CellLimits::Problem(String::from("no cpu"), CELL_LIMITS_FIX);
-        assert_eq!(start(CellLimits::Fine, true), CellLimits::Fine);
+        assert_eq!(start(CellLimits::Fine, Some("/c")), CellLimits::Fine);
         assert_eq!(asked.get(), 0, "systemd is asked nothing");
-        assert_eq!(start(wrong(), false), wrong(), "one made by hand");
-        assert_eq!(start(wrong(), true), CellLimits::Restored(vec!["cpu"]));
+        assert_eq!(start(wrong(), Some("/d")), wrong(), "one made by hand");
+        assert_eq!(start(wrong(), None), wrong(), "the unit gives none");
+        assert_eq!(
+            start(wrong(), Some("/c")),
+            CellLimits::Restored(vec!["cpu"])
+        );
+    }
+
+    /// The service's cgroup is what systemd says of the unit, and none
+    /// where it says nothing of one, or doesn't answer.
+    #[test]
+    fn the_services_cgroup_is_asked_of_systemd() {
+        let told = |says: Option<&str>| {
+            service_cell_cgroup(|asked| {
+                assert_eq!(asked.first(), Some(&"show"), "only looked at");
+                assert!(asked.contains(&"hatchling") && asked.contains(&"Environment"));
+                says.map(|says| says.as_bytes().to_vec())
+            })
+        };
+        assert_eq!(
+            told(Some("A=1 HATCHLING_CELL_CGROUP=/c\n")).as_deref(),
+            Some("/c")
+        );
+        assert_eq!(told(Some("A=1\n")), None);
+        assert_eq!(told(None), None);
+        // Asked as any program is; one that isn't there gives nothing.
+        assert_eq!(
+            systemctl(&["--version"]),
+            answered("systemctl", &["--version"], ANSWER_WITHIN)
+        );
     }
 
     /// A program that doesn't end is waited for only so long, and ended.
