@@ -2171,12 +2171,13 @@ fn a_damaged_wish_behind_another_stops_no_forget() {
 
 /// The removal itself fails, or a write beside it, as that of the wish it took
 /// the place of: the memory is still kept, and isn't listed as one that was
-/// forgotten.
+/// forgotten. When it's gone after the failure, it's listed, and so are those
+/// it took the place of, as nothing else has them.
 #[test]
 fn a_removal_that_fails_lists_nothing_as_forgotten() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
-    for step in [Step::Remove, Step::TempWrite] {
-        let mut failed = 0;
+    for (step, times) in [(Step::Remove, 1), (Step::TempWrite, 1), (Step::Read, 2)] {
+        let (mut failed, mut gone) = (0, 0);
         for nth in 0.. {
             let name = format!("removal-fails-{step:?}-{nth}");
             let (config, dir, _bus) = broker(&name, "Please forget that.");
@@ -2197,14 +2198,19 @@ fn a_removal_that_fails_lists_nothing_as_forgotten() {
             }
             let item = item.unwrap();
             let (principal, store) = crate::memory_keep::open(&config).unwrap();
-            fail_from(step, nth, 1);
+            fail_from(step, nth, times);
             let forgot = forget_now(&config, None, (&store, &principal), &item, now);
             let hit = fail_no_more();
             if forgot.is_err() {
                 failed += 1;
                 let there = store.recall(&principal, &MemoryScope::User, &item.id, now);
-                assert!(there.unwrap().is_some(), "it's still kept");
-                assert_eq!(forgotten_listed(&config).len(), 0);
+                let listed = forgotten_listed(&config).len();
+                if there.unwrap().is_none() {
+                    gone += 1;
+                    assert_eq!(listed, 3, "each can be restored: {step:?} {nth}");
+                } else if step != Step::Read {
+                    assert_eq!(listed, 0, "none was forgotten: {step:?} {nth}");
+                }
             }
             let _ = std::fs::remove_dir_all(&dir);
             if !hit {
@@ -2214,6 +2220,7 @@ fn a_removal_that_fails_lists_nothing_as_forgotten() {
             assert!(nth < 100);
         }
         assert!(failed > 0, "it never failed");
+        assert_eq!(gone > 0, step == Step::Read, "it's gone after a failure");
     }
 }
 

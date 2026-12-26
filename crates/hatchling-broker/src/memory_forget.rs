@@ -861,7 +861,17 @@ fn forget_now_since(
         // forgotten.
         Err(_) => Ok(Rewrite::Changed),
     };
-    if !matches!(removed, Ok(Rewrite::Done)) {
+    // After a failure it can be gone all the same. Then nothing but the list of
+    // what can be restored has it, or the wishes it took the place of.
+    let not_done = match &removed {
+        Ok(Rewrite::Done) => false,
+        Ok(Rewrite::Changed | Rewrite::Gone) => true,
+        Err(_) => matches!(
+            store.recall(principal, &MemoryScope::User, &item.id, now),
+            Ok(Some(_))
+        ),
+    };
+    if not_done {
         // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(place, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
