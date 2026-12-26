@@ -15,7 +15,7 @@ pub const CALL_SOUND_BYTES: u32 = 32_768;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CallState {
-    /// The voice is being made ready: nothing said yet is heard.
+    /// The voice is being made ready: what's said meanwhile is heard once it is.
     GettingReady,
     /// The owner may talk.
     Listening,

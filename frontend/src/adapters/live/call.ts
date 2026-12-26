@@ -39,6 +39,8 @@ const ENDED: Readonly<Record<CallOver, string>> = {
     long_silence: 'The call ended: nobody had said anything for ten minutes.',
     too_long: 'The call ended: one lasts an hour at most. You can call again.',
 };
+/** For a call that ended, though nobody asked for it, before anything said in it could be made out. */
+const UNHEARD = 'What you said in it may not have been sent: if it isn’t in the chat, say it again.';
 const START = { action: 'start_call', chat_id: wireChat(MAIN_CHAT) } as const;
 /** A call, from the owner asking for it. */
 interface Calling {
@@ -254,9 +256,10 @@ export class LiveCall implements CallPort {
             void this.#client.request(this.#nextId(), { action: 'end_call', call_id: calling.id });
     }
     #letGo(view: CallView): void {
+        const isEarly = view.kind === 'over' && !view.asked && this.#view.kind === 'on' && this.#view.phase === 'getting_ready';
         this.#calling = undefined;
         this.#sound?.close();
-        this.#show(view);
+        this.#show(isEarly ? { ...view, detail: `${view.detail} ${UNHEARD}` } : view);
     }
     #change(change: Partial<Extract<CallView, {
         kind: 'on';

@@ -2533,7 +2533,7 @@
       "description": "What a call is doing.",
       "oneOf": [
         {
-          "description": "The voice is being made ready: nothing said yet is heard.",
+          "description": "The voice is being made ready: what's said meanwhile is heard once it is.",
           "properties": {
             "state": {
               "const": "getting_ready",

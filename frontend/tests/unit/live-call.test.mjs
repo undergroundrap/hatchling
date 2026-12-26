@@ -414,8 +414,30 @@ test('the broker ends it, and the page says why', async () => {
         assert.deepEqual(mic.log, ['open', 'close']);
     }
 });
+test('one that ends by itself as it gets ready says that what was said may not have been sent', async () => {
+    const over = why => ({ told: 'state', now: { state: 'over', why } });
+    const says = async (...updates) => {
+        const { call, told } = await calling();
+        assert.equal(call.current().phase, 'getting_ready');
+        updates.forEach(update => told(update));
+        return /may not have been sent/u.test(call.current().detail);
+    };
+    assert.equal(await says(over('listener_stopped')), true);
+    assert.equal(await says(over('ended')), false, 'the owner’s own words ended it');
+    assert.equal(await says({ told: 'state', now: { state: 'listening' } }, over('listener_stopped')), false, 'as before, once it listens');
+    const refused = connected(() => ({ result: 'call_refused', reason: 'no_room' }));
+    refused.call.start();
+    await settle();
+    assert.doesNotMatch(refused.call.current().detail, /may not have been sent/u, 'nobody was told to talk');
+    const cut = await calling();
+    cut.transport.drop();
+    cut.sound.heard(Int16Array.of(1));
+    await settle();
+    assert.match(cut.call.current().detail, /may not have been sent/u);
+});
 test('a piece out of step is let go of, and any other refusal ends the call', async () => {
-    const { transport, sound: mic, call } = await calling();
+    const { transport, sound: mic, call, told } = await calling();
+    told({ told: 'state', now: { state: 'listening' } });
     transport.respond = () => ({ result: 'call_refused', reason: 'out_of_step' });
     mic.heard(Int16Array.of(1));
     await settle();
