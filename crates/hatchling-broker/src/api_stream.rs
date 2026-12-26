@@ -792,6 +792,13 @@ mod tests {
 
     use super::*;
 
+    /// What's told that a memory was sent is shown by its name.
+    #[test]
+    fn what_is_told_of_a_memory_is_shown_by_its_name() {
+        let told = MemoryTold(Box::new(|_| {}));
+        assert_eq!(format!("{told:?}"), "MemoryTold");
+    }
+
     fn call(id: &str) -> ActivityEvent {
         ActivityEvent {
             event_id: id.to_owned(),

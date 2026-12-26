@@ -518,6 +518,29 @@ fn that_the_conversation_carries_none_goes_on_past_an_answer() {
     assert!(after.withheld && after.next == 0, "none is carried on");
 }
 
+/// What was carried and answered since is over once the numbers go on: its
+/// records go with it, or a later run would be given them again.
+#[test]
+fn what_was_answered_since_leaves_no_record_behind() {
+    let (config, _scratch, key) = kept("numbers-on-answered");
+    begun_again(&config, &key, 2, 128);
+    let vault = vault(&config, &key).into();
+    let index = Index {
+        next: 1,
+        ..ConversationStore::index_or_new(&vault).unwrap()
+    };
+    let answered = Carried {
+        next: 25,
+        records: did(),
+        withheld: false,
+    };
+    assert!(!answered.records.is_empty());
+    ConversationStore::write_side(&vault, CARRIED, &answered.fitted().unwrap()).unwrap();
+    ConversationStore::carry_on(&vault, &index, 126).unwrap();
+    let after = ConversationStore::carried_in(&vault).unwrap();
+    assert!(after == Carried::default(), "nothing is left of it");
+}
+
 /// "Delete what I wrote in this one" still reaches what was written before the
 /// numbers went on, and nothing of an earlier conversation.
 #[test]

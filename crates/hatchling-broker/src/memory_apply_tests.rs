@@ -884,6 +884,29 @@ fn a_damaged_record_is_seen_once() {
     );
 }
 
+/// In a store that begins again lower the loop starts over: no number it kept
+/// says anything of the exchanges there are now, those of the night neither
+/// (WO-081). When it last ran stays.
+#[test]
+fn a_store_that_begins_again_lower_leaves_no_old_numbers() {
+    let before = LoopState {
+        read_to: Some(4),
+        waiting: vec![1, 3],
+        left_out: vec![1],
+        again: vec![3],
+        night_from: Some(2),
+        last_run: Some(9),
+        ..LoopState::default()
+    };
+    let over = LoopState {
+        last_run: Some(9),
+        ..LoopState::default()
+    };
+    assert_eq!(before.clone().of(Some(3)), over);
+    assert_eq!(before.clone().of(Some(4)), before);
+    assert_eq!(before.clone().of(None), before);
+}
+
 /// #806: what a run passed over waits, and a later one that can reads it.
 #[test]
 fn what_the_loop_may_not_read_waits() {

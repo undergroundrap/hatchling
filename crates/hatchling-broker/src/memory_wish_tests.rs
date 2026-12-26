@@ -1018,3 +1018,11 @@ fn a_correction_waits_with_the_wish_of_its_message() {
     let contested = Verdict::Wait(Waits::Contested);
     assert_eq!(judged, [Verdict::Drop(Dropped::Unsupported), contested]);
 }
+
+/// A wish is shown by where it stands, as in a log, never by what it says.
+#[test]
+fn a_wish_is_shown_without_its_words() {
+    let shown = format!("{:?}", found(7, "Always say boat."));
+    assert!(shown.starts_with("Found { message: ") && shown.ends_with(", .. }"));
+    assert!(shown.contains('7') && !shown.contains("boat"));
+}

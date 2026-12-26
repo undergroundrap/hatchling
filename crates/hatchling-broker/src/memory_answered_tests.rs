@@ -319,3 +319,17 @@ fn what_was_said_twice_is_told_apart_by_its_order() {
         (Some(10), Some("said/1"))
     );
 }
+
+/// What the owner said is counted where it's shown, as in a log, never told.
+#[test]
+fn what_wasnt_heard_is_shown_by_how_much_it_is() {
+    let unheard = Unheard {
+        exchanges: BTreeMap::from([(7, String::from("The surprise is a boat."))]),
+        messages: Vec::new(),
+        unread: true,
+    };
+    assert_eq!(
+        format!("{unheard:?}"),
+        "Unheard { exchanges: 1, messages: 0, unread: true }"
+    );
+}
