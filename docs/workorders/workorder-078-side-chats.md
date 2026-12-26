@@ -1,6 +1,6 @@
 # WO-078: Side chats
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-core` (the owner's four actions on chats, and the chat named on events, cards and decisions), `crates/hatchling-channel` (what the chats' queues share), `crates/hatchling-broker` (the list of chats, a conversation for each, one loop for all of them), `frontend/` (the side chat list, and what each chat shows of itself)
 **Issue:** [#735](https://github.com/undergroundrap/hatchling/issues/735), part of [#612](https://github.com/undergroundrap/hatchling/issues/612)
 **Trust boundary:** yes <!-- what a run is given of the owner's words is chosen by which chat it answers, and approval cards name one -->
@@ -67,12 +67,12 @@ Rust tests are in `crates/hatchling-broker/src`, the app's in `frontend/tests`.
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] The schema and the app's types generated from it are committed.
-- [ ] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md` (the conversation), `docs/local-api.md`, `docs/backup-and-reset.md`, `docs/storage.md`, `docs/model-trace.md` and `docs/your-security.md`.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
+- [x] `cd frontend && npm ci && npm run check`.
+- [x] The schema and the app's types generated from it are committed.
+- [x] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md` (the conversation), `docs/local-api.md`, `docs/backup-and-reset.md`, `docs/storage.md`, `docs/model-trace.md` and `docs/your-security.md`.
 
 ## Threat model
 
@@ -105,7 +105,15 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+It landed in [#1461](https://github.com/undergroundrap/hatchling/pull/1461), `764c3485e` on main, together with WO-082.
+
+- **The full check, on the tree that was merged** (`78326ede`)**:** 7656 tests on Rust 1.98.1, and the lints on 1.98.1 and 1.85.0.
+- **Faults put in by hand:** 953, all caught (on GitHub's machines: [the whole list](https://github.com/undergroundrap/hatchling/actions/runs/51867484756), and what later tests changed [again](https://github.com/undergroundrap/hatchling/actions/runs/51876427308) and [again](https://github.com/undergroundrap/hatchling/actions/runs/51904356302)), and 99 in the app, all caught.
+- **Faults made by the tool:** 1346, of which 255 did not compile ([on GitHub's machines](https://github.com/undergroundrap/hatchling/actions/runs/51867512604)). 16 got past every test. 15 of them have a test now that fails with the fault put in, and one changes nothing, with the reason in `.cargo/mutants.toml`.
+- **The tests that need root** ran in the pull request's checks ("cells as root").
+- **The app:** `npm run check` passed on that tree, and its browser tests in the pull request's checks.
+- **The schema** is at API version 50 and session protocol 47, with the app's types made from it.
+- **The docs:** `docs/arch/trust-boundary.md`, `docs/arch/protocol.md`, `docs/local-api.md`, `docs/session-protocol.md`, `docs/storage.md`, `docs/backup-and-reset.md`, `docs/model-trace.md` and `docs/your-security.md` tell what a chat keeps to itself and what it doesn't.
 
 ## Notes
 
