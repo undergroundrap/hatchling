@@ -39,9 +39,10 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     handle_op(config, key, op)
 }
 
-/// Forgets the owner's memory `id` for good, from their Memory page, and
-/// with it their messages that say it (WO-081), and what asks there to
-/// remember it (#1504): that's told in the chat, whatever this is answered to.
+/// Forgets the owner's memory `id` for good, by their press in the app, and
+/// with it their messages that say it (WO-081), and what asks on their
+/// Memory page to remember it (#1504): that's told in the chat, whatever this
+/// is answered to.
 /// What a separate chat has for itself takes nothing off the page, which is of
 /// what every chat shares (WO-082).
 fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
@@ -60,9 +61,8 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     };
     let told = crate::said::told_of(went.asks);
     if !told.is_empty() {
-        crate::approval_board::board(config).tell_owner(&format!(
-            "You had something forgotten on your Memory page.{told}"
-        ));
+        crate::approval_board::board(config)
+            .tell_owner(&format!("You had something forgotten.{told}"));
     }
     KeptResult::Forgotten {
         messages: went.messages,
