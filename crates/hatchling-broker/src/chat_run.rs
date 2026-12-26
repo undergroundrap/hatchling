@@ -3979,7 +3979,7 @@ mod tests {
     #[test]
     fn what_no_longer_waits_isnt_told_as_asked() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut asked = left("run-000000000000000000000091", "first.md");
+        let mut asked = left("run-000000000000000000001507", "first.md");
         let tool = ToolUse::SchedulePropose;
         asked.note(1, Effect::ApprovalAsked { tool });
         for waits in [false, true] {
@@ -3994,7 +3994,7 @@ mod tests {
             )
             .with_follow_ups(&hub)
             .carrying(carried);
-            let done = spent(None, "run-000000000000000000000093");
+            let done = spent(None, "run-000000000000000000001508");
             run_through(&mut chat, &launches, done, KEEP_GOING_TEXT, 0);
             let requests = launches.requests.borrow();
             let given = &requests.first().unwrap().records;
