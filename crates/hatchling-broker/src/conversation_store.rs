@@ -40,7 +40,8 @@
 //!   given to no run.
 //! - **What was said with no app there to show it** (#1354) is kept beside
 //!   it until an app was sent it ([`unseen`]): a schedule's answer, and
-//!   Hatchling's own notices.
+//!   Hatchling's own notices. The newest answers stay a week after that
+//!   (#1505), so a restart doesn't take them from the chat.
 //! - **Whether it read from outside** (WO-057) is in the index too
 //!   ([`ConversationStore::taint_if`]): a conversation tainted before a
 //!   restart is still tainted after it, and a new one isn't.
@@ -54,7 +55,8 @@ use hatchling_channel::LocalHub;
 use hatchling_core::SecretName;
 use hatchling_core::conversation::{self, Bounds, ChatExchange, Conversation};
 use hatchling_core::run_record::{Effect, JobState, RunRecord};
-use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
+use hatchling_core::subagent::ToolUse;
+use hatchling_core::ui::{ChatAuthor, ChatMessage, ReviewKind, ReviewState, UiEventBody};
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
 use serde::de::DeserializeOwned;
@@ -2499,6 +2501,34 @@ impl Keeps for SealedConversation<'_> {
         } else {
             given::Gives::Since(self.store.given())
         }
+    }
+
+    fn still_asks(&self, tool: Option<ToolUse>) -> bool {
+        let now = Timestamp::now().as_second();
+        let board = crate::approval_board::board(&self.config);
+        if board.still_asks(self.store.side.as_deref(), tool, now) {
+            return true;
+        }
+        // Some of what's asked to be remembered or forgotten waits on the
+        // Memory page, which outlasts a restart. Nothing of a separate chat's
+        // does, and it isn't told of the rest.
+        let on_the_page = match tool {
+            None => vec![ReviewKind::Remember, ReviewKind::Forget],
+            Some(ToolUse::MemoryPropose) => vec![ReviewKind::Remember],
+            Some(ToolUse::MemoryWrite) => vec![ReviewKind::Forget],
+            Some(_) => return false,
+        };
+        if self.gives() == given::Gives::Apart {
+            return false;
+        }
+        crate::review_queue::list(&self.config.scheduler.owners(), self.store.keys).map_or(
+            true,
+            |items| {
+                items.iter().any(|item| {
+                    item.state == ReviewState::Waiting && on_the_page.contains(&item.kind)
+                })
+            },
+        )
     }
 
     fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
@@ -4990,6 +5020,59 @@ pub(crate) mod tests {
         plant(&config, &key, CARRIED, b"{\"next\": 0}");
         let refused = store.carried().unwrap_err();
         assert!(refused.contains("carried is corrupt"), "{refused}");
+    }
+
+    /// #1507: what the agent asked to remember may wait on the Memory page,
+    /// which outlasts a restart: it's asked still then.
+    #[test]
+    fn what_waits_on_the_memory_page_is_asked_still() {
+        let (config, _scratch, key) = kept("still-asks");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let asks = |tool| Keeps::still_asks(&sealed, tool);
+        let propose = |kind, target| {
+            crate::review_queue::propose(
+                &config.scheduler,
+                &key,
+                &crate::review_queue::Proposal {
+                    proposed_by: "chat",
+                    kind,
+                    target,
+                    change: "Has a corgi.",
+                    why: "",
+                    evidence: &[String::from("run:run-1")],
+                },
+                Timestamp::now(),
+            )
+            .unwrap();
+        };
+        let remember = Some(ToolUse::MemoryPropose);
+        let forget = Some(ToolUse::MemoryWrite);
+        let all = |of: [Option<ToolUse>; 4]| of.map(asks);
+        let kinds = [remember, forget, Some(ToolUse::SchedulePropose), None];
+        propose(ReviewKind::Guidance, None);
+        assert_eq!(all(kinds), [false; 4], "the memory loop's own");
+        propose(ReviewKind::Forget, Some("memory:corgi"));
+        assert_eq!(all(kinds), [false, true, false, true]);
+        propose(ReviewKind::Remember, None);
+        assert_eq!(all(kinds), [true, true, false, true]);
+        // A chat kept separate, as one the list doesn't name counts, isn't
+        // told of the page all chats share.
+        let mut side = ConversationStore::of(&config, &key).unwrap();
+        side.side = Some(format!("chat-{:064x}", 7));
+        let apart = SealedConversation::new(side, &hub, &config);
+        assert_eq!(apart.gives(), given::Gives::Apart);
+        assert!(!Keeps::still_asks(&apart, forget));
+        assert!(!Keeps::still_asks(&apart, None));
+        // Decided, none of them waits.
+        let items = crate::review_queue::list(&config.scheduler, &key).unwrap();
+        for item in items {
+            let id = item.item_id;
+            crate::review_queue::decide(&config.scheduler, &key, &id, false, Timestamp::now())
+                .unwrap();
+        }
+        assert_eq!(all(kinds), [false; 4]);
     }
 
     /// Records at their most, as many as are ever carried, are kept in one

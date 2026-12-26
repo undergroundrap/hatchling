@@ -756,7 +756,8 @@ impl<'a> Looked<'a> {
 /// press there would have it kept again. That page is of what every chat
 /// shares, so a separate chat's forget neither reaches it nor tells of it,
 /// nor does the owner's own of what such a chat has for itself
-/// ([`forget_messages`]).
+/// ([`forget_messages`]). So it is with what a schedule told them in the main
+/// chat, which is kept there for a restart to show again (#1505).
 ///
 /// It's the owner's own forget that reaches here, done at their word or once
 /// they approved it. One that only waits deletes nothing.
@@ -768,14 +769,20 @@ pub fn forget_with(
     asking: &[u64],
     finds: &Finds,
 ) -> Went {
-    let asks = if matches!(finds, Finds::Of { apart: true, .. }) {
-        LetGo::default()
+    let its_own = matches!(finds, Finds::Of { apart: true, .. });
+    let (asks, answers_went) = if its_own {
+        (LetGo::default(), true)
     } else {
-        asks_that_say(config, keys, words)
+        (
+            asks_that_say(config, keys, words),
+            answers_that_say(config, keys, words),
+        )
     };
+    let went = forget_messages(config, keys, words, asking, finds);
     Went {
         asks,
-        ..forget_messages(config, keys, words, asking, finds)
+        unread: went.unread || !answers_went,
+        ..went
     }
 }
 
@@ -847,6 +854,20 @@ pub fn forget_messages(
 fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
     let folded = folded(text);
     looked.iter().any(|looked| looked.all_in(text, &folded))
+}
+
+/// Takes what schedules told the owner that says `words`, which they forgot,
+/// out of what a restart shows again. Whether all of it went.
+fn answers_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> bool {
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let store = ConversationStore::of_main(config, keys);
+    let went = store.map_or(Ok(()), |store| {
+        store.forget_told(|text| says_one(&looked, text))
+    });
+    went.inspect_err(|error| {
+        tracing::error!(%error, "what a schedule told the owner of what they forgot may be shown again");
+    })
+    .is_ok()
 }
 
 /// Takes what says `words`, which the owner forgot, off their Memory page, and

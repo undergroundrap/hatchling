@@ -529,6 +529,27 @@ impl RunRecord {
         self.keep(at, true, effect);
     }
 
+    /// Leaves in it, of each tool's [`Effect::ApprovalAsked`], the newest,
+    /// while `waits` says that something of its kind waits for the owner
+    /// (#1507). Those only counted stay while anything does (`None`), since
+    /// nothing says which tool asked.
+    pub fn leave_open(&mut self, waits: impl Fn(Option<ToolUse>) -> bool) {
+        let mut seen = BTreeSet::new();
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.reverse();
+        entries.retain(|entry| {
+            let Effect::ApprovalAsked { tool } = entry.effect else {
+                return true;
+            };
+            seen.insert(tool) && waits(Some(tool))
+        });
+        entries.reverse();
+        self.entries = entries;
+        if self.more.contains_key("approval_asked") && !waits(None) {
+            self.more.remove("approval_asked");
+        }
+    }
+
     /// Keeps `effect`, or counts it: see [`Self::note`].
     fn keep(&mut self, at: i64, subagent: bool, effect: Effect) {
         let entry = Entry {
@@ -1611,5 +1632,37 @@ mod tests {
                 "refused"
             ]
         );
+    }
+
+    /// #1507: of what a run asked the owner, only what still waits is left,
+    /// the newest of each tool, and nothing else goes.
+    #[test]
+    fn only_what_still_waits_is_told_as_asked() {
+        let asked = |tool| Effect::ApprovalAsked { tool };
+        let refused = Effect::Refused {
+            tool: ToolUse::WebPage,
+        };
+        let mut record = RunRecord::new("run-1");
+        record.note(1, asked(ToolUse::SchedulePropose));
+        record.note(2, refused);
+        record.note(3, asked(ToolUse::MemoryPropose));
+        record.note(4, asked(ToolUse::SchedulePropose));
+        record.more = [("approval_asked", 2), ("refused", 1)]
+            .map(|(kind, more)| (kind.to_owned(), more))
+            .into();
+        let mut none = record.clone();
+        let mut counted = record.clone();
+        record.leave_open(|tool| tool.is_none_or(|tool| tool == ToolUse::SchedulePropose));
+        let left = |record: &RunRecord| -> Vec<i64> {
+            record.entries.iter().map(|entry| entry.at).collect()
+        };
+        assert_eq!(left(&record), [2, 4], "the newest of its kind");
+        assert_eq!(record.more.len(), 2);
+        none.leave_open(|_| false);
+        assert_eq!(left(&none), [2]);
+        assert_eq!(none.more.keys().collect::<Vec<_>>(), ["refused"]);
+        counted.leave_open(|tool| tool.is_none());
+        assert_eq!(left(&counted), [2]);
+        assert_eq!(counted.more.len(), 2, "one of those counted may wait");
     }
 }

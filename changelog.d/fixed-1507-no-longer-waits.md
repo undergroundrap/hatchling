@@ -1,0 +1,1 @@
+- **The agent doesn't say that something waits for your OK when it no longer does** ([#1507](https://github.com/undergroundrap/hatchling/issues/1507)). When Hatchling stopped with a question open, its card was gone after the restart, but the agent could still say that it was waiting for your approval.

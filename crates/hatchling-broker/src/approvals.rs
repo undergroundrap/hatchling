@@ -612,6 +612,18 @@ impl<A: Clone> Approvals<A> {
             .cloned()
     }
 
+    /// Whether a request whose id and run `matches` waits for the owner at
+    /// `now`.
+    #[must_use]
+    pub fn any_waits(&self, now: i64, matches: impl Fn(&str, &A) -> bool) -> bool {
+        let mut ledger = self.ledger();
+        ledger.expire(now);
+        ledger
+            .requests
+            .iter()
+            .any(|(id, request)| request.state == State::Pending && matches(id, &request.run))
+    }
+
     /// The id of a request of `task`'s in `state` whose run `matches`: for
     /// tests, which find a request by what it runs rather than its record.
     #[cfg(test)]

@@ -199,6 +199,46 @@ fn a_separate_chats_forget_leaves_what_waits() {
     assert_eq!(on_the_page(&owner).len(), 0);
 }
 
+/// #1505: what a schedule told the owner in the main chat goes by the same
+/// rule, but not for a separate chat, nor what says something else.
+#[test]
+fn a_forget_reaches_what_schedules_told() {
+    use crate::conversation_store::ConversationStore;
+    use crate::conversation_store::unseen::Said;
+    let owner = Owner::new("mf-told");
+    let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+    for text in [PARKING, "Water the plants."] {
+        let said = Said {
+            at: Timestamp::now().to_string(),
+            notice: false,
+            run: None,
+            text: text.to_owned(),
+        };
+        let number = store.hold_unseen(&said).unwrap();
+        store.seen(&[number]).unwrap();
+    }
+    let told = || {
+        let told = store.unseen().unwrap().told.into_iter();
+        told.map(|said| said.text).collect::<Vec<_>>()
+    };
+    let words = [String::from(PARKING)];
+    for (apart, left) in [(true, 2), (false, 1)] {
+        let finds = Finds::Of {
+            here: String::from("a chat"),
+            apart,
+            others: BTreeSet::new(),
+        };
+        let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
+        assert!(!went.unread);
+        assert_eq!(told().len(), left);
+    }
+    assert_eq!(told(), ["Water the plants."]);
+    let all = hatchling_core::ui::SaidOp::ForgetAll;
+    let gone = crate::said_ops::handle(&owner.config, &owner.key, &all);
+    assert_eq!(gone, hatchling_core::ui::SaidResult::Forgotten);
+    assert_eq!(told(), [""; 0]);
+}
+
 /// Forgotten on the Memory page itself, what waits there goes too, and the
 /// chat says so: the page's answer has no word of it. What a separate chat has
 /// for itself takes nothing off the page all chats share, and says nothing.
