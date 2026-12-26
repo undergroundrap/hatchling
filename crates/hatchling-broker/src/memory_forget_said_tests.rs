@@ -239,6 +239,49 @@ fn a_forget_reaches_what_schedules_told() {
     assert_eq!(told(), [""; 0]);
 }
 
+/// #1505: when what a schedule told them can't be taken away, the owner hears
+/// that something may still say it, though each of their messages was read:
+/// whichever write of a forget fails.
+#[test]
+fn a_forget_that_leaves_what_a_schedule_told_says_so() {
+    use crate::conversation_store::ConversationStore;
+    use crate::conversation_store::unseen::Said;
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut stayed = 0;
+    for write in 0..32 {
+        let owner = Owner::new(&format!("mf-told-stays-{write}"));
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let said = Said {
+            at: Timestamp::now().to_string(),
+            notice: false,
+            run: None,
+            text: PARKING.to_owned(),
+        };
+        let number = store.hold_unseen(&said).unwrap();
+        store.seen(&[number]).unwrap();
+        let finds = Finds::Of {
+            here: String::from("a chat"),
+            apart: false,
+            others: BTreeSet::new(),
+        };
+        let words = [String::from(PARKING)];
+        fail_nth(Step::TempWrite, write);
+        let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
+        let failed = fail_no_more();
+        let left = store.unseen().unwrap().told.len();
+        if left > 0 {
+            assert!(went.unread, "write {write}: nothing says it stayed");
+            stayed += 1;
+        }
+        if !failed {
+            assert_eq!((left, went.unread, went.asks.unread), (0, false, false));
+            assert!(stayed > 0, "no failed write left it there");
+            return;
+        }
+    }
+    unreachable!("a forget writes less than that");
+}
+
 /// Forgotten on the Memory page itself, what waits there goes too, and the
 /// chat says so: the page's answer has no word of it. What a separate chat has
 /// for itself takes nothing off the page all chats share, and says nothing.

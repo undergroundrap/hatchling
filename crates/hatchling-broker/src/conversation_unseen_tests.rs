@@ -358,6 +358,8 @@ fn told(store: &ConversationStore<'_>) -> Vec<String> {
 /// isn't, nor one that couldn't be delivered, nor one a week old.
 #[test]
 fn an_answer_an_app_was_sent_is_told_again() {
+    // Written out: by the constant alone, any length would do.
+    assert_eq!(TOLD_SECS, 604_800);
     let (dir, key) = fresh("told");
     let store = ConversationStore::at(&dir.0, &key);
     let hold = |said: &Said| store.hold_unseen(said).unwrap();
