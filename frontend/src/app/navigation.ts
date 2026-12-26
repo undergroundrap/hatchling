@@ -10,7 +10,7 @@ import { workingMark } from '../components/working-mark.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
 import { chatMemory, openChat, separateMark, sharingChoice, sharingOf } from '../features/chat/chat-memory.js';
-import { chatTurn, deletedWords, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
+import { chatTurn, deletedWords, isUnseen, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
 import { needsNotRead, needsYou } from '../features/notifications/needs.js';
 export const primaryAreas: readonly {
     route: Route;
@@ -181,7 +181,7 @@ function chatIsAt(ctx: AppContext, chatId: string): keyof typeof AT | null {
         return null;
     if (ctx.approvals.pending(chatId).length > 0)
         return 'asking';
-    if (chatTurn(ctx, chatId) !== 'working')
+    if (chatTurn(ctx, chatId) !== 'working' || isUnseen(ctx, chatId))
         return null;
     return waitsFor(ctx, chatId) === null ? 'working' : 'waiting';
 }

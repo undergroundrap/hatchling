@@ -19,6 +19,10 @@ type Chats = Pick<AppContext, 'state' | 'sideChats'>;
 export function chatTurn(ctx: Chats, chatId: string): TurnState {
     return ctx.sideChats?.turn(chatId) ?? ctx.state.turn;
 }
+/** Whether what goes on in the chat `chatId` can't be seen, or stopped, from here: something did as the connection to Hatchling ended (#1497). */
+export function isUnseen(ctx: Chats & Pick<AppContext, 'delivery'>, chatId: string): boolean {
+    return ctx.state.mode === 'live' && ctx.delivery.connection.kind !== 'ready' && chatTurn(ctx, chatId) !== 'idle';
+}
 /** The chat whose run a message in `chatId` waits for, if it waits for one. */
 export function waitsFor(ctx: Chats, chatId: string): string | null {
     return ctx.sideChats?.waitsFor(chatId) ?? null;
