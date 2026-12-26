@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LiveAdapter, MAX_DOWNLOAD_CHARS, downloaded } from '../../dist/app/adapters/live/adapter.js';
 import { expiryWords } from '../../dist/app/adapters/live/approvals.js';
-import { GREETING_MS, LATE_MS, LiveClient } from '../../dist/app/adapters/live/client.js';
+import { GREETING_MS, LATE_MS, LiveClient, PAUSES_MS, STOOD_MS } from '../../dist/app/adapters/live/client.js';
 import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
 import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
 import { decodeResponse, encodeRequest, isUiRequest, isUiResponse } from '../../dist/app/adapters/live/protocol/decode.js';
@@ -850,7 +850,7 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     replay(transport);
     assert.equal(adapter.getSnapshot(), before, 'duplicates publish nothing');
     transport.drop('Wi-Fi dropped.');
-    assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'offline', detail: 'Wi-Fi dropped.' });
+    assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'reconnecting', detail: 'Wi-Fi dropped. The app is trying again.' });
     await adapter.chatSession.reconnect();
     assert.equal(transport.connects, 2);
     await adapter.chatSession.reconnect();
@@ -955,7 +955,8 @@ test('without the broker, a request says that its time ran out, and goes when bo
     const { pass } = clocks(t);
     const { transport, adapter } = connected();
     const waits = transport.waits.length;
-    const live = () => transport.waits.slice(waits).filter(wait => wait.live);
+    // Beside the app's own try again.
+    const live = () => transport.waits.slice(waits).filter(wait => wait.live && !PAUSES_MS.includes(wait.ms));
     transport.deliver(asked(1, 'first', { second: 0, until: sampleTime(600) }));
     transport.deliver(asked(2, 'long', { second: 0, until: sampleTime(3 * 86400) }));
     transport.deliver(asked(3, 'ever', { second: 0 }));
@@ -1664,7 +1665,163 @@ test('a connection that ends before the welcome says how to get back in', async 
     transport.open();
     transport.deliver(SAMPLE_WELCOME);
     transport.drop('Wi-Fi dropped.');
-    assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'offline', detail: 'Wi-Fi dropped.' }, 'after the welcome: the transport says why');
+    assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'reconnecting', detail: 'Wi-Fi dropped. The app is trying again.' }, 'after the welcome: the transport says why, and it is tried again');
+});
+const STILL_AWAY = 'The connection to Hatchling didn’t open. The app keeps trying. If Hatchling isn’t running, open it from the Start menu, or on Linux start it: `sudo systemctl start hatchling`.';
+/** The try again that waits comes due: how long it waited, or null when none does. */
+const triedAgain = transport => {
+    const due = transport.waits.filter(({ live, ms }) => live && ![GREETING_MS, LATE_MS, STOOD_MS].includes(ms));
+    assert.ok(due.length <= 1, 'one try again waits at most');
+    if (due.length === 0)
+        return null;
+    due[0].live = false;
+    due[0].run();
+    return due[0].ms;
+};
+/** The connection has stood for as long as it takes for the pauses to begin anew. */
+const hasStood = transport => {
+    const [one, ...more] = transport.waits.filter(({ live, ms }) => live && ms === STOOD_MS);
+    assert.equal(more.length, 0);
+    one.live = false;
+    one.run();
+};
+/** A client that was welcomed, with all that was kept in. */
+const welcomed = (locked = () => Promise.resolve(false)) => {
+    const transport = new FakeTransport();
+    const client = new LiveClient(transport, 'raw', () => undefined, undefined, locked);
+    client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.equal(client.caughtUp(), true);
+    return { transport, client };
+};
+test('a connection that ends after its welcome is tried again by itself, for as long as none opens (#1497)', () => {
+    const { transport, client } = welcomed();
+    transport.drop('Wi-Fi dropped.');
+    assert.deepEqual(client.connection(), { kind: 'reconnecting', detail: 'Wi-Fi dropped. The app is trying again.' });
+    assert.equal(transport.connects, 1, 'not at once');
+    const waited = [];
+    for (let i = 0; i < PAUSES_MS.length + 3; i++) {
+        waited.push(triedAgain(transport));
+        assert.equal(transport.connects, i + 2);
+        transport.drop('Nothing listens there.');
+        assert.deepEqual(client.connection(), { kind: 'offline', detail: STILL_AWAY });
+    }
+    assert.deepEqual(waited, [...PAUSES_MS, ...Array(3).fill(PAUSES_MS.at(-1))], 'by pauses that grow, and then by the longest');
+    assert.deepEqual([...PAUSES_MS].sort((a, b) => a - b), [...PAUSES_MS]);
+    triedAgain(transport);
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.equal(client.connection().kind, 'ready', 'and is back without the owner');
+    assert.equal(triedAgain(transport), null, 'nothing more is tried');
+});
+test('a page whose key no longer works says how to get back by itself, and isn’t tried for good (#1497)', () => {
+    const { transport, client } = welcomed();
+    const seen = [];
+    client.subscribe(() => seen.push(client.connection()));
+    transport.drop('The connection to Hatchling ended.');
+    seen.length = 0;
+    let tries = 0;
+    for (; tries < 50 && triedAgain(transport) !== null; tries++) {
+        transport.open();
+        transport.drop('The connection to Hatchling ended.');
+        assert.equal(client.connection().kind, 'offline');
+        assert.match(client.connection().detail, /open Hatchling from the Start menu/u);
+    }
+    assert.equal(tries, PAUSES_MS.length);
+    assert.equal(seen.length, 1, 'once it’s said it stays: the same isn’t drawn, or read aloud, at each try');
+    // Asked by the owner it’s from the start again: Hatchling may only just be coming up.
+    client.connect();
+    transport.open();
+    transport.drop('The connection to Hatchling ended.');
+    assert.equal(triedAgain(transport), PAUSES_MS[0]);
+});
+test('the owner’s own try begins the pauses anew, and takes the place of the one that waits (#1497)', () => {
+    const { transport, client } = welcomed();
+    transport.drop();
+    triedAgain(transport);
+    transport.drop();
+    triedAgain(transport);
+    transport.drop();
+    client.connect();
+    assert.equal(transport.connects, 4);
+    assert.equal(triedAgain(transport), null, 'the one that waited is let go');
+    assert.deepEqual(client.connection(), { kind: 'reconnecting', detail: 'Connecting to Hatchling…' });
+    transport.drop();
+    assert.equal(triedAgain(transport), PAUSES_MS[0]);
+});
+test('a connection that ends right after each welcome is tried at pauses that grow too, until one stands (#1497)', () => {
+    // Whether something was missed, or nothing.
+    for (const welcome of [SAMPLE_WELCOME, { ...SAMPLE_WELCOME, kept_to: 999 }]) {
+        const { transport, client } = welcomed();
+        transport.drop();
+        const waited = [];
+        for (let i = 0; i < PAUSES_MS.length + 2; i++) {
+            waited.push(triedAgain(transport));
+            transport.open();
+            transport.deliver(welcome);
+            assert.equal(client.connection().kind, 'ready');
+            transport.drop();
+        }
+        assert.deepEqual(waited, [...PAUSES_MS, PAUSES_MS.at(-1), PAUSES_MS.at(-1)]);
+        triedAgain(transport);
+        transport.open();
+        transport.deliver(welcome);
+        hasStood(transport);
+        transport.drop();
+        assert.equal(triedAgain(transport), PAUSES_MS[0], 'one that stood a while: from the start');
+        assert.equal(transport.waits.filter(({ live, ms }) => live && ms === STOOD_MS).length, 0, 'one that’s gone doesn’t count as standing');
+    }
+});
+test('while Hatchling is away the same is said once, and being turned away after that is tried as often as ever (#1497)', () => {
+    const { transport, client } = welcomed();
+    const seen = [];
+    client.subscribe(() => seen.push(client.connection().detail));
+    transport.drop('Gone.');
+    for (let i = 0; i < 9; i++) {
+        triedAgain(transport);
+        transport.drop();
+    }
+    assert.deepEqual(seen, ['Gone. The app is trying again.', STILL_AWAY]);
+    let tries = 0;
+    for (; tries < 50 && triedAgain(transport) !== null; tries++) {
+        transport.open();
+        transport.drop();
+    }
+    assert.equal(tries, PAUSES_MS.length, 'Hatchling is there again, and may still be starting');
+    assert.equal(seen.length, 3);
+});
+test('a try that comes by itself keeps its bound, gives way to the owner’s own, and hears no late word of the one before (#1497)', async () => {
+    const late = [];
+    const { transport, client } = welcomed(() => new Promise(done => { late.push(done); }));
+    transport.drop();
+    triedAgain(transport);
+    const [bound] = transport.waits.filter(({ live, ms }) => live && ms === GREETING_MS);
+    bound.live = false;
+    bound.run();
+    assert.deepEqual([transport.connects, client.connection().detail], [3, 'The connection to Hatchling didn’t open, so the app is trying again.']);
+    client.connect();
+    assert.deepEqual([transport.connects, client.connection().detail], [4, 'Connecting to Hatchling…']);
+    assert.equal(triedAgain(transport), null, 'one at a time');
+    late[0](true);
+    await flush();
+    assert.equal(client.connection().kind, 'reconnecting', 'that it was locked was said of a connection that’s over');
+});
+test('a locked Hatchling, a message the app can’t read and an app that’s closed aren’t tried again (#1497)', async () => {
+    const locked = welcomed(() => Promise.resolve(true));
+    locked.transport.drop();
+    await flush();
+    assert.equal(locked.client.connection().kind, 'locked');
+    assert.equal(triedAgain(locked.transport), null);
+    const unread = welcomed();
+    unread.transport.deliver('not a frame');
+    assert.equal(unread.client.connection().kind, 'unavailable');
+    assert.equal(triedAgain(unread.transport), null);
+    const closed = welcomed();
+    closed.transport.drop();
+    closed.client.dispose();
+    assert.equal(triedAgain(closed.transport), null);
+    assert.equal(closed.transport.connects, 1);
 });
 test('the file with what the owner has said names the side chat each message was said in (WO-081)', async (context) => {
     const { transport, adapter } = connected();
