@@ -491,6 +491,7 @@ fn register_next(
     enrollment: &mut hatchling_vault::KeyEnrollment,
 ) -> Result<(), Error> {
     let mut said = None;
+    let (mut said_port, mut said_app) = (false, false);
     let mut looks = 0;
     let mut refused = 0;
     loop {
@@ -520,12 +521,12 @@ fn register_next(
             continue;
         }
         let held_back = ring::held_back(&*setup.devices).filter(|_| !any);
-        let hint = !any && held_back.is_none();
+        let is_held = held_back.is_some();
         let plain = if any {
             String::from("That's a key you've just registered. Plug in your other one.")
         } else if let Some(why) = held_back {
             // It's plugged in: what keeps it from being used, not where it is.
-            format!("A security key can't be used yet: {why}.")
+            cant_be_used(&why)
         } else if setup.wsl {
             String::from(
                 "Plug in a security key. In WSL, attach it too: usbipd attach --wsl --busid <id>",
@@ -538,19 +539,36 @@ fn register_next(
             said = Some(plain);
         }
         looks += 1;
-        if looks == HINT_AFTER && hint {
+        // Where to plug it in is no help for one that's in, nor lost if that
+        // one is taken out later.
+        let is_late = looks >= HINT_AFTER && !any;
+        if is_late && !is_held && !said_port {
             setup.say(not_seen(setup.wsl));
+            said_port = true;
+        }
+        if is_late && !said_app {
             setup.say(NO_KEY);
+            said_app = true;
         }
         if looks >= LOOKS || !(setup.wait)() {
+            let what = if is_held {
+                "the key can't be used"
+            } else {
+                "no key arrived"
+            };
             return Err(Error::Usage {
                 reason: format!(
-                    "no key arrived ({}); run this again when you have it: nothing has changed",
+                    "{what} ({}); run this again when you have it: nothing has changed",
                     setup.devices.unreachable()
                 ),
             });
         }
     }
+}
+
+/// What's said of a key that's plugged in and out of reach, for `why`.
+fn cant_be_used(why: &str) -> String {
+    format!("The security key can't be used: {why}.")
 }
 
 /// What registering a key asks of its owner.
@@ -813,12 +831,14 @@ fn add_second(
     unlocked: &Unlocked,
 ) -> Result<(), Error> {
     setup.say(SWAP);
-    let mut said = false;
+    let mut said = None;
     for _ in 0..LOOKS {
-        let new = {
+        let (new, any) = {
             let mut keys = setup.devices.every_key();
-            keys.iter_mut()
-                .position(|key| keyring.enrolled_on(&mut **key) != Some(true))
+            let new = keys
+                .iter_mut()
+                .position(|key| keyring.enrolled_on(&mut **key) != Some(true));
+            (new, !keys.is_empty())
         };
         if let Some(index) = new {
             let (needs_pin, model) = {
@@ -854,9 +874,15 @@ fn add_second(
             setup.say(&format!("Registered: {}.", label.as_str()));
             return Ok(());
         }
-        if !said {
-            setup.say("Waiting for your other key.");
-            said = true;
+        let plain = ring::held_back(&*setup.devices)
+            .filter(|_| !any)
+            .map_or_else(
+                || String::from("Waiting for your other key."),
+                |why| cant_be_used(&why),
+            );
+        if said.as_ref() != Some(&plain) {
+            setup.say(&plain);
+            said = Some(plain);
         }
         if !(setup.wait)() {
             break;

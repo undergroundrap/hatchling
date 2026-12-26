@@ -16,6 +16,8 @@ struct Bench {
     no_pin: Rc<RefCell<Option<Error>>>,
     /// What keeps a key that's plugged in from being used.
     held: Option<&'static str>,
+    /// How many more looks find it so, before it's taken out.
+    held_for: Cell<u32>,
 }
 
 impl Bench {
@@ -26,6 +28,7 @@ impl Bench {
             stops_at_the_pin: false,
             no_pin: Rc::default(),
             held: None,
+            held_for: Cell::new(u32::MAX),
         }
     }
 
@@ -63,7 +66,10 @@ impl Devices for Bench {
     }
 
     fn unreachable(&self) -> String {
+        let left = self.held_for.get();
+        self.held_for.set(left.saturating_sub(1));
         self.held
+            .filter(|_| left > 0)
             .map_or_else(|| ring::NoKeys.unreachable(), String::from)
     }
 }
@@ -367,12 +373,15 @@ fn a_key_another_program_holds_isnt_said_to_be_missing() {
     let nothing: Vec<&[usize]> = vec![&[]; looks * 2];
     let run = run_with(&vault, &config, &mut bench, &[], &nothing);
     let text = run.said.text();
-    let line =
-        "A security key can't be used yet: another program is using the security key (hidraw0).";
-    assert_eq!(text.matches(line).count(), 1);
-    for missing in ["Plug in a security key", not_seen(false), NO_KEY] {
+    assert_eq!(text.matches(HELD_LINE).count(), 1);
+    for missing in ["Plug in a security key", not_seen(false)] {
         assert!(!text.contains(missing), "it's said to be missing");
     }
+    // It may never be let go of, or be too old a key: there's another way.
+    assert_eq!(text.matches(NO_KEY).count(), 1);
+    assert!(
+        matches!(&run.done, Err(Error::Usage { reason }) if reason.starts_with("the key can't be used (another program"))
+    );
     let run = run_with(
         &vault,
         &config,
@@ -381,6 +390,62 @@ fn a_key_another_program_holds_isnt_said_to_be_missing() {
         &[&[0]],
     );
     assert_eq!(run.done.unwrap(), Done::Protected);
+}
+
+/// What's said of a key that another program holds.
+const HELD_LINE: &str =
+    "The security key can't be used: another program is using the security key (hidraw0).";
+
+/// A key that was held, and is taken out once the hints were due, is missing
+/// from then on: where to plug one in is said then, once.
+#[test]
+fn a_held_key_taken_out_late_still_gets_the_port_hint() {
+    let (_scratch, vault, config) = vault("setup-held-out");
+    let mut bench = Bench::new_keys(1, &[]);
+    bench.held = Some("another program is using the security key (hidraw0)");
+    bench.held_for = Cell::new(HINT_AFTER + 1);
+    let nothing: Vec<&[usize]> = vec![&[]; usize::try_from(HINT_AFTER).unwrap() * 2];
+    let run = run_with(&vault, &config, &mut bench, &[], &nothing);
+    let text = run.said.text();
+    let at = |line: &str| {
+        assert_eq!(text.matches(line).count(), 1, "said once");
+        text.find(line).unwrap()
+    };
+    assert!(at(HELD_LINE) < at(NO_KEY));
+    assert!(at(NO_KEY) < at("Plug in a security key."));
+    assert!(at("Plug in a security key.") < at(not_seen(false)));
+    assert!(matches!(&run.done, Err(Error::Usage { reason }) if reason.contains("no key arrived")));
+}
+
+/// Adding a second key later says of one that another program holds that
+/// it's held, and takes it once it's let go of.
+#[test]
+fn a_second_key_another_program_holds_is_said_to_be_held() {
+    let (_scratch, vault, config) = vault("setup-second-held");
+    let mut bench = Bench::new_keys(2, &[0]);
+    run_with(
+        &vault,
+        &config,
+        &mut bench,
+        &["", "no", "one key", "<code>"],
+        &[],
+    )
+    .done
+    .unwrap();
+    bench.held = Some("another program is using the security key (hidraw0)");
+    let run = run_with(
+        &vault,
+        &config,
+        &mut bench,
+        &["yes", "keychain"],
+        &[&[], &[], &[1]],
+    );
+    let text = run.said.text();
+    assert_eq!(text.matches(HELD_LINE).count(), 1);
+    let waiting = text.find("Waiting for your other key.").unwrap();
+    assert!(waiting < text.find(HELD_LINE).unwrap(), "the first is in");
+    assert_eq!(run.done.unwrap(), Done::Protected);
+    assert_eq!(names(&config), ["Test key", "keychain"]);
 }
 
 /// With no key in, it says what to do, sees one arrive, and with none it

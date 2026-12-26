@@ -517,11 +517,12 @@ fn cell_cgroup_in(environment: &str) -> Option<String> {
 
 /// The cgroup the service's unit gives its cells, if it does.
 pub(crate) fn service_cell_cgroup() -> Option<String> {
-    let shown = std::process::Command::new("systemctl")
-        .args(["show", "hatchling", "-p", "Environment", "--value"])
-        .output()
-        .ok()?;
-    cell_cgroup_in(&String::from_utf8_lossy(&shown.stdout))
+    let shown = answered(
+        "systemctl",
+        &["show", "hatchling", "-p", "Environment", "--value"],
+        ANSWER_WITHIN,
+    )?;
+    cell_cgroup_in(&String::from_utf8_lossy(&shown))
 }
 
 /// What's wrong with the delegated cgroup at `parent`, if anything, and
@@ -640,11 +641,31 @@ pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
 /// one that came first has taken the controller already, and without this
 /// the service would stop at every start until its owner ran a command.
 ///
-/// Only as root (`uid` 0), which the service starts as. What can't be put
-/// right is said with its fix, and stops the broker a moment later.
+/// Only as root (`uid` 0), which the service starts as, and only where
+/// something is wrong with the cgroup its own unit gives it: any other isn't
+/// systemd's to give back. What can't be put right is said with its fix, and
+/// the spawner stops the broker over it once the vault is open.
 pub(crate) fn cell_limits_at_start(parent: Option<&str>, uid: u32) {
     if uid == 0 {
-        started_with(&cell_limits_restored(parent));
+        started_with(&right_at_start(
+            cell_limits_seen(parent),
+            || service_cell_cgroup().as_deref() == parent,
+            || cell_limits_restored(parent),
+        ));
+    }
+}
+
+/// What becomes of the limits `seen` as the broker starts: `restored`, where
+/// something is wrong with them and they're the service's own (`is_own`).
+fn right_at_start(
+    seen: CellLimits,
+    is_own: impl FnOnce() -> bool,
+    restored: impl FnOnce() -> CellLimits,
+) -> CellLimits {
+    if matches!(seen, CellLimits::Problem(..)) && is_own() {
+        restored()
+    } else {
+        seen
     }
 }
 
@@ -724,15 +745,45 @@ fn settled<P>(
     found
 }
 
+/// How long a program asked here may take. A systemd that doesn't answer
+/// must not hold up the service's start, which nobody could unlock then.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long between two looks at whether it's done.
+const ANSWER_PAUSE: Duration = Duration::from_millis(20);
+
 /// Runs `program` with the one argument, and says whether it ended well.
 fn ran(program: &str, argument: &str) -> bool {
-    std::process::Command::new(program)
-        .arg(argument)
+    answered(program, &[argument], ANSWER_WITHIN).is_some()
+}
+
+/// What `program` printed, if it ended well `within` that time: a few lines,
+/// as one that prints more than a pipe holds never ends. Not done by then, it
+/// is ended.
+fn answered(program: &str, arguments: &[&str], within: Duration) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut child = std::process::Command::new(program)
+        .args(arguments)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn()
+        .ok()?;
+    let begun = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if begun.elapsed() < within => std::thread::sleep(ANSWER_PAUSE),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut said = Vec::new();
+    child.stdout.take()?.read_to_end(&mut said).ok()?;
+    status.success().then_some(said)
 }
 
 /// What's said of `problem` with the cell cgroup at `parent`, and the fix.
@@ -3773,6 +3824,44 @@ mod tests {
         assert!(at(0).contains("ERROR"));
         assert!(at(1000).is_empty(), "only root can put it right");
         assert!(crate::test_log::captured(|| cell_limits_at_start(None, 0)).is_empty());
+    }
+
+    /// Only what's wrong with the service's own cgroup is put right as it
+    /// starts, and where nothing is wrong, nothing is asked of systemd.
+    #[test]
+    fn a_start_puts_right_only_the_services_own_cgroup() {
+        let asked = std::cell::Cell::new(0);
+        let start = |seen: CellLimits, own: bool| {
+            asked.set(0);
+            right_at_start(
+                seen,
+                || {
+                    asked.set(asked.get() + 1);
+                    own
+                },
+                || CellLimits::Restored(vec!["cpu"]),
+            )
+        };
+        let wrong = || CellLimits::Problem(String::from("no cpu"), CELL_LIMITS_FIX);
+        assert_eq!(start(CellLimits::Fine, true), CellLimits::Fine);
+        assert_eq!(asked.get(), 0, "systemd is asked nothing");
+        assert_eq!(start(wrong(), false), wrong(), "one made by hand");
+        assert_eq!(start(wrong(), true), CellLimits::Restored(vec!["cpu"]));
+    }
+
+    /// A program that doesn't end is waited for only so long, and ended.
+    #[test]
+    fn a_program_that_never_answers_holds_nothing_up() {
+        let soon = Duration::from_millis(100);
+        let begun = std::time::Instant::now();
+        assert_eq!(answered("sleep", &["60"], soon), None);
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        assert_eq!(
+            answered("echo", &["cpu"], ANSWER_WITHIN),
+            Some(b"cpu\n".to_vec())
+        );
+        assert_eq!(answered("false", &[], ANSWER_WITHIN), None);
+        assert_eq!(answered("/no/such/program", &[], ANSWER_WITHIN), None);
     }
 
     /// The broker's start puts its cgroup right before the vault keeper

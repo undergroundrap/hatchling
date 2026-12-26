@@ -237,7 +237,7 @@ It takes effect the next time WSL starts: after you restart your PC, or once eve
 
 Hatchling doesn't write this file for you. It applies to every WSL distro on your PC, not only Hatchling's, so it's yours to choose. Don't run `wsl --shutdown` just to apply it: that stops every distro, Hatchling's included, and Hatchling then needs your key to unlock again.
 
-Another distro that isn't Hatchling can get in the way of one more thing. If a distro that runs systemd (another Ubuntu, say) starts while Hatchling isn't running yet, or is locked, it takes the cpu controller away from Hatchling's service. Hatchling puts it back itself as it starts, and `sudo hatchling-broker unlock` does before it asks for your key, and says that it did; if it can't, it stops and says what to run. Once Hatchling is unlocked and working, another distro starting changes nothing.
+Another distro that isn't Hatchling can get in the way of one more thing. If a distro that runs systemd (another Ubuntu, say) starts while Hatchling isn't running yet, or is locked, it takes the cpu controller away from Hatchling's service. Hatchling puts it back itself as it starts, and `sudo hatchling-broker unlock` does before it asks for your key, and says that it did; if `unlock` can't, it stops and says what to run. Once Hatchling is unlocked and working, another distro starting changes nothing.
 
 ## Removing it
 
