@@ -4934,6 +4934,51 @@ mod tests {
         assert_eq!(said, ["three"]);
     }
 
+    /// What the owner wrote is kept when its run can't start too, and says
+    /// whether its chat was separate then (WO-082): or a chat that shares would
+    /// find it, or no longer find its own.
+    #[test]
+    fn what_no_run_could_start_for_says_whose_it_is() {
+        /// Of a chat whose owner's words are listed, each by its run and
+        /// whether it's apart.
+        struct Lists(Gives, std::rc::Rc<RefCell<Vec<(String, bool)>>>);
+        impl Keeps for Lists {
+            fn said(&self, _: u64, sent: &crate::said::Sent<'_>) {
+                self.1.borrow_mut().push((sent.cell.to_owned(), sent.apart));
+            }
+
+            fn keep(
+                &self,
+                _: u64,
+                _: &Conversation,
+                _: Option<&str>,
+                _: Option<&RunRecord>,
+                _: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _: u64) {}
+
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
+            fn gives(&self) -> Gives {
+                self.0
+            }
+        }
+        let shares = Gives::Since(Fresh::default());
+        for (gives, is_apart) in [(Gives::Apart, true), (shares, false), (Gives::All, false)] {
+            let listed = std::rc::Rc::default();
+            let keeps = Lists(gives, std::rc::Rc::clone(&listed));
+            let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), keeps);
+            // With no run to give, none starts.
+            let (none, answers) = (SpentSeen::default(), Answers::default());
+            let next = || Some((message("a surprise"), 0));
+            let step = chat.step(next, 0, &none, &answers, Timestamp::now());
+            assert_eq!(step, Step::Answered);
+            assert_eq!(*listed.borrow(), [(String::new(), is_apart)]);
+        }
+    }
+
     /// In a separate chat nothing's offered to be kept for later, which would
     /// put its words on a page every chat's runs may be given (WO-082).
     #[test]

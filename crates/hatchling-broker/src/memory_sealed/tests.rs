@@ -762,6 +762,38 @@ fn a_lift_never_starts_refusals_that_dont_read_over() {
     assert_eq!(are, [false, true]);
 }
 
+/// What a gone chat's memory had half written counts as removed with it, and
+/// another chat's stays.
+#[test]
+fn what_was_half_written_counts_as_removed() {
+    let (scratch, _key, root) = sealed("pieces-counted");
+    let (talk, gone, stays) = (scratch.0.join("conversation"), chat(7), chat(8));
+    let own = published(Place::of_chat(&root, &talk, &gone)).unwrap();
+    let vault = own.vault().unwrap();
+    let piece = |id: &str, n: u8| talk.join(format!(".d{}00.77.{n}.tmp", own_prefix(id)));
+    for path in [piece(&gone, 1), piece(&gone, 2), piece(&stays, 1)] {
+        std::fs::write(path, b"cut short").unwrap();
+    }
+    assert_eq!(remove_own(&vault.vault, &talk, |id| id == gone), Ok(2));
+    assert!(piece(&stays, 1).exists());
+}
+
+/// What was refused is kept under a name of its own, which stays the same: by
+/// another, a later version would find nothing refused.
+#[test]
+fn refusals_keep_their_name() {
+    assert_eq!(refused_key(), sealed_blobs::key_of(&[b"refused"]));
+    for other in [
+        registry_key(),
+        recalls_key(),
+        recalls_since_key(),
+        forgotten_key(),
+        turned_key(),
+    ] {
+        assert_ne!(refused_key(), other);
+    }
+}
+
 /// A file is what a cut-short write left by its whole name alone. One that's
 /// gone already is removed, and what can't be is said. With no folder yet no
 /// chat keeps any of its own, and one that can't be read says so.

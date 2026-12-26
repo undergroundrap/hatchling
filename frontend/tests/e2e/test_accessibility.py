@@ -126,10 +126,17 @@ WAITS = CONNECTED + """
 # Side chats, connected (WO-078): the demo's stand in for the owner's, and `sides` says how they are. 'chat-far' is one
 # the app doesn't know yet.
 SIDES = CONNECTED + """
-    const sides = { list: { kind: 'read' }, waits: {}, gone: [] };
-    app.adapter.sideChats = { list: () => sides.list, refresh: async () => {}, mayHave: id => id === 'chat-far', turn: id => id === 'chat-0' || id in sides.waits ? 'working' : 'idle', waitsFor: id => sides.waits[id] ?? null, stop: async () => ({ ok: true, message: 'Stopped.' }), gone: () => sides.gone.splice(0) };
+    const sides = { list: { kind: 'read' }, waits: {}, gone: [], separate: '' };
+    app.adapter.sideChats = { list: () => sides.list, refresh: async () => {}, mayHave: id => id === 'chat-far', turn: id => id === 'chat-0' || id in sides.waits ? 'working' : 'idle', waitsFor: id => sides.waits[id] ?? null, stop: async () => ({ ok: true, message: 'Stopped.' }), gone: () => sides.gone.splice(0), sharing: id => id === sides.separate ? 'separate' : 'shared', share: async () => ({ ok: true, message: 'This chat is shared now.' }) };
     app.adapter.state.chats[1].unread = true;
 """
+# One of them kept separate (WO-082), with a memory of its own: 'chat-0', which `APART_MEMORY` opens the page of.
+APART = SIDES + """
+    sides.separate = 'chat-0';
+    app.adapter.memoryDetails = { newest: () => null, listed: () => 'read', of: () => undefined, mode: () => 'ask', loop: () => ({ kind: 'off' }), retry: async () => {}, opened: async () => {}, inChats: () => ['chat-0'], measure: async () => {}, usage: () => ({ kind: 'read', items: 12, size: '3.4 KB', sources: [], scopes: [], health: 'The agent can be shown all of it at once.', file: 'The MEMORY file is within its limits.' }), forgotten: () => ({ kind: 'read', entries: [] }), restore: async () => ({ ok: true, message: 'It\u2019s kept again.' }),
+        ofChat: async () => ({ kind: 'read', entries: [{ id: 'user/s1', title: 'The surprise', body: 'The surprise is on Friday, and nobody at home may hear of it before then.', date: 'Dec 20, 2026', type: 'Fact' }], forgotten: [{ id: 'user/s2', body: 'The cake is ordered.', date: 'Forgotten Dec 21, 2026.' }] }) };
+"""
+APART_MEMORY = "app.navigate('chat', 'chat-0'); document.querySelector('#chat-separate').click(); return (async () => { while (document.querySelectorAll('.chat-memory-entry').length < 2) await new Promise(requestAnimationFrame);"
 # What's under 44 px high to a finger in Settings: a press 21 px over or under its middle doesn't reach it. A closed list's line is part of the list.
 SMALL = """() => [...document.querySelectorAll('.settings-dialog :is(button, select, input, summary)')].filter(node => node.checkVisibility() && node.closest('.settings-nav > button, .chosen-line') === null).filter(node => {
     const target = node.closest('label.toggle-row') ?? node;
@@ -260,13 +267,17 @@ STATES = {
     'connected, side chats not read': SIDES + "sides.list = { kind: 'failed', why: 'Your side chats can\u2019t be read. Hatchling\u2019s log says why.' }; app.navigate('chat', 'chat-far'); app.ui.navOpen = true; app.render();",
     'connected, a side chat still to come': SIDES + "sides.list = { kind: 'unread' }; app.navigate('chat', 'chat-far');",
     'connected, naming a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.side-chat-heading [aria-label=\"New side chat\"]').click();",
+    'connected, a chat kept separate': APART + "app.navigate('chat', 'chat-0'); app.ui.navOpen = true; app.render(); if (document.querySelectorAll('.chat-separate').length !== 2) throw new Error('it isn\u2019t said');",
+    'connected, a separate chat\u2019s memory': APART + APART_MEMORY + " })();",
+    'connected, a separate chat to be shared': APART + APART_MEMORY + " document.querySelector('.sharing-option > input[value=shared]').click(); if (document.querySelector('#chat-memory-change').disabled) throw new Error('it can\u2019t be changed'); })();",
+    'connected, a chat that keeps some, on the memory page': APART + "app.navigate('memory'); if (!document.querySelector('.chats-keeping')) throw new Error('it isn\u2019t said');",
     'connected, deleting a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.chat-nav-row .menu .danger').click();",
     'connected, a side chat deleted on another device': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.saveComposer(); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",
     'connected, a side chat deleted with a message on its way': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.delivery.left = () => ({ unsent: [], unsure: [{ command: { type: 'chat.send', text: 'Words that may have arrived' } }] }); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",
     'connected, files are in the main chat': SIDES + "app.navigate('chat', 'chat-0'); document.querySelector('.give-file-button').click();",
     'connected, general, all of it read': GENERAL + "app.openSettings('general');",
     'connected, general, the end': GENERAL + "app.openSettings('general'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
-    'connected, general, with a message that waits for another chat': GENERAL + "app.adapter.sideChats = { list: () => ({ kind: 'read' }), refresh: async () => {}, mayHave: () => false, turn: () => 'working', waitsFor: id => id === 'chat-0' ? 'main' : null, stop: async () => ({ ok: true, message: '' }), gone: () => [] }; app.openSettings('general'); if (!document.querySelector('#model-waits')) throw new Error('it isn\u2019t said');",
+    'connected, general, with a message that waits for another chat': GENERAL + "app.adapter.sideChats = { list: () => ({ kind: 'read' }), refresh: async () => {}, mayHave: () => false, turn: () => 'working', waitsFor: id => id === 'chat-0' ? 'main' : null, stop: async () => ({ ok: true, message: '' }), gone: () => [], sharing: () => 'shared' }; app.openSettings('general'); if (!document.querySelector('#model-waits')) throw new Error('it isn\u2019t said');",
     'connected, general, what a level and being away mean': GENERAL + "app.openSettings('general'); document.querySelectorAll('.more-said').forEach(more => { more.open = true; });",
     'connected, general, chosen and not applied': GENERAL + "app.openSettings('general'); choose('field-model', 'qwen3.5:9b'); choose('field-reasoning', 'high'); choose('field-away-after', 'never');",
     'connected, general, none of it may be read': GENERAL + "refuse('may-not'); app.openSettings('general');",

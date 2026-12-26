@@ -41,6 +41,14 @@ fn reaches(config: &Config, keys: &StoreKeys, side: Option<&str>) -> [Reach; 2] 
     [true, false].map(|chat| Given::now(config, keys, &asked(side, chat)).reach())
 }
 
+/// In a log, what a run was given is told by what it reaches, and no more.
+#[test]
+fn what_a_run_was_given_is_shown_by_its_reach() {
+    let (config, _scratch, keys) = kept("reach-shown");
+    let given = Given::now(&config, &keys, &asked(None, true));
+    assert_eq!(format!("{given:?}"), "Given { reach: Shared, .. }");
+}
+
 /// A run reaches what its chat's line in the list says (WO-082), and what a
 /// chat asked to be done later reaches no more than that chat. The main one
 /// always shares. Deleted, a chat takes nothing from what it asked for. A list

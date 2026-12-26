@@ -141,4 +141,14 @@ mod tests {
         config.scheduler.conversation = PathBuf::new();
         assert_eq!(kinds(published_stores(&config)), both);
     }
+
+    /// A broker that wasn't handed a key of theirs doesn't start.
+    #[test]
+    fn without_the_key_of_a_store_it_keeps_nothing_starts() {
+        let (mut config, scratch, keys) =
+            crate::conversation_store::tests::kept_running("held-keys-start");
+        config.memory.root = scratch.0.join("another-memory");
+        let started = start(&config, &keys);
+        assert!(matches!(started, Err(crate::Error::Vault { .. })));
+    }
 }
