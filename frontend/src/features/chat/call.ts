@@ -54,12 +54,12 @@ export function callForm({ width, height, room, isChat }: {
         return 'card';
     return isChat && height > TOP_ROOM ? 'top' : 'row';
 }
-/** The Call button, where a call can be made now, which it can't until the app has caught up, and none is on: in a wide window at the chat's top right, where the card then comes, and on a phone in the composer. */
+/** The Call button, where a call can be made now, which the app doesn't ask for until it knows what it missed, and none is on: in a wide window at the chat's top right, where the card then comes, and on a phone in the composer. */
 export function callButton(ctx: AppContext, place: 'top' | 'composer'): HTMLElement | null {
     const port = ctx.call;
     // A side chat says that calls are in the main one.
     const isSide = isSideChat(ctx, ctx.ui.chatId);
-    if (port === undefined || (innerWidth > PHONE) !== (place === 'top') || !(isSide || port.takes(ctx.ui.chatId)) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || !ctx.delivery.isCaughtUp || pauseOf(ctx) !== null)
+    if (port === undefined || (innerWidth > PHONE) !== (place === 'top') || !(isSide || port.takes(ctx.ui.chatId)) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || ctx.inbox?.caughtUp() === false || pauseOf(ctx) !== null)
         return null;
     return leadsOn(iconButton('phone', 'Call Hatchling', () => isSide ? onlyInMain(ctx, 'call') : port.start(), 'call-button'), 'call-start');
 }

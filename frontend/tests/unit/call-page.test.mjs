@@ -422,10 +422,10 @@ test('an answer the room still carries isn’t shown as the owner’s voice', as
     sound.close();
 });
 /** A page in `chat`, over a call that's `view`. */
-function page(view, { chat = 'main', connection = 'ready', isCaughtUp = true, paused = null } = {}) {
+function page(view, { chat = 'main', connection = 'ready', caughtUp = true, paused = null } = {}) {
     const asked = [];
     const call = { takes: id => id === 'main', current: () => view, start: () => asked.push('start'), mute: muted => asked.push(muted), hush: () => asked.push('hush'), end: () => asked.push('end'), dismiss: () => asked.push('dismiss'), level: () => 0 };
-    return { asked, call, ui: { chatId: chat, route: 'library' }, state: { settings: { avatar: '' } }, dock: { isOpen: false }, delivery: { connection: { kind: connection }, isCaughtUp }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
+    return { asked, call, ui: { chatId: chat, route: 'library' }, state: { settings: { avatar: '' } }, dock: { isOpen: false }, delivery: { connection: { kind: connection } }, inbox: { caughtUp: () => caughtUp }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
 }
 const on = (fields) => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -435,7 +435,7 @@ test('the Call button is there when a call can be made, and only then', () => {
     callButton(made, 'composer').press();
     assert.deepEqual(made.asked, ['start']);
     assert.notEqual(callButton(page({ kind: 'over', detail: 'x', asked: false }), 'composer'), null);
-    for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { isCaughtUp: false }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
+    for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { caughtUp: false }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
         assert.equal(callButton(page(view, where), 'composer'), null);
     assert.equal(callButton({ ui: { chatId: 'main' } }, 'composer'), null);
 });
