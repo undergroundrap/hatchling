@@ -1,0 +1,1 @@
+- **The log says when Hatchling itself ended a run** ([#1276](https://github.com/undergroundrap/hatchling/issues/1276)). When Hatchling closed a run's connection over an error, only a hidden line for developers said so, and it could look as if the model couldn't be reached. Now there's a warning with the run's id and the kind of error, and nothing of what the run had sent.

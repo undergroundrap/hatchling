@@ -1,0 +1,1 @@
+- **Hatchling comes up by itself when another WSL Linux started first** ([#1496](https://github.com/undergroundrap/hatchling/issues/1496)). The other Linux takes away the processor control that Hatchling's service needs. If your vault opens without a security key, Hatchling then stopped at every start until you ran a command. Now it takes the control back as it starts.

@@ -1814,9 +1814,39 @@ fn serve_run_session(
         crate::skills::live().unwrap_or(&NO_SKILLS),
         cut,
     ) {
-        // Escaped: a protocol error can quote what the cell sent.
-        tracing::debug!(?error, "scheduled run session ended");
+        session_ended(&error, stop.load(Ordering::Acquire), &cell.cell_id);
     }
+}
+
+/// Logs that the session of the run in `cell_id` ended over `error`: as a
+/// warning when the broker ended it and nobody had `stopped` the run. The
+/// owner usually hears only that something went wrong, or that the model couldn't
+/// be reached.
+fn session_ended(error: &Error, stopped: bool, cell_id: &CellId) {
+    // Escaped: a protocol error can quote what the cell sent.
+    tracing::debug!(?error, "scheduled run session ended");
+    // The broker stopped waiting for its hello, on a connection still there.
+    let silent = matches!(error, Error::HandshakeIo { source } if matches!(
+        source.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    // Otherwise the connection is gone, as when a run is over.
+    let gone = matches!(error, Error::SessionIo { .. } | Error::HandshakeIo { .. }) && !silent;
+    if stopped || gone {
+        return;
+    }
+    let why = if silent {
+        "it didn't say hello in time"
+    } else if matches!(
+        error,
+        Error::SessionProtocol { .. } | Error::HandshakeProtocol { .. }
+    ) {
+        "it sent what the protocol doesn't allow"
+    } else {
+        "something of the broker's own failed"
+    };
+    // Never the error's own words here: the line above has them.
+    tracing::warn!(%cell_id, why, "the broker ended a run's session");
 }
 
 type Started = (Process, mpsc::Receiver<Vec<u8>>, JoinHandle<Vec<u8>>);
@@ -4807,6 +4837,76 @@ echo the answer
             );
         });
         crate::test_log::assert_no_forged_line(&logged, "FORGED run admitted");
+        let told: Vec<&str> = logged.lines().filter(|l| l.contains("WARN")).collect();
+        assert!(
+            told.len() == 1
+                && told.iter().all(|line| {
+                    line.contains("the broker ended a run's session")
+                        && line.contains("run-forger")
+                        && !line.contains("FORGED")
+                }),
+            "one warning says that the broker ended it, and quotes nothing"
+        );
+    }
+
+    #[test]
+    fn a_session_the_broker_ended_is_warned_of_and_one_that_is_over_isnt() {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+
+        let cell_id: CellId = "run-ended".parse().unwrap();
+        let io = || std::io::Error::other("gone");
+        let late = std::io::Error::from;
+        let silent = Some("it didn't say hello in time");
+        let reason = || String::from("the cell's words");
+        let sent = Some("it sent what the protocol doesn't allow");
+        let own = Some("something of the broker's own failed");
+        for (case, error, why) in [
+            ("over", Error::SessionIo { source: io() }, None),
+            ("never begun", Error::HandshakeIo { source: io() }, None),
+            (
+                "no hello",
+                Error::HandshakeIo {
+                    source: late(WouldBlock),
+                },
+                silent,
+            ),
+            (
+                "none in time",
+                Error::HandshakeIo {
+                    source: late(TimedOut),
+                },
+                silent,
+            ),
+            (
+                "late later on",
+                Error::SessionIo {
+                    source: late(TimedOut),
+                },
+                None,
+            ),
+            ("a frame", Error::SessionProtocol { reason: reason() }, sent),
+            (
+                "a hello",
+                Error::HandshakeProtocol { reason: reason() },
+                sent,
+            ),
+            ("a store", Error::ScheduleStore { reason: reason() }, own),
+        ] {
+            for stopped in [false, true] {
+                let logged = crate::test_log::captured(|| session_ended(&error, stopped, &cell_id));
+                let warned: Vec<&str> = logged.lines().filter(|l| l.contains("WARN")).collect();
+                let why = why.filter(|_| !stopped);
+                assert!(
+                    warned.len() == usize::from(why.is_some())
+                        && warned.iter().all(|line| {
+                            line.contains(why.unwrap_or_default())
+                                && line.contains("run-ended")
+                                && !line.contains("the cell's words")
+                        }),
+                    "{case}, stopped {stopped}: warned of when it should be, in fixed words"
+                );
+            }
+        }
     }
 
     #[test]

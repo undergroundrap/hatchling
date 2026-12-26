@@ -80,6 +80,22 @@ export const LATE_MS = 8000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
+/** What's said beside why a connection ended that had been welcomed, while the first try again is on its way. */
+const TRIES = 'The app is trying again.';
+/** A try again that never opened: the network is away, or nothing answers there yet. */
+const STILL_AWAY: ConnectionState = { kind: 'offline', detail: 'The connection to Hatchling didn’t open. The app keeps trying. If Hatchling isn’t running, open it from the Start menu, or on Linux start it: `sudo systemctl start hatchling`.' };
+const LONGEST_PAUSE_MS = 30000;
+/**
+ * How long the app waits before each try again, in milliseconds, once a
+ * connection it was welcomed on has ended (#1497). After these it goes on by
+ * the last, but only while none opens. One that opens and ends without a
+ * welcome is mostly an address whose key no longer works, which no try mends:
+ * as many of those in a row as there are pauses, as Hatchling may still be
+ * starting, and it's tried no more.
+ */
+export const PAUSES_MS: readonly number[] = [1000, 2000, 5000, 10000, LONGEST_PAUSE_MS];
+/** How long a connection has to stand after its welcome before the pauses begin anew, in milliseconds: one that ends right after each welcome isn't tried every second for good. */
+export const STOOD_MS = 60000;
 const READY: ConnectionState = { kind: 'ready', detail: '' };
 /**
  * A connection that opens and ends before Hatchling's welcome: the broker closes
@@ -154,6 +170,14 @@ export class LiveClient {
     #generation = 0;
     /** Stops the bound on a greeting: called once it's welcomed or ended. */
     #greeting: () => void = () => undefined;
+    /** Stops the wait before the next try again. */
+    #again: () => void = () => undefined;
+    /** How often it was tried again since a connection last stood: null before the first welcome, when only the owner has it tried again. */
+    #tries: number | null = null;
+    /** How many of them opened, and ended without a welcome, one after the other. */
+    #refused = 0;
+    /** Ends the wait for the connection to have stood a while. */
+    #stood: () => void = () => { };
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
@@ -212,6 +236,11 @@ export class LiveClient {
             return;
         if (this.#phase === 'greeting')
             this.#abandon();
+        this.#again();
+        // The owner asked: from the start again.
+        if (this.#tries !== null)
+            this.#tries = 0;
+        this.#refused = 0;
         this.#greet(CONNECTING);
     }
     #greet(connection: ConnectionState): void {
@@ -237,14 +266,33 @@ export class LiveClient {
             closed: detail => {
                 if (!current())
                     return;
-                this.#lost({ kind: 'offline', detail: this.#phase === 'greeting' && opened ? NOT_LET_IN : detail }, 'idle');
+                this.#ended(detail, opened);
                 const lost = this.#generation;
                 void this.#locked().then((locked) => {
-                    if (locked && lost === this.#generation)
-                        this.#update({ kind: 'locked', detail: LOCKED });
+                    if (!locked || lost !== this.#generation)
+                        return;
+                    // Unlocking it starts it anew, with another key.
+                    this.#again();
+                    this.#update({ kind: 'locked', detail: LOCKED });
                 });
             },
         });
+    }
+    /** The other side ended the connection: `opened`, whether it had opened. Tried again by itself, once the app was in. */
+    #ended(detail: string, opened: boolean): void {
+        const wasIn = this.#phase === 'open';
+        const isTurnedAway = !wasIn && opened;
+        this.#refused = isTurnedAway ? this.#refused + 1 : 0;
+        const tries = this.#tries;
+        if (tries === null || this.#refused >= PAUSES_MS.length) {
+            this.#lost({ kind: 'offline', detail: isTurnedAway ? NOT_LET_IN : detail }, 'idle');
+            return;
+        }
+        this.#lost(wasIn ? { kind: 'reconnecting', detail: `${detail} ${TRIES}` } : isTurnedAway ? { kind: 'offline', detail: NOT_LET_IN } : STILL_AWAY, 'idle');
+        this.#tries = tries + 1;
+        const [pause = LONGEST_PAUSE_MS] = PAUSES_MS.slice(tries);
+        // What the owner reads stays while it tries: it changes with what comes of it.
+        this.#again = this.#transport.wait(() => { this.#greet(this.#connection); }, pause);
     }
     /** Ask again for every event after the last one applied. Never resends an action. */
     resync(): void {
@@ -385,6 +433,8 @@ export class LiveClient {
             }
             this.#greeting();
             this.#phase = 'open';
+            this.#tries ??= 0;
+            this.#stood = this.#transport.wait(() => { this.#tries = 0; }, STOOD_MS);
             this.#clock.opened();
             this.#grants = handshake.grants;
             this.#ledger.welcomed(handshake.keptTo);
@@ -480,6 +530,8 @@ export class LiveClient {
     #lost(connection: ConnectionState, phase: 'idle' | 'ended'): void {
         this.#generation++;
         this.#greeting();
+        this.#again();
+        this.#stood();
         this.#late();
         this.#isCaughtUp = false;
         this.#phase = phase;
@@ -496,6 +548,9 @@ export class LiveClient {
         this.#replies.delete(requestId);
     }
     #update(connection: ConnectionState): void {
+        // The same said again would be drawn, and read aloud, at each try.
+        if (connection.kind === this.#connection.kind && connection.detail === this.#connection.detail)
+            return;
         this.#connection = connection;
         this.#notify();
     }

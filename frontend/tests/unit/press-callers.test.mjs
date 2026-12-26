@@ -15,10 +15,10 @@ const LOOKED_AT = {
         'app/content-loading.ts': 3, 'app/controller.ts': 8, 'app/keep-read.ts': 2, 'features/approvals/review.ts': 2, 'features/chat/delivery.ts': 6, 'features/chat/file-in.ts': 1, 'features/chat/model-wait.ts': 1,
     },
     'waits by unlessPressed, or by a FrameDraw of its own': {
-        'features/activity/activity.ts': 1, 'features/browser/session.ts': 1, 'features/chat/chat-memory.ts': 1, 'features/search/search.ts': 2, 'features/settings/data-controls.ts': 2, 'features/settings/settings.ts': 3, 'features/settings/skills.ts': 1,
+        'features/activity/activity.ts': 1, 'features/browser/session.ts': 1, 'features/chat/chat-memory.ts': 1, 'features/memory/note.ts': 2, 'features/search/search.ts': 2, 'features/settings/data-controls.ts': 2, 'features/settings/settings.ts': 3, 'features/settings/skills.ts': 1,
     },
     'takes no control away that can be pressed: it changes words, or draws nothing': {
-        'components/call-sound.ts': 1, 'components/content-state.ts': 2, 'components/elapsed.ts': 2, 'components/floating.ts': 1, 'components/loading-image.ts': 1, 'features/chat/file-drop.ts': 1, 'features/library/live-library.ts': 2, 'features/memory/note.ts': 1, 'features/memory/said.ts': 2, 'features/schedule/next-run.ts': 1, 'features/settings/model-asking.ts': 1,
+        'components/call-sound.ts': 1, 'components/content-state.ts': 2, 'components/elapsed.ts': 2, 'components/floating.ts': 1, 'components/loading-image.ts': 1, 'features/chat/file-drop.ts': 1, 'features/library/live-library.ts': 2, 'features/memory/said.ts': 2, 'features/schedule/next-run.ts': 1, 'features/settings/model-asking.ts': 1,
     },
 };
 /** How many of them `source` has. */

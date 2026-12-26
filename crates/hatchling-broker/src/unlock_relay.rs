@@ -455,7 +455,10 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     // named in this command's own settings isn't the service's unit's to
     // give back, and is only looked at.
     let limits = std::env::var(env::HATCHLING_CELL_CGROUP.name).map_or_else(
-        |_| crate::doctor::cell_limits_restored(crate::doctor::service_cell_cgroup().as_deref()),
+        |_| {
+            let own = crate::doctor::service_cell_cgroup(crate::doctor::systemctl);
+            crate::doctor::cell_limits_restored(own.as_deref())
+        },
         |named| crate::doctor::cell_limits_seen(Some(&named)),
     );
     match limits_told(program, limits) {
