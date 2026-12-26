@@ -231,9 +231,23 @@ const COMMON: [&str; 34] = [
     "to", "was", "we", "were", "will", "you",
 ];
 
-/// Words that start what says how long the sentence beside it holds: "Only until
-/// Friday."
-const ONLY: [&str; 6] = ["but", "for", "just", "only", "till", "until"];
+/// Words that say, in a sentence with a time in it, that something holds for
+/// that time, or that point back at it: "Thanks, but only this week.", "You can
+/// stop doing that on Friday."
+const ONLY: [&str; 12] = [
+    "again",
+    "back",
+    "but",
+    "just",
+    "longer",
+    "not",
+    "only",
+    "stop",
+    "temporary",
+    "that",
+    "till",
+    "until",
+];
 
 /// A sentence with a time in it, and fewer words than these, says so too: "This
 /// week, please."
@@ -509,16 +523,18 @@ pub(crate) fn has_a_time(words: &str) -> bool {
 /// Whether the sentence of `message` just before `words`, or just after, says
 /// how long they hold: "Only until Friday."
 ///
-/// That's when it has a time in it, and is short ([`SHORT`]) or starts with one
-/// of [`ONLY`], at once or after thanks: "Thank you, but not after Friday." A
-/// greeting or a thank-you says nothing of it ([`is_polite`]).
+/// That's when it has a time in it, and is short ([`SHORT`]), has one of
+/// [`ONLY`], or starts with "for", at once or after a comma. A greeting or a
+/// thank-you alone says nothing of it ([`is_polite`]).
 pub(crate) fn has_a_time_beside(message: &str, words: &str) -> bool {
     let bounds = |piece: &str| {
         let said = crate::memory_loop::words(piece);
-        let first = said.first().map_or("", String::as_str);
-        let thanked = after_thanks(&said).map_or("", String::as_str);
-        // "Thanks for your help on Friday" says what for.
-        let only = ONLY.contains(&first) || (thanked != "for" && ONLY.contains(&thanked));
+        let only = said.iter().any(|word| ONLY.contains(&word.as_str()))
+            || piece.split(',').any(|part| {
+                crate::memory_loop::words(part)
+                    .first()
+                    .is_some_and(|first| first == "for")
+            });
         let short = piece.split_whitespace().count() < SHORT && !is_polite(&said);
         (only || short) && has_a_time(piece)
     };
@@ -531,27 +547,28 @@ pub(crate) fn has_a_time_beside(message: &str, words: &str) -> bool {
     })
 }
 
-/// The first word after the thanks that `said`, a sentence's words, starts with.
-fn after_thanks(said: &[String]) -> Option<&String> {
-    match said {
-        [thanks, next, ..] if thanks == "thanks" => Some(next),
-        [thank, you, next, ..] if thank == "thank" && you == "you" => Some(next),
-        _ => None,
-    }
-}
-
-/// Whether `said`, a sentence's words, only greets or thanks: "Good morning,
-/// Rook!", "Thanks for this." With anything more it may say how long a wish
-/// holds: "Thanks, just this week."
+/// Whether `said`, a sentence's words, only greets, thanks or takes leave:
+/// "Good morning, Rook!", "Thanks for this answer.", "Thanks, have a nice day!"
+/// With anything more it may say how long a wish holds: "Thanks, this week."
 fn is_polite(said: &[String]) -> bool {
     let said: Vec<&str> = said.iter().map(String::as_str).collect();
-    match said.as_slice() {
+    let rest = match said.as_slice() {
+        ["thanks", rest @ ..] | ["thank", "you", rest @ ..] => rest,
+        all => all,
+    };
+    match rest {
         [
             "good",
             "afternoon" | "day" | "evening" | "morning" | "night",
             rest @ ..,
-        ] => rest.len() < 2 && !rest.iter().any(|name| has_a_time(name)),
-        ["thanks", "for", "this"] | ["thank", "you", "for", "this"] => true,
+        ] => rest.len() < 2 && !rest.iter().any(|word| has_a_time(word)),
+        ["for", "this"] | ["for", "this", "answer" | "help" | "one"] => true,
+        [
+            "have",
+            "a",
+            "good" | "great" | "nice",
+            "day" | "evening" | "week" | "weekend",
+        ] => true,
         _ => false,
     }
 }
