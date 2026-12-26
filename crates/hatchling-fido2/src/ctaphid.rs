@@ -642,7 +642,8 @@ pub(crate) mod tests {
 
     /// Time that runs out behind another program says so, whichever moment
     /// it ran out at, and a late answer still isn't the next one's. Once the
-    /// key asked for a touch, it's the touch that didn't come.
+    /// key asked for a touch, it's the touch that didn't come, unless it was
+    /// busy again since.
     #[test]
     fn time_that_runs_out_behind_another_program_says_so() {
         let busy = packets(CID, ERROR, &[CHANNEL_BUSY]).first().copied();
@@ -656,6 +657,7 @@ pub(crate) mod tests {
             (vec![busy, asks, None], Err(TransportError::Timeout)),
             (vec![busy, works, None], Err(TransportError::Timeout)),
             (vec![busy, works, busy, None], behind()),
+            (vec![asks, busy, None], behind()),
             (vec![busy, of_the_other, None], behind()),
             (vec![None], Err(TransportError::Timeout)),
         ] {

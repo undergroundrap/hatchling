@@ -1820,7 +1820,7 @@ fn serve_run_session(
 
 /// Logs that the session of the run in `cell_id` ended over `error`: as a
 /// warning when the broker ended it and nobody had `stopped` the run. The
-/// owner hears only that something went wrong, or that the model couldn't
+/// owner usually hears only that something went wrong, or that the model couldn't
 /// be reached.
 fn session_ended(error: &Error, stopped: bool, cell_id: &CellId) {
     // Escaped: a protocol error can quote what the cell sent.

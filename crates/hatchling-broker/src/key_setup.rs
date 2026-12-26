@@ -519,19 +519,26 @@ fn register_next(
             }
             continue;
         }
+        let held_back = ring::held_back(&*setup.devices).filter(|_| !any);
+        let hint = !any && held_back.is_none();
         let plain = if any {
-            "That's a key you've just registered. Plug in your other one."
+            String::from("That's a key you've just registered. Plug in your other one.")
+        } else if let Some(why) = held_back {
+            // It's plugged in: what keeps it from being used, not where it is.
+            format!("A security key can't be used yet: {why}.")
         } else if setup.wsl {
-            "Plug in a security key. In WSL, attach it too: usbipd attach --wsl --busid <id>"
+            String::from(
+                "Plug in a security key. In WSL, attach it too: usbipd attach --wsl --busid <id>",
+            )
         } else {
-            "Plug in a security key."
+            String::from("Plug in a security key.")
         };
-        if said != Some(plain) {
-            setup.say(plain);
+        if said.as_ref() != Some(&plain) {
+            setup.say(&plain);
             said = Some(plain);
         }
         looks += 1;
-        if looks == HINT_AFTER && !any {
+        if looks == HINT_AFTER && hint {
             setup.say(not_seen(setup.wsl));
             setup.say(NO_KEY);
         }

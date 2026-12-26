@@ -14,6 +14,8 @@ struct Bench {
     /// Whether the owner stops at a key's PIN prompt.
     stops_at_the_pin: bool,
     no_pin: Rc<RefCell<Option<Error>>>,
+    /// What keeps a key that's plugged in from being used.
+    held: Option<&'static str>,
 }
 
 impl Bench {
@@ -23,6 +25,7 @@ impl Bench {
             plugged: Rc::new(RefCell::new(plugged.to_vec())),
             stops_at_the_pin: false,
             no_pin: Rc::default(),
+            held: None,
         }
     }
 
@@ -57,6 +60,11 @@ impl Devices for Bench {
             .filter(|(index, _)| plugged.contains(index))
             .map(|(_, key)| -> &mut dyn Authenticator { key })
             .collect()
+    }
+
+    fn unreachable(&self) -> String {
+        self.held
+            .map_or_else(|| ring::NoKeys.unreachable(), String::from)
     }
 }
 
@@ -345,6 +353,34 @@ fn a_key_not_seen_gets_a_hint_on_what_to_check() {
     assert!(!run.said.text().contains(NO_KEY));
     assert!(not_seen(false).contains("another port"));
     assert!(not_seen(true).contains("usbipd list"));
+}
+
+/// A key that's in and that another program holds is said to be held, once,
+/// and never to be missing: no port is to be tried, and none is lacking.
+/// Let go of, it's taken.
+#[test]
+fn a_key_another_program_holds_isnt_said_to_be_missing() {
+    let (_scratch, vault, config) = vault("setup-held");
+    let mut bench = Bench::new_keys(1, &[]);
+    bench.held = Some("another program is using the security key (hidraw0)");
+    let looks = usize::try_from(HINT_AFTER).unwrap();
+    let nothing: Vec<&[usize]> = vec![&[]; looks * 2];
+    let run = run_with(&vault, &config, &mut bench, &[], &nothing);
+    let text = run.said.text();
+    let line =
+        "A security key can't be used yet: another program is using the security key (hidraw0).";
+    assert_eq!(text.matches(line).count(), 1);
+    for missing in ["Plug in a security key", not_seen(false), NO_KEY] {
+        assert!(!text.contains(missing), "it's said to be missing");
+    }
+    let run = run_with(
+        &vault,
+        &config,
+        &mut bench,
+        &["", "no", "one key", "<code>"],
+        &[&[0]],
+    );
+    assert_eq!(run.done.unwrap(), Done::Protected);
 }
 
 /// With no key in, it says what to do, sees one arrive, and with none it

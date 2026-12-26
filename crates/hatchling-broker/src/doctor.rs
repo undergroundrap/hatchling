@@ -609,9 +609,10 @@ const REAPPLIED_PAUSE: Duration = Duration::from_millis(100);
 /// The unit asks for those controllers itself, so having systemd apply
 /// its settings again gives them back, and nothing is restarted.
 ///
-/// Only `unlock` calls this, as root, at its owner's word. `doctor` only
-/// looks. A cgroup that another Hatchling holds isn't touched: systemd here
-/// would take that one's controllers.
+/// `unlock` calls this, at its owner's word, and the service itself as it
+/// starts ([`cell_limits_at_start`]), both as root. `doctor` only looks. A
+/// cgroup that another Hatchling holds isn't touched: systemd here would
+/// take that one's controllers.
 pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let Some(parent) = parent else {
         return CellLimits::Fine;
@@ -632,6 +633,31 @@ pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
         },
     );
     became(parent, left, back)
+}
+
+/// The service's cgroup put right as it starts, where that can be, and
+/// said in its log. After Windows restarts, the distros start in any order:
+/// one that came first has taken the controller already, and without this
+/// the service would stop at every start until its owner ran a command.
+///
+/// Only as root (`uid` 0), which the service starts as. What can't be put
+/// right is said with its fix, and stops the broker a moment later.
+pub(crate) fn cell_limits_at_start(parent: Option<&str>, uid: u32) {
+    if uid == 0 {
+        started_with(&cell_limits_restored(parent));
+    }
+}
+
+/// Says in the log what became of the cell limits at a start.
+fn started_with(limits: &CellLimits) {
+    match limits {
+        CellLimits::Fine => {}
+        CellLimits::Restored(controllers) => tracing::info!(
+            controllers = %controllers.join(", "),
+            "the service's cgroup had lost a controller cells need, and has it back"
+        ),
+        CellLimits::Problem(what, fix) => tracing::error!("cells can't be limited: {what}. {fix}"),
+    }
 }
 
 /// What became of the cgroup at `parent`: `left` is what is wrong with
@@ -3723,6 +3749,47 @@ mod tests {
             cell_limits_seen(Some("/proc/not-a-cgroup")),
             CellLimits::Problem(what, fix)
         );
+    }
+
+    /// At a start, what was given back is said, and what can't be is said
+    /// with its fix; nothing wrong says nothing. Only root looks.
+    #[test]
+    fn a_start_says_what_became_of_the_cell_limits() {
+        let said = |limits| crate::test_log::captured(|| started_with(&limits));
+        assert!(said(CellLimits::Fine).is_empty());
+        let back = said(CellLimits::Restored(vec!["cpu", "pids"]));
+        assert!(
+            back.contains("INFO") && back.contains("controllers=cpu, pids"),
+            "{back}"
+        );
+        let left = said(CellLimits::Problem(String::from("no cpu"), CELL_LIMITS_FIX));
+        assert!(
+            left.contains("ERROR") && left.contains("no cpu. Run `sudo systemctl"),
+            "{left}"
+        );
+        let at = |uid| {
+            crate::test_log::captured(|| cell_limits_at_start(Some("/proc/not-a-cgroup"), uid))
+        };
+        assert!(at(0).contains("ERROR"));
+        assert!(at(1000).is_empty(), "only root can put it right");
+        assert!(crate::test_log::captured(|| cell_limits_at_start(None, 0)).is_empty());
+    }
+
+    /// The broker's start puts its cgroup right before the vault keeper
+    /// starts, so while it has no key, and before the spawner, which stops
+    /// it when a controller is missing.
+    #[test]
+    fn the_start_puts_the_cgroup_right_before_it_has_a_key() {
+        let start = crate::test_source::shipped(include_str!("serve.rs"));
+        let at = |step: &str| start.find(step).unwrap();
+        let right = at("doctor::cell_limits_at_start(");
+        assert!(
+            at("sweep::take_lock(config)") < right,
+            "one broker at a time"
+        );
+        assert!(right < at("broker_user::act_for_broker(config)"), "as root");
+        assert!(right < at("keeper::start()"));
+        assert!(right < at("spawner::start(spawners)"));
     }
 
     /// With no cgroup set, or one that has nothing wrong, nothing is done;
