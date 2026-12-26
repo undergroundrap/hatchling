@@ -7,6 +7,8 @@ on:
     paths:
       - 'frontend/**'
       - '.github/workflows/frontend.yml'
+      - '.github/actions/**'
+      - 'scripts/ci-browser-debs.sh'
   # Every pull request, with no path filter: main requires this check,
   # and a required check that never starts blocks the merge.
   pull_request:

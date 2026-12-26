@@ -500,21 +500,22 @@ test('what went on as the connection ended is known while it’s away, and back 
     live.status('working', { chat_id: 'chat-taxes', waits_for: 'local' });
     const again = async (more = {}) => { live.adapter.chatSession.reconnect(); live.transport.open(more); await flush(); };
     const at = () => ['main', 'chat-taxes', 'chat-garden'].map(chatId => live.port.missed(chatId));
-    const titles = () => live.adapter.getSnapshot().threads.map(thread => [thread.chatId, thread.statusTitle]);
+    const titles = () => live.adapter.getSnapshot().threads.map(thread => [thread.chatId, thread.statusTitle, thread.state]);
     assert.deepEqual(at(), [null, null, null], 'connected, it’s seen');
-    assert.deepEqual(titles(), [['chat-taxes', 'Waiting its turn'], ['main', 'Working on it']]);
+    assert.deepEqual(titles(), [['chat-taxes', 'Waiting its turn', 'running'], ['main', 'Working on it', 'running']]);
     live.transport.handlers.closed('Gone.');
     assert.deepEqual(at(), [{ waitedFor: null, at: 'away' }, { waitedFor: 'main', at: 'away' }, null]);
-    assert.deepEqual(titles(), [['chat-taxes', 'Not known now'], ['main', 'Not known now']], 'the panel at the side doesn’t say what it can’t know');
+    assert.deepEqual(titles(), [['chat-taxes', 'Not known now', 'interrupted'], ['main', 'Not known now', 'interrupted']], 'the panel at the side doesn’t say what it can’t know');
     await again();
     assert.deepEqual(at(), [{ waitedFor: null, at: 'back' }, { waitedFor: 'main', at: 'back' }, null], 'Hatchling said nothing of its end');
+    assert.deepEqual(titles(), [['chat-taxes', 'Not known now', 'interrupted'], ['main', 'Not known now', 'interrupted']]);
     // Gone a second time, before anything was heard.
     live.transport.handlers.closed('Gone.');
     assert.deepEqual(at()[0], { waitedFor: null, at: 'away' });
     await again();
     live.event({ kind: 'agent_step', tokens: 4 });
     assert.deepEqual(at(), [null, null, null], 'heard of: it’s shown as any other');
-    assert.ok(titles().every(([, title]) => title !== 'Not known now'));
+    assert.ok(titles().every(([, title, state]) => title !== 'Not known now' && state === 'running'));
     live.transport.handlers.closed('Gone.');
     await again();
     const stopping = live.port.stop('main');
@@ -534,6 +535,18 @@ test('what went on as the connection ended is known while it’s away, and back 
     assert.deepEqual(at()[0], { waitedFor: null, at: 'catching up' });
     live.changed();
     assert.deepEqual(at()[0], { waitedFor: null, at: 'back' });
+});
+test('what was answered before the connection was lost stays answered', async () => {
+    const live = await stand(TAXES);
+    live.said('local', 'm1', { author: 'user' });
+    live.status('working');
+    live.said('local', 'm2', { run: 'run-a' });
+    live.ran('run-a');
+    live.status('idle');
+    live.said('local', 'm3', { author: 'user' });
+    live.status('working');
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual(live.adapter.getSnapshot().threads.filter(thread => /^m[13]$/u.test(thread.id)).map(thread => [thread.statusTitle, thread.state, thread.endedAt === null]), [['Not known now', 'interrupted', true], ['Answered', 'completed', false]]);
 });
 test('after a reconnect a chat that worked may still, until it’s heard of', () => {
     const work = new ChatWork();

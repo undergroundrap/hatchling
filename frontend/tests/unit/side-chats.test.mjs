@@ -302,3 +302,18 @@ test('what the agent does is the run that’s on, not the message that waits for
     assert.equal(agentStatus(state, { kind: 'ready', detail: '' }, [], null, id => id === 'main').threadId, 'works');
     assert.equal(agentStatus(state, { kind: 'ready', detail: '' }).threadId, 'waits');
 });
+test('back after a break, the status doesn’t say that nothing runs while a run may', () => {
+    const thread = { id: 'was', chatId: 'main', state: 'interrupted', name: 'was', statusTitle: 'Not known now', subtitle: 'Nothing heard of it since the connection was lost.' };
+    const state = { ...app().state, threads: [thread], browserTasks: [], turn: 'idle' };
+    const at = isUnheard => agentStatus(state, { kind: 'ready', detail: '' }, [], null, () => false, isUnheard);
+    const { label, kind, threadId } = at(id => id === 'main');
+    assert.deepEqual([label, kind, threadId], ['Not known now', 'waiting', 'was']);
+    assert.equal(at(() => false).label, 'Connected');
+    // What's done in that chat already isn't what isn't known.
+    const endedAt = '2026-12-26T10:00:00Z';
+    const done = { ...thread, id: 'done', state: 'completed', statusTitle: 'Answered' }, over = { ...thread, id: 'over', statusTitle: 'Over', endedAt };
+    assert.equal(agentStatus({ ...state, threads: [done, over, thread] }, { kind: 'ready', detail: '' }, [], null, () => false, () => true).threadId, 'was');
+    // Work that's seen comes first.
+    const works = { ...thread, id: 'works', chatId: 'chat-taxes', state: 'running', statusTitle: 'Thinking' };
+    assert.equal(agentStatus({ ...state, threads: [thread, works] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'main').threadId, 'works');
+});

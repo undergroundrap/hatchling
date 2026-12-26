@@ -395,7 +395,7 @@ function projectTask(task: Task, { doing, isWaiting }: Asked, isUnheard: boolean
     const isIdle = doing === null;
     const isUnsettled = task.answer === null && (task.isOver || isIdle);
     const done = task.answer !== null || isUnsettled;
-    const open = !isUnsettled ? isUnheard ? { title: 'Not known now', summary: 'The app hasn’t heard of it since the connection was lost.' } : isWaiting ? { title: 'Waiting its turn', summary: 'It starts once the agent has finished in another chat.' } : { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
+    const open = !isUnsettled ? isUnheard ? { title: 'Not known now', summary: 'Nothing heard of it since the connection was lost.' } : isWaiting ? { title: 'Waiting its turn', summary: 'It starts once the agent has finished in another chat.' } : { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
     const said = task.answer === null ? '' : firstWords(task.answer, TASK_SUMMARY_WORDS);
     // A short answer is still said in a few words of Hatchling's own.
     const summary = task.answer === null ? open.summary : said.split(' ').length < 4 ? `The agent answered: ${said}` : said;
@@ -408,7 +408,8 @@ function projectTask(task: Task, { doing, isWaiting }: Asked, isUnheard: boolean
         subtitle: summary,
         statusTitle: task.answer === null ? open.title : 'Answered',
         // Nothing says that it was completed: the app shows its title then.
-        state: isUnsettled ? 'interrupted' : done ? 'completed' : 'running',
+        // One nothing is heard of isn't said to be going on either.
+        state: isUnsettled || (!done && isUnheard) ? 'interrupted' : done ? 'completed' : 'running',
         verdict: null,
         summary,
         finishMessage: summary,
