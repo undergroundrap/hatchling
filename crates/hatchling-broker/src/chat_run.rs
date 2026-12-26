@@ -125,7 +125,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::CallsUsedUp { .. }) => String::from(CALLS_USED_UP),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
-                "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
+                "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable: one on this computer has to be started, and one at a provider needs your internet connection. `sudo hatchling-broker doctor` tests it."
             ),
             Some(RunFailure::NoSuchModel) => format!(
                 "The model's server{named} answered, but with \"not found\". Most often it doesn't have this model, or not for your account: choose another in Settings, or, if its server runs on this computer, get the model there first. If that isn't it, the server's address may be wrong: `sudo hatchling-broker doctor` tests it."
@@ -6541,7 +6541,10 @@ mod tests {
         let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
         let model = chat_failed(exited(RunFailure::ModelUnavailable), Some("qwen3.5:9b"));
         assert!(
-            model.contains("its model (qwen3.5:9b)") && model.contains("doctor"),
+            model.contains("its model (qwen3.5:9b)")
+                && model.contains("has to be started")
+                && model.contains("your internet connection")
+                && model.contains("doctor"),
             "{model}"
         );
         let tools = chat_failed(exited(RunFailure::ToolsMisused), Some("qwen3.5:9b"));
