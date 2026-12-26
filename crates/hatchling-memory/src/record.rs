@@ -347,6 +347,19 @@ mod tests {
     }
 
     #[test]
+    fn a_run_isnt_given_what_the_owner_is_still_to_be_told() {
+        let record = KeptRecord {
+            beside: Some("kept-2".parse().unwrap()),
+            ..KeptRecord::wish(Some(String::from("run-1")), 50, 100)
+        };
+        assert!(record.untold);
+        let shared = record.shareable();
+        assert!(!shared.untold);
+        assert_eq!(shared.beside, None);
+        assert_eq!(shared.said_at_secs, Some(50));
+    }
+
+    #[test]
     fn a_run_is_given_no_ids_of_where_it_came_from() {
         let record = KeptRecord {
             why: Some(String::from("w")),

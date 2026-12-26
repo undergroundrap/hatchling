@@ -150,7 +150,9 @@ mod tests {
             let at = now.as_second() - ago;
             assert_eq!(day_and_age(at, now), day_and_age_in(at, now, &zone));
         }
-        assert!(day_and_age(now.as_second(), now).ends_with(" December, today"));
+        let today = day(now.as_second(), now);
+        assert!(today.ends_with(" December"));
+        assert_eq!(day_and_age(now.as_second(), now), format!("{today}, today"));
     }
 
     #[test]
