@@ -6423,6 +6423,31 @@ mod tests {
         assert_eq!(start(&config, Some(&waiting)), (6, None));
     }
 
+    /// A side chat's new conversation that can't start says why (WO-078): the
+    /// chat is gone, when it was deleted meanwhile, and else that it can't be
+    /// done now, or an app would drop a chat that's still there.
+    #[test]
+    fn a_side_chats_new_conversation_that_fails_says_whether_its_gone() {
+        use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+        let owner = crate::said::tests::Owner::new("api-new-side");
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let sides = SideChats::at_start(&owner.config, &owner.key, &owner.hub);
+        let side = sides.open("Taxes").unwrap();
+        let hub = Some(&owner.hub);
+        let ops = Ops::new(&owner.config, &owner.key, &skills, hub, bus).with_sides(Some(&sides));
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let new = || ops.new_side_conversation(&side, None, false);
+        assert_eq!(new().1, ApiOutcome::Served);
+        fail_from(Step::TempWrite, 0, usize::MAX);
+        let failed = new();
+        assert!(fail_no_more(), "nothing failed");
+        assert_eq!(failed, refused(ActionRefusal::Unavailable));
+        assert_eq!(new().1, ApiOutcome::Served, "it's still there");
+        sides.remove(&side.id).unwrap();
+        assert_eq!(new(), refused(ActionRefusal::NoSuchChat));
+    }
+
     /// WO-081: "New conversation" says what becomes of what the owner wrote:
     /// it can be found still, or, as they chose beside it, it's deleted.
     /// When some couldn't be read, it says that too.

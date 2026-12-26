@@ -740,6 +740,27 @@ fn a_chat_shares_again_only_once_its_kept_where_the_agent_starts() {
     assert_eq!(told(), [&line, &line, &line, &line].map(Clone::clone));
 }
 
+/// Asked to share what it shares already, a chat keeps all that its next run
+/// is given: only one that was separate starts afresh.
+#[test]
+fn a_chat_that_shares_already_doesnt_start_afresh() {
+    let (config, _scratch, key) = kept("side-shares-already");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    let store = of(&config, &key, &side.id);
+    // As a run's exchange is: noted, then kept.
+    store.note_given(|| true, false, "said").unwrap();
+    fill(&store, "said");
+    let nothing = super::super::given::Fresh::default();
+    let before = store.given();
+    assert!(before != nothing, "it's given what was said");
+    chats.set_memory(&side.id, ChatMemory::Shared).unwrap();
+    assert!(store.given() == before, "it lost what was said");
+    chats.set_memory(&side.id, ChatMemory::Separate).unwrap();
+    chats.set_memory(&side.id, ChatMemory::Shared).unwrap();
+    assert!(store.given() == nothing, "it was separate");
+}
+
 /// A chat whose line can't be written stays separate, with all that its next
 /// run would have been given (WO-082): what Hatchling notes for it, and that it
 /// may be kept going.
@@ -895,4 +916,19 @@ fn with_no_store_there_are_no_side_chats() {
     let chats = SideChats::at_start(&config, &key, &hub());
     assert!(matches!(chats.open("a"), Err(Refused::Off)));
     assert_eq!(ids(&chats), [""; 0]);
+}
+
+/// An entry is a side chat's only when it starts with that chat's whole id and
+/// a dash: neither alone will do, or another's entries would go with it.
+#[test]
+fn an_entry_is_a_side_chats_by_its_whole_id_and_a_dash() {
+    let id = format!("chat-{}", "0a".repeat(crate::approval::TOKEN_BYTES));
+    assert!(is_id(&id));
+    assert_eq!(id_in(&format!("{id}-said-open")), Some(id.as_str()));
+    assert_eq!(id_in(&format!("{id}-")), Some(id.as_str()));
+    assert_eq!(id_in(&id), None, "nothing after it");
+    assert_eq!(id_in(&format!("{id}0-said-open")), None, "a longer id");
+    let not_one = id.replace('a', "g");
+    assert_eq!(id_in(&format!("{not_one}-said-open")), None, "no id");
+    assert_eq!(id_in("said-list"), None, "the install's own");
 }

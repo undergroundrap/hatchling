@@ -243,6 +243,11 @@ exclude_re = [
     # `""` is the same function. Its other replacement, by a name, is caught.
     # To go when a chat has a name of its own (WO-082).
     "hatchling-broker/src/said\\.rs:.*replace chat_of -> &'static str with \"\"$",
+    # `Fresh::of`: `whole > given` -> `<`. `given` is the lesser of `whole`
+    # and `self.exchanges`, so `<` never holds and `said` is always taken.
+    # Where `>` holds, `given` is `self.exchanges`: then `gone` is 0, and
+    # `said`, what's left of it, too. Both give 0 there.
+    "hatchling-broker/src/conversation_given\\.rs:.*replace > with < in Fresh::of$",
     # `InRun::has`: the arm for a short text that's in `had` already. Without
     # it the arm below looks through what was given again: it finds the text,
     # which only got into `had` from there, and puts it into the set it's in.

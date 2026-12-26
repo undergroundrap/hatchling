@@ -331,6 +331,39 @@ fn a_message_that_says_what_a_memory_replaced_goes_too() {
     assert!(owner.has_kept(&["The dentist is on Friday."]));
 }
 
+/// When what it had replaced can't be read, a message with those words may be
+/// left: that's said, and the memory goes.
+#[test]
+fn a_forget_says_when_what_it_replaced_cant_be_read() {
+    let owner = Owner::new("mf-replaced-unread");
+    let old = remembers(&owner, "The owner lives in York.");
+    let now = 1_798_000_100;
+    let corrects = crate::memory_proposal::Asked::about_owner("The owner lives in Leeds.");
+    let mut proposal = crate::memory_proposal::check(&corrects, now).unwrap();
+    proposal.supersedes = Some(crate::memory_proposal::Replaced {
+        id: old.clone(),
+        content: String::from("The owner lives in York."),
+    });
+    let record = hatchling_memory::KeptRecord::owner_words(now);
+    crate::memory_keep::keep_as(&owner.config, &proposal, record, 1_798_000_100, None).unwrap();
+    let recalled = crate::memory_keep::recalled(&owner.config, now).unwrap();
+    let (_, item) = recalled
+        .into_iter()
+        .find(|(_, item)| item.content.contains("Leeds"))
+        .unwrap();
+    breaks(&owner.config, &old);
+    let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
+    let forgot = forget_with_messages(
+        &owner.config,
+        Some(&owner.key),
+        (&store, &principal),
+        &item,
+        (now, None),
+        (&[], &Finds::All),
+    );
+    assert!(matches!(forgot, Ok((Forgot::Done, went)) if went.unread));
+}
+
 /// A memory let go in a tidy isn't something they asked to be forgotten:
 /// what they wrote stays.
 #[test]

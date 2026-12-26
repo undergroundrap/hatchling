@@ -94,6 +94,9 @@ fn the_least_of_two_is_the_one_that_gives_less() {
     let two = one.and("");
     assert_eq!((one.least(two), two.least(one)), (one, one));
     assert_eq!(two.least(two), two);
+    // Of two with as many exchanges, the one that's asked.
+    let blank = Fresh::default().and("");
+    assert_eq!((one.least(blank), blank.least(one)), (one, blank));
 }
 
 /// A chat that always shared is given whole. What a run kept apart answered

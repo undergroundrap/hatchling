@@ -800,6 +800,26 @@ fn a_forget_in_a_side_chat_is_marked_as_the_main_chat_counts() {
     }
 }
 
+/// Also when those a chat may delete couldn't be, the owner is told that there
+/// are others it didn't look at (WO-082).
+#[test]
+fn a_forget_that_fails_still_says_there_are_others() {
+    const SAID: &str = "My parking spot is B14 on level 3.";
+    sides("said-sides-reach-fails", |world, [main, _, trip]| {
+        let apart = trip.separate(world);
+        for chat in [main, &apart] {
+            chat.writes(SAID);
+        }
+        let words = [String::from("Their parking spot is B14 on level 3.")];
+        let finds = crate::said_finds::Finds::of(&main.config, main.key);
+        fail_from(Step::TempWrite, 0, usize::MAX);
+        let went = crate::said::forget_with(&main.config, main.key, &words, &[], &finds);
+        assert!(fail_no_more(), "nothing failed");
+        let both = format!("{}{}", crate::said::MAY_STAY, crate::said::NOT_LOOKED_AT);
+        assert!(went.told() == both, "it says one of the two at most");
+    });
+}
+
 /// A run that forgets a memory at the owner's word lets go of the messages it
 /// could find itself, and the owner is told of those alone, and that there are
 /// others (WO-082). On their own page it's every chat's.
