@@ -83,6 +83,10 @@ pub use aside::{ASIDE_SLOTS, ForLoop};
 #[path = "conversation_said.rs"]
 pub mod said;
 
+#[path = "conversation_unanswered.rs"]
+mod unanswered;
+pub use unanswered::{NO_ANSWER_KEPT, NO_ANSWER_KEPT_ALL};
+
 #[path = "conversation_unseen.rs"]
 pub mod unseen;
 
@@ -303,6 +307,9 @@ pub struct AtStart {
     unanswered: Option<Waited>,
     /// What waited its turn when Hatchling stopped (#1193).
     waited: Option<Waited>,
+    /// The messages in it that no answer is kept to, and where they stood
+    /// (#1271).
+    left: Vec<unanswered::Place>,
     /// How much of the conversation a run that shares is given (WO-082): none
     /// when all of it is, as in the main chat, and in one kept separate.
     fresh: Option<given::Fresh>,
@@ -319,6 +326,7 @@ impl Default for AtStart {
             hold_failed: false,
             unanswered: None,
             waited: None,
+            left: Vec::new(),
             fresh: None,
         }
     }
@@ -2055,6 +2063,19 @@ impl AtStart {
                 "the owner's messages waited their turn as Hatchling stopped: they weren't run"
             );
         }
+        let left = match &resumed {
+            Resumed::Kept(kept) => {
+                let last = interrupted
+                    .iter()
+                    .flat_map(|last| std::iter::once(&last.said).chain(&last.given));
+                let earlier = unanswered.iter().flat_map(|held| &held.said);
+                let later = waited.iter().flat_map(|held| &held.said);
+                let shown = earlier.chain(last).chain(later);
+                let shown: Vec<&str> = shown.map(String::as_str).collect();
+                store.unanswered(kept, &shown)
+            }
+            Resumed::Unreadable => Vec::new(),
+        };
         Self {
             resumed,
             runs,
@@ -2063,6 +2084,7 @@ impl AtStart {
             hold_failed,
             unanswered,
             waited,
+            left,
             fresh: None,
         }
     }
@@ -2110,7 +2132,9 @@ fn resumes_tainted_after(store: Option<&ConversationStore<'_>>, hold_failed: boo
 /// notice of its own ([`unseen`]).
 pub fn show(bus: &Bus, resumed: &Resumed) {
     let at = AT_START.get();
-    show_with(bus, resumed, at.map_or(&[], |at| at.runs.as_slice()), None);
+    let runs = at.map_or(&[][..], |at| at.runs.as_slice());
+    let left = at.map_or(&[][..], |at| at.left.as_slice());
+    show_with(bus, resumed, runs, left, None);
     show_unanswered(
         bus,
         at.and_then(|at| at.unanswered.as_ref()),
@@ -2128,7 +2152,7 @@ pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
         chat: &side.id,
     };
     let at = side.start.as_ref();
-    show_with(on, &at.resumed, &at.runs, at.fresh);
+    show_with(on, &at.resumed, &at.runs, &at.left, at.fresh);
     show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
     show_waited(on, at.waited.as_ref());
 }
@@ -2216,11 +2240,13 @@ fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
 /// [`show`], each exchange's answer said with the run that answered it,
 /// as `runs` says them in order: what the chat draws its cards under
 /// (WO-043). What's older than what's `fresh` comes first, under a notice
-/// that no run is given it (WO-082).
+/// that no run is given it (WO-082). Each of those `left` without an answer
+/// comes where it stood, under a notice that says so (#1271).
 fn show_with<'a>(
     on: impl Into<On<'a>>,
     resumed: &Resumed,
     runs: &[String],
+    left: &[unanswered::Place],
     fresh: Option<given::Fresh>,
 ) {
     let on = on.into();
@@ -2234,31 +2260,49 @@ fn show_with<'a>(
     let given = fresh.map_or_else(|| kept.clone(), |fresh| fresh.of(kept.clone()));
     let old = kept.earlier.len() - given.earlier.len();
     let old_whole = kept.exchanges.len() - given.exchanges.len();
-    let earlier = |said: &[String]| {
-        for said in said {
+    let left_at = |after: usize| {
+        let here: Vec<&str> = left
+            .iter()
+            .filter(|place| place.after == after)
+            .map(|place| place.said.as_str())
+            .collect();
+        match here.len() {
+            0 => return,
+            1 => push(ChatAuthor::System, NO_ANSWER_KEPT, None),
+            _ => push(ChatAuthor::System, NO_ANSWER_KEPT_ALL, None),
+        }
+        for said in here {
+            push(ChatAuthor::User, said, None);
+        }
+    };
+    let earlier = |from: usize, said: &[String]| {
+        for (at, said) in (from..).zip(said) {
+            left_at(at);
             push(ChatAuthor::User, said, None);
         }
     };
     let whole = |from: usize, exchanges: &[ChatExchange]| {
         for (at, exchange) in (from..).zip(exchanges) {
+            left_at(kept.earlier.len() + at);
             push(ChatAuthor::User, &exchange.user, None);
             push(ChatAuthor::Agent, &exchange.assistant, runs.get(at));
         }
     };
     if old + old_whole > 0 {
         push(ChatAuthor::System, NOT_GIVEN, None);
-        earlier(kept.earlier.get(..old).unwrap_or_default());
+        earlier(0, kept.earlier.get(..old).unwrap_or_default());
         whole(0, kept.exchanges.get(..old_whole).unwrap_or_default());
         push(ChatAuthor::System, AFRESH, None);
     }
     if !given.earlier.is_empty() {
         push(ChatAuthor::System, EARLIER, None);
-        earlier(&given.earlier);
+        earlier(old, &given.earlier);
     }
     if !given.exchanges.is_empty() {
         push(ChatAuthor::System, KEPT, None);
         whole(old_whole, &given.exchanges);
     }
+    left_at(kept.earlier.len() + kept.exchanges.len());
 }
 
 /// What the owner is told when an answer, with what they wrote before it,
@@ -3054,6 +3098,9 @@ pub(crate) mod tests {
                 .keep_if(|| true, &kept, Some(&run(9)), None, None)
                 .unwrap()
         );
+        // One the owner stopped after it (#1271).
+        unanswered::tests::says(&config, &key, "", "q0");
+        unanswered::tests::says(&config, &key, "", "stopped");
         // One a stop before left, and then the last one's (#1270).
         store.begin_in_flight(&noted(8, "q-1"), || false).unwrap();
         assert!(store.hold_interrupted(40, |_| {}).unwrap().is_some());
@@ -3099,18 +3146,18 @@ pub(crate) mod tests {
             })
             .collect();
         let mut shown = vec![None, None, Some(run(9))];
-        shown.resize(11, None);
+        shown.resize(13, None);
         assert_eq!(runs, shown);
         let said: Vec<String> = chats(&bus).into_iter().map(|(_, text)| text).collect();
         assert_eq!(
-            said.get(9..),
+            said.get(11..),
             Some([unseen::UNSEEN, "It rained."].map(String::from).as_slice()),
             "what no app was sent comes last (#1354)"
         );
         assert_eq!(
-            said.get(3..5),
+            said.get(3..7),
             Some(
-                [NOT_ANSWERED_BEFORE_ONE, "q-1"]
+                [NO_ANSWER_KEPT, "stopped", NOT_ANSWERED_BEFORE_ONE, "q-1",]
                     .map(String::from)
                     .as_slice()
             )
@@ -3477,7 +3524,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn noted(n: u64, said: &str) -> Note {
+    pub(super) fn noted(n: u64, said: &str) -> Note {
         let mut note = Note::new(&run(n), said, 5);
         note.record.note(
             6,
@@ -4580,7 +4627,7 @@ pub(crate) mod tests {
         let bus = Bus::starting_at(1);
         let interrupted = noted(1, "build it").interrupted(50);
         let kept = Resumed::Kept(holding(&[exchange("q0", "a0")]));
-        show_with(&bus, &kept, &[], None);
+        show_with(&bus, &kept, &[], &[], None);
         show_unanswered(&bus, None, Some(&interrupted));
         let said = |author: ChatAuthor, text: &str| (author, text.to_owned());
         assert_eq!(
@@ -4594,7 +4641,7 @@ pub(crate) mod tests {
             ]
         );
         let bus = Bus::starting_at(1);
-        show_with(&bus, &Resumed::Unreadable, &[], None);
+        show_with(&bus, &Resumed::Unreadable, &[], &[], None);
         show_unanswered(&bus, None, Some(&interrupted));
         assert_eq!(chats(&bus).len(), 3);
         let lost = |lost: u32, said: &str, given: &[&str]| {
@@ -4636,6 +4683,7 @@ pub(crate) mod tests {
             &bus,
             &Resumed::Kept(holding(&[exchange("q0", "a0"), exchange("q1", "a1")])),
             &[run(7), String::new()],
+            &[],
             None,
         );
         let runs: Vec<(ChatAuthor, Option<String>)> = bus
