@@ -456,7 +456,7 @@ export class LiveAdapter implements ProtocolAdapter {
         const isOpen = this.#client.connection().kind === 'ready';
         if (isOpen ? !work.isUnheard(chatId) : !work.mayWork(chatId))
             return null;
-        return { waitedFor: work.waitedFor(chatId), isBack: isOpen && this.#client.caughtUp() };
+        return { waitedFor: work.waitedFor(chatId), at: !isOpen ? 'away' : this.#client.caughtUp() ? 'back' : 'catching up' };
     }
     /** Stop the run of the chat `chatId` (WO-051): its whole tree ends at once, nothing it says after is shown, and the broker's notice in the chat says so. */
     async #stop(chatId: string): Promise<CommandResult> {

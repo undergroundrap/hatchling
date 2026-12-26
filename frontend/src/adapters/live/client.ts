@@ -84,6 +84,7 @@ const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling
 const TRIES = 'The app is trying again.';
 /** A try again that never opened: the network is away, or nothing answers there yet. */
 const STILL_AWAY: ConnectionState = { kind: 'offline', detail: 'The connection to Hatchling didn’t open. The app keeps trying. If Hatchling isn’t running, open it from the Start menu, or on Linux start it: `sudo systemctl start hatchling`.' };
+const LONGEST_PAUSE_MS = 30000;
 /**
  * How long the app waits before each try again, in milliseconds, once a
  * connection it was welcomed on has ended (#1497). After these it goes on by
@@ -92,7 +93,7 @@ const STILL_AWAY: ConnectionState = { kind: 'offline', detail: 'The connection t
  * as many of those in a row as there are pauses, as Hatchling may still be
  * starting, and it's tried no more.
  */
-export const PAUSES_MS: readonly number[] = [1000, 2000, 5000, 10000, 30000];
+export const PAUSES_MS: readonly number[] = [1000, 2000, 5000, 10000, LONGEST_PAUSE_MS];
 /** How long a connection has to stand after its welcome before the pauses begin anew, in milliseconds: one that ends right after each welcome isn't tried every second for good. */
 export const STOOD_MS = 60000;
 const READY: ConnectionState = { kind: 'ready', detail: '' };
@@ -171,7 +172,7 @@ export class LiveClient {
     #greeting: () => void = () => undefined;
     /** Stops the wait before the next try again. */
     #again: () => void = () => undefined;
-    /** How often it was tried again since all was last in: null before the first welcome, when only the owner has it tried again. */
+    /** How often it was tried again since a connection last stood: null before the first welcome, when only the owner has it tried again. */
     #tries: number | null = null;
     /** How many of them opened, and ended without a welcome, one after the other. */
     #refused = 0;
@@ -289,8 +290,9 @@ export class LiveClient {
         }
         this.#lost(wasIn ? { kind: 'reconnecting', detail: `${detail} ${TRIES}` } : isTurnedAway ? { kind: 'offline', detail: NOT_LET_IN } : STILL_AWAY, 'idle');
         this.#tries = tries + 1;
+        const [pause = LONGEST_PAUSE_MS] = PAUSES_MS.slice(tries);
         // What the owner reads stays while it tries: it changes with what comes of it.
-        this.#again = this.#transport.wait(() => { this.#greet(this.#connection); }, PAUSES_MS[Math.min(tries, PAUSES_MS.length - 1)] ?? 0);
+        this.#again = this.#transport.wait(() => { this.#greet(this.#connection); }, pause);
     }
     /** Ask again for every event after the last one applied. Never resends an action. */
     resync(): void {
@@ -432,7 +434,6 @@ export class LiveClient {
             this.#greeting();
             this.#phase = 'open';
             this.#tries ??= 0;
-            this.#refused = 0;
             this.#stood = this.#transport.wait(() => { this.#tries = 0; }, STOOD_MS);
             this.#clock.opened();
             this.#grants = handshake.grants;

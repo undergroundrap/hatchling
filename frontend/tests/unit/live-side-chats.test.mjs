@@ -36,6 +36,7 @@ async function stand(...chats) {
         state: () => adapter.getSnapshot(),
         port: adapter.sideChats,
         list: (...all) => outcome(asked('list').at(-1), { result: 'listed', chats: all }),
+        seq: () => seq,
         event: body => { transport.deliver(sampleEvent(++seq, seq, body)); },
         said: (chat_id, message_id, more = {}) => live.event({ kind: 'chat_message', chat_id, message_id, author: 'agent', text: `Said in ${chat_id}.`, ...more }),
         status: (state, more = {}) => live.event({ kind: 'agent_status', state, detail: '', ...more }),
@@ -501,21 +502,34 @@ test('what went on as the connection ended is known while it’s away, and back 
     const at = () => ['main', 'chat-taxes', 'chat-garden'].map(chatId => live.port.missed(chatId));
     assert.deepEqual(at(), [null, null, null], 'connected, it’s seen');
     live.transport.handlers.closed('Gone.');
-    assert.deepEqual(at(), [{ waitedFor: null, isBack: false }, { waitedFor: 'main', isBack: false }, null]);
+    assert.deepEqual(at(), [{ waitedFor: null, at: 'away' }, { waitedFor: 'main', at: 'away' }, null]);
     await again();
-    assert.deepEqual(at(), [{ waitedFor: null, isBack: true }, { waitedFor: 'main', isBack: true }, null], 'Hatchling said nothing of its end');
+    assert.deepEqual(at(), [{ waitedFor: null, at: 'back' }, { waitedFor: 'main', at: 'back' }, null], 'Hatchling said nothing of its end');
     // Gone a second time, before anything was heard.
     live.transport.handlers.closed('Gone.');
-    assert.deepEqual(at()[0], { waitedFor: null, isBack: false });
+    assert.deepEqual(at()[0], { waitedFor: null, at: 'away' });
     await again();
     live.event({ kind: 'agent_step', tokens: 4 });
     assert.deepEqual(at(), [null, null, null], 'heard of: it’s shown as any other');
     live.transport.handlers.closed('Gone.');
     await again();
     const stopping = live.port.stop('main');
+    const drawn = [], ends = live.adapter.subscribe(() => { drawn.push(at()[0]); });
     await live.result(live.last('stop_run'), { result: 'nothing_to_stop', chat_id: 'local' });
     assert.equal((await stopping).ok, true);
-    assert.equal(at()[0], null, 'Hatchling says none is on');
+    ends();
+    assert.equal(drawn.at(-1), null, 'the page hears that it’s over');
+    assert.deepEqual(at(), [null, { waitedFor: null, at: 'back' }, null], 'Hatchling says none is on, so nothing waits for it either');
+    // What it said meanwhile is on its way: the end may be among it.
+    live.status('working');
+    const seq = live.seq();
+    live.transport.handlers.closed('Gone.');
+    await again({ kept_to: seq + 2 });
+    assert.deepEqual(at()[0], { waitedFor: null, at: 'catching up' });
+    live.changed();
+    assert.deepEqual(at()[0], { waitedFor: null, at: 'catching up' });
+    live.changed();
+    assert.deepEqual(at()[0], { waitedFor: null, at: 'back' });
 });
 test('after a reconnect a chat that worked may still, until it’s heard of', () => {
     const work = new ChatWork();

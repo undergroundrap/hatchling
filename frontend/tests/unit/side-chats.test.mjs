@@ -65,9 +65,10 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
 }
 test('what went on as the connection ended is said as it was, and never that it goes on (#1497)', () => {
     const line = (missed, asks = false) => chats.missedWords({ ...app(), usage: { isAsking: () => asks } }, 'main', missed);
-    const [run, waiting] = [null, 'chat-taxes'].map(waitedFor => isBack => ({ waitedFor, isBack }));
-    assert.deepEqual([line(run(false)), line(run(true)), line(run(false), true), line(run(true), true), line(waiting(false)), line(waiting(true), true)], [
+    const [run, waiting] = [null, 'chat-taxes'].map(waitedFor => at => ({ waitedFor, at }));
+    assert.deepEqual([line(run('away')), line(run('catching up')), line(run('back')), line(run('away'), true), line(run('back'), true), line(waiting('away')), line(waiting('back'), true)], [
         'Hatchling was working when the connection ended. You’ll see what came of it once the app is connected again.',
+        'Hatchling was working when the connection ended. You’ll see what came of it once the app has caught up.',
         'Hatchling was working when the connection ended, and hasn’t said since that it’s done.',
         'Hatchling was waiting for your answer when the connection ended. You can answer once the app is connected again.',
         'Hatchling was waiting for your answer when the connection ended, and hasn’t gone on since.',

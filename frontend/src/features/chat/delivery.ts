@@ -94,6 +94,9 @@ export class ChatDelivery {
             this.conversations.heard();
             if (this.port?.getSnapshot().connection.kind === 'ready')
                 this.connectionError = '';
+            else
+                for (const item of this.items)
+                    item.hasWaited ||= item.phase === 'queued';
             for (const [chatId, history] of Object.entries(this.port?.getSnapshot().histories ?? {}))
                 if (history.phase === 'ready')
                     this.historyErrors.delete(chatId);

@@ -38,8 +38,8 @@ export type ChatSharing = 'shared' | 'separate';
 export interface MissedRun {
     /** The chat whose run the message waited for: null of a run. */
     readonly waitedFor: string | null;
-    /** The app is connected again, and has all that Hatchling said meanwhile: no end of it was among that. */
-    readonly isBack: boolean;
+    /** Not connected; connected again, with what Hatchling said meanwhile still coming in; or all of that is in, and no end of it was among it. */
+    readonly at: 'away' | 'catching up' | 'back';
 }
 export interface SideChatsPort {
     /** What the side chat `chatId` shares: null of the main chat, which always does, and of one that isn't listed. */

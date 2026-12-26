@@ -1730,6 +1730,11 @@ test('a page whose key no longer works says how to get back by itself, and isn�
     }
     assert.equal(tries, PAUSES_MS.length);
     assert.equal(seen.length, 1, 'once it’s said it stays: the same isn’t drawn, or read aloud, at each try');
+    // Asked by the owner it’s from the start again: Hatchling may only just be coming up.
+    client.connect();
+    transport.open();
+    transport.drop('The connection to Hatchling ended.');
+    assert.equal(triedAgain(transport), PAUSES_MS[0]);
 });
 test('the owner’s own try begins the pauses anew, and takes the place of the one that waits (#1497)', () => {
     const { transport, client } = welcomed();

@@ -24,12 +24,12 @@ export function missedRun(ctx: Chats, chatId: string): MissedRun | null {
     return ctx.sideChats?.missed(chatId) ?? null;
 }
 /** The line for that: what was so as the connection ended, and that nothing was heard since, never that it goes on. */
-export function missedWords(ctx: AppContext, chatId: string, { waitedFor, isBack }: MissedRun): string {
+export function missedWords(ctx: AppContext, chatId: string, { waitedFor, at }: MissedRun): string {
     const isAsking = ctx.usage?.isAsking(chatId) === true;
     const was = waitedFor !== null ? `Your message was waiting for the agent to finish in ${chatName(ctx, waitedFor)} when the connection ended` : isAsking ? 'Hatchling was waiting for your answer when the connection ended' : 'Hatchling was working when the connection ended';
-    if (isBack)
+    if (at === 'back')
         return waitedFor !== null ? `${was}. Nothing was heard of it since.` : isAsking ? `${was}, and hasn’t gone on since.` : `${was}, and hasn’t said since that it’s done.`;
-    return `${was}. ${waitedFor === null && isAsking ? 'You can answer' : 'You’ll see what came of it'} once the app is connected again.`;
+    return `${was}. ${waitedFor === null && isAsking ? 'You can answer' : 'You’ll see what came of it'} once the app ${at === 'away' ? 'is connected again' : 'has caught up'}.`;
 }
 /** The chat whose run a message in `chatId` waits for, if it waits for one. */
 export function waitsFor(ctx: Chats, chatId: string): string | null {

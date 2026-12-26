@@ -86,6 +86,9 @@ export class ChatWork {
     nothingOn(chatId: string): void {
         if (this.isUnheard(chatId))
             this.#of(chatId).mightWork = false;
+        for (const work of this.#chats.values())
+            if (work.waited === chatId)
+                work.waited = null;
     }
     turn(chatId: string): TurnState {
         return TURNS[this.#of(chatId).state];

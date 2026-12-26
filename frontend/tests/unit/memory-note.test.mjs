@@ -28,6 +28,7 @@ class FakeElement extends FakeNode {
     fire(name) { this.listeners.get(name)?.({ preventDefault() { } }); }
     focus() { document.activeElement = this; }
     replaceChildren(...nodes) { this.childNodes = nodes; }
+    contains(sought) { return sought !== null && (sought === this || find(this, element => element === sought) !== null); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
     querySelector(sought) { return find(this, element => sought === `[name="${element.getAttribute('name')}"]`); }
 }
@@ -48,6 +49,7 @@ globalThis.FormData = class {
     get(name) { return this.form.querySelector(`[name="${name}"]`)?.value ?? null; }
 };
 const { ADD_ID, addNote, correctNote, entryId, forgetting, hasUnsavedNotes, isOpening, opening, roomFor } = await import('../../dist/app/features/memory/note.js');
+const { watchPresses } = await import('../../dist/app/components/press.js');
 const { documentBullets, withBullet, withoutBullet } = await import('../../dist/app/session/memory.js');
 const said = node => node instanceof FakeText ? node.data : node.childNodes.map(said).join('');
 function find(node, wanted) {
@@ -237,6 +239,21 @@ test('a connection that comes back by itself is said in the form too, not under 
     assert.match(made.said(), /isn’t connected.*Reconnect$/u, 'not yet');
     made.connect('ready');
     assert.deepEqual([made.said(), made.delivery.reconnects, made.listeners.size], ['Connected again. Nothing is saved yet.', 0, 0]);
+    // The keyboard was on the way back, which goes; and nothing goes while it's pressed.
+    const page = new EventTarget(), ends = watchPresses(page), pressed = await opened({ connection: 'offline' });
+    try {
+        await pressed.give('Likes tea.');
+        pressed.reconnect().focus();
+        page.dispatchEvent(new Event('pointerdown'));
+        pressed.connect('ready');
+        assert.match(pressed.said(), /Reconnect$/u);
+        page.dispatchEvent(new Event('pointerup'));
+        await new Promise(done => { setTimeout(done, 5); });
+        assert.deepEqual([pressed.said(), document.activeElement === pressed.submit], ['Connected again. Nothing is saved yet.', true]);
+    }
+    finally {
+        ends();
+    }
 });
 test('not connected, nothing is sent, the words stay, and the way back is in the form', async () => {
     const made = await opened({ connection: 'offline', answers: [would(), saved('Likes tea.')] });

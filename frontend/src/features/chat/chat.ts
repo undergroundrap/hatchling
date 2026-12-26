@@ -360,7 +360,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const waited = turn === 'idle' ? null : waitsFor(ctx, ctx.ui.chatId);
     const missed = missedRun(ctx, ctx.ui.chatId);
     // Back again, one that was at work may be still: it can be stopped.
-    const working = missed === null ? waited === null && turnAction(ctx.state.mode, turn) === 'stop' : missed.isBack && missed.waitedFor === null;
+    const working = missed === null ? waited === null && turnAction(ctx.state.mode, turn) === 'stop' : missed.at === 'back' && missed.waitedFor === null;
     const stopButton = h('button', { class: 'stop-button glyph-only', id: 'stop-turn', 'data-focus-next': 'message-input main', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
     stopButton.addEventListener('click', () => {
         // The Command names no chat: it's the main one's.

@@ -421,8 +421,12 @@ function openForm(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, said: 
         if (!offers)
             return;
         const back = (): void => {
-            if (ctx.delivery.connection.kind === 'ready' && stop === ended)
-                tell(connected());
+            if (ctx.delivery.connection.kind !== 'ready' || stop !== ended)
+                return;
+            // The way back goes, and the keyboard with it.
+            if (told.contains(document.activeElement))
+                send.focus();
+            tell(connected());
         };
         const unsubscribe = ctx.delivery.subscribe(() => { unlessPressed(back); });
         const ended = (): void => { unsubscribe(); };
