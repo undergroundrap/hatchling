@@ -56,6 +56,7 @@ test('where a chat’s messages stand is told apart: read, on their way, not her
     let caughtUp = false;
     h.port.caughtUp = () => caughtUp;
     assert.equal(stands(), 'loading');
+    assert.equal(h.delivery.isCaughtUp, false);
     for (const [kind, standing] of [['reconnecting', 'loading'], ['offline', 'away'], ['locked', 'away'], ['ready', 'loading']]) {
         h.emit(kind);
         assert.equal(stands(), standing, kind);

@@ -121,12 +121,14 @@ export class ChatDelivery {
         const error = this.historyErrors.get(chatId);
         return error ? { ...history, phase: 'error', detail: error } : history;
     }
+    /** Whether the app has all that was kept while it was away: until then the broker is asked to start nothing. */
+    get isCaughtUp(): boolean { return this.port?.caughtUp?.() !== false; }
     /** Where the messages of `chatId` stand: only one that's `read` and has none is empty. */
     standing(chatId: string): MessagesStanding {
         const { phase } = this.history(chatId);
         if (phase !== 'ready')
             return phase === 'loading' ? 'loading' : 'failed';
-        if (this.port?.caughtUp?.() !== false)
+        if (this.isCaughtUp)
             return 'read';
         // One that's opening may be there in a moment.
         return ['ready', 'reconnecting'].includes(this.connection.kind) ? 'loading' : 'away';

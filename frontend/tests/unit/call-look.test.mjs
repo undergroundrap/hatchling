@@ -61,7 +61,7 @@ function call(first = {}, route = 'chat', app = ctx => ctx) {
         call: { current: () => made.view, takes: () => true, level: () => { made.reads++; return made.loud; } },
         ui: { route, chatId: 'main', contextOpen: false }, dock: { isOpen: false }, render: () => { made.renders++; },
         state: { settings: { avatar: '', name: 'Hatchling' }, tasks: [], goals: [], threads: [], browserTasks: [], messages: [] },
-        delivery: { connection: { kind: 'ready' } }, approvals: { pending: () => [] },
+        delivery: { connection: { kind: 'ready' }, isCaughtUp: true }, approvals: { pending: () => [] },
     });
     const draw = (fields = {}) => {
         made.view = 'kind' in fields ? fields : on({ ...made.view, ...fields });
