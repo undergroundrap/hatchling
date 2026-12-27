@@ -422,6 +422,17 @@ fn a_name_the_run_ended_otherwise_isnt_theirs() {
             true,
         ),
         ("Address the owner as Alexi.", "address me as alexis", false),
+        // With a capital it's a name wherever it stands.
+        (
+            "Always answer Roberts in German.",
+            "Always answer Robert in German.",
+            false,
+        ),
+        (
+            "Always answer Roberts in German.",
+            "always answer Roberts in German",
+            true,
+        ),
     ];
     holds(&pairs, says_alone);
 }
