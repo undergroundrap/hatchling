@@ -30,6 +30,8 @@
 //! wish: a question, a secret, words the owner said no to. One that may hold only
 //! for a time, or from a day on, waits too ([`crate::memory_lasting`]).
 
+use std::collections::BTreeMap;
+
 use hatchling_core::memory_answers::{sentences_around, whole_sentences};
 use hatchling_core::memory_loop::{Kind, LoopClaim};
 use hatchling_core::seat::{Cited, Handle, Snapshot};
@@ -100,10 +102,7 @@ impl std::fmt::Debug for Wishes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Wishes")
             .field("owners_words", &self.owners_words)
-            .field(
-                "sent",
-                &self.sent.as_ref().map(std::collections::BTreeMap::len),
-            )
+            .field("sent", &self.sent.as_ref().map(BTreeMap::len))
             .field("unheard", &self.unheard)
             .field("guidance", &self.guidance.as_ref().map(Vec::len))
             .field("night_from", &self.night_from)
@@ -123,6 +122,19 @@ impl Wishes {
             night_from: None,
         }
     }
+}
+
+/// The run that answered the message a wish stands in (#1511).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItsRun {
+    /// Its id.
+    pub id: String,
+    /// All the owner said to it, message by message: empty when it isn't known
+    /// that this is all.
+    pub said: Vec<String>,
+    /// The memory it kept of the wish in its own words, when they don't say all
+    /// of it: the wish is kept beside that one.
+    pub reworded: Option<hatchling_memory::MemoryId>,
 }
 
 /// What a run's other finds, and all it was given, say of each of its wishes.
@@ -169,7 +181,7 @@ fn messages(snapshot: &Snapshot) -> impl Iterator<Item = (&Handle, &str)> {
 }
 
 /// Words that say what every wish says, so sharing one says nothing.
-const EVERY_WISH: [&str; 48] = [
+pub(crate) const EVERY_WISH: [&str; 48] = [
     "all",
     "also",
     "always",
@@ -415,7 +427,7 @@ pub fn may_oppose(wish: &str, kept: &str) -> bool {
 }
 
 /// The quote marks that stand at both ends of a quote, or have a pair.
-const MARKS: [char; 13] = [
+pub(crate) const MARKS: [char; 13] = [
     '"', '`', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}', '\u{bb}', '\u{2039}', '\u{203a}',
     '\u{300c}', '\u{300d}', '\u{300e}', '\u{300f}',
 ];
@@ -496,7 +508,111 @@ pub fn judge(
         proposal,
         said_at: Some(said_at(found, number, &facts.wishes.sent)),
         stead: found.replaces.clone(),
+        its_run: its_run(found, facts),
     }
+}
+
+/// The guidance kept that a wish may be said by already: none that's to be
+/// asked about, as that may be over.
+fn guides<'a>(facts: &'a Facts<'_>) -> impl Iterator<Item = &'a MemoryItem> + Clone {
+    facts.wishes.guidance.iter().flatten().filter(|kept| {
+        kept.record.as_ref().is_some_and(|record| {
+            record.kind == Some(hatchling_memory::MemoryKind::Guidance) && record.check_by.is_none()
+        })
+    })
+}
+
+/// Whether the run `run` kept `kept` at once, with no yes of the owner's: what
+/// they approved may be what a page had it ask for.
+fn kept_by(kept: &MemoryItem, run: &str) -> bool {
+    let record = kept.record.as_ref();
+    kept.kept_automatically() && record.and_then(|record| record.run.as_deref()) == Some(run)
+}
+
+/// All the owner said to the run `run`, message by message, in however many
+/// exchanges: nothing when it isn't known that this is all.
+fn said_to(run: &str, facts: &Facts<'_>) -> Vec<String> {
+    let sent = facts.wishes.sent.iter().flat_map(BTreeMap::values);
+    let its: Vec<&SentIn> = sent
+        .filter(|sent| sent.run.as_deref() == Some(run))
+        .collect();
+    if !its.iter().all(|sent| sent.whole) {
+        return Vec::new();
+    }
+    its.into_iter()
+        .flat_map(SentIn::its_own)
+        .map(|message| message.text.clone())
+        .collect()
+}
+
+/// What the owner said in the exchange `found` stands in.
+fn its_exchange<'a>(found: &Found, facts: &'a Facts<'_>) -> Option<&'a SentIn> {
+    facts
+        .wishes
+        .sent
+        .as_ref()?
+        .get(&exchange_of(&found.message)?)
+}
+
+/// The run that answered the message of `found`, and what it made of it.
+fn its_run(found: &Found, facts: &Facts<'_>) -> Option<ItsRun> {
+    let id = its_exchange(found, facts)?.run.clone()?;
+    let said = said_to(&id, facts);
+    let reworded = guides(facts).find(|kept| {
+        kept_by(kept, &id) && crate::memory_once::rewords(&kept.content, &found.words, &said)
+    });
+    Some(ItsRun {
+        reworded: reworded.map(|kept| kept.id.clone()),
+        id,
+        said,
+    })
+}
+
+/// Whether a memory says `found` already (#1511), as far as code can tell
+/// ([`crate::memory_once`]).
+///
+/// It's the same words in the same order, of any guidance kept, or all of it in
+/// what the run kept at once that answered this very message. Not when the run says it
+/// takes the place of another one that's kept: that isn't done yet. Nor when
+/// the owner has asked since, before they said it again, for what may go
+/// against it.
+fn is_said(found: &Found, facts: &Facts<'_>) -> bool {
+    let run = its_exchange(found, facts).and_then(|sent| sent.run.as_deref());
+    let sent = run.map(|run| said_to(run, facts)).unwrap_or_default();
+    let older = found
+        .replaces
+        .as_ref()
+        .and_then(|older| facts.given.memories.get(older))
+        .map(|(_, older)| &older.id);
+    let said = match said_at(found, exchange_of(&found.message), &facts.wishes.sent) {
+        0 => u64::MAX,
+        said => said,
+    };
+    let guidance = || facts.wishes.guidance.iter().flatten();
+    let asked_since = |kept: &MemoryItem| {
+        guidance().any(|other| {
+            let since = said_or_kept(other);
+            since > said_or_kept(kept)
+                && since <= said
+                && may_oppose(&found.words, &other.content)
+                && !crate::memory_once::same(&other.content, &found.words)
+        })
+    };
+    let replaces_another = |kept: &MemoryItem| {
+        older.is_some_and(|older| *older != kept.id && guidance().any(|there| there.id == *older))
+    };
+    let is_same = |kept: &MemoryItem| {
+        if is_theirs(kept) {
+            crate::memory_once::same(&kept.content, &found.words)
+        } else {
+            crate::memory_once::same_by_agent(&kept.content, &found.words)
+        }
+    };
+    guides(facts).any(|kept| {
+        let its_own = run.is_some_and(|run| kept_by(kept, run))
+            && crate::memory_once::is_in_its_words(&kept.content, &found.words, &sent);
+        (its_own || (is_same(kept) && !asked_since(kept))) && !replaces_another(kept)
+    })
 }
 
 /// When the owner said `found`, in exchange `number`: of the messages `sent` in
@@ -526,10 +642,8 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     if (facts.refused)(&proposal) {
         return Err(Dropped::Refused);
     }
-    // The same words only: "Write prices with the sign" has no word that
-    // "Never write prices with the sign" hasn't, and says the opposite.
     let known = |(_, item): &(String, MemoryItem)| item.content.trim() == proposal.content;
-    if facts.given.memories.values().any(known) {
+    if facts.given.memories.values().any(known) || is_said(found, facts) {
         return Err(Dropped::AlreadyKept);
     }
     Ok((proposal, dated))
@@ -792,6 +906,13 @@ pub fn approved(kept: &MemoryItem) -> bool {
             record.words == hatchling_memory::Words::Owner
                 || record.confirmed_at_secs > record.kept_at_secs
         })
+}
+
+/// Whether `kept` is in the owner's own words: a lasting wish, or what they wrote.
+fn is_theirs(kept: &MemoryItem) -> bool {
+    kept.record.as_ref().is_some_and(|record| {
+        record.said_at_secs.is_some() || record.words == hatchling_memory::Words::Owner
+    })
 }
 
 /// When `kept` was said, or was kept when that isn't known.

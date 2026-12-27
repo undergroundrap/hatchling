@@ -611,7 +611,7 @@ pub(crate) fn with_no_start(words: &str) -> String {
 
 /// `words` cut wherever a sentence of theirs may end, more often than
 /// [`hatchling_core::memory_answers::whole_sentences`] says one does.
-fn pieces(words: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn pieces(words: &str) -> impl Iterator<Item = &str> {
     words
         .split(['\n', '!', '?', ';', '\u{2026}'])
         .flat_map(|line| line.split(". "))
@@ -619,7 +619,7 @@ fn pieces(words: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether `text` has a word that's English and hardly anything else.
-fn is_english(text: &str) -> bool {
+pub(crate) fn is_english(text: &str) -> bool {
     // "Don't" is one word here.
     crate::memory_loop::words(&text.replace(['\'', '\u{2019}'], ""))
         .iter()

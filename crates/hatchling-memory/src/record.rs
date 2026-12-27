@@ -136,6 +136,11 @@ pub struct KeptRecord {
     /// it ([`Self::shareable`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<MemoryId>,
+    /// The memory a run kept of such a wish as the owner said it, in its own
+    /// words (#1511): what they're told of beside it instead, when the loop
+    /// named none. A run is never given it ([`Self::shareable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reworded: Option<MemoryId>,
 }
 
 impl KeptRecord {
@@ -178,6 +183,7 @@ impl KeptRecord {
             said_at_secs: None,
             untold: false,
             beside: None,
+            reworded: None,
         }
     }
 
@@ -214,6 +220,7 @@ impl KeptRecord {
             loop_asked: None,
             untold: false,
             beside: None,
+            reworded: None,
             ..self.clone()
         }
     }
@@ -350,12 +357,13 @@ mod tests {
     fn a_run_isnt_given_what_the_owner_is_still_to_be_told() {
         let record = KeptRecord {
             beside: Some("kept-2".parse().unwrap()),
+            reworded: Some("kept-3".parse().unwrap()),
             ..KeptRecord::wish(Some(String::from("run-1")), 50, 100)
         };
         assert!(record.untold);
         let shared = record.shareable();
         assert!(!shared.untold);
-        assert_eq!(shared.beside, None);
+        assert_eq!((shared.beside, shared.reworded), (None, None));
         assert_eq!(shared.said_at_secs, Some(50));
     }
 

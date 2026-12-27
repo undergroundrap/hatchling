@@ -666,6 +666,11 @@ impl MemoryRun<'_, '_> {
             .map(|(number, _)| *number)
             .collect();
         sent.retain(|number, _| given.contains(number));
+        for (number, there) in &there {
+            if let Some(sent) = sent.get_mut(number) {
+                sent.run.clone_from(&there.run);
+            }
+        }
         // One given as a paste, or cut to fit, wasn't given as what they said.
         let whole = |number: &u64| {
             self.reads.snapshot.records().any(|record| {

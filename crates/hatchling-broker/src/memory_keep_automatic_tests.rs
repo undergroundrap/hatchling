@@ -208,7 +208,7 @@ fn a_chat_deleted_right_before_the_write_keeps_nothing() {
     let words = Asked::about_owner("Their cat is Pip.");
     let checked = crate::memory_proposal::check(&words, now()).unwrap();
     board.forget_chat(&id);
-    let late = super::keep_at_once(&config, &checked, &from, now());
+    let late = super::keep_at_once((&config, None), &checked, &from, now());
     assert!(
         matches!(&late, MemoryResult::Unasked { reason } if reason == super::CHAT_DELETED),
         "the run isn't told that its chat is gone"

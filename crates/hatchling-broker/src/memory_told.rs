@@ -58,10 +58,9 @@ pub fn tell(config: &Config) {
             continue;
         }
         let behind = crate::memory_stead::behind_kept(config, item, secs);
-        let stands = behind.as_ref().map_or_else(
-            || beside(id, item, &kept).map_or(Beside::Nothing, Beside::Kept),
-            Beside::InPlaceOf,
-        );
+        let stands = behind
+            .as_ref()
+            .map_or_else(|| stands_beside(id, item, &kept), Beside::InPlaceOf);
         let text = text(item, stands, now);
         let back = behind.as_ref().map(|older| format!("user/{}", older.id));
         if crate::approval_board::board(config).tell_owner_until_sent(&text, id, back) {
@@ -107,6 +106,25 @@ fn beside<'a>(
     })
 }
 
+/// What the owner is told of beside the wish `item`, listed as `id`, that took
+/// no other's place: the memory the run said it's in place of, or its message's
+/// own run's words for it (#1511), or another that may go against it.
+fn stands_beside<'a>(id: &str, item: &MemoryItem, kept: &'a [(String, MemoryItem)]) -> Beside<'a> {
+    let record = item.record.as_ref();
+    let there = |named: Option<&hatchling_memory::MemoryId>| {
+        let mut others = kept.iter().filter(|(other, _)| other != id);
+        others.find_map(|(_, other)| (Some(&other.id) == named).then_some(other))
+    };
+    let named = there(record.and_then(|record| record.beside.as_ref()));
+    let reworded = there(record.and_then(|record| record.reworded.as_ref()));
+    match (named, reworded) {
+        (named, Some(reworded)) if named.is_none_or(|named| named.id == reworded.id) => {
+            Beside::Reworded(reworded)
+        }
+        _ => beside(id, item, kept).map_or(Beside::Nothing, Beside::Kept),
+    }
+}
+
 /// What stands beside a wish as the owner is told of it.
 #[derive(Clone, Copy)]
 enum Beside<'a> {
@@ -116,6 +134,8 @@ enum Beside<'a> {
     InPlaceOf(&'a MemoryItem),
     /// This one is kept too.
     Kept(&'a MemoryItem),
+    /// So is this one: the same wish, in the words of the run they said it to.
+    Reworded(&'a MemoryItem),
 }
 
 /// What the owner is told of `item` at `now`, kept with `beside` it.
@@ -130,6 +150,14 @@ fn text(item: &MemoryItem, beside: Beside<'_>, now: Timestamp) -> String {
         Beside::Nothing => return text,
         Beside::InPlaceOf(other) => (other, true),
         Beside::Kept(other) => (other, false),
+        Beside::Reworded(other) => {
+            let _ = write!(
+                text,
+                " The agent had written it down in its own words when you said it: {}. If yours say it better, forget that one on your Memory page.",
+                quoted(&other.content)
+            );
+            return text;
+        }
     };
     let since = day(other).map_or_else(String::new, |day| format!(", which you said on {day}"));
     let other = quoted(&other.content);

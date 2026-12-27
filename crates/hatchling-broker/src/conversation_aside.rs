@@ -54,6 +54,10 @@ pub const ASIDE_SLOTS: u64 = 96;
 /// The entry naming the exchanges set aside.
 const ASIDE: &str = "aside";
 
+/// The entry naming the run that answered each of them (#1511), where that's
+/// known. Beside the list, which 0.13.0 refuses with a field it doesn't know.
+const RUNS: &str = "aside-runs";
+
 /// The exchanges set aside, by number, oldest first, and the last number
 /// the loop let go.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,8 @@ pub struct ForLoop {
     /// The model server it went to, as a `host:port`: empty when that isn't
     /// known (#806).
     pub server: String,
+    /// The run that answered it, when that's known (#1511).
+    pub run: Option<String>,
 }
 
 /// What the list's entry held.
@@ -218,7 +224,43 @@ impl ConversationStore<'_> {
     fn write_aside(vault: &Entries<'_>, aside: &Aside) -> Result<(), String> {
         let bytes = serde_json::to_vec(aside)
             .map_err(|error| format!("the exchanges set aside don't encode: {error}"))?;
-        Self::write(vault, ASIDE, bytes)
+        Self::write(vault, ASIDE, bytes)?;
+        Self::note_runs(vault, &aside.held, &BTreeMap::new());
+        Ok(())
+    }
+
+    /// The run that answered each exchange set aside, by its number: none
+    /// where that can't be read.
+    fn runs_aside(vault: &Entries<'_>) -> BTreeMap<u64, String> {
+        match Self::read_json(vault, RUNS) {
+            Ok(Some(Ok(runs))) => runs,
+            Ok(None) => BTreeMap::new(),
+            Ok(Some(Err(reason))) | Err(reason) => {
+                tracing::warn!(%reason, "which runs answered the exchanges set aside can't be read");
+                BTreeMap::new()
+            }
+        }
+    }
+
+    /// Notes that the runs `new` answered the exchanges with those numbers,
+    /// empty where it isn't known, and forgets those of any that `held` hasn't.
+    /// Logged when it fails: a wish in one may then be kept twice, and nothing
+    /// is lost.
+    fn note_runs(vault: &Entries<'_>, held: &[Held], new: &BTreeMap<u64, String>) {
+        let before = Self::runs_aside(vault);
+        let mut runs = before.clone();
+        runs.extend(new.iter().map(|(number, run)| (*number, run.clone())));
+        runs.retain(|number, run| {
+            !run.is_empty() && held.iter().any(|held| held.number == *number)
+        });
+        let noted = match (runs == before, runs.is_empty()) {
+            (true, _) => Ok(()),
+            (false, true) => Self::remove_side(vault, RUNS),
+            (false, false) => Self::write_json(vault, RUNS, &runs),
+        };
+        if let Err(error) = noted {
+            tracing::warn!(%error, "which runs answered the exchanges set aside wasn't noted");
+        }
     }
 
     /// The list of exchanges set aside, or, when it doesn't parse, none:
@@ -329,16 +371,31 @@ impl ConversationStore<'_> {
             Self::write_side(vault, &user, &exchange.user)?;
             Self::write_side(vault, &assistant, &exchange.assistant)?;
         }
+        let runs = read
+            .iter()
+            .map(|(number, _)| (*number, Self::run_of(index, *number)));
+        Self::note_runs(vault, &named.held, &runs.collect());
         Self::write_aside(vault, &named)
     }
 
     /// The model server `index`'s exchange `number` went to: empty when it
     /// isn't known.
     fn server_of(index: &Index, number: u64) -> String {
+        Self::of_exchange(index, number, &Self::servers_of(index))
+    }
+
+    /// The run that answered `index`'s exchange `number`: empty when it isn't
+    /// known.
+    fn run_of(index: &Index, number: u64) -> String {
+        Self::of_exchange(index, number, &Self::runs_of(index))
+    }
+
+    /// What `each`, one for each of `index`'s exchanges, has for `number`.
+    fn of_exchange(index: &Index, number: u64, each: &[String]) -> String {
         number
             .checked_sub(index.next.saturating_sub(index.kept))
             .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| Self::servers_of(index).get(at).cloned())
+            .and_then(|at| each.get(at).cloned())
             .unwrap_or_default()
     }
 
@@ -383,6 +440,7 @@ impl ConversationStore<'_> {
                 Aside::default()
             }
         };
+        let mut runs = Self::runs_aside(&vault);
         for held in held.into_iter().filter(|held| !skips(held.number)) {
             let [user, assistant] = Self::aside_sides(held.at());
             match (
@@ -396,6 +454,7 @@ impl ConversationStore<'_> {
                             exchange: ChatExchange { user, assistant },
                             tainted: held.tainted,
                             server: held.server,
+                            run: runs.remove(&held.number),
                         },
                     );
                 }
@@ -416,6 +475,7 @@ impl ConversationStore<'_> {
                     },
                     tainted: index.tainted,
                     server: Self::server_of(&index, number),
+                    run: Some(Self::run_of(&index, number)).filter(|run| !run.is_empty()),
                 },
             );
         }

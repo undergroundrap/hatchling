@@ -93,7 +93,7 @@ fn a_notice_names_the_one_it_was_to_replace() {
     let named = wish("kept-2", "Go into detail.", SAID - 864_000);
     let shares = wish("kept-3", "Write prices in dollars.", SAID - 100);
     item.record.as_mut().unwrap().beside = Some(named.1.id.clone());
-    let kept = [named.clone(), shares, (id.clone(), item.clone())];
+    let kept = [named.clone(), shares.clone(), (id.clone(), item.clone())];
     let said = text(&item, stands(&id, &item, &kept), now());
     assert!(said.contains(
         "Kept beside it: \u{201c}Go into detail.\u{201d}, which you said on 8 December."
@@ -101,6 +101,19 @@ fn a_notice_names_the_one_it_was_to_replace() {
     // Forgotten since: the other one that may not go together with it.
     let said = text(&item, stands(&id, &item, kept.get(1..).unwrap()), now());
     assert!(said.contains("Kept beside it: \u{201c}Write prices in dollars.\u{201d}"));
+    // The run's own words for this very wish (#1511): said as that, also when
+    // it was to replace them, and not when it was to replace another.
+    item.record.as_mut().unwrap().reworded = Some(shares.1.id.clone());
+    let stood = [named.clone(), shares.clone()];
+    let whole = stands_beside(&id, &item, &stood);
+    assert!(matches!(whole, Beside::Kept(other) if other.id == named.1.id));
+    item.record.as_mut().unwrap().beside = Some(shares.1.id.clone());
+    let said = text(&item, stands_beside(&id, &item, &stood), now());
+    let reworded = "The agent had written it down in its own words when you said it: \u{201c}Write prices in dollars.\u{201d}. If yours say it better, forget that one on your Memory page.";
+    assert!(said.ends_with(reworded));
+    item.record.as_mut().unwrap().beside = None;
+    let own = stands_beside(&id, &item, &stood);
+    assert!(matches!(own, Beside::Reworded(other) if other.id == shares.1.id));
     let said = text(&item, Beside::InPlaceOf(&named.1), now());
     let taken = "It takes the place of \u{201c}Go into detail.\u{201d}, which you said on 8 December. You can bring that one back";
     assert!(said.contains(taken) && said.contains("for 30 days"));
