@@ -894,6 +894,8 @@ fn forget_now_since(
     (now, since): (u64, Option<i64>),
 ) -> Result<Forgot, hatchling_memory::Error> {
     let place = config.memory.place();
+    // Before anything goes: what a run is asked to keep may be this.
+    crate::conversation_taint::forgot(config.scheduler.owners().owner_dir());
     let _forgetting = forgetting();
     match store.recall(principal, &MemoryScope::User, &item.id, now)? {
         None => return Ok(Forgot::Gone),

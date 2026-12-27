@@ -1,7 +1,7 @@
 // What the app says of the owner's side chats (WO-078): the list and what
 // each is at, what a message waits for, what asks for the owner elsewhere,
 // and what a delete takes. Over a minimal DOM.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 class FakeNode {
     childNodes = [];
@@ -243,6 +243,7 @@ test('that a chat’s delete is about to be asked about shows at once, is said w
     /** Presses “Delete chat” of Garden, and has the owner do `meanwhile` before Hatchling answers: whether they're asked. */
     const isAsked = async (meanwhile) => {
         const ctx = app();
+        mock.timers.enable({ apis: ['setTimeout'] });
         const drawn = [];
         let answers;
         ctx.render = () => { drawn.push(busy(renderSidebar(ctx))); };
@@ -257,10 +258,11 @@ test('that a chat’s delete is about to be asked about shows at once, is said w
         assert.deepEqual(drawn.at(-1), [], 'and no longer');
         assert.equal(said(renderSidebar(ctx)), '');
         Object.assign(globalThis.document, page);
+        mock.timers.reset();
         return ctx.did.length === 1;
     };
-    assert.equal(await isAsked(async (ctx) => {
-        await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(await isAsked(ctx => {
+        mock.timers.tick(100);
         assert.equal(said(renderSidebar(ctx)), 'Looking up which schedules answer in “Garden”.');
     }), true);
     assert.equal(await isAsked(ctx => { ctx.ui.chatId = 'chat-taxes'; }), false, 'another chat');

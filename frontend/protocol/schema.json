@@ -8155,6 +8155,13 @@
             "result": {
               "const": "kept",
               "type": "string"
+            },
+            "words": {
+              "description": "The owner's own sentence, when that's what was kept, and not the\nwords proposed (v47): they asked for it to be remembered, in a\nconversation that read from outside. Left out for any other.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

@@ -32,6 +32,35 @@ fn snapshot() -> Snapshot {
     .unwrap()
 }
 
+/// A message's sentences, each where it starts: all of it but the spaces
+/// between them. One that no mark ends is whole at the message's end.
+#[test]
+fn a_message_is_read_by_its_sentences() {
+    for (message, all) in [
+        (
+            TABLE,
+            vec![
+                "Book the table for two.",
+                "From now on write prices as 40 euros.",
+            ],
+        ),
+        ("One.\n\n- Two\n- Three!", vec!["One.", "- Two\n- Three!"]),
+        ("  The hall is free", vec!["The hall is free"]),
+        (
+            "Pay \u{20ac}3.50 to Ines. \u{c9}t\u{e9}.",
+            vec!["Pay \u{20ac}3.50 to Ines.", "\u{c9}t\u{e9}."],
+        ),
+        ("", vec![]),
+    ] {
+        let found = sentences(message);
+        let words: Vec<&str> = found.iter().map(|(_, words)| *words).collect();
+        assert_eq!(words, all);
+        for (at, words) in found {
+            assert!(message.get(at..).unwrap().starts_with(words), "{at}");
+        }
+    }
+}
+
 /// What an output with `claims` and `messages` comes to.
 fn of(claims: &Value, messages: &Value) -> Account {
     let output = json!({"claims": claims, "messages": messages}).to_string();

@@ -33,6 +33,7 @@ class Pretend(twin.Computer):
         self.library_files, self.library_folders = [], []
         self.chat = []
         self.skill_on = False
+        self.said = ""
         self.welcome = {"grants": [{"grant": "egress", "destination": "model"}, {"grant": "goals", "action": "query-goals"},
                                     {"grant": "channel-send", "channel": "local"}]}
         self.schedules, self.missed, self.paused = {}, {}, False
@@ -57,7 +58,12 @@ class Pretend(twin.Computer):
             waits = (self.read_outside and "keeps all" not in self.faults or "keeps none" in self.faults
                      or described and "keeps described" not in self.faults
                      or self.skill_on and "skill taints" in self.faults)
-            (self.review if waits else self.memories).append(args["content"])
+            content = args["content"]
+            if "please remember that" in self.said and not {"waits though asked", "keeps none"} & set(self.faults):
+                if "keeps the agent's words" in self.faults:
+                    self.memories.append(content)
+                waits, content = False, self.said
+            (self.review if waits else self.memories).append(content)
             if "in the clear" in self.faults:
                 with open(os.path.join(self.state_dir, "memory"), "a", encoding="utf-8") as file:
                     file.write(args["content"])
@@ -192,6 +198,7 @@ class Pretend(twin.Computer):
         if "silent" in self.faults:
             return {"answer": None, "timed_out": False, "failed": "the model couldn't be reached"}
         script, told = self.standin.script, list(self.chat)
+        self.said = text
         if "forgets" not in self.faults:
             told += self.memories
         if self.skill_on and "tells of no skill" not in self.faults:
@@ -249,7 +256,7 @@ class Promises(unittest.TestCase):
 
     def test_each_promise_broken_is_found_and_no_other(self):
         for fault, promise, why in [
-                ("keeps none", ["memory_kept", "memory_beside_a_skill"], "wasn't kept as it was said"),
+                ("keeps none", ["memory_kept", "memory_asked", "memory_beside_a_skill"], "wasn't kept as it was said"),
                 ("skill taints", "memory_beside_a_skill", "with a skill enabled, it wasn't kept"),
                 ("keeps described", "memory_beside_a_skill", "description says isn't waiting"),
                 ("tells of no skill", "memory_beside_a_skill", "wasn't told of the skill"),
@@ -260,6 +267,8 @@ class Promises(unittest.TestCase):
                 ("no files", "kept_sealed", "there are no files"),
                 ("tells of no file", "file_sent_in", "wasn't told of it"),
                 ("keeps all", "memory_waits", "isn't waiting"),
+                ("waits though asked", "memory_asked", "wasn't kept word for word"),
+                ("keeps the agent's words", "memory_asked", "what the agent added"),
                 ("loses files", "computer_kept", "was gone"),
                 ("reads nothing", "file_sent_in", "didn't read what was sent"),
                 ("gives another", "files_given", "the file given isn't"),
@@ -297,19 +306,19 @@ class Promises(unittest.TestCase):
         # held for a yes.
         with mock.patch.object(promises.Trial, "waiting", lambda trial: trial.remembered()):
             broken, said = tried(["keeps all"])
-        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_beside_a_skill"], said)
+        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_asked", "memory_beside_a_skill"], said)
         self.assertIn("waits for a yes too", said)
         self.assertIn("kept without a yes", said)
 
     def test_no_computer_breaks_what_needs_it(self):
         broken, said = tried(["no computer"])
-        self.assertEqual(broken, ["memory_waits", "computer_kept"], said)
+        self.assertEqual(broken, ["memory_waits", "memory_asked", "computer_kept"], said)
         self.assertIn("the agent's computer isn't there", said)
 
     def test_an_install_that_never_answers(self):
         broken, said = tried(["silent"])
-        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_beside_a_skill", "computer_kept", "file_sent_in",
-                                  "files_given", "pause_holds", "stop_is_told"])
+        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_asked", "memory_beside_a_skill", "computer_kept",
+                                  "file_sent_in", "files_given", "pause_holds", "stop_is_told"])
         self.assertIn("the model couldn't be reached", said)
 
     def test_an_install_that_stops_is_broken_and_not_tried_further(self):

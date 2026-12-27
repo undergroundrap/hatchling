@@ -523,7 +523,9 @@ impl Tool for MemoryProposeTool<'_> {
         let proposed = crate::memory::propose(self.stream, &asked);
         if matches!(
             proposed,
-            Ok(crate::memory::Proposal::Asked | crate::memory::Proposal::Kept(_))
+            Ok(crate::memory::Proposal::Asked
+                | crate::memory::Proposal::Kept(_)
+                | crate::memory::Proposal::KeptTheirs(..))
         ) {
             self.went_through();
         }
@@ -542,6 +544,11 @@ impl Tool for MemoryProposeTool<'_> {
                 "kept": true,
                 "id": id,
                 "note": "Kept at once: you're given it in every later chat, and the owner was told in the chat. Tell them you'll remember it, not that you asked."
+            })),
+            Ok(crate::memory::Proposal::KeptTheirs(id, words)) => ToolOutput::Ok(json!({
+                "kept": true,
+                "id": id,
+                "note": format!("Kept, in the owner's own words: “{words}” None of yours are kept: tell them you'll remember that, and nothing you added. You're given it in every later chat, and they were told in this one.")
             })),
             Ok(crate::memory::Proposal::Unasked(reason)) => {
                 ToolOutput::Err(not_asked(&reason, "kept"))
@@ -6067,6 +6074,14 @@ pub(crate) mod tests {
             (
                 hatchling_core::MemoryResult::Kept {
                     id: String::from("kept-1"),
+                    words: None,
+                },
+                true,
+            ),
+            (
+                hatchling_core::MemoryResult::Kept {
+                    id: String::from("kept-1"),
+                    words: Some(String::from("My bay is F11, please remember that.")),
                 },
                 true,
             ),
@@ -6181,6 +6196,7 @@ pub(crate) mod tests {
             hatchling_core::MemoryResult::Stored,
             hatchling_core::MemoryResult::Kept {
                 id: String::from("kept-1"),
+                words: None,
             },
         ] {
             let (output, _) = forgets(failed.clone());
@@ -6298,6 +6314,7 @@ pub(crate) mod tests {
         // Kept at once (WO-057): the agent is told so, with its id.
         let (agent, broker) = remembered(hatchling_core::MemoryResult::Kept {
             id: String::from("kept-7"),
+            words: None,
         });
         let output = MemoryProposeTool::new(&agent)
             .execute(json!({"content": "Pepper is a cat.", "kind": "owner"}))
@@ -6342,6 +6359,25 @@ pub(crate) mod tests {
             assert!(reason.contains(says), "{reason}");
             broker.join().unwrap();
         }
+    }
+
+    /// Kept in the owner's own words, and not in those it proposed, the agent
+    /// is told which.
+    #[test]
+    fn memory_kept_in_the_owners_words_is_told_as_theirs() {
+        let (agent, broker) = remembered(hatchling_core::MemoryResult::Kept {
+            id: String::from("kept-8"),
+            words: Some(String::from("Pepper is my cat, please remember that.")),
+        });
+        let output = MemoryProposeTool::new(&agent)
+            .execute(json!({"content": "Pepper is a grey cat.", "kind": "owner"}))
+            .unwrap();
+        drop(agent);
+        assert_eq!(
+            listed(output),
+            json!({"kept": true, "id": "kept-8", "note": "Kept, in the owner's own words: “Pepper is my cat, please remember that.” None of yours are kept: tell them you'll remember that, and nothing you added. You're given it in every later chat, and they were told in this one."})
+        );
+        assert!(broker.join().unwrap().is_some());
     }
 
     /// A broker stand-in answering one schedule op with `reply`, and

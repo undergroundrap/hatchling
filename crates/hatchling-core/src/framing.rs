@@ -23,7 +23,9 @@ use crate::Error;
 /// `said`, WO-081). In a separate chat that may use chats its owner picks
 /// (#1494), what's found in one says so (`Recalled`'s `from`, `SaidHit`'s
 /// `from`), and so does a forget of what one still has
-/// (`MemoryResult::ForgottenHere`).
+/// (`MemoryResult::ForgottenHere`). And a memory kept at once in the owner's
+/// own sentence, not in the run's words, is answered with it
+/// (`MemoryResult::Kept`'s `words`).
 /// v46 retires the vault session (#1282): a cell asks for nothing in the
 /// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
 /// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an

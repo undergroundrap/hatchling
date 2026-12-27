@@ -224,6 +224,8 @@ struct Turn<'a> {
     /// What of it may be kept at once though all of it may not
     /// ([`only_said`]).
     bare: Option<crate::memory_proposal::Asked<'a>>,
+    /// Whether it's the chat's own run, answering the owner.
+    own: bool,
 }
 
 /// A proposal from the run in `cell`, as its session hands it over.
@@ -250,7 +252,12 @@ pub fn propose_asked(
     let whole = heard(cell, chat, ask, asked);
     let bare = Some(only_said(ask, asked))
         .filter(|bare| whole == Heard::Earlier && heard(cell, chat, ask, bare) == Heard::Clean);
-    let turn = Turn { cell, ask, bare };
+    let turn = Turn {
+        cell,
+        ask,
+        bare,
+        own: chat,
+    };
     propose_from(config, key, task, asked, from, whole, Some(turn))
 }
 
@@ -430,7 +437,7 @@ fn propose_from(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let proposal = match crate::memory_proposal::check(asked, now) {
+    let mut proposal = match crate::memory_proposal::check(asked, now) {
         Ok(proposal) => proposal,
         Err(unfit) => {
             tracing::info!(
@@ -462,7 +469,6 @@ fn propose_from(
         return unasked(already_kept_told(config.memory.place()));
     }
     // What it corrects is a memory the owner approved, recalled as it is.
-    let mut proposal = proposal;
     let mut bare = turn.and_then(|turn| turn.bare);
     if let Some(raw) = corrects {
         let Some(old) = open(config)
@@ -491,19 +497,16 @@ fn propose_from(
     let asks =
         crate::memory_mode::mode(&config.scheduler.owners()) == crate::memory_mode::Mode::Ask;
     let automatic = !asks && !refused;
-    if automatic
-        && (clean || bare.is_some())
-        && open(config).is_ok_and(|(principal, store)| {
-            kept_automatically_since(&store, &principal, now.saturating_sub(DAY_SECS), now)
-                < MAX_AUTOMATIC_PER_DAY
-        })
-    {
+    if automatic && (clean || bare.is_some()) && keeps_left(config, now) > 0 {
         if let Some(bare) = bare {
             leave_out(&mut proposal, &bare);
         }
-        return keep_at_once((config, key), &proposal, &from, now);
+        return keep_at_once((config, key), &proposal, &from, now, Rule::Clean);
     }
     if automatic && !clean {
+        if let Some(kept) = keep_as_asked((config, key), &proposal, &from, now, (heard, turn)) {
+            return kept;
+        }
         // Words the owner didn't say are named to the agent once (#1110).
         if let Some(told) =
             turn.and_then(|turn| told_unsaid_in(&TOLD_UNSAID, turn.cell, turn.ask, asked, heard))
@@ -527,6 +530,32 @@ fn propose_from(
     match board(config).propose_memory((&proposal, waits), own, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
         Err(refusal) => unasked(card_refused(&refusal)),
+    }
+}
+
+/// Keeps what the owner asks to be remembered in so many words, in their own,
+/// when `proposal` is about it ([`crate::memory_asked`]): what the agent is
+/// told, or none, and `proposal` waits as it is.
+///
+/// Only when nothing but what its conversation read from outside has it wait:
+/// asked by the chat's own run, in place of nothing.
+fn keep_as_asked(
+    (config, key): (&Config, Option<&dyn hatchling_vault::OpensStores>),
+    proposal: &crate::memory_proposal::Checked,
+    from: &ProposedIn,
+    now: u64,
+    (heard, turn): (Heard, Option<Turn<'_>>),
+) -> Option<MemoryResult> {
+    let (key, turn) = (key?, turn?);
+    if heard != Heard::Outside || !turn.own || proposal.supersedes.is_some() {
+        return None;
+    }
+    match crate::memory_asked::owners_own((config, key), turn.cell, proposal, now)? {
+        crate::memory_asked::Asked::AlreadyKept => {
+            Some(unasked(already_kept_told(config.memory.place())))
+        }
+        crate::memory_asked::Asked::Keep(theirs) => (keeps_left(config, now) > 0)
+            .then(|| keep_at_once((config, Some(key)), &theirs, from, now, Rule::Asked)),
     }
 }
 
@@ -710,8 +739,31 @@ pub fn keep(
     keep_as(config, proposal, record, now, None)
 }
 
-/// Keeps `proposal` at once, by the broker's rule (WO-057), at `now` (Unix
-/// seconds): the owner is told in the chat, and the agent that it's kept.
+/// By which rule a memory is kept at once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Its conversation read nothing from outside (WO-057).
+    Clean,
+    /// The owner asked for it in so many words, and it's in theirs
+    /// ([`crate::memory_asked`]).
+    Asked,
+}
+
+impl Rule {
+    /// Why it's kept at once, as the owner is told.
+    const fn told(self) -> &'static str {
+        match self {
+            Self::Clean => "Kept automatically: nothing in this conversation came from outside.",
+            Self::Asked => {
+                "This is from your message, word for word. You asked for it to be remembered, so it's kept at once, though this conversation read something from outside."
+            }
+        }
+    }
+}
+
+/// Keeps `proposal` at once, by the broker's `rule` (WO-057), at `now` (Unix
+/// seconds): the owner is told in the chat, and the agent that it's kept, with
+/// the words when they aren't its own.
 ///
 /// Not once the chat it was asked in is deleted (WO-078): looked at again
 /// right before it's written, with nothing left to wait for.
@@ -723,6 +775,7 @@ fn keep_at_once(
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
     now: u64,
+    rule: Rule,
 ) -> MemoryResult {
     let record = KeptRecord::automatic(from.run.clone(), from.chat.clone(), now);
     let now = i64::try_from(now).unwrap_or(i64::MAX);
@@ -757,7 +810,8 @@ fn keep_at_once(
                 _ => String::new(),
             };
             let text = format!(
-                "{said}{listed} Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or {}.{}",
+                "{said}{listed} {} If it's wrong, forget it here or {}.{}",
+                rule.told(),
                 on_its_page(config.memory.place()),
                 first_automatic(config)
             );
@@ -774,7 +828,10 @@ fn keep_at_once(
             match keeping {
                 Keeping::Kept { id }
                 | Keeping::Replaced { id, .. }
-                | Keeping::Corrected { id, .. } => MemoryResult::Kept { id: id.to_string() },
+                | Keeping::Corrected { id, .. } => MemoryResult::Kept {
+                    id: id.to_string(),
+                    words: (rule == Rule::Asked).then(|| proposal.content.clone()),
+                },
                 Keeping::Already => unasked(already_kept_told(config.memory.place())),
             }
         }
@@ -822,7 +879,7 @@ fn first_automatic(config: &Config) -> &'static str {
     if let Err(error) = crate::memory_mode::set(&owners, crate::memory_mode::Mode::Automatic) {
         tracing::warn!(%error, "the memory mode wasn't kept: the next memory says it's automatic again");
     }
-    " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside. Change it in Settings."
+    " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside: then only what you ask it to remember in so many words is. Change it in Settings."
 }
 
 /// Why a memory asked `in_chat` (or by a run), heard as `heard`, is put to the
@@ -1059,7 +1116,15 @@ impl NowKept<'_> {
                         && crate::memory_once::is_all_in(self.content, &item.change, &run.said)
                 })
         };
-        waits_to_keep(item, self.content) || (self.guides && says() && guidance(item))
+        // The owner asked for this one in so many words: whatever says the same
+        // is decided.
+        let asked = || {
+            item.kind == hatchling_core::ui::ReviewKind::Remember
+                && item.state == hatchling_core::ui::ReviewState::Waiting
+                && crate::memory_asked::what_of(self.content).is_some()
+                && crate::memory_asked::says(&item.change, self.content)
+        };
+        waits_to_keep(item, self.content) || asked() || (self.guides && says() && guidance(item))
     }
 }
 
@@ -1607,8 +1672,13 @@ pub(crate) fn words_of(config: &Config, listed: &str) -> Option<Vec<String>> {
     // A wish set aside for this one doesn't go with it, so what said it stays.
     let stays = crate::memory_stead::all_behind(&store, &principal, &item, now).ok()?;
     replaced.retain(|old| !stays.contains(old));
-    let replaced = replaced.into_iter().map(|old| old.content);
-    Some(std::iter::once(item.content).chain(replaced).collect())
+    // One asked for in so many words says what it says without the asking.
+    let without = |item: hatchling_memory::MemoryItem| {
+        crate::memory_asked::what_of(&item.content)
+            .map(str::to_owned)
+            .unwrap_or(item.content)
+    };
+    Some(std::iter::once(item).chain(replaced).map(without).collect())
 }
 
 /// Adds what `item`'s record names as replaced or merged to `named`, by
@@ -2045,6 +2115,8 @@ fn forget_for_good(
     let Some((scope, id)) = parse_kept_id(id, principal) else {
         return KeptResult::NotFound;
     };
+    // Before anything goes: what a run is asked to keep may be this.
+    crate::conversation_taint::forgot(config.scheduler.owners().owner_dir());
     // Not while the agent forgets it (WO-068).
     let _forgetting = crate::memory_forget::forgetting();
     // What it said, so its words are refused once it's gone (#803).
@@ -4696,3 +4768,7 @@ mod automatic_tests;
 #[cfg(test)]
 #[path = "memory_keep_review_tests.rs"]
 mod review_tests;
+
+#[cfg(test)]
+#[path = "memory_keep_asked_tests.rs"]
+mod asked_tests;

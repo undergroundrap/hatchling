@@ -310,6 +310,11 @@ pub enum MemoryResult {
     Kept {
         /// The kept memory's id: what a later correction names.
         id: String,
+        /// The owner's own sentence, when that's what was kept, and not the
+        /// words proposed (v47): they asked for it to be remembered, in a
+        /// conversation that read from outside. Left out for any other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
     },
     /// A memory was forgotten at once (v42, WO-068), at the owner's word.
     /// They're told in the chat, and may restore it for 30 days.
@@ -6155,10 +6160,22 @@ mod room_tests {
     fn a_memory_kept_at_once_is_said_with_its_id() {
         let kept = MemoryResult::Kept {
             id: String::from("kept-0a1b"),
+            words: None,
         };
         let json = serde_json::to_string(&kept).unwrap();
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
+        // v47: in the owner's own words, it's said with them.
+        let asked = MemoryResult::Kept {
+            id: String::from("kept-0a1b"),
+            words: Some(String::from("My bay is F11, please remember that.")),
+        };
+        let json = serde_json::to_string(&asked).unwrap();
+        assert_eq!(
+            json,
+            r#"{"result":"kept","id":"kept-0a1b","words":"My bay is F11, please remember that."}"#
+        );
+        assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), asked);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
         assert_eq!(crate::PROTOCOL_VERSION, 47);
     }

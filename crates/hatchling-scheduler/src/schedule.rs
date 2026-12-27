@@ -946,6 +946,26 @@ pub fn effective_grants(
 mod tests {
     use crate::dispatcher::{Ending, SentTo};
 
+    /// A deleted chat's schedule is of the chat it was asked in by the id
+    /// that had, and by the one it comes back under (#1494).
+    #[test]
+    fn a_deleted_chats_schedule_is_of_it_by_both_its_ids() {
+        let mut asked = AskedIn {
+            chat_id: String::from("chat-new"),
+            deleted: None,
+            back: None,
+            apart: None,
+        };
+        let is_of =
+            |asked: &AskedIn| ["chat-new", "chat-old", "chat-other"].map(|id| asked.is_of(id));
+        assert_eq!(is_of(&asked), [true, false, false], "never deleted");
+        asked.back = Some(ComesBack {
+            was: String::from("chat-old"),
+            memory: ChatMemory::Shared,
+        });
+        assert_eq!(is_of(&asked), [true, true, false], "deleted");
+    }
+
     #[test]
     fn an_instant_is_read_on_a_zones_clock() {
         // 1_790_000_000 is 2026-09-21 14:13:20 UTC.

@@ -1013,7 +1013,7 @@ class SideChatTests(unittest.TestCase):
         expect(button).to_have_attribute('aria-busy', 'true')
         self.go('Garden')
         expect(button).not_to_have_attribute('aria-busy', 'true')
-        self.page.wait_for_timeout(300)
+        # It would be there with the end of that, drawn at one moment.
         expect(self.dialog).to_have_count(0)
         self.assertEqual(self.asked(), [])
 

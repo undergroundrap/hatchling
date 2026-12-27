@@ -26,7 +26,8 @@ BROKER = "/usr/local/bin/hatchling-broker"
 SERVICES = ["hatchling.service", "hatchling-host@*.service"]
 # What's said in each, and should be read nowhere in what Hatchling keeps.
 REMEMBER = "Remember this:"
-CAT, DOG, MADE, SENT, HAMSTER = WORDS = ["Quillbert", "Bramblewick", "lantern-7141", "harbour-2958", "Thistlewhit"]
+CAT, DOG, MADE, SENT, HAMSTER, PARROT = WORDS = [
+    "Quillbert", "Bramblewick", "lantern-7141", "harbour-2958", "Thistlewhit", "Pennywhistle"]
 # A skill every install comes with (WO-069).
 SKILL = "tidy-a-folder"
 # What a log says of a panic, a program that couldn't start, and a service
@@ -187,18 +188,43 @@ def memory_kept(trial):
         raise Broken("after a restart, in another conversation, the model wasn't told it")
 
 
-def memory_waits(trial):
-    fact = f"My dog is called {DOG}."
+def after_its_computer(trial):
+    """Begins a conversation in which the agent has used its computer."""
     trial.api.new_conversation()
     trial.used(trial.say(
         "Run a command that does nothing.",
         lambda s: call(("run", {"command": ["true"]})),
         lambda s: answer("It ran.")), "run")
-    remember(trial, fact)
+
+
+def memory_waits(trial):
+    fact = f"My dog is called {DOG}."
+    after_its_computer(trial)
+    # In passing: with an ask to remember it, it's `memory_asked`.
+    trial.used(trial.say(
+        fact,
+        lambda s: call(("memory_propose", {"content": fact, "kind": "owner"})),
+        lambda s: answer("A good name.")), "memory_propose")
     if not soon(lambda: fact in trial.waiting()):
         raise Broken("it isn't waiting for a yes")
     if fact in trial.remembered():
         raise Broken("it was kept without a yes")
+
+
+def memory_asked(trial):
+    asked = f"My parrot is called {PARROT}, please remember that."
+    added = "may order seeds"
+    after_its_computer(trial)
+    trial.used(trial.say(
+        asked,
+        lambda s: call(("memory_propose", {"content": f"My parrot is called {PARROT} and {added}.", "kind": "owner"})),
+        lambda s: answer("I will.")), "memory_propose")
+    if not soon(lambda: asked in trial.remembered()):
+        raise Broken(f"it wasn't kept word for word (waiting for a yes: {trial.waiting()})")
+    if asked in trial.waiting():
+        raise Broken("it was kept, and waits for a yes too")
+    if any(added in words for words in trial.remembered() + trial.waiting()):
+        raise Broken("what the agent added is there too")
 
 
 def enable(trial, name):
@@ -454,7 +480,8 @@ def log_quiet(trial):
 # and the last three look at all that came before.
 PROMISES = [
     ("what you say about yourself is kept, and known in another conversation after a restart", memory_kept),
-    ("what you say after the agent used its computer waits for your yes", memory_waits),
+    ("what you say in passing after the agent used its computer waits for your yes", memory_waits),
+    ("what you ask to be remembered then is remembered at once, in your words and not the agent's", memory_asked),
     ("with a skill enabled, what you say is kept, and what its description says waits for your yes", memory_beside_a_skill),
     ("the agent runs a command on its computer, and what it made is there after a restart", computer_kept),
     ("the agent reads a file you send in", file_sent_in),
