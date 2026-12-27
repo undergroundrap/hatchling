@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hatchling_channel::LocalHub;
+use hatchling_core::schedule_said::cut;
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::OpensStores;
 
@@ -143,6 +144,23 @@ pub(crate) enum Became {
     Unanswered,
 }
 
+/// The most bytes of when it's to run, as the run that asked wrote it, or of
+/// what the owner was told: cut there, two notes stay within their share
+/// ([`hatchling_core::schedule_said::MOST_OF_NOTES`]), and all that's said of
+/// the owner's decision is whole.
+const MOST_OF_ITS: usize = 400;
+
+/// What ends the note of one that's stored.
+const CHANGED: &str = "They may have changed or cancelled it since.";
+
+/// What ends the note of a no, and no other's.
+const NOT_AGAIN: &str = "It isn't to be asked for again unless the owner does.";
+
+/// Whether `text`, what a note of Hatchling's says, is of a no.
+pub(crate) fn is_a_no(text: &str) -> bool {
+    text.ends_with(NOT_AGAIN)
+}
+
 /// What the runs are told of `asked`, which `became` so: Hatchling's words
 /// alone, with nothing of the task.
 fn words(asked: &ScheduleCreate, became: &Became) -> String {
@@ -153,13 +171,14 @@ fn words(asked: &ScheduleCreate, became: &Became) -> String {
     };
     let then = match became {
         Became::Scheduled => format!(
-            "The owner said yes, and it was scheduled: {}. They may have changed or cancelled it since.",
-            crate::schedule_cli::describe(&asked.when)
+            "The owner said yes, and it was scheduled: {}. {CHANGED}",
+            cut(&crate::schedule_cli::describe(&asked.when), MOST_OF_ITS)
         ),
-        Became::Declined => String::from(
-            "The owner said no, so it isn't scheduled. It isn't to be asked for again unless the owner does.",
-        ),
+        Became::Declined => {
+            format!("The owner said no, so it isn't scheduled. {NOT_AGAIN}")
+        }
         Became::NotMade(told) => {
+            let told = cut(told, MOST_OF_ITS);
             format!("The owner said yes, but it isn't scheduled. They were told: “{told}”")
         }
         Became::Unanswered => String::from(

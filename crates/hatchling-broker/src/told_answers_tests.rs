@@ -62,7 +62,7 @@ fn asks(broker: &Broker<'_>, side: Option<(&Side, ChatMemory)>, by: AskedBy, tas
     };
     let apart = side.is_some_and(|(_, memory)| memory == Separate);
     let when = (&daily(), "every day at 9:00");
-    let put = board.propose_schedule(when, task, &[posts], &session, apart, now());
+    let put = board.propose_schedule(when, task, &[posts], &session, (apart, None), now());
     put.unwrap().id
 }
 
@@ -122,7 +122,7 @@ fn a_no_is_told_to_the_next_run_of_its_own_chat() {
     let echoes = Echoes::from(0x1494_f100);
     let mut broker = started(&config, &key);
     let (taxes, trip) = (broker.open("Taxes"), broker.open("Trip"));
-    broker.sides.set_memory(&trip.id, Separate).unwrap();
+    broker.sides.set_memory(&trip.id, Separate, &[]).unwrap();
     let main = broker.main.clone();
     let asked = [
         asks(&broker, None, own(&main), "sorrel"),
@@ -337,7 +337,7 @@ fn of_a_chat_that_is_gone_nobody_is_told() {
     assert!(!is_there);
     let _by = board.asks_as(session, AskedBy::later(true));
     let when = (&daily(), "every day at 9:00");
-    let asked = board.propose_schedule(when, "later", &[], session, false, now());
+    let asked = board.propose_schedule(when, "later", &[], session, (false, None), now());
     answers(&broker, &asked.unwrap().id, Deny);
     let given = next(&mut broker, &echoes, &[]);
     assert_eq!(given, [Vec::<Note>::new()], "it may have been separate");
@@ -354,7 +354,7 @@ fn what_was_asked_apart_stays_apart() {
     let echoes = Echoes::from(0x1494_f600);
     let mut broker = started(&config, &key);
     let side = broker.open("Trip");
-    broker.sides.set_memory(&side.id, Separate).unwrap();
+    broker.sides.set_memory(&side.id, Separate, &[]).unwrap();
     let later = || AskedBy::later(true);
     let early = asks(&broker, Some((&side, Separate)), later(), "early");
     let late = asks(&broker, Some((&side, Separate)), later(), "late");
@@ -364,14 +364,14 @@ fn what_was_asked_apart_stays_apart() {
         unreachable!("two chats have a run each")
     };
     assert!(main.is_empty() && is_told(there, "early", NO), "{given:?}");
-    broker.sides.set_memory(&side.id, Shared).unwrap();
+    broker.sides.set_memory(&side.id, Shared, &[]).unwrap();
     answers(&broker, &late, Deny);
     let shares = asks(&broker, Some((&side, Shared)), later(), "shares");
     assert_eq!(
         next(&mut broker, &echoes, &[&side]),
         vec![Vec::<Note>::new(); 2]
     );
-    broker.sides.set_memory(&side.id, Separate).unwrap();
+    broker.sides.set_memory(&side.id, Separate, &[]).unwrap();
     answers(&broker, &shares, Deny);
     assert_eq!(kept_in(&broker, Some(&side.id)), []);
     // How it's kept can't be told: nothing is kept, and the decision stands.
@@ -550,6 +550,7 @@ fn a_script_is_told_of_and_what_is_no_schedule_isnt() {
         words: "every day at 9:00",
         name: "Rain check",
         before: None,
+        reads: None,
         replaced: &[],
     };
     let by = board.asks_as("session script", own(&main));
@@ -571,9 +572,11 @@ fn a_script_is_told_of_and_what_is_no_schedule_isnt() {
         reason: "why",
         led: None,
         standing: false,
+        granted: false,
         visit: false,
         warning: None,
         before: None,
+        reads: None,
     };
     let site = board.propose_site(&site, "session site", now()).unwrap();
     answers(&broker, &site.id, Deny);
@@ -586,4 +589,84 @@ fn a_script_is_told_of_and_what_is_no_schedule_isnt() {
         State::Withdrawn
     );
     assert_eq!(kept_in(&broker, None).len(), 1);
+}
+
+/// The last no is given however much is asked for since, and with it the
+/// newest that isn't one: neither what schedules say nor the notes after it
+/// push it out.
+#[test]
+fn the_last_no_is_given_past_newer_notes() {
+    use hatchling_core::schedule_said::MOST;
+    let (config, _scratch, key) = kept("told-last-no");
+    let echoes = Echoes::from(0x1494_fb00);
+    let mut broker = started(&config, &key);
+    let main = broker.main.clone();
+    let no = asks(&broker, None, own(&main), "sorrel");
+    answers(&broker, &no, Deny);
+    for n in 0..=MOST {
+        let at = now();
+        asks(&broker, None, own(&main), &format!("task {n}"));
+        assert_eq!(works(&broker, at + 3 * 24 * 60 * 60), None);
+    }
+    for n in 0..MOST {
+        let word = format!("again-{n}");
+        schedules(&broker, &word, &word, None);
+        fires(&broker, &echoes, &word);
+    }
+    let given = next(&mut broker, &echoes, &[]).pop().unwrap();
+    assert_eq!(given.len(), MOST);
+    let (notes, said): (Vec<_>, Vec<_>) = given.into_iter().partition(|(note, ..)| *note);
+    assert!(is_told(notes.get(..1).unwrap(), "sorrel", NO), "{notes:?}");
+    assert!(
+        is_told(notes.get(1..).unwrap(), "task 8", LATE),
+        "{notes:?}"
+    );
+    assert_eq!(
+        said.last().unwrap().2,
+        format!("you said again-{}", MOST - 1)
+    );
+}
+
+/// A chat that reads others asks for a schedule, put in words of what it read
+/// there: what became of it is told in that chat alone, also once the owner
+/// took the pick away, and not in one that reads this chat since.
+#[test]
+fn what_a_chat_that_reads_others_asked_for_is_told_there_alone() {
+    let (config, _scratch, key) = kept("told-picks");
+    let echoes = Echoes::from(0x1494_fc00);
+    let mut broker = started(&config, &key);
+    let sides = ["Taxes", "Plans", "Reader"].map(|title| broker.open(title));
+    let [taxes, plans, reader] = &sides;
+    let all = [taxes, plans, reader];
+    let uses = |broker: &Broker<'_>, side: &Side, picks: &[&Side]| {
+        let picks: Vec<_> = picks.iter().map(|side| side.id.clone()).collect();
+        broker.sides.set_memory(&side.id, Separate, &picks).unwrap();
+    };
+    uses(&broker, taxes, &[]);
+    uses(&broker, reader, &[]);
+    uses(&broker, plans, &[taxes]);
+    let at = Some((plans, Separate));
+    let [early, late] = ["early", "late"].map(|task| asks(&broker, at, own(&plans.hub), task));
+    let tasks = |given: Vec<Vec<Note>>| -> Vec<Vec<String>> {
+        let of = |given: Vec<Note>| given.into_iter().map(|(_, task, _)| task).collect();
+        given.into_iter().map(of).collect()
+    };
+    let none = Vec::new();
+    let only = |there: &[&str]| {
+        let there = there.iter().map(|task| (*task).to_owned()).collect();
+        [none.clone(), none.clone(), there, none.clone()]
+    };
+    answers(&broker, &early, Deny);
+    let given = next(&mut broker, &echoes, &all);
+    assert_eq!(tasks(given), only(&["early"]), "while it reads another");
+    uses(&broker, plans, &[]);
+    answers(&broker, &late, Deny);
+    let given = next(&mut broker, &echoes, &all);
+    assert_eq!(tasks(given), only(&["early", "late"]), "once it doesn't");
+    uses(&broker, reader, &[plans]);
+    let given = next(&mut broker, &echoes, &all);
+    assert_eq!(tasks(given), only(&["early", "late"]), "once it's read");
+    broker.sides.remove(&plans.id, &[]).unwrap();
+    let given = next(&mut broker, &echoes, &[taxes, reader]);
+    assert_eq!(tasks(given), vec![none; 3], "once it's gone");
 }

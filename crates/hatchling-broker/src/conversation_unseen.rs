@@ -121,6 +121,11 @@ impl Said {
         says(&self.text) || self.asked.as_deref().is_some_and(says)
     }
 
+    /// Whether it's a note that the owner said no to a schedule.
+    pub(crate) fn is_a_no(&self) -> bool {
+        self.notice && crate::schedule_told::is_a_no(&self.text)
+    }
+
     /// Whether a run of the chat it was said in may be told of it at `now`:
     /// not one said there `aside`, nor one past its week. Nor a notice of
     /// Hatchling's own that no app was sent: one among those told is a note
@@ -307,7 +312,7 @@ impl ConversationStore<'_> {
     }
 
     /// Keeps `said`, which an app was sent or is a note for runs, as `number`:
-    /// past the most kept of its kind, the oldest of that goes.
+    /// past the most kept of its kind, one of that goes ([`Self::goes`]).
     fn keep_told(vault: &Entries<'_>, number: u64, said: &Said) -> Result<(), String> {
         let mut list = Self::told_list(vault)?;
         if list.kept.iter().any(|(known, _)| *known == number) || list.forgotten.contains(&number) {
@@ -327,14 +332,30 @@ impl ConversationStore<'_> {
         Self::write_json(vault, &told_entry(slot), said)?;
         list.kept.push((number, slot));
         let of_kind = |(_, slot): &(u64, u64)| slots.contains(slot);
-        let oldest = (list.kept.iter().copied().filter(of_kind).count() > MOST_TOLD)
-            .then(|| list.kept.iter().position(of_kind))
-            .flatten()
-            .map(|at| list.kept.remove(at));
+        let kept: Vec<(u64, u64)> = list.kept.iter().copied().filter(of_kind).collect();
+        let oldest = (kept.len() > MOST_TOLD)
+            .then(|| Self::goes(vault, &kept))
+            .flatten();
+        list.kept.retain(|one| Some(*one) != oldest);
         Self::write_json(vault, TOLD_LIST, &list)?;
         oldest.map_or(Ok(()), |(_, slot)| {
             Self::remove_side(vault, &told_entry(slot))
         })
+    }
+
+    /// Which of `kept`, all of one kind and oldest first, goes for a newer one:
+    /// the oldest, but for the newest no of the last week, which the runs after
+    /// it are to know of however much is asked for since.
+    fn goes(vault: &Entries<'_>, kept: &[(u64, u64)]) -> Option<(u64, u64)> {
+        let now = Timestamp::now();
+        let is_no = |(_, slot): &(u64, u64)| {
+            Self::read_whole::<Said>(vault, &told_entry(*slot))
+                .is_ok_and(|said| said.is_some_and(|said| said.is_a_no() && !is_past(&said, now)))
+        };
+        let mut kept = kept.iter();
+        let oldest = kept.next()?;
+        let stays = is_no(oldest) && !kept.clone().any(is_no);
+        if stays { kept.next() } else { Some(oldest) }.copied()
     }
 
     /// Those told that aren't past at `now`, but for those numbered in

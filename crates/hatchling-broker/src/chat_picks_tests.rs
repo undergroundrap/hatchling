@@ -1335,3 +1335,55 @@ fn a_secret_said_in_a_picked_chat_isnt_given_or_deleted_from_here() {
     owner.runs(Some(&taxes), "Hello.").searches(WORD);
     assert_eq!(there(), 1, "its own chat's run deletes it");
 }
+
+/// What a chat's runs are told became of a schedule asked for there, and the
+/// task it quotes, is no message of the owner's and nothing remembered: a chat
+/// that reads that one finds none of it, and nor does its own search.
+#[test]
+fn a_note_of_a_picked_chats_schedule_isnt_found_from_here() {
+    const TASK: &str = "Buy tandem oil from the zanzibar shop.";
+    let owner = owner("noted");
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    owner.has(Some(&taxes), "My tandem is red.", "");
+    // It read others as it asked, and doesn't since: only so can it be picked.
+    owner.uses(&taxes, &[LOCAL_CHAT]);
+    let board = crate::approval_board::board(&owner.config);
+    let session = "session picks-noted";
+    let there = board.of_chat(session, &taxes).apart(true);
+    let by = board.asks_as(session, crate::schedule_told::AskedBy::later(true));
+    let daily = hatchling_core::ScheduleSpec::Cron {
+        expr: String::from("0 9 * * *"),
+        tz: String::from("UTC"),
+    };
+    let now = Timestamp::now().as_second();
+    let when = (&daily, "every day at 9:00");
+    let asked = board.propose_schedule(when, TASK, &[], session, (true, None), now);
+    let asked = asked.unwrap();
+    drop((there, by));
+    let shown = (asked.revision, &*asked.digest);
+    let no = hatchling_core::ui::Decision::Deny;
+    let decide = crate::approval_board::decide_as_owner;
+    decide(&owner.config, keys(), &asked.id, shown, no, None, now).unwrap();
+    owner.uses(&taxes, &[]);
+    owner.uses(&shop, &[&taxes]);
+
+    let store = ConversationStore::of_main(&owner.config, keys()).unwrap();
+    let noted = store.in_chat(Some(taxes.clone())).schedules_said().unwrap();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted.first().unwrap().asked.as_deref(), Some(TASK));
+    for side in [&shop, &taxes] {
+        let run = owner.runs(Some(side), "Hello.");
+        let found = run.searches(WORD);
+        assert_eq!(found.messages().len(), 1, "what the owner wrote is found");
+        let all = [
+            found,
+            run.searches("zanzibar"),
+            run.gets(&recall_op(None, None)),
+        ];
+        for got in all {
+            let whole = format!("{:?}", got.result);
+            assert!(!whole.contains("zanzibar"), "the task is found");
+            assert!(!whole.contains("The owner said"), "the note is found");
+        }
+    }
+}

@@ -798,3 +798,55 @@ fn a_note_for_runs_is_given_and_never_shown() {
     assert_eq!(given(), []);
     assert!(!store.sets_said_aside().unwrap(), "it can't be now");
 }
+
+/// The newest no stays for its week, however many newer notes there are, and
+/// takes the place of the oldest of those: an older no goes for it, and so does
+/// one past its week.
+#[test]
+fn the_newest_no_goes_for_no_newer_note() {
+    const NO: &str = "The owner said no. It isn't to be asked for again unless the owner does.";
+    let (dir, key) = fresh("note-no");
+    let store = ConversationStore::at(&dir.0, &key);
+    let notes = |text: &str, age: i64| {
+        let note = Said {
+            notice: true,
+            ..answer(text, age)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    };
+    let numbered = |from: usize| {
+        (from..from + MOST_TOLD - 1)
+            .map(|at| format!("note {at}"))
+            .collect::<Vec<_>>()
+    };
+    let for_runs = || -> Vec<String> {
+        let said = store.schedules_said().unwrap().into_iter();
+        said.map(|said| said.text).collect()
+    };
+    assert!(!answer(NO, 1).is_a_no(), "a schedule may say so too");
+    notes(&format!("First. {NO}"), 4);
+    notes(&format!("Second. {NO}"), 3);
+    for at in 0..2 * MOST_TOLD {
+        notes(&format!("note {at}"), 2);
+    }
+    let mut all = vec![format!("Second. {NO}")];
+    all.extend(numbered(MOST_TOLD + 1));
+    assert_eq!(for_runs(), all);
+    assert_eq!(told_files(&dir.0), MOST_TOLD);
+    // A newer one, and then the older goes like any other.
+    notes(&format!("Third. {NO}"), 1);
+    let left = for_runs();
+    assert_eq!(left.last(), Some(&format!("Third. {NO}")));
+    assert_eq!(left.get(..MOST_TOLD - 1).unwrap(), numbered(MOST_TOLD + 1));
+
+    let (dir, key) = fresh("note-no-past");
+    let store = ConversationStore::at(&dir.0, &key);
+    for (text, age) in std::iter::once((NO, TOLD_SECS + 60)).chain([("later", 1); MOST_TOLD]) {
+        let note = Said {
+            notice: true,
+            ..answer(text, age)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    }
+    assert_eq!(store.schedules_said().unwrap().len(), MOST_TOLD);
+}

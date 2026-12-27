@@ -11,8 +11,8 @@ use crate::conversation::escaped;
 /// The most a run is told of: the newest.
 pub const MOST: usize = 8;
 
-/// How many of the newest notes are among them, whatever was said since: a no
-/// holds for longer than a schedule takes to say eight things more.
+/// How many notes are among them, whatever was said since, the newest no first:
+/// it holds for longer than a schedule takes to say eight things more.
 pub const NOTES: usize = 2;
 
 /// The most bytes of one, as [`ScheduleSaid::new`] cuts it.
@@ -32,6 +32,11 @@ const AROUND: usize = 40;
 /// What it adds to a note.
 const NOTED: usize = 12;
 
+/// The most bytes of the [`NOTES`] that are always told, however long what
+/// they're of is: a third of them all, so the rest has its room. Who writes one
+/// holds it to its share.
+pub const MOST_OF_NOTES: usize = MOST_OF_ALL / 3;
+
 /// What ends one that was cut.
 const CUT: &str = " [cut here]";
 
@@ -46,6 +51,10 @@ pub struct ScheduleSaid {
     /// anything.
     #[serde(default, skip_serializing_if = "is_no_note")]
     pub note: bool,
+    /// Whether it's a note that the owner said no. It's for [`chosen`] alone,
+    /// and never sent: the run is told so by its text.
+    #[serde(skip)]
+    pub no: bool,
     /// What the schedule was asked to do, when that's known: a run's words, of
     /// one asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +79,7 @@ impl ScheduleSaid {
         Self {
             at,
             note: false,
+            no: false,
             asked: asked.map(|asked| cut(asked, MOST_ASKED)),
             text: cut(text, MOST_OF_ONE),
         }
@@ -79,6 +89,12 @@ impl ScheduleSaid {
     #[must_use]
     pub fn noted(self, note: bool) -> Self {
         Self { note, ..self }
+    }
+
+    /// The same, as a note of a no of the owner's if `no`.
+    #[must_use]
+    pub fn of_a_no(self, no: bool) -> Self {
+        Self { no, ..self }
     }
 
     /// The bytes it takes in JSON, or a few more.
@@ -96,7 +112,8 @@ impl ScheduleSaid {
 
 /// `text`, cut at a character's edge to at most `most` bytes of JSON, with
 /// what says so.
-fn cut(text: &str, most: usize) -> String {
+#[must_use]
+pub fn cut(text: &str, most: usize) -> String {
     if escaped(text) <= most {
         return text.to_owned();
     }
@@ -116,9 +133,10 @@ fn cut(text: &str, most: usize) -> String {
 /// Which of `said`, oldest first, are told in `budget` bytes, each in its
 /// place.
 ///
-/// Whole ones, at most [`MOST`]: the newest [`NOTES`] notes first, and then the
-/// newest that fit beside them. One that doesn't fit ends them there, so past
-/// those notes none is left out between two that are told.
+/// Whole ones, at most [`MOST`]: [`NOTES`] notes first, the newest no and then
+/// the newest of the others, and after them the newest that fit beside. One that
+/// doesn't fit ends them there, so past those notes none is left out between
+/// two that are told.
 #[must_use]
 pub fn chosen(said: &[ScheduleSaid], budget: usize) -> Vec<bool> {
     let mut left = budget;
@@ -127,20 +145,19 @@ pub fn chosen(said: &[ScheduleSaid], budget: usize) -> Vec<bool> {
         left = rest.unwrap_or(left);
         rest.is_some()
     };
-    let notes: Vec<usize> = said
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, one)| one.note)
+    let newest = || said.iter().enumerate().rev();
+    let notes = newest().filter(|(_, one)| one.note);
+    let no = notes.clone().find(|(_, one)| one.no);
+    let rest = notes.filter(|(at, _)| no.is_none_or(|(no, _)| no != *at));
+    let notes: Vec<usize> = no
+        .into_iter()
+        .chain(rest)
         .take(NOTES)
         .take_while(|(_, one)| fits(one))
         .map(|(at, _)| at)
         .collect();
     let others = MOST.saturating_sub(notes.len());
-    let others: Vec<usize> = said
-        .iter()
-        .enumerate()
-        .rev()
+    let others: Vec<usize> = newest()
         .filter(|(at, _)| !notes.contains(at))
         .take(others)
         .take_while(|(_, one)| fits(one))
@@ -253,6 +270,33 @@ mod tests {
         assert_eq!(fitted(&all, 10), []);
     }
 
+    /// A no is told past any number of newer notes, with the newest of those,
+    /// and so is the older no of two only when nothing newer takes its place.
+    /// What's fitted once is fitted the same again, and nothing of it is sent.
+    #[test]
+    fn the_newest_no_is_told_past_newer_notes() {
+        let note = |text: &str| one(text).noted(true);
+        let no = |text: &str| note(text).of_a_no(true);
+        let mut all = vec![no("no 1"), no("no 2"), note("yes 1"), note("yes 2")];
+        all.push(note("yes 3"));
+        let long = |n: usize| one(&format!("{n}{}", "b".repeat(1500)));
+        all.extend((0..6).map(long));
+        let given = fitted(&all, MOST_OF_ALL);
+        assert_eq!(texts(&given).get(..2).unwrap(), ["no 2", "yes 3"]);
+        assert!(given.iter().skip(2).all(|one| !one.note));
+        assert_eq!(fitted(&given, MOST_OF_ALL), given);
+
+        // Two of them, a no the newest: the other is the newest of the rest.
+        all.push(no("no 3"));
+        let given = fitted(&all, MOST_OF_ALL);
+        let notes: Vec<&ScheduleSaid> = given.iter().filter(|one| one.note).collect();
+        assert_eq!(notes.len(), NOTES);
+        assert_eq!(notes.first().unwrap().text, "yes 3");
+        assert_eq!(notes.last().unwrap().text, "no 3");
+        let raw = serde_json::to_string(&no("a")).unwrap();
+        assert_eq!(raw, serde_json::to_string(&note("a")).unwrap());
+    }
+
     /// What's told of one takes no more than its bound, whatever it holds,
     /// and says that it was cut.
     #[test]
@@ -327,6 +371,7 @@ mod tests {
     fn they_take_a_quarter_of_the_least_history() {
         assert_eq!(MOST_OF_ALL * 4, Bounds::LEAST.history_bytes);
         assert_eq!((MOST_OF_ONE, MOST_OF_ALL), (4_096, 6_144));
+        assert_eq!(MOST_OF_NOTES, 2_048);
         let longest = ScheduleSaid::new(
             "x".repeat(100),
             Some(&"y".repeat(MOST_ASKED)),

@@ -99,3 +99,55 @@ fn who_asked_is_one_run_of_one_conversation() {
     assert_ne!(AskedBy::later(true), AskedBy::later(false));
     assert!(!AskedBy::default().clean);
 }
+
+/// However long what was asked for is, two notes take a third of what a run is
+/// told at most. What was cut says so, and whether the owner approved it, and
+/// that it may have changed since, is told whole.
+#[test]
+fn two_notes_take_a_third_at_most() {
+    use hatchling_core::schedule_said::{MOST_OF_NOTES, NOTES, ScheduleSaid};
+    let at = "Wednesday 30 September 2026, 23:59 (America/Argentina/ComodRivadavia, UTC-03:00)";
+    let share = MOST_OF_NOTES / NOTES;
+    for script in [false, true] {
+        for long in ["0,1,2,3,4,5,6,7,8,9,", "\u{1}\"\\", "é"] {
+            let long = long.repeat(2000);
+            let mut it = asked(script);
+            it.task.clone_from(&long);
+            it.when = ScheduleSpec::Cron {
+                expr: long.clone(),
+                tz: long.clone(),
+            };
+            let short = words(&asked(script), &Became::Declined);
+            for (became, before, after) in [
+                (Became::Scheduled, "it was scheduled: ", CHANGED),
+                (Became::NotMade(long.clone()), "They were told: “", "”"),
+                (Became::Declined, &*short, ""),
+                (Became::Unanswered, "The owner can still ask for it.", ""),
+            ] {
+                let text = words(&it, &became);
+                let note = ScheduleSaid::new(at.to_owned(), Some(&it.task), &text).noted(true);
+                let size = note.bytes();
+                assert!(size <= share, "{size}");
+                assert_eq!(note.text, text, "it's cut once");
+                assert!(text.contains(before) && text.ends_with(after));
+                assert_eq!(text.contains(" [cut here]"), !after.is_empty());
+            }
+        }
+    }
+}
+
+/// Only a no is one, whatever another tells of.
+#[test]
+fn only_a_no_is_told_as_one() {
+    let no = words(&asked(false), &Became::Declined);
+    let quoted = Became::NotMade(no);
+    let kinds = [Became::Scheduled, quoted, Became::Unanswered];
+    for script in [false, true] {
+        assert!(is_a_no(&words(&asked(script), &Became::Declined)));
+        assert!(
+            !kinds
+                .iter()
+                .any(|kind| is_a_no(&words(&asked(script), kind)))
+        );
+    }
+}
