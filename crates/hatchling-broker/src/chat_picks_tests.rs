@@ -941,6 +941,8 @@ fn a_forget_names_a_chat_that_says_something_near_it() {
         assert!(still.unread.is_empty());
         assert!(names.iter().all(|name| notice.contains(name)));
         assert_eq!(notice.contains("or something near it"), !names.is_empty());
+        let nothing = notice.contains("so nothing there was deleted");
+        assert_eq!(nothing, !names.is_empty());
         assert!(!notice.contains("may still be there"));
     }
 }
@@ -999,6 +1001,83 @@ fn a_forget_says_what_it_couldnt_look_through() {
         (still.also_in, still.unread),
         (named(""), named(PICKED_CALLED))
     );
+}
+
+impl Owner {
+    /// Has the owner forget the memory `id` of the chat `side` by themselves:
+    /// whether what they wrote that says it may not all be gone, and the last
+    /// notice on `bus` that they have of it there.
+    fn forgets_by_hand(
+        &self,
+        side: &str,
+        id: &str,
+        bus: &crate::api_stream::Bus,
+    ) -> (bool, Option<String>) {
+        use hatchling_core::ui::{KeptOp, KeptResult};
+        let before = bus.after(None).len();
+        let id = format!("{side}/{id}");
+        let forgot =
+            crate::memory_loop_report::handle(&self.config, keys(), &KeptOp::Forget { id });
+        let KeptResult::Forgotten { unread, .. } = forgot else {
+            unreachable!("it isn't forgotten");
+        };
+        let notices = bus.after(None).into_iter().skip(before);
+        let mut its = notices.filter_map(|event| {
+            let text = serde_json::to_string(&event.body).unwrap();
+            let is_it = text.contains("You had something forgotten in this chat.");
+            (is_it && text.contains(side)).then_some(text)
+        });
+        (unread, its.next_back())
+    }
+}
+
+/// The owner's own forget deletes their messages that say it in every chat, a
+/// picked one's too (#1494). So its notice doesn't say that nothing there was
+/// deleted, only that what's remembered there wasn't.
+#[test]
+fn the_owners_own_forget_doesnt_say_that_nothing_was_deleted() {
+    let owner = owner("by-owner-all");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&owner.config).attach(std::sync::Arc::clone(&bus));
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    let rent = "The owner's rent is 900 euros a month.";
+    owner.has(Some(&taxes), rent, rent);
+    owner.uses(&shop, &[&taxes]);
+    let written = || owner.all_of(Some(&taxes)).1.len();
+    assert_eq!(written(), 1);
+    let id = owner.runs(Some(&shop), "Hello.").keeps(rent);
+    let (_, notice) = owner.forgets_by_hand(&shop, &id, &bus);
+    assert_eq!(written(), 0, "what they wrote there went");
+    let notice = notice.unwrap();
+    assert!(notice.contains(TAXES));
+    assert!(!notice.contains("nothing there was deleted"));
+    assert!(notice.contains("what's remembered there wasn't deleted"));
+}
+
+/// When what a memory said couldn't be read, nobody can look for it in the
+/// chats this one reads: each is named as one that may still have it (#1494),
+/// and none in a chat that reads no others.
+#[test]
+fn the_owners_own_forget_of_what_cant_be_read_names_each_it_reads() {
+    let owner = owner("by-owner-unread");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&owner.config).attach(std::sync::Arc::clone(&bus));
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    let trip = owner.opens("Trip", SHARED);
+    for picks in [&[][..], &[&*taxes, &*trip]] {
+        owner.uses(&shop, picks);
+        let run = owner.runs(Some(&shop), "Hello.");
+        let id = run.keeps("The owner has a ship.");
+        crate::memory_sealed::damage(run.config.memory.place(), &id.parse().unwrap()).unwrap();
+        let (unread, notice) = owner.forgets_by_hand(&shop, &id, &bus);
+        assert!(unread);
+        assert_eq!(notice.is_some(), !picks.is_empty());
+        let names = [TAXES, TRIP, "may still be there"];
+        assert!(notice.iter().all(|notice| {
+            names.iter().all(|name| notice.contains(name))
+                && !notice.contains("or something near it")
+        }));
+    }
 }
 
 /// The owner's own forget, of what a chat remembers for itself, says in that

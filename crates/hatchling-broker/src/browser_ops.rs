@@ -1180,22 +1180,34 @@ impl BrowserSession {
 
     /// Lets go of every site a grant gave the browser, once the run of `web`
     /// asks for those anew ([`WebSession::asks_anew`]): it had them while it
-    /// had read nothing. A browser on such a site's page is closed: what the
-    /// agent is told then, to open it and have the owner asked.
+    /// had read nothing. One the owner said yes to in this run since, as it was
+    /// fetched, is the browser's by that yes. A browser on another's page is
+    /// closed: what the agent is told then, to open it and have the owner asked.
     fn asks_anew(
         &mut self,
         config: &Config,
         keys: &dyn OpensStores,
-        web: &WebSession,
+        web: &mut WebSession,
     ) -> Option<String> {
         if self.by_grant.is_empty() || !web.asks_anew(config) {
             return None;
         }
         let mut closed = None;
         for destination in std::mem::take(&mut self.by_grant) {
+            let site = site_of(&destination);
+            let url = WebUrl::parse(&site).ok();
+            if let Some(seen) = url.and_then(|url| web.holds_since(config, url.origin())) {
+                let yes = crate::web_ops::Yes {
+                    seen,
+                    until: None,
+                    by_grant: false,
+                };
+                self.hold(&destination, yes);
+                self.once.remove(&destination);
+                continue;
+            }
             let why = format!(
-                "the owner has to OK {} again, now that this run has read from outside",
-                site_of(&destination)
+                "the owner has to OK {site} again, now that this run has read from outside or was given words that somebody else may have written"
             );
             if self.let_go(config, keys, &destination) {
                 closed = Some(closed_as(&why));
@@ -5636,6 +5648,116 @@ mod tests {
                 ask_keyed(&config, &keys, sessions, &open("https://b.example/"));
             assert!(asked(&answer, "https://b.example"), "{answer:?}");
             drop(sessions);
+        }
+    }
+
+    /// Words that somebody else may have written, given to the run after a grant
+    /// opened the site, close it as a page read does (#1494), though it has read
+    /// nothing: not in a chat that never read others.
+    #[test]
+    fn a_granted_page_is_asked_for_again_once_somebody_elses_words_were_given() {
+        use crate::conversation_taint::Before;
+        let scratch = crate::api_auth::tests::scratch("browser-anew-pasted");
+        let mut config = web_config("browser-anew-pasted");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let grants = crate::site_grants::SiteGrants::of(&config, keys.as_ref()).unwrap();
+        grants.allow("https://a.example", now).unwrap();
+        for used_others in [false, true] {
+            config.scheduler.used_others = used_others;
+            let fake = Fake::default();
+            let mut sessions = session(&format!("t-{used_others}"), &fake);
+            sessions.0.before(Before::Clean);
+            let (sessions, answer) =
+                ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+            assert_eq!(answer, page("https://a.example/"));
+            let (mut sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            assert!(shows_a_page(&answer), "before it was given any");
+            sessions.0.given_others_words(true);
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            assert_eq!(shows_a_page(&answer), !used_others);
+            assert_eq!(sessions.1.is_open(), !used_others);
+            if used_others {
+                let named = matches!(&answer, BrowserResult::Refused { reason } if reason.contains("words that somebody else may have written"));
+                assert!(named, "{answer:?}");
+            }
+        }
+    }
+
+    /// A page the owner themselves opened to the run, for that visit alone, isn't
+    /// one a grant gave it (#1494): it's gone on with once the run has read.
+    #[test]
+    fn a_granted_page_is_told_from_one_the_owner_opened_once() {
+        use crate::conversation_taint::Before;
+        let mut config = web_config("browser-anew-once");
+        config.scheduler.used_others = true;
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let url = "https://a.example/";
+        let fake = Fake::default();
+        let mut sessions = session("t", &fake);
+        sessions.0.before(Before::Clean);
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &open(url));
+        let asked = matches!(&answer, BrowserResult::Waiting { .. });
+        assert!(asked, "{answer:?}");
+        owner_decides(&config, "t", "https://a.example", Decision::Approve);
+        let (mut sessions, answer) = ask_keyed(&config, &keys, sessions, &open(url));
+        assert_eq!(answer, page(url));
+        assert!(sessions.1.once.contains("a.example:443"));
+        sessions.0.before(Before::Unknown);
+        let (_, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+        assert!(shows_a_page(&answer), "{answer:?}");
+    }
+
+    /// A yes the owner gave this run as it fetched from the site is the
+    /// browser's too (#1494): the page a grant opened before isn't closed, what
+    /// a day's grant had an end for has none now, and nobody is told to ask
+    /// again. The site goes as any the owner said yes to does: once they revoke
+    /// it.
+    #[test]
+    fn a_granted_page_is_kept_by_a_yes_given_as_it_was_fetched() {
+        use crate::conversation_taint::Before;
+        use crate::site_grants::{GrantKey, Scope, SiteGrants};
+        let site = "https://a.example";
+        for (name, scope) in [("always", Scope::Always), ("day", Scope::Day)] {
+            let scratch = crate::api_auth::tests::scratch(&format!("browser-fetched-{name}"));
+            let mut config = web_config(&format!("browser-fetched-{name}"));
+            config.web.grants = scratch.0.join("sites");
+            config.scheduler.used_others = true;
+            let keys = Arc::new(MasterKey::generate().unwrap());
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            let grants = SiteGrants::of(&config, keys.as_ref()).unwrap();
+            let key = GrantKey::site(site).unwrap();
+            grants.grant(&key, scope, now).unwrap();
+            let fake = Fake::default();
+            let mut sessions = session("t", &fake);
+            sessions.0.before(Before::Clean);
+            let (mut sessions, answer) =
+                ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+            assert_eq!(answer, page("https://a.example/"));
+            sessions.0.before(Before::Unknown);
+            let fetch = hatchling_core::WebOp::Fetch {
+                url: format!("{site}/x"),
+                reason: String::from("r"),
+            };
+            for asks in [true, false] {
+                let answer =
+                    crate::web_ops::handle_web_op(&config, keys.as_ref(), &mut sessions.0, &fetch);
+                let waits = matches!(answer, WebResult::Waiting { .. });
+                assert_eq!(waits, asks, "{answer:?}");
+                if asks {
+                    owner_decides(&config, "t", site, Decision::ApproveSession);
+                }
+            }
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            assert!(shows_a_page(&answer), "{answer:?}");
+            assert!(sessions.1.sites().holds("a.example:443"));
+            assert_eq!(sessions.1.sites().end_of("a.example:443"), None);
+            assert!(sessions.1.ends.is_empty() && sessions.1.once.is_empty());
+            crate::grant_reach::revoke(&config, site);
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            let revoked = matches!(&answer, BrowserResult::Refused { reason } if reason.contains("the owner revoked https://a.example"));
+            assert!(revoked && !sessions.1.is_open(), "{answer:?}");
         }
     }
 

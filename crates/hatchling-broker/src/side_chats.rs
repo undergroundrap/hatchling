@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::{ChatMemory, ChatSchedule};
-use hatchling_scheduler::{AskedIn, Creator, Timestamp, memory_said, separate};
+use hatchling_scheduler::{AskedIn, Creator, Timestamp, memory_said, said_at_all, separate};
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
@@ -210,7 +210,9 @@ pub struct Listed {
     )]
     pub uses: Vec<String>,
     /// Whether it ever used others: what it remembers may be from them then.
-    /// It's never taken back, and goes with the chat.
+    /// It's never taken back, and goes with the chat, but for one that comes
+    /// back for a schedule: that says it too, as the schedule's task may be put
+    /// in words of theirs.
     #[serde(
         default,
         skip_serializing_if = "std::ops::Not::not",
@@ -241,11 +243,6 @@ fn uses_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D
         | Value::String(_)
         | Value::Object(_)) => vec![word(one)],
     })
-}
-
-/// Whether a line says so: anything but a plain no does.
-fn said_at_all<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(from)? != serde_json::Value::Bool(false))
 }
 
 /// The list, as it's kept: in the order they were opened.
@@ -794,6 +791,7 @@ impl<'k> SideChats<'k> {
         let Some(title) = now.deleted.as_ref().filter(|_| now.back.is_none()) else {
             return Some(now);
         };
+        // Nor could it read others then.
         let line = Listed {
             id: now.chat_id.clone(),
             title: title.clone(),
@@ -813,7 +811,8 @@ impl<'k> SideChats<'k> {
     /// Has the deleted chat that `now` is of come back, called `title`: empty,
     /// sharing what it did, and under an id that nothing was ever kept under.
     /// It uses no other chat, and none uses it: what the owner picked, they
-    /// picked for the chat they deleted.
+    /// picked for the chat they deleted. If that one ever used others, it says
+    /// so still: the schedule it comes back for was asked for there.
     /// It's there already when its owner wasn't told so yet.
     fn comes_back(&self, now: &AskedIn, title: String) -> Answers {
         let is_back = true;
@@ -828,7 +827,7 @@ impl<'k> SideChats<'k> {
             memory: now.back.as_ref().map_or_else(separate, |back| back.memory),
             cancel: Vec::new(),
             uses: Vec::new(),
-            used_others: false,
+            used_others: now.back.as_ref().is_some_and(|back| back.used_others),
         };
         match self.list_new(line) {
             Ok(side) => {
@@ -1272,7 +1271,8 @@ impl<'k> SideChats<'k> {
         let store = SealedScheduleStore::new(&self.config.scheduler.root, self.keys);
         let anew = new_id().map_err(|error| format!("{error:?}"))?;
         let ids = (chat.id.as_str(), anew);
-        let told = store.chat_deleted(ids, &chat.title, chat.memory, &chat.cancel);
+        let had = (chat.memory, chat.used_others);
+        let told = store.chat_deleted(ids, &chat.title, had, &chat.cancel);
         told.map_err(|error| error.to_string())
     }
 

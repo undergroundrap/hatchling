@@ -45,7 +45,8 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
 /// is answered to.
 /// What a separate chat has for itself takes nothing off the page, which is of
 /// what every chat shares (WO-082). In one that reads others, they're told
-/// there which of those may still have it (#1494).
+/// there which of those may still have it (#1494): each, when what it said
+/// couldn't be read.
 fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     let words = crate::memory_keep::words_of(config, id);
     let its = crate::memory_keep::config_of_its_chat(config, id);
@@ -66,7 +67,8 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
             .tell_owner(&format!("You had something forgotten.{told}"));
     }
     if let Some(its) = its {
-        let still = crate::chat_picks::Still::of_owner(&its, key, says).told();
+        let still = crate::chat_picks::Still::of_owner(&its, key, words.as_deref());
+        let still = still.told_of_theirs();
         let chat = its.memory.own.as_ref().map(|own| own.chat.as_str());
         if !still.is_empty() {
             crate::approval_board::board(config).tell_in(

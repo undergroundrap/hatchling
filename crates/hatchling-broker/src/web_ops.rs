@@ -179,6 +179,9 @@ pub struct WebSession {
     /// shown on a site card it asks for (WO-065). Until the broker says,
     /// taken to have.
     before: Before,
+    /// Whether it was given words that somebody else may have written before
+    /// it, which no card says by itself ([`Self::asks_anew`]).
+    given: bool,
     /// What the owner picked for its chat to read of others (#1494), as a site
     /// card says it: as the list was when the site was last asked for.
     reads: Option<String>,
@@ -272,6 +275,7 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            given: false,
             reads: None,
         }
     }
@@ -294,6 +298,7 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            given: false,
             reads: None,
         }
     }
@@ -318,6 +323,13 @@ impl WebSession {
         self.before = before;
     }
 
+    /// Whether its run was given words that somebody else may have written
+    /// before the call it serves next, as
+    /// [`crate::conversation_taint::given_a_paste`] says (#1494).
+    pub const fn given_others_words(&mut self, given: bool) {
+        self.given = given;
+    }
+
     /// What a card this session asks for says its run had read from
     /// outside before it asked (WO-065): `None` when it had read nothing.
     pub(crate) fn read_before(&self) -> Option<String> {
@@ -327,7 +339,14 @@ impl WebSession {
     /// Whether what a grant let its run reach is asked for again now
     /// ([`crate::chat_picks::asks_anew`]).
     pub(crate) fn asks_anew(&self, config: &Config) -> bool {
-        crate::chat_picks::asks_anew(config, &self.before)
+        crate::chat_picks::asks_anew(config, &self.before, self.given)
+    }
+
+    /// The number of the latest revoke that the owner's yes to `site`, for this
+    /// session, saw: none when it holds no such yes, or it was taken back since.
+    pub(crate) fn holds_since(&mut self, config: &Config, site: &Origin) -> Option<u64> {
+        let _ = self.revokes_taken(config);
+        self.sites.get(site).copied()
     }
 
     /// This session, the run of `cell`, when the broker knows it.
@@ -684,7 +703,7 @@ fn by_grant(
             return Granted::No;
         }
     };
-    if crate::chat_picks::asks_anew(config, &web.before) {
+    if web.asks_anew(config) {
         return Granted::AsksAnew;
     }
     // Covered only once it's recorded: the owner sees what a standing grant
@@ -721,8 +740,9 @@ fn by_grant(
 /// again after the owner's wait, and a block is the answer over a yes.
 ///
 /// What they allowed for a day or always isn't enough for a run that has read
-/// from outside and whose chat reads others, or did (#1494): they're asked in
-/// that run, once for each site, as their yes is for the task then.
+/// from outside, or was given somebody else's words, and whose chat reads
+/// others, or did (#1494): they're asked in that run, once for each site, as
+/// their yes is for the task then.
 ///
 /// Approved once, it's `url` the owner was shown and allowed: another page
 /// on the site is asked about again. `visit` asks for the agent's browser,
@@ -2915,6 +2935,45 @@ pub(crate) mod tests {
         let mut web = unattended("t-other", &fetcher);
         web.before(read_a_page());
         assert!(reads(&config, &mut web, "https://a.example", 2));
+    }
+
+    /// So does one that was given words somebody else may have written (#1494),
+    /// as a paste, though it has read nothing: also when they came after a grant
+    /// was used in that run. The card's reason names them. In a chat that never
+    /// read others a paste changes nothing.
+    #[test]
+    fn a_site_allowed_before_is_asked_for_once_somebody_elses_words_were_given() {
+        let site = "https://a.example";
+        let (mut config, _scratch, master) = granted("anew-pasted", site);
+        let pages = [1, 2].map(|n| page(&format!("{site}/{n}"), "x"));
+        let (fetcher, _) = scripted(pages.into_iter().collect());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        let reads = |config: &Config, web: &mut WebSession, n: u8| {
+            let answer = handle_web_op(config, &master, web, &fetch(&format!("{site}/{n}")));
+            matches!(answer, WebResult::Page { .. })
+        };
+        for used_others in [false, true] {
+            config.scheduler.used_others = used_others;
+            let task = format!("t-{used_others}");
+            let mut web = unattended(&task, &fetcher);
+            web.before(Before::Clean);
+            assert!(reads(&config, &mut web, 1), "before it was given any");
+            web.given_others_words(true);
+            assert_eq!(reads(&config, &mut web, 2), !used_others);
+            assert_eq!(whys(&bus).len(), usize::from(used_others));
+            if used_others {
+                owner_decides(&config, &task, site, Decision::ApproveSession);
+                assert!([2, 1, 2].iter().all(|n| reads(&config, &mut web, *n)));
+                // Once they take it back, no browser has it by that yes either.
+                assert!(web.holds_since(&config, &origin(site)).is_some());
+                crate::grant_reach::revoke(&config, site);
+                assert_eq!(web.holds_since(&config, &origin(site)), None);
+            }
+        }
+        let why = String::from(crate::chat_picks::WHY_IT_ASKS);
+        assert!(why.contains("words that somebody else may have written"));
+        assert_eq!(whys(&bus), [(vec![GrantScope::Task], Some(why))], "once");
     }
 
     /// An address over 1,024 characters.

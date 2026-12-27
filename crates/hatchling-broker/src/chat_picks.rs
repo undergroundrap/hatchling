@@ -23,6 +23,8 @@
 //! run, though they allowed it before ([`asks_anew`]), and its card says that
 //! the run read from outside and what it can read here ([`shown`]). So does
 //! one of a chat that read others before: it may know things from them still.
+//! A page's words may also have come in as a paste, or as a message a search
+//! gave that's marked as somebody else's: such a run is asked in the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -488,12 +490,17 @@ impl Still {
         words: &[String],
     ) -> Option<Self> {
         (!config.scheduler.uses.is_empty())
-            .then(|| Self::of(Reads::of_chat(config, keys), config, keys, words))
+            .then(|| Self::of(Reads::of_chat(config, keys), config, keys, Some(words)))
     }
 
     /// The same, of a chat whose memory `config` has, for the owner, who
-    /// forgot it by themselves.
-    pub(crate) fn of_owner(config: &Config, keys: &dyn OpensStores, words: &[String]) -> Self {
+    /// forgot it by themselves. Without `words`, which couldn't be read, each
+    /// of those it reads may have it.
+    pub(crate) fn of_owner(
+        config: &Config,
+        keys: &dyn OpensStores,
+        words: Option<&[String]>,
+    ) -> Self {
         Self::of(Reads::listed(config, keys), config, keys, words)
     }
 
@@ -501,11 +508,15 @@ impl Still {
         reads: Result<Reads, String>,
         config: &Config,
         keys: &dyn OpensStores,
-        words: &[String],
+        words: Option<&[String]>,
     ) -> Self {
-        match reads {
-            Ok(reads) => reads.still(config, keys, words),
-            Err(error) => {
+        match (reads, words) {
+            (Ok(reads), Some(words)) => reads.still(config, keys, words),
+            (Ok(reads), None) => Self {
+                also_in: Vec::new(),
+                unread: reads.places.into_iter().map(|(_, name)| name).collect(),
+            },
+            (Err(error), _) => {
                 tracing::error!(%error, "what a separate chat may read can't be read: it isn't known whether one still has what was forgotten");
                 Self {
                     also_in: Vec::new(),
@@ -515,21 +526,34 @@ impl Still {
         }
     }
 
-    /// What the owner is told of it, after what they're told of the forget:
+    /// What the owner is told of it, after what they're told of a run's forget:
     /// nothing when it's nowhere that could be told.
     pub(crate) fn told(&self) -> String {
+        self.told_with("this chat only reads there, so nothing there was deleted")
+    }
+
+    /// The same, after a forget of their own: that one deleted their messages
+    /// that say it in every chat, those it reads too.
+    pub(crate) fn told_of_theirs(&self) -> String {
+        self.told_with(
+            "what's remembered there wasn't deleted, nor a message of yours that only comes near it",
+        )
+    }
+
+    /// What they're told of it, with what `stays` where it still is.
+    fn told_with(&self, stays: &str) -> String {
         let mut told = String::new();
         if !self.also_in.is_empty() {
             let _ = write!(
                 told,
-                " It, or something near it, is still in {}: this chat only reads there, so nothing there was deleted.",
+                " It, or something near it, is still in {}: {stays}.",
                 self.also_in.join(", ")
             );
         }
         if !self.unread.is_empty() {
             let _ = write!(
                 told,
-                " Not all could be looked through of {}: it may still be there.",
+                " It couldn't be looked for everywhere in {}: it may still be there.",
                 self.unread.join(", ")
             );
         }
@@ -578,14 +602,16 @@ pub(crate) fn shown(config: &Config, keys: &dyn OpensStores) -> Option<String> {
 
 /// Whether the run `config` is of asks for a site that the owner allowed
 /// before, for a day or always, as if they hadn't: its chat reads others or
-/// once did, and it had read from outside `before` it asked. What was read
-/// could have it send what it knows from them.
-pub(crate) fn asks_anew(config: &Config, before: &Before) -> bool {
-    config.scheduler.used_others && *before != Before::Clean
+/// once did, and it had read from outside `before` it asked, or was `given`
+/// words that somebody else may have written, as a paste of the owner's
+/// ([`crate::conversation_taint::given_a_paste`]). Either could have it send
+/// what it knows from them.
+pub(crate) fn asks_anew(config: &Config, before: &Before, given: bool) -> bool {
+    config.scheduler.used_others && (given || *before != Before::Clean)
 }
 
 /// What a card says then, of why it asks for a site that's allowed.
-pub(crate) const WHY_IT_ASKS: &str = "You already allow this site, but this run has read from outside and may know things from your other chats, so it needs your OK once more.";
+pub(crate) const WHY_IT_ASKS: &str = "You already allow this site, but this run has read from outside, or was given words that somebody else may have written, and it may know things from your other chats. So it needs your OK once more.";
 
 /// What a card says of a chat that reads no others now.
 const NONE_NOW: &str = "No other chats now.";

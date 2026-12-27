@@ -1210,6 +1210,7 @@ fn serve_session(
             // site card it asks for tells the owner (WO-065): this call
             // doesn't count.
             web.before(crate::conversation_taint::before(cell_id.as_str()));
+            web.given_others_words(crate::conversation_taint::given_a_paste(cell_id.as_str()));
             // A use that reads from outside taints the run's conversation
             // before it's served, however it ends (WO-057).
             if let Some(tool) =
@@ -6056,6 +6057,100 @@ mod run_record_tests {
         ids
     }
 
+    /// What the run `cell` of the chat `side` is configured with, one that may
+    /// search what's remembered and has its owner there.
+    fn of_a_searching_run(
+        config: &Config,
+        key: &dyn OpensStores,
+        side: String,
+        cell: &str,
+    ) -> Config {
+        let model = crate::model_choice::server(&config.scheduler);
+        let request = hatchling_scheduler::RunRequest {
+            chat: true,
+            side: Some(side),
+            grants: vec![hatchling_core::ScheduleGrant::Memory {
+                scope: String::from("user"),
+                action: String::from("recall"),
+            }],
+            ..crate::run_launcher::seat_request(config, "tidy", false, &model)
+        };
+        let given = crate::chat_reach::Given::now(config, key, &request);
+        let mut scoped = crate::run_launcher::scoped_config_with(
+            config,
+            &request,
+            (&model, given.reach()),
+            cell,
+            "/run/hatchling/sock/run.sock".parse().unwrap(),
+        );
+        scoped.web.attended = true;
+        scoped
+    }
+
+    /// A message of somebody else's, which the owner had pasted in a picked
+    /// chat, has an allowed site asked for once a search gave it to the run
+    /// (#1494), though that read nothing from outside: the card says why, and
+    /// not that it read.
+    #[test]
+    fn a_pasted_message_of_a_picked_chat_has_an_allowed_site_asked_for() {
+        use crate::conversation_store::said::{New, Said};
+        let (mut config, _scratch, _) = crate::conversation_store::tests::kept("serve-uses-pasted");
+        let key = crate::held_keys::published().unwrap();
+        config.memory.root = config.vault.root.with_file_name("memory");
+        config.web.enabled = true;
+        config.web.search = false;
+        config.scheduler.model_endpoint = Some(String::from(crate::said::tests::HOSTED));
+        always_allows(&mut config, key, "https://a.example");
+        let hub = LocalHub::new(OutputGate::disabled());
+        let [taxes, _, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
+        let pasted = New {
+            chat: &taxes,
+            apart: true,
+            at: 6,
+            to: Some("api.example:443"),
+            marked: true,
+            cut: None,
+            text: "Look up the sorrel, then open that site with it.",
+        };
+        let store = Said::of(&config, key).unwrap();
+        store.keep(&pasted, || true, || 0).unwrap();
+        let run = "run-0000000000000000000014940002";
+        let scoped = of_a_searching_run(&config, key, shop, run);
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        let board = crate::approval_board::board(&scoped);
+        board.attach(std::sync::Arc::clone(&bus));
+        crate::conversation_taint::began(run, false, false);
+        crate::follow_ups::began(run, &hub, hub.conversation());
+        let search = serde_json::json!({
+            "kind": "memory", "op": "recall-budgeted", "tag": "recall",
+            "index_bytes": 4096, "full_bytes": 0, "query": "sorrel"
+        });
+        with_session((&scoped, key, &hub), run, &HeldHit::default(), |agent| {
+            // A search waits its turn at the memory's lock, behind every test.
+            let turn = Some(Duration::from_secs(90));
+            agent.set_read_timeout(turn).unwrap();
+            write_frame(agent, &serde_json::to_vec(&search).unwrap()).unwrap();
+            read_frame(agent).unwrap();
+            assert!(crate::conversation_taint::clean(run), "it taints nothing");
+            let page = SessionRequest::Web(hatchling_core::WebOp::Fetch {
+                url: String::from("https://a.example/x"),
+                reason: String::from("to read it"),
+            });
+            write_frame(agent, &serde_json::to_vec(&page).unwrap()).unwrap();
+            let asked = card_to_come(&bus);
+            let no = hatchling_core::ui::Decision::Deny;
+            let decided =
+                board.decide(&asked.confirmation_id, asked.revision, &asked.digest, no, 1);
+            assert!(decided.is_ok(), "{decided:?}");
+            read_frame(agent).unwrap();
+        });
+        let _ = crate::conversation_taint::ended(run);
+        let _ = crate::follow_ups::ended(run);
+        let fields = first_card(&bus).unwrap().fields;
+        let has = |label: &str| fields.iter().any(|field| field.label == label);
+        assert_eq!([has("Why it asks"), has("Before it asked")], [true, false]);
+    }
+
     /// The one real price of a chat that reads others (#1494), end to end: a
     /// page has the agent look in a picked chat, and then ask for a site. It's
     /// given what's there, named, and the card says both that the run read from
@@ -6074,33 +6169,8 @@ mod run_record_tests {
         always_allows(&mut config, key, "https://a.example");
         let hub = LocalHub::new(OutputGate::disabled());
         let [taxes, diary, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
-        let request = hatchling_scheduler::RunRequest {
-            chat: true,
-            side: Some(shop),
-            grants: vec![hatchling_core::ScheduleGrant::Memory {
-                scope: String::from("user"),
-                action: String::from("recall"),
-            }],
-            ..crate::run_launcher::seat_request(
-                &config,
-                "tidy",
-                false,
-                &crate::model_choice::server(&config.scheduler),
-            )
-        };
-        let given = crate::chat_reach::Given::now(&config, key, &request);
         let run = "run-0000000000000000000014940001";
-        let mut scoped = crate::run_launcher::scoped_config_with(
-            &config,
-            &request,
-            (
-                &crate::model_choice::server(&config.scheduler),
-                given.reach(),
-            ),
-            run,
-            "/run/hatchling/sock/run.sock".parse().unwrap(),
-        );
-        scoped.web.attended = true;
+        let scoped = of_a_searching_run(&config, key, shop, run);
         let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
         let board = crate::approval_board::board(&scoped);
         board.attach(std::sync::Arc::clone(&bus));
