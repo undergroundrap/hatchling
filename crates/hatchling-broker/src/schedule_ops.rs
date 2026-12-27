@@ -44,7 +44,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_channel::{ChannelId, LocalHub, Message, SenderId};
-use hatchling_core::ui::{MAX_MISSED_COUNTED, MissedFire};
+use hatchling_core::ui::{ChatMemory, MAX_MISSED_COUNTED, MissedFire};
 use hatchling_core::{
     FeedSpec, HeldFire, HeldHook, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
@@ -52,9 +52,10 @@ use hatchling_core::{
 };
 use hatchling_scheduler::dispatcher::LOST_SCRIPT;
 use hatchling_scheduler::{
-    AskedIn, Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook,
-    InFlight, Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store,
-    TickReport, Timestamp, Timing, WaitNotice, validate, validate_followup, validate_hook,
+    AskedIn, Claim, ComesBack, Creator, Delivery, Dispatcher, Ending, FailureNotice,
+    FollowupParent, Hook, InFlight, Launcher, Occurrence, OccurrenceState, Parked, Schedule,
+    Services, Sources, Store, TickReport, Timestamp, Timing, WaitNotice, validate,
+    validate_followup, validate_hook,
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
@@ -77,6 +78,9 @@ pub struct SideAsk<'a> {
     pub chat: &'a str,
     /// Whether it's kept separate as this is asked (WO-082).
     pub apart: bool,
+    /// How it comes back, when it was deleted by then and that was kept with
+    /// what's asked for: the schedules may not say it any more.
+    pub back: Option<&'a AskedIn>,
 }
 
 /// Most schedules the store keeps.
@@ -606,33 +610,67 @@ impl<'k> SealedScheduleStore<'k> {
         Ok(held)
     }
 
-    /// The side chat `chat`, for a schedule asked in it now (WO-078): by its
-    /// name when it was deleted, which another schedule asked in it says, as
-    /// the one whose run asks for a follow-up does.
-    fn asked_in(&self, SideAsk { chat, apart }: SideAsk<'_>) -> AskedIn {
-        let named = || -> Result<Option<String>, Error> {
-            let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-            let vault = self.vault()?;
-            let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
-            for id in &index {
-                let asked = whole(&vault, id)?.and_then(|stored| stored.asked_in);
-                if let Some(asked) = asked.filter(|asked| asked.chat_id == chat) {
-                    return Ok(asked.deleted);
+    /// The side chat `chat`, for a schedule asked in it now (WO-078): when it
+    /// was deleted, with how it comes back, which another schedule asked in it
+    /// says, as the one whose run asks for a follow-up does.
+    fn asked_in(&self, SideAsk { chat, apart, back }: SideAsk<'_>) -> AskedIn {
+        let known = back.cloned().or_else(|| {
+            self.asked_now(chat).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the schedules can't be read: one asked in a deleted chat won't say which");
+                None
+            })
+        });
+        let known = known.unwrap_or_else(|| AskedIn {
+            chat_id: chat.to_owned(),
+            deleted: None,
+            apart: None,
+            back: None,
+        });
+        AskedIn {
+            apart: Some(apart),
+            ..known
+        }
+    }
+
+    /// What the schedules asked in the side chat `chat` say of it now, by the
+    /// id it has or the one it had before it was deleted: none when there's no
+    /// such schedule. One that was told of the delete says it, before any that
+    /// wasn't, as one that was cancelled with it and couldn't be removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn asked_now(&self, chat: &str) -> Result<Option<AskedIn>, Error> {
+        let asked = self.asked_in_chats()?.into_iter().map(|(asked, _)| asked);
+        let its = asked.filter(|asked| asked.is_of(chat));
+        Ok(its.min_by_key(|asked| asked.chat_id == chat))
+    }
+
+    /// Whether every schedule there is can be read: then one that isn't found
+    /// isn't there.
+    pub(crate) fn is_all_read(&self) -> bool {
+        self.change_each(|_| false).is_ok_and(|unread| unread == 0)
+    }
+
+    /// Each schedule asked in a side chat, and what that says of the chat, in
+    /// the order they were made. One whose record can't be read isn't there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn asked_in_chats(&self) -> Result<Vec<(AskedIn, Schedule)>, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        let mut found = Vec::new();
+        for id in &index {
+            if let Some(stored) = whole(&vault, id)? {
+                if let Some(asked) = stored.asked_in.clone() {
+                    found.push((asked, stored));
                 }
             }
-            Ok(None)
-        };
-        let deleted = named()
-            .inspect_err(|error| {
-                tracing::warn!(%error, "the schedules can't be read: one asked in a deleted chat won't say which");
-            })
-            .ok()
-            .flatten();
-        AskedIn {
-            chat_id: chat.to_owned(),
-            deleted,
-            apart: Some(apart),
         }
+        Ok(found)
     }
 
     /// Keeps that the schedule `id` was asked in the side chat `chat`
@@ -643,47 +681,105 @@ impl<'k> SealedScheduleStore<'k> {
     /// Returns [`Error`] on a backend failure.
     #[cfg(test)]
     pub(crate) fn keep_asked_in(&self, id: &str, chat: &str) -> Result<(), Error> {
-        let asked = self.asked_in(SideAsk { chat, apart: false });
+        let asked = self.asked_in(SideAsk {
+            chat,
+            apart: false,
+            back: None,
+        });
         self.change_each(|stored| {
             let it = stored.id == id;
             if it {
                 stored.asked_in = Some(asked.clone());
             }
             it
-        })
+        })?;
+        Ok(())
     }
 
-    /// The side chat `chat`, which the owner called `title`, was deleted
-    /// (WO-078): what was asked in it goes on, and says so as it answers.
+    /// The side chat `chat`, which the owner called `title` and which shared
+    /// `memory`, was deleted (WO-078): what was asked in it goes on, but for
+    /// `cancelled`, and it comes back as each says now, under the id `anew`
+    /// (#1494). Told again, after a stop part way, the rest have the id that
+    /// the first ones have. What they say, also when there are none.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] on a backend failure: then not every one may.
-    pub(crate) fn chat_deleted(&self, chat: &str, title: &str) -> Result<(), Error> {
+    /// Returns [`Error`] on a backend failure, or when a record can't be read:
+    /// then not every one may.
+    pub(crate) fn chat_deleted(
+        &self,
+        (chat, anew): (&str, String),
+        title: &str,
+        memory: ChatMemory,
+        cancelled: &[String],
+    ) -> Result<AskedIn, Error> {
+        let told = self.asked_now(chat)?;
+        let told = told.filter(|asked| asked.chat_id != chat);
+        let now = told.unwrap_or_else(|| AskedIn {
+            chat_id: anew,
+            deleted: Some(title.to_owned()),
+            apart: None,
+            back: Some(ComesBack {
+                was: chat.to_owned(),
+                memory,
+            }),
+        });
+        let unread = self.change_each(|stored| {
+            let asked = stored.asked_in.as_mut();
+            asked
+                .filter(|asked| asked.chat_id == chat && !cancelled.contains(&stored.id))
+                .map(|asked| {
+                    *asked = AskedIn {
+                        apart: asked.apart,
+                        ..now.clone()
+                    };
+                })
+                .is_some()
+        })?;
+        // It may be of this chat, and say what was so before.
+        if unread > 0 {
+            let reason = format!("{unread} of the schedules can't be read");
+            return Err(Error::ScheduleStore { reason });
+        }
+        Ok(now)
+    }
+
+    /// The side chat `chat` came back, and its owner was told why there: it's
+    /// a chat as any other from now on, for what was asked in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure: then the next answer says it
+    /// once more.
+    pub(crate) fn chat_is_back(&self, chat: &str) -> Result<(), Error> {
         self.change_each(|stored| {
             let asked = stored.asked_in.as_mut();
             asked
-                .filter(|asked| asked.chat_id == chat && asked.deleted.is_none())
-                .map(|asked| asked.deleted = Some(title.to_owned()))
+                .filter(|asked| asked.chat_id == chat && asked.deleted.is_some())
+                .map(|asked| asked.deleted = None)
                 .is_some()
-        })
+        })?;
+        Ok(())
     }
 
     /// Writes each schedule that `change` says it changed. Its next fire and
-    /// the one that's out are left as they are, so its revision is too.
-    fn change_each(&self, mut change: impl FnMut(&mut Schedule) -> bool) -> Result<(), Error> {
+    /// the one that's out are left as they are, so its revision is too. How
+    /// many couldn't be looked at, as their records can't be read.
+    fn change_each(&self, mut change: impl FnMut(&mut Schedule) -> bool) -> Result<usize, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        let mut unread = 0;
         for id in &index {
             let Some(mut stored) = whole(&vault, id)? else {
+                unread += 1;
                 continue;
             };
             if change(&mut stored) {
                 write_json(&vault, &entry_name(id), &stored)?;
             }
         }
-        Ok(())
+        Ok(unread)
     }
 
     /// Removes a hook. Returns whether it existed.
@@ -2046,12 +2142,14 @@ impl<'a> HubDelivery<'a> {
     }
 
     /// Has `say` deliver `text` where what was `asked_in` a side chat is
-    /// answered: there, or in the main chat with none. So is what's asked for
-    /// in one that was deleted, or that can't be found as the list of them
-    /// can't be read, and then `text` says which, and no run is given it.
+    /// answered: there, or in the main chat with none. One that was deleted
+    /// comes back for it, and says so first, when it's said `in_chat` and not
+    /// on a page. What's asked for in one that can't come back, or that can't
+    /// be found as the list of them can't be read, is said in the main chat:
+    /// then `text` says which, and no run is given it.
     fn answering<T>(
         &self,
-        asked_in: Option<&AskedIn>,
+        (asked_in, in_chat): (Option<&AskedIn>, bool),
         text: &str,
         say: impl FnOnce(&HubDelivery<'_>, &str) -> T,
     ) -> T {
@@ -2066,8 +2164,8 @@ impl<'a> HubDelivery<'a> {
             aside: true,
             ..*self
         };
-        match self.sides.map(|sides| sides.answers(asked)) {
-            Some(Answers::There(side)) => {
+        match self.sides.map(|sides| sides.answers(asked, in_chat)) {
+            Some(Answers::There { side, is_back }) => {
                 let store = self.unseen.map(|store| store.beside(Some(side.id.clone())));
                 let there = HubDelivery {
                     hub: Some(&side.hub),
@@ -2075,18 +2173,25 @@ impl<'a> HubDelivery<'a> {
                     asked_apart: asked.apart,
                     ..main
                 };
+                if let Some(sides) = self.sides.filter(|_| is_back) {
+                    // One that can't be told is told at the next answer, or
+                    // is deleted again, and then this one finds that.
+                    if there.deliver_notice("local", CAME_BACK).is_ok() {
+                        sides.is_back(&side.id);
+                    }
+                }
                 say(&there, text)
             }
             Some(Answers::Unread) => say(&main, &format!("{CHATS_UNREAD}\n\n{text}")),
-            Some(Answers::Deleted(Some(title))) => {
-                let deleted = AskedIn {
-                    deleted: Some(title),
-                    ..asked.clone()
-                };
-                say(&main, &deleted.told(text))
+            Some(Answers::Deleted { title, why }) => {
+                let title = title.map_or_else(String::new, |title| format!(", “{title}”"));
+                let why = why.map_or_else(String::new, |why| format!(" {why}"));
+                say(
+                    &main,
+                    &format!("Asked in a chat you deleted{title}.{why}\n\n{text}"),
+                )
             }
-            Some(Answers::Deleted(None)) => say(&main, &format!("{CHAT_DELETED}\n\n{text}")),
-            Some(Answers::Named) | None => say(&main, text),
+            None => say(&main, &asked.told(text)),
         }
     }
 
@@ -2322,9 +2427,7 @@ impl Delivery for HubDelivery<'_> {
 
     fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
         let asked = waited.asked_in.as_ref();
-        let notice = wait_notice(waited);
-        let notice = asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice));
-        self.answering(asked, &notice, |there, notice| {
+        self.answering((asked, true), &wait_notice(waited), |there, notice| {
             there.deliver_notice(channel, notice)
         })
     }
@@ -2342,8 +2445,7 @@ impl Delivery for HubDelivery<'_> {
         };
         let notice = failure_notice(failure, self.model, reached.as_ref());
         let asked = failure.asked_in.as_ref();
-        let notice = asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice));
-        self.answering(asked, &notice, |there, notice| {
+        self.answering((asked, true), &notice, |there, notice| {
             there.deliver_notice(channel, notice)
         })
     }
@@ -2374,7 +2476,7 @@ impl Delivery for HubDelivery<'_> {
         run: Option<&str>,
         asked_in: Option<&AskedIn>,
     ) -> Result<bool, String> {
-        self.answering(asked_in, text, |there, text| {
+        self.answering((asked_in, channel == "local"), text, |there, text| {
             there.deliver_answer(channel, text, run, false)
         })
     }
@@ -2498,9 +2600,10 @@ pub(crate) fn let_go(store: &ConversationStore<'_>, hub: &LocalHub) {
 /// the list of side chats can't be read (#1494).
 pub(crate) const CHATS_UNREAD: &str = "Asked in a side chat. Your list of side chats can't be read, so it's answered here. `sudo hatchling-broker doctor` says what to do.";
 
-/// What's said above what was asked for in a side chat that was deleted, when
-/// what the owner called it isn't known.
-const CHAT_DELETED: &str = "Asked in a chat you deleted.";
+/// What a chat that was deleted says first when it comes back, as a schedule
+/// that was asked for in it answers (#1494).
+pub(crate) const CAME_BACK: &str =
+    "This chat came back because a schedule from it still answers here. What was in it is gone.";
 
 /// Why scheduled output wasn't delivered, as a parked result says it:
 /// the client took it and failed.
@@ -3220,6 +3323,7 @@ mod tests {
                     chat_id: String::from("chat-1"),
                     deleted: deleted.map(str::to_owned),
                     apart: None,
+                    back: None,
                 }),
                 ..stopped.clone()
             };
@@ -5955,7 +6059,11 @@ mod tests {
             let created = request_followup(
                 (
                     &scope,
-                    asked_in.map(|(chat, apart)| SideAsk { chat, apart }),
+                    asked_in.map(|(chat, apart)| SideAsk {
+                        chat,
+                        apart,
+                        back: None,
+                    }),
                 ),
                 &master,
                 "check again",
@@ -5975,13 +6083,22 @@ mod tests {
             chat_id: String::from("chat-1"),
             deleted: None,
             apart: Some(true),
+            back: None,
         };
         let side = |apart| Some(("chat-1", apart));
         assert_eq!(asked("run-of-side", side(true)), Some(expected.clone()));
-        store.chat_deleted("chat-1", "Taxes").unwrap();
-        // Told once: a name it had after that isn't it.
-        store.chat_deleted("chat-1", "Other").unwrap();
+        for (anew, title) in [("chat-9", "Taxes"), ("chat-8", "Other")] {
+            // Told once: a name it had after that isn't it.
+            let ids = ("chat-1", String::from(anew));
+            let told = store.chat_deleted(ids, title, ChatMemory::Shared, &[]);
+            told.unwrap();
+        }
+        expected.chat_id = String::from("chat-9");
         expected.deleted = Some(String::from("Taxes"));
+        expected.back = Some(ComesBack {
+            was: String::from("chat-1"),
+            memory: ChatMemory::Shared,
+        });
         // Each says how that chat was kept as it was asked itself (#1494).
         expected.apart = Some(false);
         assert_eq!(asked("run-after", side(false)), Some(expected));
@@ -6237,9 +6354,10 @@ mod tests {
             chat_id: String::from("chat-1"),
             deleted: None,
             apart: None,
+            back: None,
         };
-        let aside = HubDelivery::new(None).answering(None, "", |main, _| {
-            let elsewhere = main.answering(Some(&asked), "", |main, _| main.aside);
+        let aside = HubDelivery::new(None).answering((None, true), "", |main, _| {
+            let elsewhere = main.answering((Some(&asked), true), "", |main, _| main.aside);
             (main.aside, elsewhere)
         });
         assert_eq!(aside, (false, true));

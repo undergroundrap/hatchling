@@ -3,9 +3,11 @@
 // opening, renaming and deleting one. Nothing here decides what's there: a
 // chat is shown while the broker lists it, and a refusal is in its words.
 import type { CommandResult } from '../../protocol/models.js';
-import type { ChatSharing, GoneChat, SideChatList } from '../../session/side-chats.js';
+import { HIDDEN_TASK } from '../../session/attention.js';
+import type { AnswersHere, ChatSharing, GoneChat, SideChatList } from '../../session/side-chats.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
 import type { SideChatOp, SideChatView } from './protocol/generated.js';
+import { describeWhen } from './schedules.js';
 /** What a side chat shares, by the broker's word for it: a word this app doesn't know is a chat kept separate (WO-082). */
 function sharingOf(said: string): ChatSharing {
     return said === 'shared' ? 'shared' : 'separate';
@@ -104,6 +106,11 @@ export class LiveSideChats {
             return { ok: true, message: 'Side chat opened.', id: chat.chat_id };
         });
     }
+    /** The schedules that answer in the side chat `chatId`: null when it isn't listed, or they couldn't be read. */
+    schedules(chatId: string): readonly AnswersHere[] | null {
+        const its = this.#chats.find(chat => chat.chat_id === chatId)?.schedules;
+        return its?.map(({ id, called, when }) => ({ id, called: called ?? HIDDEN_TASK, when: describeWhen(when) })) ?? null;
+    }
     /** What the side chat `chatId` shares, when it's listed. */
     sharing(chatId: string): ChatSharing | null {
         const chat = this.#chats.find(other => other.chat_id === chatId);
@@ -132,9 +139,10 @@ export class LiveSideChats {
             return { ok: true, message: 'Chat renamed.', id: chat.chat_id };
         });
     }
-    async delete(chatId: string): Promise<CommandResult> {
+    /** Deletes one, and with it the schedules that `cancel` names. */
+    async delete(chatId: string, cancel: readonly string[] = []): Promise<CommandResult> {
         this.#deleting.set(chatId, true);
-        const reply = await this.#ask({ op: 'delete', chat_id: chatId });
+        const reply = await this.#ask({ op: 'delete', chat_id: chatId, ...(cancel.length > 0 ? { cancel } : {}) });
         this.#deleting.delete(chatId);
         const unsaid = this.#unsaid.find(chat => chat.chat_id === chatId);
         this.#unsaid = this.#unsaid.filter(chat => chat !== unsaid);

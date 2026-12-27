@@ -1,7 +1,7 @@
 // What the app says of the owner's side chats (WO-078): the list and what
 // each is at, what a message waits for, what asks for the owner elsewhere,
 // and what a delete takes. Over a minimal DOM.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 class FakeNode {
     childNodes = [];
@@ -30,6 +30,7 @@ class FakeElement extends FakeNode {
     }
     querySelector(what) { return what === '.main-chat-link' ? everything(this).find(node => node.getAttribute?.('class')?.includes('main-chat-link')) ?? null : null; }
     querySelectorAll() { return []; }
+    focus() { }
     remove() { }
     replaceChildren(...nodes) { this.childNodes = nodes; }
 }
@@ -59,6 +60,7 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         approvals: { pending: id => pending.filter(one => id === undefined || one.chatId === id) },
         sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, missed: id => missed[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
         navigate: (...where) => { did.push(['navigate', ...where]); },
+        render: () => { },
         toast: (...said) => { did.push(['toast', ...said]); },
         dialogs: { confirm: (title, said, go, more) => { did.push(['confirm', title, said, more.label]); go(); }, open: (title, body) => { did.push(['open', title, words(body)]); return { body, hold: on => { did.push(['held', on]); }, close: () => { did.push(['closed']); } }; } },
     };
@@ -177,6 +179,100 @@ test('what a delete takes names what wasn’t sent, and what stays', () => {
     assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, what you’ve written and not sent${unsure}`, `, the message you haven’t sent yet, what’s in its message box${unsure}`]);
     // It's the same whatever the chat shares now, as it may have been otherwise before (WO-082).
     assert.match(words(chats.deletedWords(left(), false)), /What goes: .* If it was ever separate, what was kept for this chat alone goes too\.What stays: what Hatchling remembers for all your chats, also what it learned here while this chat shared, the schedules you asked for, and files Hatchling made\. What you decided in it stays too, without its words if it was separate then or is now\. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days\. A backup made before still has the chat\.$/u);
+});
+test('a delete names the schedules that answer in the chat, and cancels them unless the owner says otherwise (#1494)', () => {
+    const its = count => Array.from({ length: count }, (_, at) => ({ id: `sch-${at}`, called: `Task ${at + 1}`, when: 'Every day at 09:00 (UTC)' }));
+    const told = [];
+    const shown = count => chats.deletedSchedules(its(count), isOn => { told.push(isOn); });
+    assert.equal(shown(0), null, 'with none, it’s as it always was');
+    const rows = node => everything(node).filter(one => one.tagName === 'li').map(words);
+    const task = at => `Task ${at}Every day at 09:00 (UTC)`;
+    assert.deepEqual([1, 3, 4, 40].map(count => rows(shown(count))), [[task(1)], [task(1), task(2), task(3)], [task(1), task(2), task(3), 'and 1 more'], [task(1), task(2), task(3), 'and 37 more']]);
+    assert.match(words(shown(1)), /^This schedule answers in it:.*Cancel it tooIf you keep it, this chat comes back, empty, with the next answer\.$/u);
+    assert.match(words(shown(4)), /^These 4 schedules answer in it:.*Cancel them tooIf you keep them, this chat comes back, empty, with the next answer\.$/u);
+    const box = everything(shown(2)).find(one => one.tagName === 'input');
+    assert.equal(box.checked ?? box.getAttribute('checked') !== null, true, 'on till the owner says otherwise');
+    assert.deepEqual(told, []);
+    for (const isOn of [false, true]) {
+        box.checked = isOn;
+        box.handlers.get('change')({});
+    }
+    assert.deepEqual(told, [false, true]);
+    assert.match(words(chats.deletedSchedules(null, () => { })), /^Hatchling couldn’t read which schedules answer in this chat\./u);
+    const left = { unsent: [], unsure: [] };
+    assert.match(words(chats.deletedWords(left, false, true)), /while this chat shared, the schedules you don’t cancel, and files/u);
+});
+test('deleting a chat asks by the schedules it has now, and cancels only those shown', async (t) => {
+    globalThis.requestAnimationFrame = run => { run(0); };
+    t.after(() => { delete globalThis.requestAnimationFrame; });
+    const its = [{ id: 'sch-1', called: 'Call Ines', when: 'Every day at 09:00 (UTC)' }, { id: 'sch-2', called: 'Rates', when: 'Every day at 10:00 (UTC)' }];
+    const pressDelete = ctx => everything(renderSidebar(ctx)).filter(one => one.tagName === 'button' && words(one) === 'Delete chat').at(-1).handlers.get('click')({ preventDefault() { }, stopPropagation() { }, currentTarget: null });
+    const ask = async (more, answer = () => { }) => {
+        const ctx = app();
+        const did = [];
+        Object.assign(ctx, { run: () => assert.fail('it goes by its port'), forgetChat: id => { did.push(['forgot', id]); }, toast: (...said) => { did.push(said); } });
+        Object.assign(ctx.sideChats, { refresh: () => { did.push('read'); return Promise.resolve(); }, mayHave: () => true, schedules: () => its, remove: (...what) => { did.push(['remove', ...what]); return Promise.resolve({ ok: true, message: 'Side chat deleted.' }); } }, more);
+        ctx.dialogs.confirm = (title, said, go, { detail }) => { did.push(title); answer(detail); go(); };
+        // Pressed twice, it's asked once.
+        pressDelete(ctx);
+        pressDelete(ctx);
+        await new Promise(resolve => setImmediate(resolve));
+        return did;
+    };
+    const asked = await ask({});
+    const id = asked.find(one => one[0] === 'remove')[1];
+    assert.deepEqual(asked, ['read', asked[1], ['remove', id, ['sch-1', 'sch-2']], ['Side chat deleted.', false], ['forgot', id]]);
+    const keeps = await ask({}, detail => {
+        const box = everything(detail).find(one => one.tagName === 'input');
+        box.checked = false;
+        box.handlers.get('change')({});
+    });
+    assert.deepEqual(keeps[2], ['remove', id, []]);
+    assert.deepEqual((await ask({ schedules: () => null }))[2], ['remove', id, []], 'what isn’t known isn’t cancelled');
+    assert.deepEqual(await ask({ mayHave: () => false }), ['read'], 'it went meanwhile');
+    const refused = await ask({ remove: () => Promise.resolve({ ok: false, message: 'No.' }) });
+    assert.deepEqual(refused.at(-1), ['No.', true], 'nothing of it is let go of');
+});
+test('that a chat’s delete is about to be asked about shows at once, is said when it takes a while, and isn’t asked once the owner went on to something else', async (t) => {
+    globalThis.requestAnimationFrame = run => { run(0); };
+    const page = { ...globalThis.document };
+    t.after(() => { delete globalThis.requestAnimationFrame; Object.assign(globalThis.document, page); });
+    const nameOf = (title, node) => everything(node).filter(one => one.tagName === 'summary' && one.getAttribute('aria-label') === `Manage chat ${title}`);
+    const busy = node => ['Taxes', 'Garden'].filter(title => nameOf(title, node).some(one => one.getAttribute('aria-busy') === 'true'));
+    const said = node => everything(node).filter(one => one.getAttribute?.('role') === 'status').map(words).join('');
+    /** Presses “Delete chat” of Garden, and has the owner do `meanwhile` before Hatchling answers: whether they're asked. */
+    const isAsked = async (meanwhile) => {
+        const ctx = app();
+        mock.timers.enable({ apis: ['setTimeout'] });
+        const drawn = [];
+        let answers;
+        ctx.render = () => { drawn.push(busy(renderSidebar(ctx))); };
+        Object.assign(ctx.sideChats, { refresh: () => new Promise(resolve => { answers = resolve; }), mayHave: () => true, schedules: () => [] });
+        ctx.dialogs.confirm = title => { ctx.did.push(title); };
+        everything(renderSidebar(ctx)).filter(one => one.tagName === 'button' && words(one) === 'Delete chat').at(-1).handlers.get('click')({ preventDefault() { }, stopPropagation() { }, currentTarget: null });
+        assert.deepEqual(drawn, [['Garden']], 'its own row alone, at once');
+        assert.equal(said(renderSidebar(ctx)), '', 'an answer that comes at once is all there is to hear');
+        await meanwhile(ctx);
+        answers();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(drawn.at(-1), [], 'and no longer');
+        assert.equal(said(renderSidebar(ctx)), '');
+        Object.assign(globalThis.document, page);
+        mock.timers.reset();
+        return ctx.did.length === 1;
+    };
+    assert.equal(await isAsked(ctx => {
+        mock.timers.tick(100);
+        assert.equal(said(renderSidebar(ctx)), 'Looking up which schedules answer in “Garden”.');
+    }), true);
+    assert.equal(await isAsked(ctx => { ctx.ui.chatId = 'chat-taxes'; }), false, 'another chat');
+    assert.equal(await isAsked(ctx => { ctx.ui.route = 'settings'; }), false, 'another page');
+    /** The page has one thing open, which `matches` these, as a browser says. */
+    const opens = (...matches) => () => { globalThis.document.querySelector = what => what.split(', ').some(one => matches.includes(one)) ? {} : null; };
+    assert.equal(await isAsked(opens('dialog', 'dialog[open]', 'dialog:modal')), false, 'a dialog');
+    assert.equal(await isAsked(opens('details.menu', 'details.menu[open]')), false, 'a menu');
+    assert.equal(await isAsked(opens('dialog', 'dialog[open]')), true, 'the side panel is a dialog too, and stays open beside the chat');
+    assert.equal(await isAsked(() => { globalThis.document.activeElement = { matches: what => what.split(', ').includes('textarea') }; }), false, 'a box they write in');
 });
 test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {
     const none = app(), some = app();

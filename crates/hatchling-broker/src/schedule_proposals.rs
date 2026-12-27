@@ -21,7 +21,7 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::approval_board::{ScheduleCreate, board};
 use crate::approvals::{Refusal, Requested};
-use crate::schedule_ops::SideAsk;
+use crate::schedule_ops::{SealedScheduleStore, SideAsk};
 
 /// The channel a proposed schedule delivers to: the owner's chat.
 pub const CHANNEL: &str = "local";
@@ -31,13 +31,14 @@ pub const CHANNEL: &str = "local";
 /// `config`: what the agent is told.
 #[must_use]
 pub fn propose(
-    config: &Config,
+    (config, key): (&Config, &dyn OpensStores),
     asking: &str,
     timing: &str,
     value: &str,
     task: &str,
 ) -> ScheduleResult {
     let zone = hatchling_scheduler::system_zone().unwrap_or_else(|| String::from("UTC"));
+    note_how_it_comes_back((config, key), asking);
     propose_at(
         config,
         asking,
@@ -46,6 +47,29 @@ pub fn propose(
         Timestamp::now(),
         &zone,
     )
+}
+
+/// Notes how the side chat that session task `asking` is of comes back, when
+/// that was deleted and a schedule that was kept says so (#1494), or that
+/// nothing brings it back, when that's sure: what's asked
+/// for is that chat's then, whatever becomes of the schedule. A script is never
+/// asked for so: only a chat with the owner there can.
+fn note_how_it_comes_back((config, key): (&Config, &dyn OpensStores), asking: &str) {
+    let board = board(config);
+    let Some(chat) = board.chat_elsewhere(asking) else {
+        return;
+    };
+    let owners = config.scheduler.owners();
+    let store = SealedScheduleStore::new(&owners.root, key);
+    let (back, is_none_left) = match store.asked_now(&chat) {
+        Ok(None) => (None, store.is_all_read()),
+        Ok(asked) => (asked.filter(|asked| asked.back.is_some()), false),
+        Err(error) => {
+            tracing::error!(%error, "whether a deleted chat comes back can't be read: the card of what its run asks for doesn't say");
+            (None, false)
+        }
+    };
+    board.comes_back_as(asking, back, is_none_left);
 }
 
 /// [`propose`], at `now` on the clock of the time zone `zone`.
@@ -293,6 +317,7 @@ pub fn create(
     let mut asked = config.clone();
     asked.scheduler.asked_in = asked_in.map(|asked| asked.chat.to_owned());
     asked.scheduler.asked_apart = asked_in.is_some_and(|asked| asked.apart);
+    asked.scheduler.asked_back = asked_in.and_then(|asked| asked.back.cloned());
     let created = crate::schedule_ops::handle_schedule_op(&asked, key, &op, now, Creator::Owner);
     made(&created, when, task)
 }
@@ -403,6 +428,19 @@ fn in_list(items: &[&str]) -> String {
 mod tests {
     use super::*;
     use hatchling_core::ui::{Decision, FieldSource, UiEventBody};
+    use hatchling_vault::MasterKey;
+
+    /// [`super::propose`], from a run of no side chat: no schedule is read.
+    fn propose(
+        config: &Config,
+        asking: &str,
+        timing: &str,
+        value: &str,
+        task: &str,
+    ) -> ScheduleResult {
+        let key = MasterKey::generate().unwrap();
+        super::propose((config, &key), asking, timing, value, task)
+    }
 
     fn config(name: &str, grants: &[&str]) -> (Config, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -724,7 +762,7 @@ mod tests {
         // As the owner hears it, for a time that passed while it waited.
         let (mut config, dir) = config("why-not", &["localhost:11434"]);
         config.scheduler.root = dir.join("schedules");
-        let key = hatchling_vault::MasterKey::generate().unwrap();
+        let key = MasterKey::generate().unwrap();
         let grants: Vec<ScheduleGrant> = crate::held_grants(&config).into_iter().collect();
         assert_eq!(
             create(
@@ -747,7 +785,7 @@ mod tests {
         let (mut config, dir) = config("create", &["localhost:11434"]);
         let schedules = dir.join("schedules");
         config.scheduler.root = schedules;
-        let key = hatchling_vault::MasterKey::generate().unwrap();
+        let key = MasterKey::generate().unwrap();
         assert!(matches!(
             propose(&config, "task-1", "every", "15m", "Check the oven."),
             ScheduleResult::Proposed { .. }

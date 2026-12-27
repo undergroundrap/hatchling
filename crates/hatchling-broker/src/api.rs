@@ -239,39 +239,36 @@ impl Api {
         if let Some(resumed) = resumed {
             crate::conversation_store::show(&self.bus, resumed);
         }
-        for side in sides.map(SideChats::all).unwrap_or_default() {
-            crate::api_ops::keep_side_for_the_app(&side, &self.bus);
-            crate::conversation_store::show_side(&self.bus, &side);
-        }
-        // A conversation the chat doesn't resume is a new one to the
-        // Library too, so what was handed over before isn't grouped with it
-        // (WO-043).
-        if hub.is_some() {
-            static LIBRARY_START: std::sync::Once = std::sync::Once::new();
-            crate::library::at_start(
-                &LIBRARY_START,
-                config,
-                key,
-                crate::conversation_store::goes_on(resumed),
-            );
-        }
-        // What the owner is asked to approve, and what they decided, go
-        // out on this stream (WO-027).
-        crate::approval_board::board(config).attach(Arc::clone(&self.bus));
-        if config.scheduler.enabled() {
-            crate::approval_board::board(config).keep_decisions(config.scheduler.decisions_log());
-        }
-        // A lasting wish kept at night that no app was sent before the broker
-        // stopped is told now (WO-081).
-        let memories = config.clone();
-        self.bus
-            .tells_of_memories(Box::new(move |id| crate::memory_told::told(&memories, id)));
-        crate::memory_told::tell(config);
-        // So do the agent's browsers, for the owner to watch and stop
-        // (WO-029).
-        crate::browser_board::board(config).attach(Arc::clone(&self.bus));
-        // So does each scheduled run's start and end.
-        crate::app_stream::stream(config).attach(Arc::clone(&self.bus));
+        on_the_stream(config, &self.bus, sides, || {
+            // A conversation the chat doesn't resume is a new one to the
+            // Library too, so what was handed over before isn't grouped with it
+            // (WO-043).
+            if hub.is_some() {
+                static LIBRARY_START: std::sync::Once = std::sync::Once::new();
+                crate::library::at_start(
+                    &LIBRARY_START,
+                    config,
+                    key,
+                    crate::conversation_store::goes_on(resumed),
+                );
+            }
+            // What the owner is asked to approve, and what they decided, go
+            // out on this stream (WO-027).
+            crate::approval_board::board(config).attach(Arc::clone(&self.bus));
+            if config.scheduler.enabled() {
+                crate::approval_board::board(config)
+                    .keep_decisions(config.scheduler.decisions_log());
+            }
+            // A lasting wish kept at night that no app was sent before the broker
+            // stopped is told now (WO-081).
+            let memories = config.clone();
+            self.bus
+                .tells_of_memories(Box::new(move |id| crate::memory_told::told(&memories, id)));
+            crate::memory_told::tell(config);
+            // So do the agent's browsers, for the owner to watch and stop
+            // (WO-029).
+            crate::browser_board::board(config).attach(Arc::clone(&self.bus));
+        });
         // What the log holds already is on the stream before anyone is let
         // in, or it would come to them as news (#1409).
         let mut follower = Follower::new(self.log.clone());
@@ -699,6 +696,28 @@ fn write_out(writer: &Mutex<UnixStream>, frame: &[u8]) -> Result<(), Error> {
 /// is sent, and the connection is as it was.
 fn send(writer: &Mutex<UnixStream>, response: &UiResponse) -> Result<(), Error> {
     encoded(response)?.map_or(Ok(()), |frame| write_out(writer, &frame))
+}
+
+/// Shows what's said in each of the side chats `sides` on `bus`, and what was
+/// said there before, and then each scheduled run's start and end. One that a
+/// schedule has come back `meanwhile` is shown too (#1494). One that comes back
+/// after this is put there by that.
+pub(crate) fn on_the_stream(
+    config: &Config,
+    bus: &Arc<Bus>,
+    sides: Option<&SideChats<'_>>,
+    meanwhile: impl FnOnce(),
+) {
+    let all = || sides.map(SideChats::all).unwrap_or_default();
+    for side in all() {
+        crate::api_ops::keep_side_for_the_app(&side, bus);
+        crate::conversation_store::show_side(bus, &side);
+    }
+    meanwhile();
+    crate::app_stream::stream(config).attach(Arc::clone(bus));
+    for side in all() {
+        crate::api_ops::keep_side_for_the_app(&side, bus);
+    }
 }
 
 #[cfg(test)]

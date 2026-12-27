@@ -2,6 +2,7 @@ import { setFloatingMenuOpen } from './floating.js';
 import type { IconName } from '../protocol/models.js';
 import { h } from './dom.js';
 import { icon } from './icons.js';
+import { workingMark } from './working-mark.js';
 export function button(label: string, handler: () => void, options: {
     icon?: IconName;
     variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'link';
@@ -58,7 +59,7 @@ export function infoRow(title: string, subtitle: string, leading: IconName, acti
     return h('div', { class: 'info-row' }, h('span', { class: 'row-icon' }, icon(leading, 20)), h('div', { class: 'row-copy' }, h('span', { class: 'row-title' }, title), subtitle ? h('span', { class: 'row-description muted text-small' }, subtitle) : null), action);
 }
 let nextMenuId = 0;
-/** `key` is the button's own id, which it's found by once the page is drawn again: its label may change with what it's of. */
+/** `key` is the button's own id, which it's found by once the page is drawn again: its label may change with what it's of. `isBusy`: what was chosen in it is on its way. */
 export function menu(label: string, actions: readonly {
     label: string;
     icon: IconName;
@@ -66,10 +67,10 @@ export function menu(label: string, actions: readonly {
     danger?: boolean;
     disabled?: boolean;
     separatorBefore?: boolean;
-}[], key?: string): HTMLElement {
+}[], key?: string, isBusy = false): HTMLElement {
     const id = `action-menu-${++nextMenuId}`;
     const details = h('details', { class: 'menu' });
-    const summary = h('summary', { id: key, class: 'icon-button', 'aria-label': label, 'aria-expanded': 'false', 'aria-controls': id, 'data-tooltip': label, title: label }, icon('more'));
+    const summary = h('summary', { id: key, class: 'icon-button', 'aria-label': label, 'aria-expanded': 'false', 'aria-controls': id, 'data-tooltip': label, title: label, 'aria-busy': isBusy ? true : undefined }, isBusy ? workingMark() : icon('more'));
     const content = h('div', { class: 'menu-popover', id, role: 'group', 'aria-label': `${label} actions` });
     for (const [index, item] of actions.entries()) {
         if (index > 0 && item.separatorBefore)

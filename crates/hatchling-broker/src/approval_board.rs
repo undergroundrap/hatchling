@@ -38,7 +38,7 @@ use hatchling_core::ui::{
     DecisionRecord, DecisionRejection, FieldSource, GrantScope, UiEventBody,
 };
 use hatchling_core::{ActivationProposal, ApprovalRefusal, ArtifactResult};
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{AskedIn, Timestamp};
 use hatchling_vault::OpensStores;
 use serde_json::json;
 
@@ -270,6 +270,14 @@ struct Chats {
     /// The one that each request of such a task is of which was asked in the
     /// main chat: what it asks for is that chat's all the same.
     from: BTreeMap<String, String>,
+    /// How the deleted chat that each of those tasks and requests is of comes
+    /// back, when it does.
+    back: BTreeMap<String, AskedIn>,
+    /// Those of these tasks whose chat nothing brings back, for sure.
+    gone: BTreeSet<String>,
+    /// Those that were deleted and aren't all removed yet: a schedule of one
+    /// may still be told how it comes back.
+    going: BTreeSet<String>,
     /// Whether which there are couldn't be read: one that isn't among them may
     /// be there.
     unread: bool,
@@ -284,6 +292,9 @@ impl Chats {
             apart: BTreeSet::new(),
             later: BTreeMap::new(),
             from: BTreeMap::new(),
+            back: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            going: BTreeSet::new(),
             unread: false,
         }
     }
@@ -291,11 +302,26 @@ impl Chats {
     /// Side chat `id` isn't there any more: what was asked in it.
     fn forget(&mut self, id: &str) -> Vec<String> {
         self.live.remove(id);
+        self.going.insert(id.to_owned());
         let later = &self.later;
         self.tasks
             .retain(|task, chat| chat != id || !later.contains_key(task));
         let asked = self.asked.iter().filter(|(_, chat)| *chat == id);
         asked.map(|(request, _)| request.clone()).collect()
+    }
+
+    /// What the main chat's card says of the chat that isn't there, which
+    /// `task` is of: no more than is sure.
+    fn said_of(&self, task: &str) -> &'static str {
+        if self.unread {
+            FROM_UNREAD
+        } else if self.back.contains_key(task) {
+            FROM_DELETED
+        } else if self.gone.contains(task) {
+            FROM_GONE
+        } else {
+            FROM_ELSEWHERE
+        }
     }
 
     /// The side chat that what `task` asks for is of, and that it's asked in,
@@ -318,6 +344,8 @@ impl Drop for AsksIn {
         chats.tasks.remove(&self.task);
         chats.apart.remove(&self.task);
         chats.later.remove(&self.task);
+        chats.back.remove(&self.task);
+        chats.gone.remove(&self.task);
     }
 }
 
@@ -499,7 +527,62 @@ impl Board {
 
     /// There's a side chat `id` (WO-078): what its runs ask is asked there.
     pub fn chat_opened(&self, id: &str) {
-        self.chats().live.insert(id.to_owned());
+        let mut chats = self.chats();
+        chats.live.insert(id.to_owned());
+        // From here on it's a chat as any other: never one to be made again.
+        for back in chats.back.values_mut().filter(|back| back.chat_id == id) {
+            back.deleted = None;
+        }
+    }
+
+    /// The side chat `id` is being deleted, and comes back as `now` says
+    /// (#1494): so it does for what waits for the owner.
+    pub(crate) fn chat_moved(&self, id: &str, now: &AskedIn) {
+        let mut chats = self.chats();
+        for back in chats.back.values_mut().filter(|back| back.chat_id == id) {
+            *back = now.clone();
+        }
+    }
+
+    /// The side chat that session task `asking` is of, when that isn't there.
+    pub(crate) fn chat_elsewhere(&self, asking: &str) -> Option<String> {
+        if !self.is_from_elsewhere(asking) {
+            return None;
+        }
+        self.chats().of(asking).cloned()
+    }
+
+    /// The deleted side chat `id` is all removed, unless it `still_goes`: then
+    /// the next start does the rest.
+    pub(crate) fn chat_goes(&self, id: &str, still_goes: bool) {
+        let mut chats = self.chats();
+        if still_goes {
+            chats.going.insert(id.to_owned());
+        } else {
+            chats.going.remove(id);
+        }
+    }
+
+    /// The chat that session task `asking` is of was deleted, and its schedules
+    /// say that it comes back so (#1494). With none, `is_none_left` when it's
+    /// sure that no schedule is of it: what waits for the owner may bring it
+    /// back all the same, and then this does too.
+    pub(crate) fn comes_back_as(&self, asking: &str, back: Option<AskedIn>, is_none_left: bool) {
+        let mut chats = self.chats();
+        chats.back.remove(asking);
+        chats.gone.remove(asking);
+        let Some(chat) = chats.of(asking).cloned() else {
+            return;
+        };
+        let back = back.or_else(|| chats.back.values().find(|back| back.is_of(&chat)).cloned());
+        if let Some(mut back) = back {
+            if chats.live.contains(&back.chat_id) {
+                back.deleted = None;
+            }
+            chats.back.insert(asking.to_owned(), back);
+        } else if is_none_left && !chats.going.contains(&chat) {
+            chats.gone.insert(asking.to_owned());
+        }
     }
 
     /// The side chats there are, by id.
@@ -595,11 +678,13 @@ impl Board {
 
     /// The side chat that what request `id` asks to have done later is of, and
     /// whether that was kept separate: the one it was asked in, or that the
-    /// main chat asked it for (#1494). None for the main chat's own.
-    fn origin(&self, id: &str) -> Option<(String, bool)> {
+    /// main chat asked it for (#1494), and how that one comes back. None for
+    /// the main chat's own.
+    fn origin(&self, id: &str) -> Option<(String, bool, Option<AskedIn>)> {
         let chats = self.chats();
         let chat = chats.asked.get(id).or_else(|| chats.from.get(id))?;
-        Some((chat.clone(), chats.apart.contains(id)))
+        let back = chats.back.get(id).cloned();
+        Some((chat.clone(), chats.apart.contains(id), back))
     }
 
     /// Notes which chat `card` was asked in, and says it on the card.
@@ -623,22 +708,28 @@ impl Board {
             apart,
             later,
             from,
+            back,
             ..
         } = &mut *chats;
         // No more of these than the ledger has requests.
         for of in [&mut *asked, &mut *from] {
             of.retain(|id, _| self.approvals.get(id).is_some());
         }
-        apart.retain(|of| {
+        let is_known = |of: &String| {
             [&*tasks, &*later, &*asked, &*from]
                 .iter()
                 .any(|known| known.contains_key(of))
-        });
+        };
+        apart.retain(is_known);
+        back.retain(|of, _| is_known(of));
         let id = card.confirmation_id.clone();
         if apart.contains(&task) {
             apart.insert(id.clone());
         }
         if !tasks.contains_key(&task) {
+            if let Some(how) = back.get(&task).cloned() {
+                back.insert(id.clone(), how);
+            }
             from.insert(id, chat);
             return true;
         }
@@ -1103,9 +1194,7 @@ impl Board {
     /// isn't there, the main chat's card says that it's from there.
     fn answers_there(&self, asking: &str) -> Option<ConfirmationField> {
         let (label, value) = if self.is_from_elsewhere(asking) {
-            let is_unread = self.chats().unread;
-            let from = if is_unread { FROM_UNREAD } else { FROM_DELETED };
-            ("Where it's from", from)
+            ("Where it's from", self.chats().said_of(asking))
         } else {
             self.chats().of(asking)?;
             ("Where it answers", "In the side chat that asks for it.")
@@ -1564,9 +1653,15 @@ const ONLY_WHATS_HERE: &str =
     "Only what's written here. Nothing remembered in any chat is given to it.";
 
 /// Where scheduled work is from that a deleted side chat's run asks for in the
-/// main chat (#1494).
-const FROM_DELETED: &str =
-    "From a side chat you deleted, by work you had scheduled there. It answers in the main chat.";
+/// main chat (#1494), when a schedule that was kept brings that chat back.
+const FROM_DELETED: &str = "From a side chat you deleted, by work you had scheduled there. That chat comes back for its answer, if there's room for one more side chat.";
+
+/// The same, when whether it comes back isn't known: a schedule that was kept
+/// may not say so yet, or can't be read.
+const FROM_ELSEWHERE: &str = "From a side chat you deleted, by work you had scheduled there.";
+
+/// The same, when it's sure that nothing brings that chat back.
+const FROM_GONE: &str = "From a side chat you deleted, by work you had scheduled there. Nothing brings that chat back. It answers in the main chat.";
 
 /// The same, when whether the chat is there isn't known.
 const FROM_UNREAD: &str = "From a side chat, by work you had scheduled there. Your list of side chats can't be read, so it's asked here. It answers in that chat once that can be read, and in the main chat until then.";
@@ -2275,9 +2370,10 @@ pub fn run_approved(
         Approved::Schedule(asked) => {
             let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
             let origin = board.origin(id);
-            let asked_in = origin.as_ref().map(|(chat, apart)| SideAsk {
+            let asked_in = origin.as_ref().map(|(chat, apart, back)| SideAsk {
                 chat,
                 apart: *apart,
+                back: back.as_ref(),
             });
             return settled(
                 claim,

@@ -171,6 +171,21 @@ impl AppStream {
         true
     }
 
+    /// The side chat `side`, deleted before, is there again (#1494): the apps
+    /// are told what's said in it, and that the list changed. With none
+    /// attached yet, it's among those that are there when one is.
+    pub(crate) fn opens_chat(&self, side: &crate::conversation_store::side::Side) {
+        let bus = self
+            .bus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(bus) = bus {
+            crate::api_ops::keep_side_for_the_app(side, &bus);
+            bus.push(Timestamp::now().to_string(), UiEventBody::ChatsChanged {});
+        }
+    }
+
     /// The side chat `id` was deleted (WO-078): no app is told anything more
     /// of it.
     pub fn forget_chat(&self, id: &str) {

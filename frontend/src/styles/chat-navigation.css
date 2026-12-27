@@ -58,6 +58,8 @@ body.has-browser-session .conversation-location { max-width: min(100%, 220px); }
 .chat-mark .unread-dot { margin: 0; }
 /* Something new in a chat that's at something too: at its mark's corner. */
 .chat-mark:not(.is-new) .unread-dot { position: absolute; top: 0; right: -1px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--bg); }
+/* What was chosen in a chat's menu is on its way: seen wherever the pointer went. */
+.chat-nav-row .menu > summary[aria-busy='true'] { opacity: 1; }
 /* The way to another chat, at the end of the line that names it. */
 .chat-way { flex: 0 0 auto; margin-left: auto; }
 /* It stands right under the buttons of the last message, which the line may not come near, as one with words alone does. */
@@ -65,6 +67,13 @@ body.has-browser-session .conversation-location { max-width: min(100%, 220px); }
 .waits-for { min-width: 0; overflow-wrap: anywhere; }
 .delete-chat-words { display: grid; gap: 10px; margin-top: 10px; color: var(--muted); line-height: 1.6; }
 .delete-chat-words strong { color: var(--text); }
+/* The schedules that answer in the chat being deleted: a few by name, and whether they go too. */
+.delete-chat-schedules { display: grid; gap: var(--space-2); margin-top: 10px; line-height: 1.6; }
+.delete-chat-schedules > ul { display: grid; gap: var(--space-1); margin: 0; padding-inline-start: 1.2em; }
+.delete-chat-schedules li { overflow-wrap: anywhere; }
+.delete-chat-schedules li > span { margin-inline-start: var(--space-2); color: var(--muted); }
+.delete-chat-schedules > label { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+#delete-chat-kept { color: var(--muted); }
 /* What a side chat shares (WO-082): the choice, what it keeps, and the quiet word beside a separate one's name. */
 .chat-separate { flex-shrink: 0; color: var(--muted); font-size: var(--text-xs); }
 .chat-separate.button { color: var(--muted); }

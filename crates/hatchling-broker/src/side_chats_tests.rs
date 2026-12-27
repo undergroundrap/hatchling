@@ -107,7 +107,7 @@ fn side_chats_are_opened_named_and_found_again() {
     chats.rename(&first.id, "Taxes 2026").unwrap();
     let unknown = format!("{PREFIX}{}", "0".repeat(64));
     assert_eq!(chats.rename(&unknown, "x"), Err(Refused::Unknown));
-    assert_eq!(chats.remove(&unknown), Err(Refused::Unknown));
+    assert_eq!(chats.remove(&unknown, &[]), Err(Refused::Unknown));
     let again = SideChats::at_start(&config, &key, &hub());
     assert_eq!(ids(&again), [first.id, second.id]);
     assert_eq!(titles(&store), ["Taxes 2026", "Trip \u{1f600}"]);
@@ -124,7 +124,7 @@ fn the_main_chat_cant_be_named_or_removed() {
     let before = files(&config);
     for id in ["", "local", "main"] {
         assert_eq!(chats.rename(id, "x"), Err(Refused::Unknown));
-        assert_eq!(chats.remove(id), Err(Refused::Unknown));
+        assert_eq!(chats.remove(id, &[]), Err(Refused::Unknown));
         assert!(!is_id(id));
     }
     assert!(store.remove_side_chat().is_err());
@@ -232,7 +232,7 @@ fn the_main_chats_entries_never_change_for_a_side_chat() {
     fill(&of(&config, &key, &side.id), "said beside again");
     let again = SideChats::at_start(&config, &key, &hub());
     assert!(same());
-    again.remove(&side.id).unwrap();
+    again.remove(&side.id, &[]).unwrap();
     again.finish(&side.id);
     assert!(same());
     let mut left = files(&config);
@@ -331,9 +331,9 @@ fn a_removed_side_chat_leaves_nothing() {
     }
     let others = left_of(&config, &stays.id);
     assert_eq!(gone.hub.inject(message("waits")), IngressEvent::Queued);
-    chats.remove(&gone.id).unwrap();
+    chats.remove(&gone.id, &[]).unwrap();
     assert!(gone.is_going() && !stays.is_going());
-    assert_eq!(chats.remove(&gone.id), Err(Refused::Unknown));
+    assert_eq!(chats.remove(&gone.id, &[]), Err(Refused::Unknown));
     assert_eq!(chats.rename(&gone.id, "x"), Err(Refused::Unknown));
     assert_eq!(gone.hub.inject(message("late")), IngressEvent::Refused);
     assert_eq!(gone.hub.queued(), 0);
@@ -378,7 +378,7 @@ fn a_removal_cut_short_is_finished_at_the_next_start() {
         let chats = SideChats::at_start(&config, &key, &hub());
         let id = chats.open("half gone").unwrap().id;
         fill(&of(&config, &key, &id), "x");
-        chats.remove(&id).unwrap();
+        chats.remove(&id, &[]).unwrap();
         for name in left_of(&config, &id).iter().take(gone) {
             std::fs::remove_file(config.scheduler.conversation.join(name)).unwrap();
         }
@@ -406,7 +406,7 @@ fn a_start_with_no_chat_finishes_a_removal_too() {
         of(&config, &key, id).start_afresh().unwrap();
     }
     let kept_of = left_of(&config, &stays.id);
-    chats.remove(&gone.id).unwrap();
+    chats.remove(&gone.id, &[]).unwrap();
     assert!(SideChats::starting(&config, &key, None).is_none());
     assert_eq!(left_of(&config, &gone.id), [""; 0]);
     assert_eq!(titles(&store), ["stays"]);
@@ -449,13 +449,16 @@ fn a_removal_that_fails_is_tried_at_the_next_start() {
     let chats = SideChats::at_start(&config, &key, &hub());
     let side = chats.open("a").unwrap();
     fail_next(Step::TempWrite);
-    assert!(matches!(chats.remove(&side.id), Err(Refused::Store(_))));
+    assert!(matches!(
+        chats.remove(&side.id, &[]),
+        Err(Refused::Store(_))
+    ));
     assert!(!side.is_going());
     assert_eq!(side.hub.inject(message("still here")), IngressEvent::Queued);
-    chats.remove(&side.id).unwrap();
+    chats.remove(&side.id, &[]).unwrap();
     // The schedules' store is there, so the next write is this one's.
     let schedules = SealedScheduleStore::new(&config.scheduler.root, &key);
-    schedules.chat_deleted("", "").unwrap();
+    schedules.chat_is_back("").unwrap();
     fail_next(Step::TempWrite);
     chats.finish(&side.id);
     assert_eq!(ids(&chats), [""; 0]);
@@ -488,7 +491,7 @@ fn a_list_that_cant_be_read_removes_nothing() {
         let refused = again.open("Another").unwrap_err();
         assert_eq!(refused, Refused::Unreadable);
         assert!(!format!("{refused:?}").contains("Private"), "{refused:?}");
-        assert_eq!(again.remove(&id), Err(Refused::Unreadable));
+        assert_eq!(again.remove(&id, &[]), Err(Refused::Unreadable));
         assert_eq!(again.list(), Err(Refused::Unreadable));
         assert_eq!(files(&config), before);
         assert_eq!(main.resume().unwrap().earlier, ["in main"]);
@@ -676,7 +679,7 @@ fn what_a_chat_shares_is_kept_before_its_run_is_stopped() {
     let unknown = format!("{PREFIX}{}", "0".repeat(64));
     let none = chats.set_memory(&unknown, ChatMemory::Shared);
     assert_eq!(none, Err(Refused::Unknown));
-    chats.remove(&side.id).unwrap();
+    chats.remove(&side.id, &[]).unwrap();
     let going = chats.set_memory(&side.id, ChatMemory::Shared);
     assert_eq!(going, Err(Refused::Unknown));
 }
@@ -886,7 +889,7 @@ fn what_a_chat_kept_for_itself_goes_with_it() {
             std::fs::write(talk.join(piece), b"cut short").unwrap();
         }
     }
-    chats.remove(&gone).unwrap();
+    chats.remove(&gone, &[]).unwrap();
     chats.finish(&gone);
     assert_eq!(left_of(&config, &gone), [""; 0]);
     let left = left_of(&config, &stays);

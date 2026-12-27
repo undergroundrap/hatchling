@@ -221,6 +221,10 @@ pub struct SchedulerConfig {
     /// run (WO-082), or was as its schedule was asked: what it asks for is of
     /// that chat then.
     pub asked_apart: bool,
+    /// Beside them, how that chat comes back, when it was deleted by the time
+    /// this was asked for (#1494). Only for what the owner approved, by
+    /// [`crate::schedule_proposals::create`]: a run's session never has it.
+    pub asked_back: Option<hatchling_scheduler::AskedIn>,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -318,6 +322,7 @@ impl SchedulerConfig {
             .map(|chat| crate::schedule_ops::SideAsk {
                 chat,
                 apart: self.asked_apart,
+                back: self.asked_back.as_ref(),
             })
     }
 
@@ -337,6 +342,7 @@ impl SchedulerConfig {
             side_chat: None,
             asked_in: None,
             asked_apart: false,
+            asked_back: None,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -1658,6 +1664,7 @@ fn parse_scheduler(
         side_chat: None,
         asked_in: None,
         asked_apart: false,
+        asked_back: None,
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,

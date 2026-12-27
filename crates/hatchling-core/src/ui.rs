@@ -2023,6 +2023,11 @@ pub enum SideChatOp {
     Delete {
         /// The side chat.
         chat_id: String,
+        /// The schedules that answer in it to cancel with it (#1494), by their
+        /// ids: each that the owner was shown and chose. One that isn't named
+        /// goes on, and has the chat come back, empty, as it next answers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cancel: Vec<String>,
     },
 }
 
@@ -2041,6 +2046,24 @@ pub struct SideChatView {
     /// the list with a word of a later version in it.
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub memory: ChatMemory,
+    /// The schedules that answer in it (#1494), in a list alone: none said
+    /// when they can't be read, or as only this chat was told of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<Vec<ChatSchedule>>,
+}
+
+/// A schedule that answers in a side chat (v50, #1494).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ChatSchedule {
+    /// Its id, for [`SideChatOp::Delete`].
+    pub id: String,
+    /// What it's called: the start of its task, or its script's name. None
+    /// when an agent wrote the task and the owner wasn't shown it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<String>,
+    /// When it fires, which tells one that isn't named from another.
+    pub when: ScheduleSpec,
 }
 
 /// Why a [`SideChatOp`] wasn't done. Nothing changed.
@@ -6786,10 +6809,9 @@ mod tests {
         );
     }
 
-    /// The four things the owner does with side chats, and every answer
-    /// (WO-078).
+    /// The five things the owner does with side chats (WO-078).
     #[test]
-    fn side_chats_travel_as_their_ops_and_results() {
+    fn side_chats_travel_as_their_ops() {
         let title = || s("Trip");
         let id = || s("chat-1");
         for (op, wire) in [
@@ -6816,8 +6838,19 @@ mod tests {
                 json!({"op": "set_memory", "chat_id": "chat-1", "memory": "separate"}),
             ),
             (
-                SideChatOp::Delete { chat_id: id() },
+                SideChatOp::Delete {
+                    chat_id: id(),
+                    cancel: Vec::new(),
+                },
                 json!({"op": "delete", "chat_id": "chat-1"}),
+            ),
+            // With the schedules to cancel with it (#1494).
+            (
+                SideChatOp::Delete {
+                    chat_id: id(),
+                    cancel: vec![s("sch-1")],
+                },
+                json!({"op": "delete", "chat_id": "chat-1", "cancel": ["sch-1"]}),
             ),
         ] {
             pinned(
@@ -6825,12 +6858,47 @@ mod tests {
                 &json!({"action": "manage_chats", "op": wire}),
             );
         }
-        let chat = || SideChatView {
+    }
+
+    /// Every answer to those. The list says which schedules answer in a chat
+    /// (#1494), none being said when that isn't known.
+    #[test]
+    fn side_chats_travel_as_what_became_of_them() {
+        let id = || s("chat-1");
+        let with = |schedules| SideChatView {
             chat_id: id(),
-            title: title(),
+            title: s("Trip"),
             opened_at: 5,
             memory: ChatMemory::Shared,
+            schedules,
         };
+        let when = ScheduleSpec::Cron {
+            expr: s("0 9 * * *"),
+            tz: s("UTC"),
+        };
+        let its = |id: &str, called: Option<&str>| ChatSchedule {
+            id: s(id),
+            called: called.map(s),
+            when: when.clone(),
+        };
+        let nine = json!({"every": "cron", "expr": "0 9 * * *", "tz": "UTC"});
+        let mut listed =
+            json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5, "memory": "shared"});
+        pinned(&with(None), &listed);
+        for (schedules, wire) in [
+            (vec![], json!([])),
+            (
+                vec![its("sch-1", Some("Call")), its("sch-2", None)],
+                json!([
+                    {"id": "sch-1", "called": "Call", "when": nine},
+                    {"id": "sch-2", "when": nine},
+                ]),
+            ),
+        ] {
+            let _ = listed.as_object_mut().unwrap().insert(s("schedules"), wire);
+            pinned(&with(Some(schedules)), &listed);
+        }
+        let chat = || with(None);
         let view =
             json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5, "memory": "shared"});
         for (outcome, wire) in [
@@ -6871,13 +6939,12 @@ mod tests {
             (SideChatRefusal::Off, "off"),
             (SideChatRefusal::Failed, "failed"),
         ] {
-            pinned(
-                &SideChatResult::Refused {
-                    reason,
-                    said: s("why"),
-                },
-                &json!({"result": "refused", "reason": name, "said": "why"}),
-            );
+            let refused = SideChatResult::Refused {
+                reason,
+                said: s("why"),
+            };
+            let wire = json!({"result": "refused", "reason": name, "said": "why"});
+            pinned(&refused, &wire);
         }
         for (reason, name) in [
             (ActionRefusal::NoSuchChat, "no_such_chat"),

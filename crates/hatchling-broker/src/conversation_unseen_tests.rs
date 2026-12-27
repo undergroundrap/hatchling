@@ -651,6 +651,7 @@ fn what_a_schedule_says_is_kept_with_what_its_run_read() {
         chat_id: format!("chat-{:064x}", 7),
         deleted: None,
         apart: Some(false),
+        back: None,
     };
     delivery
         .deliver_scheduled("local", "The rent is due.", Some(clean), Some(&gone))

@@ -12,14 +12,15 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use hatchling_core::ui::ChatMemory::{Separate, Shared};
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::dispatcher::PAUSED_BEFORE_START;
 use hatchling_scheduler::{
-    Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
-    Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence, OccurrenceState,
-    Parked, Past, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo,
-    Services, Store, TaskBy, TickReport, Timestamp, WaitNotice, validate, validate_followup,
-    validate_space_task,
+    Claim, ComesBack, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook,
+    InFlight, Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence,
+    OccurrenceState, Parked, Past, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule,
+    ScheduledScript, SentTo, Services, Store, TaskBy, TickReport, Timestamp, WaitNotice, validate,
+    validate_followup, validate_space_task,
 };
 
 /// An in-memory store.
@@ -398,7 +399,10 @@ impl Delivery for FakeDelivery {
         asked_in: Option<&hatchling_scheduler::AskedIn>,
     ) -> Result<bool, String> {
         self.asked_in.borrow_mut().push(asked_in.cloned());
-        self.deliver_answer(channel, text, run, false)
+        // As the broker's does in the main chat: which chat it's of is said
+        // by whoever delivers it.
+        let text = asked_in.map_or_else(|| text.to_owned(), |asked| asked.told(text));
+        self.deliver_answer(channel, &text, run, false)
     }
 
     fn deliver(&self, channel: &str, text: &str) -> Result<(), String> {
@@ -1259,6 +1263,7 @@ fn after_an_hour_short_of_memory_fires_start_all_the_same() {
         chat_id: String::from("chat-1"),
         deleted: None,
         apart: None,
+        back: None,
     };
     if let Some(schedule) = world.store.schedules.borrow_mut().get_mut("sch-1") {
         schedule.asked_in = Some(aside.clone());
@@ -1988,11 +1993,28 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
     let named = "Asked in a chat you deleted, “Taxes”.\n\nthe summary";
     // Whether its chat was separate goes with it, also when that isn't known.
     let expected = [
-        (None, "the summary", None, Past::Unknown),
-        (Some("Taxes"), named, Some(false), Past::Shared),
+        (None, "the summary", None, None, Past::Unknown),
+        (
+            Some("Taxes"),
+            named,
+            Some(false),
+            Some(Shared),
+            Past::Shared,
+        ),
+        // It comes back separate (#1494): its runs are given what's shared no
+        // more, whatever it was as this was asked.
+        (
+            Some("Taxes"),
+            named,
+            Some(false),
+            Some(Separate),
+            Past::Apart,
+        ),
+        (Some("Taxes"), named, None, None, Past::Apart),
     ];
-    for (deleted, expected, apart, past) in expected {
-        for fails in [0, 100] {
+    for (deleted, expected, apart, memory, past) in expected {
+        // Delivered; kept, as it can't be; or as it no longer may be.
+        for (fails, revoked) in [(0, false), (100, false), (0, true)] {
             let mut world = World::new();
             world.delivery.fail = fails;
             let hourly = cron("0 * * * *", "UTC");
@@ -2001,6 +2023,10 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
                 chat_id: String::from("chat-1"),
                 deleted: deleted.map(str::to_owned),
                 apart,
+                back: memory.map(|memory| ComesBack {
+                    was: String::from("chat-0"),
+                    memory,
+                }),
             });
             let expected_in = asked.asked_in.clone();
             let mut stored = world.store.schedules.borrow_mut();
@@ -2011,9 +2037,12 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
             assert_eq!(run.side.as_deref(), Some("chat-1"));
             assert_eq!(run.past, past);
             assert!(!run.chat, "it's the schedule's run still");
+            if revoked {
+                world.held = BTreeSet::new();
+            }
             world.launcher.run(0).finish(Ok("the summary"));
             world.tick("2026-09-21T13:01:00Z");
-            let said: Vec<String> = if fails == 0 {
+            let said: Vec<String> = if fails == 0 && !revoked {
                 let delivered = world.delivery.delivered.borrow();
                 delivered.iter().map(|(_, text)| text.clone()).collect()
             } else {
@@ -2022,7 +2051,8 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
             };
             assert_eq!(said, [expected]);
             let asked_in = world.delivery.asked_in.borrow();
-            assert!(!asked_in.is_empty() && asked_in.iter().all(|asked| *asked == expected_in));
+            assert_eq!(asked_in.is_empty(), revoked);
+            assert!(asked_in.iter().all(|asked| *asked == expected_in));
         }
     }
 }
@@ -2075,6 +2105,7 @@ fn a_cancelled_schedules_last_answer_names_its_deleted_chat() {
             chat_id: String::from("chat-1"),
             deleted: (!as_it_went).then(|| String::from("Taxes")),
             apart: None,
+            back: None,
         };
         asked.asked_in = Some(aside.clone());
         let mut stored = world.store.schedules.borrow_mut();
@@ -2123,6 +2154,7 @@ fn a_failure_says_which_chat_it_was_asked_in() {
             chat_id: String::from("chat-1"),
             deleted: deleted.map(str::to_owned),
             apart: None,
+            back: None,
         });
         let expected = asked.asked_in.clone();
         let mut stored = world.store.schedules.borrow_mut();
@@ -3285,6 +3317,7 @@ fn one_put_back_stays_its_chats_and_names_it_once_deleted() {
             chat_id: String::from("chat-1"),
             deleted: None,
             apart: None,
+            back: None,
         };
         asked.asked_in = Some(aside.clone());
         let _ = world.store.schedules.borrow_mut().insert("s".into(), asked);

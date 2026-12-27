@@ -480,6 +480,44 @@ test('what was said in a chat deleted here is let go of then, not only out of si
     await live.list(TAXES);
     assert.deepEqual([titles(live), live.state().messages.length], [['Main', 'Taxes'], 0]);
 });
+test('the schedules that answer in a chat are known by the list, and those named are cancelled as it’s deleted (#1494)', async () => {
+    const live = await stand(TAXES);
+    const when = { every: 'cron', expr: '0 9 * * *', tz: 'UTC' };
+    assert.deepEqual([live.port.schedules('chat-taxes'), live.port.schedules('chat-gone')], [null, null], 'they couldn’t be read, or there’s no such chat');
+    live.changed();
+    await live.list({ ...TAXES, schedules: [{ id: 'sch-1', called: 'Call Ines', when }, { id: 'sch-2', when }] }, { ...GARDEN, schedules: [] });
+    const daily = 'Every day at 09:00 (UTC)';
+    assert.deepEqual(live.port.schedules('chat-taxes'), [{ id: 'sch-1', called: 'Call Ines', when: daily }, { id: 'sch-2', called: 'Scheduled work (its task isn’t shown: you didn’t write it here)', when: daily }]);
+    assert.deepEqual(live.port.schedules('chat-garden'), []);
+    const remove = async (id, cancel, answer) => {
+        const before = live.last('schedule');
+        const doing = live.port.remove(id, cancel);
+        await flush();
+        const { op } = live.asked('delete').at(-1).action;
+        await live.outcome(live.asked('delete').at(-1), answer);
+        return { op, did: await doing, isRead: live.last('schedule') !== before };
+    };
+    const gone = id => ({ result: 'deleted', chat_id: id });
+    const did = { ok: true, message: 'Side chat deleted.' };
+    assert.deepEqual(await remove('chat-garden', [], gone('chat-garden')), { op: { op: 'delete', chat_id: 'chat-garden' }, did, isRead: false });
+    const said = 'That couldn’t be kept, so nothing changed.';
+    assert.deepEqual((await remove('chat-taxes', ['sch-1'], { result: 'refused', reason: 'failed', said })).did, { ok: false, message: said });
+    assert.deepEqual(titles(live), ['Main', 'Taxes']);
+    assert.deepEqual((await remove('chat-taxes', ['sch-1', 'sch-2'], gone('chat-taxes'))).op, { op: 'delete', chat_id: 'chat-taxes', cancel: ['sch-1', 'sch-2'] });
+    assert.deepEqual(titles(live), ['Main']);
+});
+test('a chat that comes back for a schedule is there with what was said in it (#1494)', async () => {
+    const live = await stand(TAXES);
+    live.said('chat-taxes', 'old', { author: 'user' });
+    await live.do({ type: 'chat.delete', id: 'chat-taxes' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-taxes' }));
+    // It says so first, and what's said in it can come before the list does.
+    live.changed();
+    live.said('chat-new', 'n1', { author: 'system' });
+    live.said('chat-new', 'n2');
+    await live.list({ ...TAXES, chat_id: 'chat-new' });
+    assert.deepEqual([titles(live), live.state().messages.map(({ id }) => id)], [['Main', 'Taxes'], ['n1', 'n2']]);
+    assert.deepEqual(live.port.gone(), []);
+});
 test('a delete whose answer was lost with the connection is the owner’s own', async () => {
     const live = await stand(TAXES, GARDEN);
     const lose = async (id) => { const deleting = live.adapter.execute({ type: 'chat.delete', id }); await flush(); await back(live); return (await deleting).ok; };
