@@ -97,6 +97,38 @@ fn who_speaks_is_the_owner_in_what_the_agent_writes() {
     assert!(!same(to_owner, to_me), "both are theirs");
 }
 
+/// A quote mark may stand by itself. A word is cut by its "s" only when it's
+/// long enough and doesn't end in two. "I" is "me", and "the owner's" is "my"
+/// only in what the agent writes.
+#[test]
+fn small_words_and_marks_that_stand_alone_are_read_right() {
+    let pairs = [
+        (
+            "Always put \" notes \" at the end.",
+            "Always put \" note \" at the end.",
+            false,
+        ),
+        ("Always check its price.", "Always check it price.", false),
+        ("Never order glass.", "Never order glas.", false),
+        ("Always check prices.", "Always check the price.", true),
+    ];
+    holds_both_ways(&pairs, same);
+    let by_agent = [
+        (
+            "Ask when the owner leaves.",
+            "Always ask when I leave.",
+            true,
+        ),
+        // Theirs is about another who owns something.
+        (
+            "Keep the owner's mails short.",
+            "Always keep the owner's mails short.",
+            false,
+        ),
+    ];
+    holds(&by_agent, same_by_agent);
+}
+
 /// One that corrects another isn't the same: how a name is written, and a word
 /// that's named, is what they're about.
 #[test]
