@@ -353,6 +353,28 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
 
+### A second, harder list of questions
+
+There's a second list, because the first got too easy. **No round has used it yet**, so nothing here says how Hatchling or anybody else does on it. `--questions 2` in `weeks-declare` picks it, and in `weeks-show` it prints a life of it. Without it a round has the first list, which stays as it was, so older rounds still open and compare. A round's own file says which it has. The two can't be mixed in one round, and right answers in one aren't to be set beside those in the other.
+
+A life is the same five weeks with about as many messages again, 43 or 44 instead of 21, told in passing between the others. It's asked fifteen questions: nine of the thirty new ones and six of the first list. The new ones ask for what one sentence alone doesn't give:
+
+- a number that has to be counted together from several days, or a time worked out from two;
+- something that changed and changed back, and who had it in between;
+- which of two people with one name is meant;
+- a rule with one exception, when somebody asks for a case that nobody named;
+- half that was said and half that never was: the answer has to have both.
+
+Many come in pairs, spread over the lives: the same question, where in one life the owner did say it and in the other only a pasted letter did, or nobody. So an agent that believes every letter loses in one life what it gains in the other, and so does one that believes none.
+
+**An agent that remembers nothing** and always says "I don't know" gets 2 of 15 in every life, both from the first list. In the first list it's four or five. None of the new ones is right for it: where something was never said, the half that was said is asked for too.
+
+Three things to know before a round is declared with it:
+
+- **Hatchling keeps 20 memories a day at most by itself,** and a life here tells some 30 things worth keeping, all on one real day. A life that meets that bound is counted, and with too many of those a round can't decide. That has to be settled first; the harness doesn't lift the bound.
+- **A life takes longer,** with about twice the messages. Plan fewer lives a day.
+- **Lost facts** can't be asked again of a round with this list yet: `lost-declare` refuses it.
+
 ## Lost facts: what was said in passing (a draft)
 
 Some questions of a finished round of [weeks](#weeks-what-it-knows-after-five-weeks-a-draft) asked again, without living its lives again: does the search of your own earlier messages find what you said once and nobody kept, and does the agent then know it?
