@@ -666,6 +666,11 @@ impl MemoryRun<'_, '_> {
             .map(|(number, _)| *number)
             .collect();
         sent.retain(|number, _| given.contains(number));
+        for (number, there) in &there {
+            if let Some(sent) = sent.get_mut(number) {
+                sent.run.clone_from(&there.run);
+            }
+        }
         // One given as a paste, or cut to fit, wasn't given as what they said.
         let whole = |number: &u64| {
             self.reads.snapshot.records().any(|record| {
@@ -699,15 +704,9 @@ impl MemoryRun<'_, '_> {
             })
             .ok()
             .map(|kept| {
-                let guides = |item: &hatchling_memory::MemoryItem| {
-                    item.record
-                        .as_ref()
-                        .and_then(|record| record.kind)
-                        .is_none_or(|kind| kind == hatchling_memory::MemoryKind::Guidance)
-                };
                 kept.into_iter()
                     .map(|(_, item)| item)
-                    .filter(guides)
+                    .filter(crate::memory_wish::may_guide)
                     .collect()
             });
         let late = self.state.read_to.map(|to| to.saturating_add(1));

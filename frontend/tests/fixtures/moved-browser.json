@@ -1,0 +1,935 @@
+{
+  "asked for": {
+    "after": [
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 7,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 8,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "before": [
+      {
+        "body": {
+          "chat_id": "chat-1",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "knows_no_side_chats": [
+      6,
+      7,
+      8
+    ],
+    "open": [
+      5
+    ],
+    "opened_after": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "then": {
+      "body": {
+        "frame_sequence": 2,
+        "handoff": "granted",
+        "kind": "browser_control",
+        "session_id": "web-on"
+      },
+      "seq": 9,
+      "ts": "2026-12-27T10:00:00Z",
+      "type": "event"
+    }
+  },
+  "taken over": {
+    "after": [
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 7,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 8,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 9,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 10,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "before": [
+      {
+        "body": {
+          "chat_id": "chat-1",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "knows_no_side_chats": [
+      7,
+      8,
+      9,
+      10
+    ],
+    "open": [
+      6
+    ],
+    "opened_after": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "then": {
+      "body": {
+        "frame_sequence": 2,
+        "handoff": "hand_back",
+        "kind": "browser_control",
+        "session_id": "web-on"
+      },
+      "seq": 11,
+      "ts": "2026-12-27T10:00:00Z",
+      "type": "event"
+    }
+  },
+  "handed back": {
+    "after": [
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "hand_back",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 7,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 8,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 9,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 10,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "hand_back",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 11,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 12,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "before": [
+      {
+        "body": {
+          "chat_id": "chat-1",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "hand_back",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "knows_no_side_chats": [
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "open": [
+      7
+    ],
+    "opened_after": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "then": {
+      "body": {
+        "frame_sequence": 2,
+        "handoff": "resumed",
+        "kind": "browser_control",
+        "session_id": "web-on"
+      },
+      "seq": 13,
+      "ts": "2026-12-27T10:00:00Z",
+      "type": "event"
+    }
+  },
+  "taken over and handed back": {
+    "after": [
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "hand_back",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 2,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 7,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 2,
+          "handoff": "resumed",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 8,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 9,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "chat_id": "local",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 10,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 2,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 11,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "before": [
+      {
+        "body": {
+          "chat_id": "chat-1",
+          "kind": "browser_session",
+          "last_confirmed": "",
+          "session_id": "web-on",
+          "site": "",
+          "state": "running",
+          "step": "",
+          "title": ""
+        },
+        "seq": 1,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 1,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 2,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "by": "agent",
+          "kind": "browser_action",
+          "narration": "",
+          "session_id": "web-on"
+        },
+        "seq": 3,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "takeover",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 4,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "granted",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 5,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 1,
+          "handoff": "hand_back",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 6,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "captured_at": "2026-12-27T10:00:00Z",
+          "image": null,
+          "kind": "browser_frame",
+          "sequence": 2,
+          "session_id": "web-on",
+          "title": ""
+        },
+        "seq": 7,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      },
+      {
+        "body": {
+          "frame_sequence": 2,
+          "handoff": "resumed",
+          "kind": "browser_control",
+          "session_id": "web-on"
+        },
+        "seq": 8,
+        "ts": "2026-12-27T10:00:00Z",
+        "type": "event"
+      }
+    ],
+    "knows_no_side_chats": [
+      10,
+      11
+    ],
+    "open": [
+      9
+    ],
+    "opened_after": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "then": {
+      "body": {
+        "frame_sequence": 3,
+        "handoff": "takeover",
+        "kind": "browser_control",
+        "session_id": "web-on"
+      },
+      "seq": 12,
+      "ts": "2026-12-27T10:00:00Z",
+      "type": "event"
+    }
+  }
+}

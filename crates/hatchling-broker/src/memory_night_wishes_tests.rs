@@ -866,3 +866,6 @@ fn guidance_from_a_message_that_isnt_kept_waits_for_what_came_later() {
 
 #[path = "memory_wish_sides_tests.rs"]
 mod sides;
+
+#[path = "memory_night_once_tests.rs"]
+mod once;

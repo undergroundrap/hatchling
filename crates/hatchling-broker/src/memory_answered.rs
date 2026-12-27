@@ -36,6 +36,8 @@ pub struct SentIn {
     /// that held a secret isn't kept, nor one sent while keeping was off.
     /// "Keep going." isn't either: the owner pressed a button.
     pub whole: bool,
+    /// The run that answered it, when that's known (#1511).
+    pub run: Option<String>,
 }
 
 impl SentIn {
@@ -110,6 +112,7 @@ fn sent_before(said: &str, kept: &[Message], before: u64) -> SentIn {
         messages,
         own,
         whole,
+        run: None,
     }
 }
 
@@ -313,6 +316,7 @@ const fn left_why(claim: &LoopClaim, why: Dropped) -> Option<LoopLeftWhy> {
         Dropped::Unfit => Some(LoopLeftWhy::Unfit),
         // Nothing of it is missing, or it's about the memories there are.
         Dropped::AlreadyKept
+        | Dropped::SaidTwice
         | Dropped::DifferentKinds
         | Dropped::Unknown
         | Dropped::LosesWords

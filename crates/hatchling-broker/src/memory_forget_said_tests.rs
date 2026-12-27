@@ -227,7 +227,7 @@ fn a_forget_reaches_what_schedules_told() {
     let words = [String::from(PARKING)];
     for (apart, left) in [(true, 2), (false, 1)] {
         let finds = Finds::Of {
-            here: String::from("a chat"),
+            here: format!("chat-{:064x}", 14),
             apart,
             others: BTreeSet::new(),
         };
@@ -312,13 +312,30 @@ fn a_forget_on_the_page_tells_of_what_waited() {
         let forgot = crate::memory_loop_report::handle(&owner.config, key, &op);
         assert!(matches!(forgot, KeptResult::Forgotten { .. }));
     };
-    let chat = format!("chat-{:064x}", 13);
-    board(&owner.config).chat_opened(&chat);
+    let main = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let sides = crate::conversation_store::side::SideChats::at_start(&owner.config, key, &main);
+    let chat = sides.open("Mine").unwrap().id;
     let own = with_own(&owner.config, &chat);
     asks();
+    // What a schedule said in that chat goes, as it says it (#1494).
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, key).unwrap();
+    let there = store.in_chat(Some(chat.clone()));
+    let said = crate::conversation_store::unseen::Said {
+        at: Timestamp::now().to_string(),
+        notice: false,
+        run: None,
+        text: PARKING.to_owned(),
+        asked: None,
+        from_outside: false,
+        aside: false,
+    };
+    there.hold_unseen(&said).unwrap();
+    let given = || there.schedules_said().unwrap().len();
+    assert_eq!(given(), 1);
     let before = owner.told().len();
     forgets(&format!("{chat}/{}", keeps(&own, PARKING)));
     assert_eq!((waits(), owner.told().len()), (1, before));
+    assert_eq!(given(), 0);
     forgets(&format!("user/{}", remembers(&owner, PARKING)));
     assert_eq!(waits(), 0);
     let told = owner.told().pop().unwrap();
@@ -717,7 +734,7 @@ fn proposes(
 
 /// The record of what `kept` says was kept at once.
 fn record_of(owner: &Owner, kept: &MemoryResult) -> hatchling_memory::KeptRecord {
-    let MemoryResult::Kept { id } = kept else {
+    let MemoryResult::Kept { id, .. } = kept else {
         unreachable!("it wasn't kept at once");
     };
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();

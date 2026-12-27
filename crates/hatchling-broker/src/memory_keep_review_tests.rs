@@ -294,7 +294,7 @@ fn a_correction_waits_naming_what_it_corrects_and_approved_retires_it() {
         in_chat(),
         true,
     );
-    let old = if let MemoryResult::Kept { id } = kept {
+    let old = if let MemoryResult::Kept { id, .. } = kept {
         Some(id)
     } else {
         None
@@ -327,7 +327,7 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
     let (config, dir, bus) = broker("correct-already");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",
@@ -391,7 +391,7 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",
@@ -748,7 +748,7 @@ fn a_memory_that_waits_shows_all_that_approving_it_keeps() {
     let propose = |asked: &Asked<'_>, heard| {
         propose_heard(&config, Some(&key), "task-f", asked, in_chat(), heard)
     };
-    let MemoryResult::Kept { id } =
+    let MemoryResult::Kept { id, .. } =
         propose(&Asked::about_owner("They never share files."), Heard::Clean)
     else {
         unreachable!("not kept")
@@ -1289,10 +1289,76 @@ fn kept_at_once(config: &Config, key: &MasterKey, content: &str) -> String {
         in_chat(),
         true,
     );
-    if let MemoryResult::Kept { id } = kept {
+    if let MemoryResult::Kept { id, .. } = kept {
         id
     } else {
         String::new()
+    }
+}
+
+/// Once the agent keeps what the owner wants at once, what waits on the Memory
+/// page and says the same goes from there (#1511): of this run by all it says,
+/// of others by the same words in the same order. Not when it's kept for a
+/// separate chat alone, nor for what isn't about how to work.
+#[test]
+fn what_is_kept_at_once_leaves_no_ask_for_it() {
+    let guidance = |content: &'static str| Asked {
+        kind: Some("guidance"),
+        why: Some("They said so."),
+        how_to_apply: Some("Always."),
+        ..Asked::about_owner(content)
+    };
+    let kept = "Always give temperatures in Celsius.";
+    let asks = [
+        ("Give me temperatures in Celsius from now on.", "run-1"),
+        ("Temperatures in Celsius.", RUN),
+        ("Celsius temperatures.", "run-1"),
+        ("Give temperatures in Fahrenheit.", RUN),
+    ];
+    for (at, (is_apart, guides, still)) in [
+        (false, true, [false, true, true, true]),
+        (true, true, [true; 4]),
+        (false, false, [true; 4]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut config, dir, _bus) = broker(&format!("once-{at}"));
+        // The broker's one key: what a separate chat remembers is with it.
+        let key = crate::held_keys::published().unwrap();
+        for (words, run) in asks {
+            let from = ProposedIn {
+                run: Some(String::from(run)),
+                ..in_chat()
+            };
+            let asked = guidance(words);
+            let came = propose_in(&config, Some(key), "task-a", &asked, from, false);
+            assert_eq!(came, MemoryResult::Proposed, "{at}");
+        }
+        let owners = config.clone();
+        if is_apart {
+            let chat = format!("chat-{:064x}", 1);
+            board(&config).chat_opened(&chat);
+            config.scheduler.conversation = dir.join("conversation");
+            config.memory.own = Some(crate::config::OwnMemory {
+                conversation: config.scheduler.conversation.clone(),
+                chat,
+            });
+        }
+        let asked = if guides {
+            guidance(kept)
+        } else {
+            Asked::about_owner(kept)
+        };
+        let came = propose_in(&config, Some(key), "task-b", &asked, in_chat(), true);
+        assert!(matches!(came, MemoryResult::Kept { .. }), "{at}");
+        let items = crate::review_queue::list(&owners.scheduler.owners(), key).unwrap();
+        let waits = |(words, _): (&str, &str)| {
+            let mut asked = items.iter().filter(|item| item.change == words);
+            asked.any(|item| item.state == ReviewState::Waiting)
+        };
+        assert_eq!(asks.map(waits), still, "{at}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1629,7 +1695,7 @@ fn a_correction_names_from_its_memory_as_it_is_now() {
     let (config, dir, _bus) = broker("rename");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",

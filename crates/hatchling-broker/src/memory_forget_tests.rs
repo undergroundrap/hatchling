@@ -81,7 +81,7 @@ fn keep(config: &Config, key: &dyn OpensStores, content: &str) -> String {
         in_chat(),
         true,
     );
-    let MemoryResult::Kept { id } = kept else {
+    let MemoryResult::Kept { id, .. } = kept else {
         unreachable!("{kept:?}");
     };
     id
@@ -1169,6 +1169,37 @@ fn a_memory_changed_since_it_was_read_is_not_forgotten() {
     let gone = forget_now(&config, Some(&key), (&store, &principal), &now_read, now);
     assert!(matches!(gone, Ok(Forgot::Gone)), "{gone:?}");
     assert!(forgotten_listed(&config).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The agent's forget is noted as it starts, so also when there's nothing to
+/// remove: what the owner asked to be remembered since waits (#1517).
+#[test]
+fn asked_for_with_a_forget_of_the_agents_it_waits() {
+    let (config, dir, _bus) = broker("asked-for", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let read = kept(&config).into_iter().next().unwrap();
+    let (principal, store) = store_of(&config);
+    let removed = store.remove(&principal, &MemoryScope::User, &read.id);
+    assert!(removed.unwrap());
+    let cell = "run-asked-for-forget";
+    let given = crate::conversation_taint::Given {
+        tainted: true,
+        files: false,
+        told: false,
+        said: &[],
+        answers: None,
+        held: &[],
+    };
+    crate::conversation_taint::begun(cell, given);
+    let owner = config.scheduler.owners().owner_dir();
+    let since = || crate::conversation_taint::forgot_since(cell, &owner);
+    assert!(!since());
+    let gone = forget_now(&config, Some(&key), (&store, &principal), &read, now_secs());
+    assert!(matches!(gone, Ok(Forgot::Gone)), "{gone:?}");
+    assert!(since());
+    let _ = crate::conversation_taint::ended(cell);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

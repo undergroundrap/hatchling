@@ -17,7 +17,7 @@ The owner can keep several chats ([WO-078](workorder-078-side-chats.md)), and al
 - **A separate chat is given nothing from outside it:** no memory, no goals, none of the owner's messages in other chats, no count of any of them.
 - **Nothing leaves it either.** What it keeps, it keeps for itself. No other chat's run, no night and no schedule is given it.
 - **Its own memory goes when the chat goes.** The owner sees what's there, in the chat, and can forget each.
-- **What it asks to have done later,** by a schedule or a follow-up, runs with neither memory and with no goals. The answer comes in the main chat, as every schedule's does, and the card says so.
+- **What it asks to have done later,** by a schedule or a follow-up, runs with neither memory and with no goals. The answer comes in the main chat, as every schedule's does, and the card says so. (Since [#1494](https://github.com/undergroundrap/hatchling/issues/1494) it comes in this chat, as every schedule's comes where it was asked for.)
 - **A change stops the run going in that chat** and holds from the next message.
 - **What was written and kept while a chat was separate stays with it,** also once it's shared. One press never hands over what the owner had set apart. So the agent starts afresh in a chat that shares again: it's given nothing that was said there before, and the owner still has it to read.
 

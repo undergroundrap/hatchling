@@ -587,12 +587,7 @@ fn framed(told: Told, (shown, sides): (Shown, bool)) -> Option<Vec<u8>> {
     if !shown.sends(&told.event.body) {
         return None;
     }
-    let event = if sides {
-        told.event
-    } else {
-        crate::api_ops::of_the_main_chat(told)?
-    };
-    encoded(&UiResponse::Event(event)).unwrap_or_else(|error| {
+    encoded(&UiResponse::Event(told.to(sides)?)).unwrap_or_else(|error| {
         tracing::error!(?error, "an event couldn't be sent to the app");
         None
     })

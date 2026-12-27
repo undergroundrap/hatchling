@@ -217,6 +217,10 @@ pub struct SchedulerConfig {
     /// parsed from the environment: only `scoped_config` sets it, and
     /// [`crate::schedule_proposals::create`] for what the owner approved.
     pub asked_in: Option<String>,
+    /// Beside [`Self::asked_in`], whether that chat is kept separate for this
+    /// run (WO-082), or was as its schedule was asked: what it asks for is of
+    /// that chat then.
+    pub asked_apart: bool,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -307,6 +311,16 @@ pub fn owner_dir_of(root: &Path) -> PathBuf {
 }
 
 impl SchedulerConfig {
+    /// The side chat what this session has done later is asked in, if in one.
+    pub(crate) fn side_ask(&self) -> Option<crate::schedule_ops::SideAsk<'_>> {
+        self.asked_in
+            .as_deref()
+            .map(|chat| crate::schedule_ops::SideAsk {
+                chat,
+                apart: self.asked_apart,
+            })
+    }
+
     /// Scheduling off.
     #[must_use]
     pub fn disabled() -> Self {
@@ -322,6 +336,7 @@ impl SchedulerConfig {
             subagent_depth: 0,
             side_chat: None,
             asked_in: None,
+            asked_apart: false,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -966,6 +981,12 @@ impl SkillConfig {
 }
 
 impl Config {
+    /// Whether this session's run is one of a chat kept separate (WO-082), or
+    /// of what one had done later.
+    pub(crate) const fn is_apart(&self) -> bool {
+        self.memory.own.is_some() || self.scheduler.asked_apart
+    }
+
     /// Reads and validates configuration from the process environment.
     ///
     /// # Errors
@@ -1636,6 +1657,7 @@ fn parse_scheduler(
         subagent_depth: 0,
         side_chat: None,
         asked_in: None,
+        asked_apart: false,
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,

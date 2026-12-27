@@ -97,7 +97,7 @@ fn notices(bus: &crate::api_stream::Bus) -> Vec<(String, Option<String>)> {
 }
 
 /// What the first memory kept automatically adds to its notice.
-const FIRST: &str = " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside. Change it in Settings.";
+const FIRST: &str = " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside: then only what you ask it to remember in so many words is. Change it in Settings.";
 
 /// What the owner's list says is kept.
 fn listed(config: &Config) -> Vec<Kept> {
@@ -117,7 +117,7 @@ fn listed(config: &Config) -> Vec<Kept> {
 
 /// The id a proposal kept at once was kept as.
 fn kept_as(result: &MemoryResult) -> String {
-    if let MemoryResult::Kept { id } = result {
+    if let MemoryResult::Kept { id, .. } = result {
         Some(id.clone())
     } else {
         None
@@ -208,7 +208,7 @@ fn a_chat_deleted_right_before_the_write_keeps_nothing() {
     let words = Asked::about_owner("Their cat is Pip.");
     let checked = crate::memory_proposal::check(&words, now()).unwrap();
     board.forget_chat(&id);
-    let late = super::keep_at_once(&config, &checked, &from, now());
+    let late = super::keep_at_once((&config, None), &checked, &from, now(), super::Rule::Clean);
     assert!(
         matches!(&late, MemoryResult::Unasked { reason } if reason == super::CHAT_DELETED),
         "the run isn't told that its chat is gone"

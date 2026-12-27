@@ -17,8 +17,8 @@ use hatchling_vault::{OpensStores, SealedVault, Secret};
 
 use super::{
     INDEX, MAX_SCHEDULES, SCHEDULE_ID_PREFIX, STORE, ScheduleGrant, ScheduleRefusal,
-    ScheduleResult, ScheduleSpec, SealedScheduleStore, creatable, damaged, entry_name, read_json,
-    record, secret_name, undelivered_answer, whole, write_json,
+    ScheduleResult, ScheduleSpec, SealedScheduleStore, SideAsk, creatable, damaged, entry_name,
+    read_json, record, secret_name, undelivered_answer, whole, write_json,
 };
 use crate::approved_script::ProposedScript;
 use crate::{Config, Error};
@@ -383,12 +383,12 @@ impl SealedScheduleStore<'_> {
 /// Creates the schedule of `script` that the owner approved, called `name`,
 /// at `when`, as theirs, at `now`.
 ///
-/// All it may ever do is post in their main chat: `asked_in` is the side chat
-/// it was asked in, when it was in one, which its schedule keeps (WO-078).
+/// All it may ever do is post in the chat it was asked in: `asked_in` when
+/// that was a side one, which its schedule keeps (WO-078), or their main one.
 pub fn create(
     (config, key): (&Config, &dyn OpensStores),
     when: &ScheduleSpec,
-    (name, asked_in): (&str, Option<&str>),
+    (name, asked_in): (&str, Option<SideAsk<'_>>),
     script: &ProposedScript,
     now: Timestamp,
 ) -> ScheduleResult {
@@ -423,7 +423,7 @@ pub fn create(
         ..ScheduledScript::default()
     });
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
-    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
+    schedule.asked_in = asked_in.map(|asked| store.asked_in(asked));
     match store.insert_script(&schedule, script.text().as_bytes()) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {

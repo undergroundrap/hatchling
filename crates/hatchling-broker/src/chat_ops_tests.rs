@@ -187,6 +187,11 @@ impl World<'_> {
 
     /// Has the session of `task` ask to schedule `what`: its card's id.
     fn asks_to_schedule(&self, task: &str, what: &str) -> String {
+        self.asks_to_schedule_as(task, what, false)
+    }
+
+    /// The same, from a chat kept separate if `apart`.
+    fn asks_to_schedule_as(&self, task: &str, what: &str, apart: bool) -> String {
         let daily = ScheduleSpec::Cron {
             expr: String::from("0 9 * * *"),
             tz: String::from("UTC"),
@@ -196,9 +201,28 @@ impl World<'_> {
             what,
             &[posts()],
             task,
-            false,
+            apart,
             now(),
         );
+        asked.unwrap().id
+    }
+
+    /// Has the session of `task` ask to run a script called `name` on a
+    /// schedule: its card's id.
+    fn asks_to_run_a_script(&self, task: &str, name: &str) -> String {
+        let script = crate::approved_script::ProposedScript::read(
+            "/workspace/a.py",
+            b"print('dry')\n".to_vec(),
+        );
+        let ask = crate::approval_board::ScriptAsk {
+            script: &script.unwrap(),
+            when: &daily("sch-when").when,
+            words: "every day at 9:00",
+            name,
+            before: None,
+            replaced: &[],
+        };
+        let asked = board(self.config).propose_script(&ask, task, now());
         asked.unwrap().id
     }
 
@@ -226,6 +250,15 @@ impl World<'_> {
         SealedScheduleStore::new(&self.config.scheduler.root, self.key)
             .load()
             .unwrap()
+    }
+
+    /// Removes every schedule, as the owner does.
+    fn cancels_all(&self) {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
+        for schedule in self.schedules() {
+            let owner = hatchling_scheduler::Creator::Owner;
+            assert!(store.cancel(&schedule.id, owner).unwrap());
+        }
     }
 
     /// The names of what's kept of the side chat `id`.
@@ -686,8 +719,8 @@ fn a_new_conversation_starts_in_the_chat_it_names() {
 }
 
 /// What a side chat's run asks is asked in that chat, and what came of it is
-/// said there. A schedule's card says that it answers in the main chat, and
-/// the schedule keeps which chat asked. What any other session asks is the
+/// said there. A schedule's card says that it answers there, and the schedule
+/// keeps which chat asked. What any other session asks is the
 /// main chat's.
 #[test]
 fn a_card_is_the_chats_whose_run_asked() {
@@ -706,7 +739,7 @@ fn a_card_is_the_chats_whose_run_asked() {
         assert_eq!(side.chat_id.as_ref(), Some(&id));
         let says = |card: &ConfirmationRequest| {
             let mut fields = card.fields.iter();
-            fields.any(|field| field.value == "In your main chat, not in this one.")
+            fields.any(|field| field.value == "In the side chat that asks for it.")
         };
         assert!(says(&side) && !says(&main));
         world.approves(&asked);
@@ -729,6 +762,175 @@ fn a_card_is_the_chats_whose_run_asked() {
         world.asks_to_schedule("side-task", "Something else.");
         let last = world.cards().pop().unwrap();
         assert_eq!(last.chat_id.as_deref(), Some(LOCAL_CHAT));
+    });
+}
+
+/// A yes is for the chat a schedule is asked for in (#1494): the same work
+/// asked for in another is another request, a schedule's or a script's.
+#[test]
+fn a_yes_to_a_schedule_is_for_the_chat_it_answers_in() {
+    world("ops-yes-chat", |world| {
+        let chats = [None, Some(world.open("Taxes")), Some(world.open("Trip"))];
+        let mut asked = std::collections::BTreeSet::new();
+        for (n, chat) in chats.iter().enumerate() {
+            let task = format!("yes-{n}");
+            let _asks = chat
+                .as_ref()
+                .map(|chat| board(world.config).of_chat(&task, chat));
+            for is_script in [true, false] {
+                let id = if is_script {
+                    world.asks_to_run_a_script(&task, "Rain check")
+                } else {
+                    world.asks_to_schedule(&task, "Feed the cat.")
+                };
+                let board = board(world.config);
+                asked.insert(board.approvals().get(&id).unwrap().digest);
+                // One of a task waits at a time.
+                assert!(board.approvals().withdraw(&id));
+            }
+        }
+        assert_eq!(asked.len(), 6, "each is a request of its own");
+        // The card names the chat, by its id: a title goes nowhere.
+        let named: Vec<_> = world.cards().into_iter().map(|card| card.chat_id).collect();
+        let named_as = |chat: &Option<String>| {
+            let id = chat.clone().unwrap_or_else(|| String::from(LOCAL_CHAT));
+            [Some(id.clone()), Some(id)]
+        };
+        assert_eq!(named, chats.iter().flat_map(named_as).collect::<Vec<_>>());
+    });
+}
+
+/// What a run of something scheduled asks the owner is asked in the chat that
+/// was scheduled in, and what it asks to do later is that chat's, as separate
+/// as the run is (#1494). Once that chat is deleted, or when it isn't there,
+/// the main chat asks.
+#[test]
+fn what_a_schedules_run_asks_is_asked_in_its_chat() {
+    world("ops-later-asks", |world| {
+        let id = world.open("Taxes");
+        let state = |id: &str| board(world.config).approvals().get(id).unwrap().state;
+        let run = |chat: Option<&str>, apart| {
+            let mut config = world.config.clone();
+            config.scheduler.asked_in = chat.map(str::to_owned);
+            config.scheduler.asked_apart = apart;
+            config
+        };
+        for (n, apart) in [false, true].into_iter().enumerate() {
+            let (task, what) = (format!("later-{n}"), format!("Look again {n}."));
+            let (asks, browser) = crate::serve::asks_from(&run(Some(&id), apart), &task);
+            assert_eq!(browser.side.as_ref(), Some(&id), "it's shown there");
+            assert!(browser.goes_on, "and in the main chat once that's gone");
+            let asked = world.asks_to_schedule(&task, &what);
+            drop(asks);
+            let card = world.cards().pop().unwrap();
+            assert_eq!(card.chat_id.as_ref(), Some(&id));
+            world.approves(&asked);
+            assert!(world.works().unwrap().starts_with("Scheduled: "));
+            let mut kept = world.schedules().into_iter();
+            let kept = kept.find(|kept| kept.task == what).unwrap();
+            let asked_in = kept.asked_in.unwrap();
+            assert_eq!(
+                (asked_in.chat_id, asked_in.apart),
+                (id.clone(), Some(apart))
+            );
+        }
+        let (asks, _) = crate::serve::asks_from(&run(Some(&id), false), "later-9");
+        let waits = world.asks_to_schedule("later-9", "Waits.");
+        world.delete(&id);
+        assert_eq!(state(&waits), State::Withdrawn);
+        let main = |asked: &str| {
+            assert_eq!(state(asked), State::Pending);
+            let card = world.cards().pop().unwrap();
+            assert_eq!(card.chat_id.as_deref(), Some(LOCAL_CHAT));
+        };
+        main(&world.asks_to_schedule("later-9", "Still asks."));
+        drop(asks);
+        for (n, chat) in [Some(&*id), None].into_iter().enumerate() {
+            let task = format!("none-{n}");
+            let (asks, browser) = crate::serve::asks_from(&run(chat, false), &task);
+            assert_eq!(asks.is_some(), chat.is_some(), "where it's from is known");
+            assert_eq!(browser.side, None);
+            main(&world.asks_to_schedule(&task, &format!("Asks {n}.")));
+        }
+    });
+}
+
+/// What a run that a side chat had done later asks to schedule once that chat
+/// is gone is that chat's still, though the main chat asks (#1494): stored as
+/// asked there, and as separate as it was, or the main chat's runs would be
+/// told what comes of it. The card says where it's from, not that a chat is
+/// separate. So it is when the chat goes as the run works, was gone
+/// before it, or can't be found as the list of them can't be read. Of a
+/// separate chat that's gone, the unsealed history keeps no word.
+#[test]
+fn what_a_deleted_chats_run_schedules_is_still_that_chats() {
+    world("ops-later-gone", |world| {
+        let log = world.config.scheduler.decisions_log();
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        board(world.config).keep_decisions(log.clone());
+        let [taxes, trip] = ["Taxes", "Trip"].map(|title| world.open(title));
+        let asks_from = |task: &str, chat: &str, apart| {
+            let mut config = world.config.clone();
+            config.scheduler.asked_in = Some(chat.to_owned());
+            config.scheduler.asked_apart = apart;
+            crate::serve::asks_from(&config, task).0
+        };
+        let as_it_went = asks_from("gone-0", &trip, true);
+        for id in [&taxes, &trip] {
+            world.delete(id);
+            world.sides.finish(id);
+        }
+        let before_it = asks_from("gone-1", &trip, true);
+        let shared = asks_from("gone-2", &taxes, false);
+        let schedules = |task: &str, chat: &str, apart: bool, said: &str| {
+            for is_script in [false, true] {
+                let what = format!("{task} {is_script} sorrel");
+                let asked = if is_script {
+                    world.asks_to_run_a_script(task, &what)
+                } else {
+                    world.asks_to_schedule_as(task, &what, apart)
+                };
+                let card = world.cards().pop().unwrap();
+                assert_eq!(card.chat_id.as_deref(), Some(LOCAL_CHAT));
+                let says = |words: &str| card.fields.iter().any(|it| it.value.contains(words));
+                assert!(says(said), "{:?}", card.fields);
+                let bare = says("Nothing remembered in any chat is given to it");
+                assert_eq!(bare, apart && !is_script, "{task}");
+                assert!(!says("kept separate"), "{task}");
+                world.approves(&asked);
+                assert!(world.works().unwrap().starts_with("Scheduled: "));
+                let mut kept = world.schedules().into_iter();
+                let kept = kept.find(|kept| kept.task == what || kept.script.is_some());
+                let asked_in = kept.unwrap().asked_in.unwrap();
+                let from = (asked_in.chat_id.as_str(), asked_in.apart);
+                assert_eq!(from, (chat, Some(apart)), "{what}");
+                let words = std::fs::read_to_string(&log).unwrap();
+                assert_eq!(words.contains(&what), !apart, "{what}");
+                world.cancels_all();
+            }
+        };
+        let deleted = "a side chat you deleted";
+        schedules("gone-0", &trip, true, deleted);
+        schedules("gone-1", &trip, true, deleted);
+        schedules("gone-2", &taxes, false, deleted);
+        drop((as_it_went, before_it, shared));
+        // With the list unread, whether it's gone isn't known.
+        let there = world.open("There");
+        let chats = world.config.scheduler.conversation.join("chats");
+        std::fs::write(&chats, b"unread").unwrap();
+        let _next = SideChats::at_start(world.config, world.key, world.hub);
+        board(world.config).forget_chat(&there);
+        let _unread = asks_from("gone-3", &there, true);
+        let asked = world.asks_to_schedule_as("gone-3", "sorrel", true);
+        let card = world.cards().pop().unwrap();
+        let mut said = card.fields.iter().map(|field| field.value.as_str());
+        assert!(said.any(|said| said.contains("can't be read")));
+        world.approves(&asked);
+        let [last, ..] = &crate::decisions::list(&log)[..] else {
+            unreachable!("the decision isn't kept")
+        };
+        assert_eq!((last.chat_id.as_ref(), last.apart), (Some(&there), true));
+        assert!(!last.fields.is_empty(), "the chat may be there still");
     });
 }
 
@@ -1872,7 +2074,7 @@ fn daily(id: &str) -> Schedule {
 }
 
 /// A script asked for in a side chat (WO-079): its card says that it answers
-/// in the main chat, right under when it runs and above its text, and its
+/// there, right under when it runs and above its text, and its
 /// schedule keeps which chat asked. One asked for in the main chat says
 /// neither.
 #[test]
@@ -1970,7 +2172,10 @@ fn an_approved_schedule_is_kept_with_its_chat_in_one_write() {
                 &daily,
                 "Look at the news.",
                 &[posts()],
-                Some(&id),
+                Some(crate::schedule_ops::SideAsk {
+                    chat: &id,
+                    apart: true,
+                }),
                 Timestamp::now(),
             );
         }

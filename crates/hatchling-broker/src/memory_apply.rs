@@ -535,7 +535,7 @@ impl Applied {
             _ if matches!(claim, LoopClaim::Merge { .. }) => &mut why.tidying,
             Dropped::OutsideOnly | Dropped::NotTheOwners => &mut why.not_theirs,
             Dropped::Unsupported => &mut why.unsaid,
-            Dropped::AlreadyKept => &mut why.known,
+            Dropped::AlreadyKept | Dropped::SaidTwice => &mut why.known,
             Dropped::Refused => &mut why.refused,
             Dropped::Secret => &mut why.secret,
             Dropped::Unfit => &mut why.unfit,
@@ -609,7 +609,12 @@ pub fn apply(
     };
     for each in judged {
         let did = match each.verdict {
-            Verdict::Drop(_) => Did::Nothing,
+            Verdict::Drop(why) => {
+                if why == Dropped::AlreadyKept {
+                    writer.asked_for(each);
+                }
+                Did::Nothing
+            }
             Verdict::Apply | Verdict::Wait(_) => writer.write(each, snapshot, given),
         };
         match did {
@@ -843,6 +848,21 @@ impl Writer<'_> {
             .retag(&self.principal, &MemoryScope::User, item, &tags)
     }
 
+    /// Takes what waits for the owner's yes, and that `judged` says, off their
+    /// Memory page: that's kept.
+    fn asked_for(&self, judged: &Judged) {
+        // What's dropped beside a wish may say more than what's kept.
+        let (LoopClaim::Keep { words, .. }, Some(_)) = (&judged.claim, judged.said_at) else {
+            return;
+        };
+        let kept = crate::memory_keep::NowKept {
+            content: words,
+            guides: true,
+            its_run: judged.its_run.as_ref(),
+        };
+        crate::memory_keep::no_longer_waits(self.config, self.key, &kept);
+    }
+
     /// Keeps `judged`'s words automatically, by the loop's run: `did` when
     /// they're kept, nothing when they were already. What they correct is
     /// retired only as `as_read`, when it's given.
@@ -857,14 +877,21 @@ impl Writer<'_> {
                 tracing::error!("a lasting wish isn't kept in a side chat's own memory");
                 return Did::Failed;
             };
-            let record = KeptRecord::wish(run, said_at, self.now);
+            let mut record = KeptRecord::wish(run, said_at, self.now);
+            let its_run = judged.its_run.as_ref();
+            record.reworded = its_run.and_then(|run| run.reworded.clone());
             crate::memory_wish::keep(shared, proposal, record, now, as_read)
         } else {
             let record = KeptRecord::automatic(run, None, self.now);
             crate::memory_keep::keep_as(self.config, proposal, record, now, as_read)
         };
         if kept.is_ok() {
-            crate::memory_keep::no_longer_waits(self.config, self.key, &proposal.content);
+            let kept = crate::memory_keep::NowKept {
+                content: &proposal.content,
+                guides: proposal.kind == hatchling_memory::MemoryKind::Guidance,
+                its_run: judged.its_run.as_ref(),
+            };
+            crate::memory_keep::no_longer_waits(self.config, self.key, &kept);
         }
         match kept {
             Ok(

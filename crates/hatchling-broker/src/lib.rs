@@ -165,6 +165,7 @@ pub mod listener;
 pub mod machine;
 pub mod memory_answered;
 pub mod memory_apply;
+pub mod memory_asked;
 pub mod memory_curated;
 pub mod memory_document;
 pub mod memory_expiry;
@@ -179,6 +180,7 @@ pub mod memory_lasting;
 pub mod memory_loop;
 pub mod memory_loop_report;
 pub mod memory_mode;
+pub mod memory_once;
 pub mod memory_ops;
 pub mod memory_proposal;
 pub mod memory_refused;
@@ -277,8 +279,8 @@ pub mod secrets;
 pub mod sign_in_cli;
 pub mod skills_cli;
 pub use schedule_ops::{
-    HubDelivery, SealedScheduleStore, authenticated_channels, dispatch_once, gather_once,
-    handle_hook_op, handle_schedule_op, held_grants,
+    Chats, HubDelivery, SealedScheduleStore, SideAsk, authenticated_channels, dispatch_in,
+    dispatch_once, gather_in, gather_once, handle_hook_op, handle_schedule_op, held_grants,
 };
 pub mod serve;
 pub mod service_settings;

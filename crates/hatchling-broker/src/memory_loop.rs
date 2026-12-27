@@ -487,6 +487,9 @@ pub enum Dropped {
     Refused,
     /// A memory already says it.
     AlreadyKept,
+    /// A lasting wish before it in the same run says it (#1511). That one isn't
+    /// kept yet, and may only wait, so nothing else may rest on this.
+    SaidTwice,
     /// It names a memory the snapshot wasn't made of.
     Unknown,
     /// A merge would retire words the memory it keeps doesn't say.
@@ -599,10 +602,10 @@ const FEW_TERMS: usize = 3;
 
 /// What an apostrophe leaves of "I'm", "I've", "I'll", "you're" and "I'd":
 /// it says nothing. Of "don't" it leaves what says something.
-const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
+pub(crate) const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
 
 /// The terms of a text, each by its stem and a number by its value.
-type Stems = std::collections::BTreeSet<String>;
+pub(crate) type Stems = std::collections::BTreeSet<String>;
 
 /// The terms of `text` but those that are in `but`, as they're written.
 pub(crate) fn stems(text: &str, but: &[&str]) -> Stems {
@@ -829,7 +832,7 @@ fn compared(word: &str) -> String {
 
 /// The value `word` says, in digits or as a number word ("six", "forty",
 /// "hundred"); none when it's no number.
-fn number(word: &str) -> Option<u64> {
+pub(crate) fn number(word: &str) -> Option<u64> {
     const UNITS: [&str; 21] = [
         "zero",
         "one",
@@ -948,6 +951,9 @@ pub struct Judged {
     /// The memory the run said such a wish takes the place of
     /// ([`crate::memory_stead`]).
     pub stead: Option<Handle>,
+    /// The run that answered the message such a wish stands in, when that's
+    /// known (#1511).
+    pub its_run: Option<crate::memory_wish::ItsRun>,
 }
 
 /// What `kind` is called where the proposal check reads it.
@@ -1335,6 +1341,7 @@ impl Judging<'_> {
             proposal,
             said_at: None,
             stead: None,
+            its_run: None,
         }
     }
 
@@ -1361,19 +1368,62 @@ impl Judging<'_> {
         })
     }
 
-    /// The rule for the lasting wish `found`.
-    fn wish(&mut self, found: &crate::memory_wish::Found) -> Judged {
+    /// The one of the wishes `before` that this run is to keep and that `found`
+    /// says once more (#1511): the last one that has to do with it. Said again
+    /// after one that may go against it, it's meant again. None when each takes
+    /// the place of a different memory: only `found` says so of its own.
+    fn says_again<'b>(
+        before: &'b mut [Judged],
+        found: &crate::memory_wish::Found,
+    ) -> Option<&'b mut Judged> {
+        let words = |judged: &Judged| match &judged.claim {
+            LoopClaim::Keep { words, .. } => words.clone(),
+            LoopClaim::Merge { .. } | LoopClaim::Correct { .. } | LoopClaim::Check { .. } => {
+                String::new()
+            }
+        };
+        before
+            .iter_mut()
+            .filter(|wish| !matches!(wish.verdict, Verdict::Drop(_)))
+            .rfind(|wish| crate::memory_wish::may_oppose(&found.words, &words(wish)))
+            .filter(|wish| {
+                wish.verdict == Verdict::Apply
+                    && crate::memory_once::same(&words(wish), &found.words)
+                    && (found.replaces.is_none()
+                        || wish.stead.is_none()
+                        || wish.stead == found.replaces)
+            })
+    }
+
+    /// The rule for the lasting wish `found`, after those `before` it.
+    fn wish(&mut self, found: &crate::memory_wish::Found, before: &mut [Judged]) -> Judged {
         let beside = crate::memory_wish::Beside {
             unswayed: self.unswayed,
             contested: self.contested.contains(&found.message.to_string()),
         };
-        let judged = crate::memory_wish::judge(
+        let left = self.keeps_left;
+        let mut judged = crate::memory_wish::judge(
             found,
             self.snapshot,
             self.facts,
             beside,
             &mut self.keeps_left,
         );
+        let is_dropped = matches!(judged.verdict, Verdict::Drop(_));
+        if let Some(first) = Self::says_again(before, found).filter(|_| !is_dropped) {
+            // What only this one says it takes the place of, the first takes, but
+            // for one the owner would have been asked about. That the day is full
+            // is asked last, and the first has its place in it.
+            if matches!(
+                judged.verdict,
+                Verdict::Apply | Verdict::Wait(Waits::DayFull)
+            ) {
+                first.stead = first.stead.take().or_else(|| judged.stead.take());
+            }
+            self.keeps_left = left;
+            judged.verdict = Verdict::Drop(Dropped::SaidTwice);
+            judged.proposal = None;
+        }
         if !matches!(judged.verdict, Verdict::Drop(_)) {
             self.wished.push(found.words.clone());
         }
@@ -1442,7 +1492,11 @@ pub fn judge(
         unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),
         beside: std::cell::OnceCell::new(),
     };
-    let first: Vec<Judged> = wishes.iter().map(|wish| judging.wish(wish)).collect();
+    let mut first: Vec<Judged> = Vec::new();
+    for wish in wishes {
+        let next = judging.wish(wish, &mut first);
+        first.push(next);
+    }
     let mut judged = Vec::new();
     judged.extend(grounded.into_iter().map(|claim| judging.claim(claim)));
     judged.extend(first);
@@ -1453,6 +1507,7 @@ pub fn judge(
         proposal: None,
         said_at: None,
         stead: None,
+        its_run: None,
     }));
     judged
 }

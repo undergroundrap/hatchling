@@ -969,7 +969,7 @@ pub enum Before {
 
 impl ConversationStore<'_> {
     /// This store, as the side chat `side`'s, or, with none, the main one's.
-    const fn beside(&self, side: Option<String>) -> ConversationStore<'_> {
+    pub(crate) const fn beside(&self, side: Option<String>) -> ConversationStore<'_> {
         ConversationStore {
             root: self.root,
             keys: self.keys,
