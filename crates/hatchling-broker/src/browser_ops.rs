@@ -7018,17 +7018,24 @@ mod tests {
     fn a_later_runs_browser_is_the_main_chats_once_its_own_is_deleted() {
         use hatchling_core::ui::UiEventBody;
         let config = web_config("browser-side-gone");
-        let shown = |bus: &crate::api_stream::Bus, after: Option<u64>| -> Vec<_> {
+        // The chats that an app, which knows side chats or not, is told a
+        // browser is in.
+        let shown = |bus: &crate::api_stream::Bus, after: Option<u64>, sides| -> Vec<String> {
             let told = bus.wait_told(after, Duration::ZERO).into_iter();
-            told.map(|told| {
-                let chat = if let UiEventBody::BrowserSession(session) = told.event.body {
-                    session.chat_id
-                } else {
-                    None
-                };
-                (told.side, chat)
-            })
-            .collect()
+            told.filter_map(|told| told.to(sides))
+                .filter_map(|event| {
+                    if let UiEventBody::BrowserSession(session) = event.body {
+                        session.chat_id
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        // In the main chat alone, or in none.
+        let is_main = |chats: &[String]| {
+            assert!(chats.iter().all(|chat| chat == "local"), "{chats:?}");
+            !chats.is_empty()
         };
         for goes_on in [true, false] {
             let fake = Fake::default();
@@ -7044,15 +7051,13 @@ mod tests {
             assert!(shows_a_page(&answer), "{answer:?}");
             let before = bus.newest(|_| true);
             bus.forget_chat("chat-1");
-            let main = (false, Some(String::from("local")));
-            // Its session, and the page it's on.
-            let now = [main.clone(), (false, None)];
-            let now = if goes_on { &now[..] } else { &[] };
-            assert_eq!(shown(&bus, before), now, "an open app is told at once");
-            // One opened after gets it whole, in the main chat.
-            let all = shown(&bus, None);
-            assert_eq!(all.contains(&main), goes_on, "{all:?}");
-            assert!(all.iter().all(|(side, _)| !side), "{all:?}");
+            for sides in [true, false] {
+                let open = shown(&bus, before, sides);
+                assert_eq!(open.len(), usize::from(goes_on), "told once, at once");
+                assert_eq!(is_main(&open), goes_on);
+                // One opened after gets it whole, in the main chat.
+                assert_eq!(is_main(&shown(&bus, None, sides)), goes_on);
+            }
             let id = shown_id(&sessions);
             assert_eq!(board.stop(&id), Ok(()), "the owner may stop it");
             let (sessions, _) = ask(&config, sessions, &BrowserOp::Close {});
@@ -7067,9 +7072,9 @@ mod tests {
             let before = bus.newest(|_| true);
             let (sessions, answer) = ask(&config, (web, browser), &goes);
             assert!(shows_a_page(&answer), "{answer:?}");
-            let next = shown(&bus, before);
-            assert_eq!(next.contains(&main), goes_on, "{next:?}");
-            assert!(next.iter().all(|(side, _)| !side), "{next:?}");
+            for sides in [true, false] {
+                assert_eq!(is_main(&shown(&bus, before, sides)), goes_on);
+            }
             drop(sessions);
         }
     }

@@ -516,7 +516,9 @@ fn an_answer_no_app_was_sent_waits_in_its_chat() {
 /// What's forgotten goes from what schedules said wherever that memory is: a
 /// separate chat's own from that chat alone, and what's shared from the main
 /// chat and each that shares, never from a separate one, whose memory of it is
-/// its own. The owner's press on a separate chat's memory is that chat's too.
+/// its own: that some is left there is told. The owner's own press, on a memory
+/// that's shared or on a separate chat's, reaches every chat, as it does their
+/// messages.
 #[test]
 fn what_is_forgotten_goes_from_what_the_chats_that_share_it_were_told() {
     use crate::said_finds::Finds;
@@ -565,17 +567,21 @@ fn what_is_forgotten_goes_from_what_the_chats_that_share_it_were_told() {
     let forget = |finds: &Finds| {
         let went = crate::said::forget_with(&config, &key, &words, &[], finds);
         assert!(!went.unread);
+        assert_eq!(went.beyond, *finds != Finds::All, "whether some is left");
     };
+    // No message says it, but what a schedule said elsewhere is left.
     forget(&finds(&trip.id, true, &[]));
     assert_eq!(given(), [2, 2, 0, 2], "its own chat's alone");
     forget(&finds(&shares.id, false, &[LOCAL_CHAT]));
     assert_eq!(given(), [0, 0, 0, 2], "what's shared");
     say("page");
     forget(&Finds::All);
-    assert_eq!(given(), [0, 0, 2, 4], "the owner's, of what's shared");
-    let went = crate::said::forget_of_chat(&config, &key, &trip.id, &words);
+    assert_eq!(given(), [0; 4], "the owner's own, of what's shared");
+    say("own-page");
+    assert_eq!(given(), [2; 4]);
+    let went = crate::said::forget_of_chat(&config, &key, &words);
     assert!(!went.unread);
-    assert_eq!(given(), [0, 0, 0, 4], "the owner's, of one chat's own");
+    assert_eq!(given(), [0; 4], "the owner's own, of what one chat has");
 }
 
 /// What the owner has forgotten goes from what schedules said in every chat.

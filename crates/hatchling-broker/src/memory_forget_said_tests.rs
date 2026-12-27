@@ -312,8 +312,9 @@ fn a_forget_on_the_page_tells_of_what_waited() {
         let forgot = crate::memory_loop_report::handle(&owner.config, key, &op);
         assert!(matches!(forgot, KeptResult::Forgotten { .. }));
     };
-    let chat = format!("chat-{:064x}", 13);
-    board(&owner.config).chat_opened(&chat);
+    let main = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let sides = crate::conversation_store::side::SideChats::at_start(&owner.config, key, &main);
+    let chat = sides.open("Mine").unwrap().id;
     let own = with_own(&owner.config, &chat);
     asks();
     // What a schedule said in that chat goes, as it says it (#1494).

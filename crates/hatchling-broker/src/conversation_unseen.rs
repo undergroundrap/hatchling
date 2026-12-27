@@ -299,31 +299,50 @@ impl ConversationStore<'_> {
 
     /// Lets go of those told, in the chats `of`, that `says` the owner has
     /// forgotten: one that can't be read goes too. One no app is known to have
-    /// been sent yet is still shown, but isn't kept after that.
+    /// been sent yet is still shown, but isn't kept after that. Whether some
+    /// were left, in the chats that aren't `of` those: not what they say.
     ///
     /// # Errors
     ///
     /// Why they can't all be let go: each chat's was tried.
-    pub fn forget_told(&self, of: ToldIn<'_>, says: impl Fn(&str) -> bool) -> Result<(), String> {
+    pub fn forget_told(&self, of: ToldIn<'_>, says: impl Fn(&str) -> bool) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.install()?;
-        let (mut went, sides) = match of {
-            ToldIn::Chat(id) => (Ok(()), Ok(vec![id.to_owned()])),
-            ToldIn::Every => (Self::forget_told_in(&vault, &says), Self::side_ids(&vault)),
+        let has_any = |vault: &Entries<'_>| -> Result<bool, String> {
+            Ok(!Self::told_list(vault)?.kept.is_empty()
+                || !Self::unseen_list(vault)?.kept.is_empty())
+        };
+        let all = Self::side_ids(&vault);
+        let (mut went, sides, mut is_left) = match of {
+            // With the main chat's or the others' not read, some may be left.
+            ToldIn::Chat(id) => (
+                Ok(()),
+                vec![id.to_owned()],
+                all.is_err() || has_any(&vault).unwrap_or(true),
+            ),
+            ToldIn::Every => (Self::forget_told_in(&vault, &says), all.clone()?, false),
             ToldIn::Sharing => (
                 Self::forget_told_in(&vault, &says),
-                Self::sharing_ids(&vault),
+                Self::sharing_ids(&vault)?,
+                false,
             ),
         };
-        for id in sides? {
+        for id in all.iter().flatten().filter(|id| !sides.contains(id)) {
             let theirs = Entries {
-                side: Some(&id),
+                side: Some(id),
+                ..self.install()?
+            };
+            is_left |= has_any(&theirs).unwrap_or(true);
+        }
+        for id in &sides {
+            let theirs = Entries {
+                side: Some(id),
                 ..self.install()?
             };
             let gone = Self::forget_told_in(&theirs, &says);
             went = went.and(gone);
         }
-        went
+        went.map(|()| is_left)
     }
 
     /// [`Self::forget_told`], of the chat of `vault`.

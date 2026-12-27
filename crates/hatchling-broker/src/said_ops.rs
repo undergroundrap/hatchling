@@ -43,8 +43,8 @@ fn forget_all(
     store: &Said<'_>,
 ) -> Result<SaidResult, String> {
     let told = crate::conversation_store::ConversationStore::of_main(config, keys)
-        .map_or(Ok(()), |chat| chat.forget_told(ToldIn::Every, |_| true));
-    store.clear().and(told).map(|()| SaidResult::Forgotten)
+        .map_or(Ok(false), |chat| chat.forget_told(ToldIn::Every, |_| true));
+    store.clear().and(told).map(|_| SaidResult::Forgotten)
 }
 
 /// Those of `messages`, the first ones, that fit `room` bytes of an answer,

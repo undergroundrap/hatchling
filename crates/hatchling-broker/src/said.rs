@@ -628,9 +628,9 @@ pub struct Went {
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
     pub unread: bool,
-    /// Whether there are some that weren't looked at, being of a chat kept
-    /// apart from the one they were forgotten in (WO-082). It says nothing of
-    /// what they say.
+    /// Whether there are some that weren't looked at, or something a schedule
+    /// said, being of a chat kept apart from the one they were forgotten in
+    /// (WO-082). It says nothing of what they say.
     pub beyond: bool,
     /// The newest of those that stayed, the newest first: at most
     /// [`hatchling_core::ui::MOST_STAYED`].
@@ -648,9 +648,11 @@ pub const WAITED: &str = " What waited on your Memory page for your OK to rememb
 /// removed.
 pub const MAY_WAIT: &str = " Not all of what waits on your Memory page could be read, so an ask to remember it may still be there.";
 
-/// What the owner is told of their messages in chats that are kept apart from
-/// the one they forgot something in.
-pub const NOT_LOOKED_AT: &str = " Your messages kept apart from this chat weren't looked at: search for it on your Memory page, which has them all.";
+/// What the owner is told of chats kept apart from the one they forgot in.
+///
+/// What they wrote there is on a page of theirs. What schedules said there
+/// isn't: it's in those chats alone.
+pub const NOT_LOOKED_AT: &str = " Chats kept apart from this one weren't looked at. Your Memory page has all your messages: search it for this. What schedules said in those chats isn't on that page and stays there.";
 
 /// What the owner is told of what went of their Memory page's asks: nothing
 /// when none waited.
@@ -760,9 +762,10 @@ impl<'a> Looked<'a> {
 /// ([`forget_of_chat`]).
 ///
 /// What a schedule told them, which is kept in the chat it was said in for a
-/// restart to show again and its runs to be given (#1505, #1494), goes where
-/// that memory is: a separate chat's own from that chat alone, and what's
-/// shared from the main chat and each that shares, and from no separate one.
+/// restart to show again and its runs to be given (#1505, #1494), goes by the
+/// same `finds`: from every chat for the owner, on their own pages, from that
+/// chat alone for a separate one's run, and for any other's from the main chat
+/// and each that shares. That some is left elsewhere is told, not what it says.
 ///
 /// It's the owner's own forget that reaches here, done at their word or once
 /// they approved it. One that only waits deletes nothing.
@@ -774,19 +777,39 @@ pub fn forget_with(
     asking: &[u64],
     finds: &Finds,
 ) -> Went {
-    let (asks, of) = if let Finds::Of {
-        here, apart: true, ..
-    } = finds
-    {
-        (LetGo::default(), ToldIn::Chat(here))
+    let is_apart = matches!(finds, Finds::Of { apart: true, .. });
+    let asks = if is_apart {
+        LetGo::default()
     } else {
-        (asks_that_say(config, keys, words), ToldIn::Sharing)
+        asks_that_say(config, keys, words)
     };
-    let answers_went = answers_that_say(config, keys, words, of);
-    let went = forget_messages(config, keys, words, asking, finds);
     Went {
         asks,
-        unread: went.unread || !answers_went,
+        ..forget_said(config, keys, words, asking, finds)
+    }
+}
+
+/// [`forget_with`], but for the Memory page: of the messages, and of what a
+/// schedule told them, where `finds` has them.
+fn forget_said(
+    config: &Config,
+    keys: &dyn OpensStores,
+    words: &[String],
+    asking: &[u64],
+    finds: &Finds,
+) -> Went {
+    let of = match finds {
+        Finds::All => ToldIn::Every,
+        Finds::Of {
+            here, apart: true, ..
+        } => ToldIn::Chat(here),
+        Finds::Of { apart: false, .. } => ToldIn::Sharing,
+    };
+    let left = answers_that_say(config, keys, words, of);
+    let went = forget_messages(config, keys, words, asking, finds);
+    Went {
+        unread: went.unread || left.is_none(),
+        beyond: went.beyond || left == Some(true),
         ..went
     }
 }
@@ -855,22 +878,12 @@ pub fn forget_messages(
     }
 }
 
-/// [`forget_messages`], at the owner's own word of what the side chat `chat`,
-/// kept separate, has for itself (WO-082), and with what a schedule told them
-/// there.
+/// [`forget_with`], but for the Memory page, at the owner's own word of what a
+/// chat kept separate has for itself (WO-082): in every chat, as each forget
+/// on their own pages.
 #[must_use]
-pub fn forget_of_chat(
-    config: &Config,
-    keys: &dyn OpensStores,
-    chat: &str,
-    words: &[String],
-) -> Went {
-    let answers_went = answers_that_say(config, keys, words, ToldIn::Chat(chat));
-    let went = forget_messages(config, keys, words, &[], &Finds::All);
-    Went {
-        unread: went.unread || !answers_went,
-        ..went
-    }
+pub fn forget_of_chat(config: &Config, keys: &dyn OpensStores, words: &[String]) -> Went {
+    forget_said(config, keys, words, &[], &Finds::All)
 }
 
 /// Whether `text` says one of `looked`, all of it.
@@ -880,22 +893,24 @@ fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
 }
 
 /// Takes what schedules told the owner in the chats `of` that says `words`,
-/// which they forgot, out of what a restart shows again. Whether all of it went.
+/// which they forgot, out of what a restart shows again. Whether some of what
+/// schedules told them is left in other chats, or none when not all of what says
+/// it went.
 fn answers_that_say(
     config: &Config,
     keys: &dyn OpensStores,
     words: &[String],
     of: ToldIn<'_>,
-) -> bool {
+) -> Option<bool> {
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let store = ConversationStore::of_main(config, keys);
-    let went = store.map_or(Ok(()), |store| {
+    let went = store.map_or(Ok(false), |store| {
         store.forget_told(of, |text| says_one(&looked, text))
     });
     went.inspect_err(|error| {
         tracing::error!(%error, "what a schedule told the owner of what they forgot may be shown again");
     })
-    .is_ok()
+    .ok()
 }
 
 /// Takes what says `words`, which the owner forgot, off their Memory page, and

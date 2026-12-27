@@ -117,8 +117,6 @@ impl<'k> Given<'k> {
             Past::Shared | Past::Unknown => listed,
             Past::Apart => Reach::Separate,
         };
-        let may_be_apart =
-            request.past == Past::Unknown && is_separate(config, keys, side.as_deref());
         Self {
             config,
             keys,
@@ -126,12 +124,12 @@ impl<'k> Given<'k> {
             chat,
             listed,
             reach,
-            asks_apart: may_be_apart || reach == Reach::Separate,
+            asks_apart: request.past == Past::Unknown || reach == Reach::Separate,
         }
     }
 
     /// Whether what it asks to be done later is noted as a separate chat's:
-    /// also when its chat is gone, and may have been one.
+    /// also when that isn't known, whatever its chat is now (#1494).
     pub(crate) const fn asks_apart(&self) -> bool {
         self.asks_apart
     }

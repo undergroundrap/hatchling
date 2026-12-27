@@ -44,8 +44,8 @@ fn reaches(config: &Config, keys: &StoreKeys, side: Option<&str>) -> [Reach; 2] 
 }
 
 /// What was asked for before it was noted whether its chat was separate counts
-/// as a separate chat's once that chat is gone (#1494), for it may have been
-/// one: what its run asks for later is noted so. There, the chat says.
+/// as a separate chat's, whatever the list says by now (#1494), for it may
+/// have been one: what its run asks for later is noted so.
 #[test]
 fn what_an_unknown_chats_run_asks_for_is_a_separate_ones() {
     let (config, _scratch, keys) = kept("reach-unknown");
@@ -62,7 +62,8 @@ fn what_an_unknown_chats_run_asks_for_is_a_separate_ones() {
     };
     let gone = format!("chat-{}", "ab".repeat(32));
     for (side, past, expected) in [
-        (&*shares, Past::Unknown, (Reach::Shared, false)),
+        (&*shares, Past::Unknown, (Reach::Shared, true)),
+        (&*shares, Past::Shared, (Reach::Shared, false)),
         (&*apart, Past::Unknown, (Reach::Separate, true)),
         (&*gone, Past::Unknown, (Reach::Shared, true)),
         (&*gone, Past::Shared, (Reach::Shared, false)),

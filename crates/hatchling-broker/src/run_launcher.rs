@@ -3091,7 +3091,7 @@ pub(crate) mod tests {
     }
 
     /// What a schedule's run asks for later is noted as a separate chat's when
-    /// its own is gone and may have been one (#1494).
+    /// its own may have been one (#1494).
     #[test]
     fn a_launch_notes_what_may_be_a_separate_chats() {
         use crate::conversation_store::tests::kept_running;

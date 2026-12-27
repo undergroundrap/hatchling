@@ -135,11 +135,24 @@ pub enum Past {
     #[default]
     Shared,
     /// The same, of what a side chat asked for before it was noted whether that
-    /// was kept separate (#1494): it may have been.
+    /// was kept separate (#1494): it may have been, so what it asks for in its
+    /// turn is noted as a separate chat's.
     Unknown,
     /// What was said in it while it was kept separate too: whatever its chat
     /// shares by the time it's launched, it reaches nothing outside it.
     Apart,
+}
+
+impl Past {
+    /// What a run is given of the chat it was `asked_in`, a side chat's, or the
+    /// main one's when none.
+    fn of(asked_in: Option<&AskedIn>) -> Self {
+        asked_in.map_or(Self::Shared, |asked| match asked.apart {
+            Some(true) => Self::Apart,
+            Some(false) => Self::Shared,
+            None => Self::Unknown,
+        })
+    }
 }
 
 /// Whose words a run's task is.
@@ -2234,13 +2247,7 @@ impl<R: Run> Dispatcher<R> {
             earlier: Vec::new(),
             records: Vec::new(),
             schedules_said: Vec::new(),
-            past: start
-                .asked_in
-                .map_or(Past::Shared, |asked| match asked.apart {
-                    Some(true) => Past::Apart,
-                    Some(false) => Past::Shared,
-                    None => Past::Unknown,
-                }),
+            past: Past::of(start.asked_in),
         };
         // It has its turn: one they retry after this starts again.
         self.refused.remove(&id);
@@ -2696,6 +2703,24 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    /// A run goes by whether its chat was separate as it was asked for, and one
+    /// of a side chat that isn't known for (#1494) says so. The main chat never
+    /// is.
+    #[test]
+    fn what_was_asked_in_a_chat_is_of_its_time() {
+        let past = |apart| {
+            Past::of(Some(&AskedIn {
+                chat_id: String::from("chat-1"),
+                deleted: None,
+                apart,
+            }))
+        };
+        assert_eq!(past(Some(true)), Past::Apart);
+        assert_eq!(past(Some(false)), Past::Shared);
+        assert_eq!(past(None), Past::Unknown);
+        assert_eq!(Past::of(None), Past::Shared);
+    }
 
     /// A store that holds nothing and keeps what is parked.
     #[derive(Default)]
