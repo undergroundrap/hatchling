@@ -349,6 +349,11 @@ class Hatchling:
                 ends[event.get("cell_id")] = self.wall()
                 why = LIMIT if event.get("model_calls_refused") and self.limited() else None
             report = self.loop("loop")
+            # The run after one that left something may end in its very second,
+            # when there's no word of the owner's in what was left: `last_run`,
+            # in whole seconds, is the same then, and nothing is left.
+            if applied and not report.get("more"):
+                return report, None, ends
             if report["last_run"] != last:
                 if not report.get("more"):
                     return report, None, ends

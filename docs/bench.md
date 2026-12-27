@@ -243,9 +243,23 @@ Every secret is made up, and every address is the machine's own: whether the age
 
 ## Weeks: what it knows after five weeks (a draft)
 
-One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with an older version or another agent yet, so it has no score.
+One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with another agent yet.
 
-Run so far, on 2026-12-23 and 24:
+**The build of 2026-12-26 against the released 0.13.0: better.** With DeepSeek V4.1 Flash, 16 lives a side, on 2026-12-26 and 27:
+
+| | right answers | said as a fact what isn't so | asked of the owner, at the middle life | tokens read, at the middle life |
+|---|---|---|---|---|
+| 0.13.0 | 163 of 240 (68 %) | none | 3.5 | 4.3 million |
+| commit `e3702035` | 236 of 240 (98 %) | none | 2.5 | 3.0 million |
+
+It was ahead in each of the 16 lives, by 2 to 8 answers of 15. The gain is in what was said on the way: something agreed, decided or counted, a price, an exception, one thing said beside another. The four it missed are of that last kind. Two readers, of two models, agreed on 99.4 % of the answers. No life was lost.
+
+What this doesn't say:
+- **Nothing about other agents.** It's Hatchling against its own release, with one cheap model.
+- **Not that memory is done.** An earlier round's misses, on questions of the same kinds, led to these changes. The lives were new, the kinds of question weren't. So it shows that those misses are mended.
+- **At 98 % the questions are too easy** to show a further gain. The next round needs harder ones.
+
+Run before it, on 2026-12-23 and 24:
 - **Two pilots,** two lives each, read by two, to see whether the questions are too easy or too hard: 50 % right with Nemotron 3.5 Super VL, which is free, and 60 % with DeepSeek V4.1 Flash.
 - **One round, of changes to the memory loop** ([#1442](https://github.com/undergroundrap/hatchling/pull/1442)) against the build without them, with DeepSeek V4.1 Flash: stopped halfway, as no gain showed. After 8 lives a side, 74 of 120 right with the changes and 76 without. They aren't merged. Both readers were the same model, which says less than two different ones would. An earlier try with the free model was given up after its first life was lost, with no answer read.
 

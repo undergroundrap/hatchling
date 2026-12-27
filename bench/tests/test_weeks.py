@@ -234,6 +234,8 @@ class FakeApi:
 
     def next_event(self, timeout):
         self.now += timeout
+        if self.pending == "applied in the same second":
+            self.pending, self.more = None, False  # It called no model, so no summary tells of it.
         if not self.pending or self.pending.startswith(("hangs", "never")) or self.now % 100:
             return None
         run, end, self.pending = f"loop-{self.asked}", self.pending, None
@@ -477,7 +479,7 @@ class Void(unittest.TestCase):
 
     def test_a_night_ends_when_its_loop_has_read_everything(self):
         # One kept, then what it left: the day after would stop that run.
-        for follows, waits, ran in ((["applied"], 200, 2), (["applied some", "applied"], 300, 3),
+        for follows, waits, ran in ((["applied"], 200, 2), (["applied some", "applied"], 300, 3), (["applied in the same second"], 105, 1),
                                     (["nothing"], 200 + weeks_run.LOOP_FULL, 2), (["never"], 100 + weeks_run.LOOP_WAIT, 1)):
             with self.subTest(follows=follows):
                 api, side = self.night("applied some")
