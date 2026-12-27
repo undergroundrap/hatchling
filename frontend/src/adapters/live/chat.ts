@@ -64,7 +64,8 @@ export const HOLDS_SECRET = 'This file holds a secret Hatchling keeps, or it cou
 /** A run's record, as the line under the answer it wrote. */
 interface Trail {
     readonly threadId: string;
-    readonly line: string;
+    /** The line, as each chat it names is `called` now. */
+    readonly line: (called: (chatId: string) => string) => string;
 }
 /** The side chats, as the broker lists them. */
 interface SideChatsThere {
@@ -74,6 +75,8 @@ interface SideChatsThere {
     mayHave(chatId: string): boolean;
     /** What a chat shares, when it's listed. */
     sharing(chatId: string): ChatSharing | null;
+    /** What a chat is called in a sentence, there or gone. */
+    called(chatId: string): string;
 }
 /** The conversations, built from chat events in sequence order. */
 export class ChatBook {
@@ -230,7 +233,8 @@ export class ChatBook {
     trail(event: ActivityEvent): void {
         if (event.event !== 'run_summary')
             return;
-        this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said) });
+        const from = (event.looked_in ?? []).map(appChat);
+        this.#trails.set(event.cell_id, { threadId: event.event_id, line: called => trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said, from.map(called)) });
         this.#isAnswer.set(event.cell_id, event.chat);
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */
@@ -315,7 +319,7 @@ export class ChatBook {
             const trail = run === undefined ? undefined : this.#trails.get(run);
             const shown: Message[] = [{ ...entry }];
             if (trail !== undefined)
-                shown.push({ id: `${entry.id}:trail`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'notice', role: 'agent', text: trail.line, evidenceId: trail.threadId });
+                shown.push({ id: `${entry.id}:trail`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'notice', role: 'agent', text: trail.line(chatId => this.#sides.called(chatId)), evidenceId: trail.threadId });
             const going = this.#going.has(entry.id);
             const mayGoOn = going || this.#mayGoOn(entry.id);
             if (mayGoOn)
