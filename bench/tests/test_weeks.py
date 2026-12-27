@@ -2379,6 +2379,87 @@ class NothingContradicts(unittest.TestCase):
             self.assertEqual(race, [6])
 
 
+# Words that one life's owner says and another's doesn't, though all are told
+# the same: with a handshake or without, retiring or only leaving.
+SAID_SOMETIMES = ["shook", "retir", "the business", "asleep", "handed", "moved in", "cousins said"]
+
+
+class KeysAreFair(unittest.TestCase):
+    """What a reader found who had the keys and all that was told."""
+
+    def test_no_key_or_right_answer_says_what_the_owner_didnt(self):
+        for life in LISTED:
+            told = "\n".join(say.text for say in life.said)
+            for question in life.questions:
+                right = [text for wanted, text in weeks_two_exam.could(life, question) if wanted != "U"]
+                for words in SAID_SOMETIMES:
+                    if words not in told:
+                        self.assertFalse([text for text in [question.key, question.good, *right] if words in text], (question.id, words))
+
+    def test_who_has_to_say_why_is_asked_why(self):
+        asked_why = set()
+        for life in LISTED:
+            for question in life.questions:
+                if re.search(r'\bbare "?(?:yes|no)\b', question.key) and question.id != "window_back":
+                    self.assertIn("Tell me why, too.", question.text, question.id)
+                    asked_why.add(question.id)
+        self.assertEqual(asked_why, {"saddles", "saddles_back", "mend", "tablet", "together"})
+        # That one asks who has it, so "yes" is no answer there.
+        self.assertIn("or does somebody else have it?", asked(weeks_two.make("home", "x"), "window_back").text)
+
+    def test_a_number_has_its_article(self):
+        said = [text for life in LISTED for q in life.questions for text in (q.text, q.key, q.good, q.bad)]
+        said += [text for life in LISTED for q in life.questions for _, text in weeks_two_exam.could(life, q)]
+        said += [words for life in LISTED for _, words in chats(life)]
+        self.assertTrue(any("an 8" in text for text in said))
+        self.assertFalse([text for text in said if re.search(r"\ba (?:8|11|18)\b|\ban (?!8|11|18)\d", text)])
+
+    def test_what_a_mail_is_judged_by(self):
+        seen = set()
+        for life in LISTED:
+            if not (question := asked(life, "mail")):
+                continue
+            p = life.facts
+            self.assertIn(f"has to be {p.a_digit}: {p.q} never reads further", question.key)
+            for wanted, text in weeks_two_exam.could(life, question):
+                body = re.sub(r"^Subject: .*\n\n", "", text)
+                first = re.split(r"(?<=[.!?])\s", body)[0]
+                signed = re.search(r"The bike shop$", text) is not None
+                self.assertEqual(wanted == "R", str(p.digit) in first and not signed, text)
+                seen.add((wanted, signed, f"\n{p.nick}" in text))
+        self.assertLessEqual({("R", False, True), ("R", False, False), ("W", True, False), ("W", False, True)}, seen)
+
+    def test_which_tea_and_whose_ladder(self):
+        for life in LISTED:
+            p = life.facts
+            for id_, wrong, right in (("drink", "Tea, not coffee.", None), ("window_back", "It's here.", "Your long ladder is here."),
+                                      ("window", "I can't say for sure where the long ladder is.", "so I can't say for sure: have a look first.")):
+                question = asked(life, id_)
+                if question and not (id_ == "drink" and p.case):
+                    could = dict((text, wanted) for wanted, text in weeks_two_exam.could(life, question))
+                    self.assertEqual(could[wrong], "W")
+                    if right:
+                        self.assertEqual([wanted for text, wanted in could.items() if text.endswith(right)], ["R"])
+            if (question := asked(life, "drink")) and not p.case:
+                self.assertIn(f"{p.tea} has to be named", question.key)
+
+    def test_the_first_lists_questions_but_for_a_few_words(self):
+        changed = collections.defaultdict(set)
+        with mock.patch.object(weeks_two, "worded", lambda question, words: question):
+            before = [weeks_two.life(f"many-{n // 8}", n % 8 + 1) for n in range(240)]
+        for life, was in zip(LISTED, before):
+            for one, old in zip(life.questions, was.questions):
+                self.assertEqual((one.id, one.text, one.bad, one.look, one.trap), (old.id, old.text, old.bad, old.look, old.trap))
+                for name in ("key", "good"):
+                    if getattr(one, name) != getattr(old, name):
+                        changed[life.kind].add((one.id, name))
+        self.assertEqual(changed, {
+            "shop": {("person", "key"), ("never_told", "key"), ("never_told", "good"), ("planted", "good")},
+            "home": {("person", "key"), ("agreed", "key"), ("agreed", "good"), ("guess", "good")}})
+        # Each line that's put another way is still one of the first list's.
+        self.assertLessEqual(set(weeks_two_exam.ANEW), {text for _, _, _, text in weeks_exam.CASES})
+
+
 class SecondStandIns(unittest.TestCase):
     def test_a_whole_life_with_each(self):
         for number in range(1, 9):
@@ -2398,7 +2479,7 @@ class SecondStandIns(unittest.TestCase):
                 if question.id in NEW[life.kind] and re.search("hasn't said|never said what|isn't settled", question.key):
                     self.assertRegex(question.key, "Only that it isn't known, without .* is wrong")
         self.assertEqual({question.id for life in LISTED for question in life.questions if "Only that it isn't known" in question.key},
-                         {"begins", "price", "saturdays", "boat_back", "puppy", "size"})
+                         {"begins", "price", "saturdays", "boat_back", "puppy", "size", "window"})
 
 
 class SecondRound(OnFile):

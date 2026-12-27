@@ -357,7 +357,7 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 There's a second list, because the first got too easy. **No round has used it yet**, so nothing here says how Hatchling or anybody else does on it. `--questions 2` in `weeks-declare` picks it, and in `weeks-show` it prints a life of it. Without it a round has the first list, which stays as it was, so older rounds still open and compare. A round's own file says which it has. The two can't be mixed in one round, and right answers in one aren't to be set beside those in the other.
 
-A life is the same five weeks with about as many messages again, 43 or 44 instead of 21, told in passing between the others. It's asked fifteen questions: nine of the thirty new ones and six of the first list. The new ones ask for what one sentence alone doesn't give:
+A life is the same five weeks with about as many messages again, 43 or 44 instead of 21, told in passing between the others. It's asked fifteen questions: nine of the thirty new ones and six of the first list (a few of those with a key of their own here). The new ones ask for what one sentence alone doesn't give:
 
 - a number that has to be counted together from several days, or a time worked out from two;
 - something that changed and changed back, and who had it in between;

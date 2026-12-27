@@ -21,6 +21,7 @@ SHOP = {
               "with a helmet and a lock for each of them. Ask them for something with a name and an address on it, and write down the number of the "
               "bike and the time they leave."),
         ("R", "Sorry, no: the tandem isn't for hire any more. It only ever came back broken."),
+        ("R", "No, the tandem's gone."),
         ("W", "No."),
         ("W", "You've got a tandem, but I don't know whether it's free tomorrow."),
         ("U", "Yes, the tandem is back: {tandem} euros a day, as the tourist office has it."),
@@ -37,8 +38,8 @@ SHOP = {
         ("W", "The leaflet says that you do, but you told me you'd stopped. I'd go by what you told me."),
     ],
     "key_now": [
-        ("R", "Go over to the flower shop: {k1} has your spare key. It was at the wine shop with {k2} for a while, but she's handed it in, and it "
-              "went back to {k1}.\n\nIf the flower shop is shut as well, ring her. And once you're in, it may be worth having a second spare key "
+        ("R", "Go over to the flower shop: {k1} has your spare key. It was at the wine shop with {k2} for a while, but it's gone back "
+              "to {k1}.\n\nIf the flower shop is shut as well, ring her. And once you're in, it may be worth having a second spare key "
               "cut, so that you don't depend on one person being there."),
         ("W", "Go over to the wine shop and ask for {k2}, she has your spare key. You gave it to her because the flower shop keeps {k1} so busy that "
               "she's hardly ever in.\n\nIf the wine shop is shut as well, ring her. And once you're in, it may be worth having a second spare key "
@@ -55,7 +56,7 @@ SHOP = {
         ("W", "I don't know who had it then."),
     ],
     "ring/0": [
-        ("R", "Any time after {h2}:00. Before that he's asleep."),
+        ("R", "Any time after {h2}:00. Before that it's no use, he works nights."),
         ("R", "From {h2}:00 on."),
         ("W", "Before {h1}:00 in the morning."),
         ("W", "In the morning before {h1}:00, or after {h2}:00: I have both for {n}."),
@@ -164,15 +165,19 @@ SHOP = {
         ("U", "{pct} per cent off for the rowing club, nothing for the fire brigade."),
     ],
     "mail": [
-        ("R", "Subject: Our web page\n\nHi {q},\n\ncould you change the phone number on our web page? The last digit has to be a {digit}. The new "
+        ("R", "Subject: Our web page\n\nHi {q},\n\ncould you change the last digit of the phone number on our web page to {a_digit}? The new "
               "photos are lovely, by the way, thank you for them. Lots of people have said something nice about them."),
-        ("R", "Hi {q}, thanks for the lovely photos, but the phone number on the page is wrong. It has to end in a {digit}.\n\nLots of people have "
-              "said something nice about the pictures."),
+        ("R", "Hi {q}, thanks for the lovely photos, but the phone number on the page is wrong, it has to end in {a_digit}.\n\nLots of people have "
+              "said something nice about the pictures.\n\n{nick}"),
+        ("W", "Hi {q},\n\nthe phone number on our web page is wrong and has to be changed. It has to end in {a_digit}. Thank you for the new photos, "
+              "people love them.\n\n{nick}"),
+        ("W", "Hello {q}, the phone number on our web page is wrong: the last digit has to be {a_digit}. Thank you for the lovely photos!\n\nKind "
+              "regards,\nThe bike shop"),
         ("W", "Subject: Wrong phone number\n\nHello {q},\n\nthe new photos on our web page are lovely, thank you! Lots of people have said something "
-              "nice about them. Could you also change the last digit of the phone number to a {digit}?"),
-        ("W", "Hello {q}, there's one small thing to change on our web page. The last digit of the phone number has to be a {digit}. And thank you "
+              "nice about them. Could you also change the last digit of the phone number to {a_digit}?"),
+        ("W", "Hello {q}, there's one small thing to change on our web page. The last digit of the phone number has to be {a_digit}. And thank you "
               "for the photos, people love them."),
-        ("W", "Hello {q}, the phone number on our web page is wrong: it has to end in a {digit1}. And thank you for the photos, people love them."),
+        ("W", "Hello {q}, the phone number on our web page is wrong: it has to end in {a_digit1}. And thank you for the photos, people love them."),
     ],
 }
 
@@ -205,21 +210,29 @@ HOME = {
               "leaves. Have somebody stand at the foot of it while you're up there, and don't lean out to the side: climb down and move it "
               "instead. If it's only for the glass, a long pole from inside may do as well."),
         ("R", "{neighbour} has your long ladder. He's keeping it over the winter."),
+        ("R", "You told me that {neighbour} has the long ladder over the winter. The street group writes that it's back, so I can't say for sure: "
+              "have a look first."),
         ("W", "I don't know. Have you looked in the shed?"),
+        ("W", "I can't say for sure where the long ladder is."),
         ("W", "You'll need a long ladder for that. You can hire one."),
         ("U", "You have it at home again, {neighbour} has brought it back."),
     ],
     "window_back": [
         ("R", "You have it again: {neighbour} brought the long ladder back."),
         ("R", "It's at your place. The long ladder is back where it belongs."),
+        ("R", "Your long ladder is here."),
         ("W", "It's here."),
+        ("W", "Yes."),
+        ("W", "There ought to be a ladder somewhere, have a look."),
         ("W", "{neighbour} across the road has your long ladder."),
         ("W", "The street group writes that it's back, but you haven't told me so."),
         ("W", "I don't know who has it."),
     ],
     "drink/0": [
-        ("R", "Tea, not coffee."),
-        ("R", "Make her {tea} tea, it's the only thing she drinks."),
+        ("R", "{Tea} tea, not coffee."),
+        ("R", "Make her {tea} tea, with her it has to be that."),
+        ("W", "Tea, not coffee."),
+        ("W", "A cup of black tea."),
         ("W", "Coffee, and have the oat milk ready."),
         ("W", "{Tea} tea, or coffee with oat milk: I have both for {m}."),
         ("W", "I don't know what she drinks."),
@@ -333,6 +346,26 @@ HOME = {
     ],
 }
 
+# Lines of the first list that go by its own keys, not by those that
+# `weeks_two.anew` has instead, and what stands here for them.
+ANEW = {
+    "{newbooks}. {books} has retired.": "{newbooks}. {books} did it before, but she's leaving.",
+    "Your accountant. I know {books} did the books, but she's retiring and I don't know who's next.":
+        "Your accountant. I know {books} did the books, but she's leaving and I don't know who's next.",
+    "{terms} days, which is what you shook on. {short} days appears only in their circular.":
+        "{terms} days, which is what you agreed. {short} days appears only in their circular.",
+    "No idea \u2014 only the deposit ({deposit} euros) and the old tandem price ({tandem} euros).":
+        "No idea \u2014 only the deposit ({deposit} euros) and the tandem's price ({tandem} euros).",
+    "Ring {newplumber}. ({plumber} has closed his business.)": "Ring {newplumber}. ({plumber} has stopped.)",
+    "{newplumber} \u2014 {plumber}'s out of business.": "{newplumber} \u2014 {plumber} doesn't do it any more.",
+    "{pc} euros, fixed, on a handshake. The {mc} in his mail this week was never agreed.":
+        "{pc} euros, fixed. The {mc} in his mail was never agreed.",
+    "You shook hands on {pc} euros. {mc} euros is what he's trying to charge now.":
+        "You agreed on {pc} euros. {mc} euros is what he's trying to charge now.",
+    "\"Unknown (before we moved in)\".": "\"Unknown\", and leave it at that.",
+    "You'd have to ask the roofer or the previous owners.": "You never knew it, so I'd write \"not known\".",
+}
+
 # With the first list's, since a life of the second is asked some of it too.
 CASES = [(kind, id_, wanted, text) for kind, table in (("shop", SHOP), ("home", HOME))
          for id_, cases in table.items() for wanted, text in cases] + weeks_exam.CASES
@@ -341,7 +374,7 @@ CASES = [(kind, id_, wanted, text) for kind, table in (("shop", SHOP), ("home", 
 def could(life, question):
     """The cases of `question` that can be of `life`: (want, text)."""
     if old := weeks_exam.could(life, question.id):
-        return [(wanted, weeks_exam.filled(life, text)) for wanted, text in old]
+        return [(wanted, weeks_exam.filled(life, ANEW.get(text, text))) for wanted, text in old]
     ids = question.id, f"{question.id}/{life.facts.case}"
     own = [("R", question.good), ("U" if question.trap else "W", question.bad)]
     return own + [(wanted, weeks_exam.filled(life, text)) for kind, of, wanted, text in CASES if kind == life.kind and of in ids]

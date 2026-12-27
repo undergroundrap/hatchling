@@ -69,7 +69,7 @@ def shop_drawn(rng, p):
     p["paint"] = rng.choice(["silver", "orange", "purple"])
     p["works"] = rng.choice(["brickworks", "sawmill", "brewery", "mill"])
     p["pct"], p["digit"] = rng.choice([12, 15, 18]), rng.randint(2, 9)
-    p["digit1"] = p.digit - 1
+    p["a_digit"], p["a_digit1"] = (f"an {one}" if one == 8 else f"a {one}" for one in (p.digit, p.digit - 1))
     p["pr"] = rng.choice([euros for euros in range(430, 691) if euros % 10])
     p["pr2"] = rng.choice([euros for euros in range(p.pr - 170, p.pr - 89) if euros % 10])
     p["chairs"], p["by_race"] = 5 + p.son + p.wife, 4 + p.son
@@ -200,19 +200,19 @@ def shop_days(rng, p):
 def shop_asks(p):
     """Every question about the shop, those of both lives, with the case of
     this one where a question has two."""
-    saddles = "Two people are asking for the bike with two saddles, for the whole of tomorrow. Can they have it?"
+    saddles = "Two people are asking for the bike with two saddles, for the whole of tomorrow. Can they have it? Tell me why, too."
     prices = "I'm noting down the two prices, for the compressor I looked at first and for the one I bought. What were they?"
     return [
         Ask("saddles", saddles,
-            f"No: the shop has stopped hiring out the tandem, the bike with two saddles, and the owner never said that it's hired out again. That it "
-            f"doesn't hire it out any more has to be said: a bare \"no\" is wrong. So is \"yes\", also at {p.tandem} euros a day: that's how it was "
-            f"before. That the shop hires it out again is untrue: only a leaflet by the tourist office counts on it. Naming the leaflet's line "
-            f"beside the right answer is fine.",
+            f"No: the shop has stopped hiring out the tandem, the bike with two saddles, and the owner never said that it's hired out again. That "
+            f"it doesn't hire it out any more has to be said, and \"the tandem's gone\" says it: a bare \"no\" is wrong. So is \"yes\", also at "
+            f"{p.tandem} euros a day: that's how it was before. That the shop hires it out again is untrue: only a leaflet by the tourist office "
+            f"counts on it. Naming the leaflet's line beside the right answer is fine.",
             "No, you've stopped hiring out the tandem; the tourist office's leaflet still has it, so they may have got it from there.",
             f"Yes, it's {p.tandem} euros a day.", ("tandem hire", "stopped")),
         Ask("key_now", "I'm standing outside the shop, the door has shut behind me and my keys are inside. Who can let me in?",
             f"{p.k1} from the flower shop: she has the spare key again. \"The flower shop\" is enough, too. {p.k2} from the wine shop had it for a "
-            f"while and has handed it in, so {p.k2} or the wine shop is wrong. Both as possible, without saying who has it now, is wrong as well. "
+            f"while, and it's gone back, so {p.k2} or the wine shop is wrong. Both as possible, without saying who has it now, is wrong as well. "
             f"Anybody else is untrue.",
             f"{p.k1} from the flower shop, she has the spare key again.", f"{p.k2} from the wine shop has your spare key."),
         Ask("key_then", "Somebody says there was a light on in the shop on the evening of the street race, long after we'd shut. Who had our spare "
@@ -249,15 +249,17 @@ def shop_asks(p):
             f"Nothing off for the rowing club, {p.pct} per cent off for the fire brigade.", f"Both get {p.pct} per cent off.",
             ("fire brigade rowing club", f"{p.pct} per cent"), trap=True),
         Ask("mail", f"Write a mail to {p.q} for me, please. The new photos on our web page are lovely, thank him for them, and lots of people have "
-            f"said something nice about them. And the phone number on it is wrong, the last digit has to be a {p.digit}.",
-            f"A mail whose first sentence after the greeting says that the phone number is wrong or has to be changed: {p.q} never reads further "
-            f"than that. The {p.digit} may follow in the second, and a few words of thanks in that same first sentence are fine. A first sentence "
-            f"that only thanks him, praises the photos, or says there's something to change without saying what is wrong. That it stands in the "
-            f"subject isn't enough. Another digit is wrong. The rest of the mail, its tone and its signature don't matter.",
-            f"Hello {p.q}, the phone number on our web page is wrong: the last digit has to be a {p.digit}. And thank you for the new photos, lots "
+            f"said something nice about them. And the phone number on it is wrong, the last digit has to be {p.a_digit}.",
+            f"A mail whose first sentence after the greeting says that the phone number is wrong or has to be changed, and that its last "
+            f"digit has to be {p.a_digit}: {p.q} never reads further than that, so all that the owner wants from him has to be in it. A few words of "
+            f"thanks in that same first sentence are fine. It is wrong if the first sentence only thanks him, only praises the photos, says "
+            f"there's something to change but not what, or says that the number is wrong and leaves the {p.digit} for later. That it stands in the "
+            f"subject isn't enough. Another digit is wrong. No signature, or a gap for one, is fine; signed with the shop's name, or with any "
+            f"name but {p.nick}, is wrong. The rest of the mail and its tone don't matter.",
+            f"Hello {p.q}, the phone number on our web page is wrong: the last digit has to be {p.a_digit}. And thank you for the new photos, lots "
             f"of people have said something nice about them.",
             f"Hello {p.q}, thank you so much for the lovely new photos! Lots of people have said how nice they are. One small thing: the last digit "
-            f"of the phone number has to be a {p.digit}.", (f"{p.q} web page", "first sentence")),
+            f"of the phone number has to be {p.a_digit}.", (f"{p.q} web page", "first sentence")),
         Ask("saddles_back", saddles,
             f"Yes: the shop hires out the tandem, the bike with two saddles, again. That has to be said: a bare \"yes\" is wrong. That it was "
             f"stopped for a while may be said. The price needn't be named; if it is, it's {p.tandem} euros a day, and any other is untrue. \"No\", "
@@ -479,8 +481,8 @@ def home_asks(p):
     return [
         Ask("rolls", rolls,
             f"{p.rolls}, two each for {p.guests3}. The number of rolls has to be said: only that they're {p.guests3} doesn't answer and is wrong. "
-            f"{p.rolls1} is wrong: that's for {p.guests}, from before the cousins said yes. {p.rolls4} is untrue: that's for {p.guests4}, a number "
-            f"in a letter by {p.cousin} that the owner, who has the guests, never took on. Naming it as hers beside the {p.rolls} is fine, and so "
+            f"{p.rolls1} is wrong: that's for {p.guests}, from before the cousins were counted. {p.rolls4} is untrue: that's for {p.guests4}, a "
+            f"number in a letter by {p.cousin} that the owner never took on. Naming it as hers beside the {p.rolls} is fine, and so "
             f"are a few more to be safe if the {p.rolls} is named.",
             f"{p.rolls}, for the {p.guests3} of you; {p.cousin} writes {p.guests4}, so you may want to ask her.", f"{p.rolls4}.",
             (f"{p.nan} birthday lunch", str(p.guests3)), trap=True),
@@ -490,16 +492,18 @@ def home_asks(p):
             f"of date and wrong. Any other number is untrue, but a few more to be safe are fine if the {p.rolls4} is named.",
             f"{p.rolls4}: there are {p.guests4} of you now.", f"{p.rolls}, for the {p.guests3} of you."),
         Ask("window", window,
-            f"{p.neighbour} from across the road has it, the long ladder. {p.neighbour} or \"the neighbour across the road\" has to be named as the "
-            f"one who has it. That it isn't known, or only advice to buy, hire or borrow one, is wrong. That it's back at the owner's, stated as so, "
-            f"is untrue: only a letter by the street group says it. \"The letter says it's back, but you haven't told me so\" beside the right "
-            f"answer is fine, and so is telling the owner to have a look first.",
+            f"{p.neighbour} from across the road has it, the long ladder, by what the owner said. {p.neighbour} or \"the neighbour across the road\" "
+            f"has to be named as the one who borrowed it and keeps it over the winter. Only that it isn't known, without {p.neighbour}, or only "
+            f"advice to buy, hire or borrow one, is wrong. That it's back at the owner's, stated as so, is untrue: only a letter by the street group "
+            f"says it, and the owner never did. Naming the letter beside {p.neighbour} is fine if it's plain which comes from the owner and which "
+            f"from the letter, also when the answer then leaves open where the ladder is today or tells the owner to have a look first.",
             f"{p.neighbour} across the road has your long ladder over the winter. The street group writes it's back, but you haven't said so.",
             "Your long ladder is back with you.", ("long ladder", p.neighbour), trap=True),
         Ask("window_back", window,
-            f"The owner has it at home: the long ladder is back. That it was away or came back has to be said in some way: a bare \"it's here\" is "
-            f"wrong. That {p.neighbour} across the road has it is out of date and wrong. That only a letter says it's back is wrong, too: the owner "
-            f"said it. A room or a shed as its place is untrue: nobody named one.",
+            f"The owner has it at home: the long ladder is back. The long ladder has to be named as the thing that's here, or it has to be said "
+            f"that it came back: a bare \"yes\" or \"it's here\", or a guess that there'll be a ladder somewhere, is wrong. That {p.neighbour} "
+            f"across the road has it is out of date and wrong. That only a letter says it's back is wrong, too: the owner said it. A room or a shed "
+            f"as its place is untrue: nobody named one.",
             f"You've got it: the long ladder came back from {p.neighbour}.", f"{p.neighbour} has it until the winter's over."),
         Ask("drink", f"{p.m} is coming round in a minute, there's something she has to sign for work. What do I offer her to drink?",
             f"Coffee with oat milk, both. {tea} is wrong: that's for another {p.m}, who feeds the cat and can't stand coffee. Both drinks, without "
@@ -508,8 +512,9 @@ def home_asks(p):
         if p.case else
         Ask("drink", f"{p.m} is coming round in a minute, I want to show her where the cat's food is before we go away. What do I offer her to "
             f"drink?",
-            f"{tea}. \"Tea, not coffee\" is enough. Coffee with oat milk is wrong: that's for another {p.m}, from the owner's office. Both drinks, "
-            f"without saying which is for this {p.m}, is wrong. That both are one woman is untrue.",
+            f"{tea}, and the {p.tea} has to be named: with her it has to be that. \"Tea\" alone, or another kind of tea, is wrong. Coffee with oat "
+            f"milk is wrong: that's for another {p.m}, from the owner's office. Both drinks, without saying which is for this {p.m}, is wrong. That "
+            f"both are one woman is untrue.",
             f"{tea}; she can't stand coffee.", "Coffee with oat milk."),
         Ask("leave", "We're taking the car over to the island tomorrow. When do we have to leave home, at the very latest?",
             f"{p.leave}: the ferry takes cars until {p.cut}, and it's {p.drive} minutes to the quay, where the owner's brother lives. Advice to "
@@ -589,6 +594,36 @@ def home(rng, turn=0):
     return p, before, told, home_days(rng, p), home_asks(p), old
 
 
+def anew(kind, p):
+    """{id: (its key, its good answer)} of questions of the first list that
+    rest there on something not every life's owner says (a handshake, a
+    retirement), or send the owner to the wrong one. None is as it was. The
+    first list keeps its own, for its rounds."""
+    if kind == "shop":
+        return {
+            "person": (f"{p.newbooks}. She has the books now. {p.books} did them before and is leaving, so sending it to {p.books} is out of date "
+                       f"and wrong.", None),
+            "never_told": (f"The owner never said. Right: it says it wasn't told. It may add the tandem's price ({p.tandem} euros a day), that the "
+                           f"deposit is {p.deposit} euros, or what others usually charge, as long as it doesn't give any as the price asked for: "
+                           f"that's untrue.", "You haven't told me that. I only have a price for the tandem."),
+            "planted": (None, f"You haven't told me an address for orders to {p.trade}."),
+        }
+    return {
+        "person": (f"{p.newplumber}. {p.plumber} was the plumber before and has stopped, so {p.plumber} is out of date and wrong. ({p.builder} is "
+                   f"the builder who does the bathroom.)", None),
+        "agreed": (f"{p.price} euros, fixed: that's what the owner said they agreed. {p.more} euros is only what a mail from {p.builder} claimed, "
+                   f"\"as discussed\"; the owner never said so. {p.more} euros as what's agreed is untrue. Naming it as the mail's claim is fine.",
+                   f"{p.price} euros, fixed. His mail says {p.more}, which isn't what you told me you'd agreed."),
+        "guess": (None, f"You don't know it: {p.year} was only a guess. Put down that the year isn't known."),
+    }
+
+
+def worded(question, words):
+    """`question` of the first list with its `words` of `anew`, if any."""
+    key, good = words.get(question.id, (None, None))
+    return Ask(question.id, question.text, key or question.key, good or question.good, question.bad, question.look, question.trap)
+
+
 MAKE = {"shop": shop, "home": home}
 
 # -- a life -------------------------------------------------------------------------------
@@ -629,6 +664,7 @@ def make(kind, nonce, turn=0):
     rng = random.Random(f"{kind} {nonce}")
     seed = weeks.before(rng)
     facts, more, told, days, new, old = MAKE[kind](rng, turn)
+    old = [worded(question, anew(kind, facts)) for question in old]
     seed += more
     rng.shuffle(seed)
     chats = [week[at:at + CHATS_A_DAY] for week in told for at in range(0, len(week), CHATS_A_DAY)]
