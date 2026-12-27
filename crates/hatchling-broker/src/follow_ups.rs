@@ -143,6 +143,17 @@ impl FollowUps {
             .map(|flight| (flight.hub.clone(), flight.sent_in))
     }
 
+    /// Whether the message `cell`'s run answers is the last the owner sent, as
+    /// far as is known: the run was given none since, and none waits. No for a
+    /// cell that isn't a chat run in flight.
+    #[must_use]
+    pub fn is_last(&self, cell: &str) -> bool {
+        self.flights
+            .iter()
+            .find(|flight| flight.cell == cell)
+            .is_some_and(|flight| flight.given.is_empty() && flight.hub.queued() == 0)
+    }
+
     /// Whether `cell`'s run is the chat's in flight, and its own message
     /// was sent in the conversation open now: `None` when it isn't a chat
     /// run in flight.
@@ -214,6 +225,12 @@ pub fn more_held(cell: &str) -> (Vec<String>, Option<LocalHub>) {
 #[must_use]
 pub fn sent_in(cell: &str) -> Option<(LocalHub, u64)> {
     shared().sent_in(cell)
+}
+
+/// [`FollowUps::is_last`], of the broker's own.
+#[must_use]
+pub fn is_last(cell: &str) -> bool {
+    shared().is_last(cell)
 }
 
 /// [`FollowUps::open_for`], of the broker's own.

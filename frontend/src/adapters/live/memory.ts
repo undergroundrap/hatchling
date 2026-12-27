@@ -29,7 +29,7 @@ export function wentSaid({ messages = 0, alike = 0, unread = false }: Went): str
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
 const MODE_SET: Readonly<Record<'automatic' | 'ask', string>> = {
-    automatic: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside or it repeats what a skill says.',
+    automatic: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside or it repeats what a skill says. What you ask it to remember in so many words is kept in your own.',
     ask: 'The agent asks you first now: nothing is kept until you approve its words.',
 };
 /** What switching the memory loop is answered, by what it is now. */

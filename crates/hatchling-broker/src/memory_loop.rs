@@ -602,7 +602,7 @@ const FEW_TERMS: usize = 3;
 
 /// What an apostrophe leaves of "I'm", "I've", "I'll", "you're" and "I'd":
 /// it says nothing. Of "don't" it leaves what says something.
-const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
+pub(crate) const LEFT_BY_APOSTROPHES: [&str; 5] = ["m", "ve", "ll", "re", "d"];
 
 /// The terms of a text, each by its stem and a number by its value.
 pub(crate) type Stems = std::collections::BTreeSet<String>;

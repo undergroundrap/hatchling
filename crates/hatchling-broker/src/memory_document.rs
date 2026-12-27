@@ -634,6 +634,9 @@ fn save_checked(
         tracing::error!("the owner's memory file wasn't saved: what it leaves out can't be read");
         return KeptResult::Failed;
     };
+    // Before anything changes: what a run is asked to keep may be what they
+    // correct here.
+    crate::conversation_taint::forgot(config.scheduler.owners().owner_dir());
     if let Err(error) = apply(config, &store, &principal, &planned, now) {
         tracing::error!(%error, "the owner's memory file was saved only in part");
         return KeptResult::Failed;

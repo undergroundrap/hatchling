@@ -165,6 +165,7 @@ pub mod listener;
 pub mod machine;
 pub mod memory_answered;
 pub mod memory_apply;
+pub mod memory_asked;
 pub mod memory_curated;
 pub mod memory_document;
 pub mod memory_expiry;
