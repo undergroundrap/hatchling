@@ -34,6 +34,12 @@ export function calledChat(chats: readonly {
 }
 /** What a side chat shares: what Hatchling remembers for all chats, or nothing from outside it (WO-082). */
 export type ChatSharing = 'shared' | 'separate';
+/** A schedule that answers in a side chat (#1494): what it's called, and when it runs, in words. */
+export interface AnswersHere {
+    readonly id: string;
+    readonly called: string;
+    readonly when: string;
+}
 /** A run, or a message waiting for one, that went on as the connection to Hatchling ended, with nothing heard of it since. */
 export interface MissedRun {
     /** The chat whose run the message waited for: null of a run. */
@@ -48,6 +54,10 @@ export interface SideChatsPort {
     open(title: string, memory: ChatSharing): Promise<CommandResult>;
     /** Sets what the side chat `chatId` shares: a run going in it is stopped. */
     share(chatId: string, memory: ChatSharing): Promise<CommandResult>;
+    /** The schedules that answer in the side chat `chatId`, as the list was last read: null when that isn't known. */
+    schedules(chatId: string): readonly AnswersHere[] | null;
+    /** Deletes the side chat `chatId`, and cancels those of its schedules that `cancel` names. Any other stays, and brings the chat back as it next answers. */
+    remove(chatId: string, cancel: readonly string[]): Promise<CommandResult>;
     list(): SideChatList;
     /** Reads the list again. */
     refresh(): Promise<void>;

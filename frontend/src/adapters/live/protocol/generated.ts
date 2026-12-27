@@ -1213,6 +1213,24 @@ export type ChatResult = {
     readonly result: 'more';
 };
 /**
+ * A schedule that answers in a side chat (v50, #1494).
+ */
+export type ChatSchedule = {
+    /**
+     * What it's called: the start of its task, or its script's name. None
+     * when an agent wrote the task and the owner wasn't shown it.
+     */
+    readonly called?: string | null;
+    /**
+     * Its id, for [`SideChatOp::Delete`].
+     */
+    readonly id: string;
+    /**
+     * When it fires, which tells one that isn't named from another.
+     */
+    readonly when: ScheduleSpec;
+};
+/**
  * Why a child failed on its own.
  */
 export type ChildFailure = 'timeout' | 'cell_failed' | 'budget_exhausted';
@@ -6402,6 +6420,12 @@ export type SideChatOp = {
     readonly op: 'set_memory';
 } | {
     /**
+     * The schedules that answer in it to cancel with it (#1494), by their
+     * ids: each that the owner was shown and chose. One that isn't named
+     * goes on, and has the chat come back, empty, as it next answers.
+     */
+    readonly cancel?: readonly (string)[];
+    /**
      * The side chat.
      */
     readonly chat_id: string;
@@ -6473,6 +6497,11 @@ export type SideChatView = {
      * When it was opened, Unix seconds.
      */
     readonly opened_at: number;
+    /**
+     * The schedules that answer in it (#1494), in a list alone: none said
+     * when they can't be read, or as only this chat was told of.
+     */
+    readonly schedules?: readonly (ChatSchedule)[];
     /**
      * What the owner calls it.
      */

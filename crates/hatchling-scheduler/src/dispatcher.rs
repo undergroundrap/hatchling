@@ -149,6 +149,8 @@ impl Past {
     fn of(asked_in: Option<&AskedIn>) -> Self {
         asked_in.map_or(Self::Shared, |asked| match asked.apart {
             Some(true) => Self::Apart,
+            // No list says it any more of one that comes back separate.
+            Some(false) | None if asked.comes_back_separate() => Self::Apart,
             Some(false) => Self::Shared,
             None => Self::Unknown,
         })
@@ -708,7 +710,7 @@ pub struct FailureNotice {
     /// How the run ended, when it could say.
     pub ending: Option<Ending>,
     /// The side chat its schedule was asked in, when it was in one: where
-    /// it's told. The notice names it once it was deleted ([`AskedIn::told`]).
+    /// it's told.
     pub asked_in: Option<AskedIn>,
     /// Whether it didn't start as its record had lost the script it was
     /// ([`LOST_SCRIPT`]): nothing is wrong with the install then.
@@ -1892,12 +1894,10 @@ impl<R: Run> Dispatcher<R> {
                     Telling::NotOut => {}
                 }
             }
-            // Asked of what the script printed: a line may be put above it.
             let undelivered = if known || nothing_said(outcome, schedule.script.is_some()) {
                 None
             } else {
-                let answer = answered(schedule.asked_in.as_ref(), outcome);
-                undelivered(&answer, schedule.answers_to(), services, &parked)
+                undelivered(outcome, schedule.answers_to(), services, &parked)
             };
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
@@ -1951,18 +1951,16 @@ impl<R: Run> Dispatcher<R> {
         let Some(active) = self.active.get(id) else {
             return;
         };
-        // Asked of what the script printed: a line may be put above it.
         if nothing_said(outcome, active.script) {
             self.active.remove(id);
             return;
         }
-        let outcome = &answered(active.asked_in.as_ref(), outcome);
         if let Outcome::Output { text, .. } = outcome {
             if answers_wait(services) {
                 let parked = Parked {
                     schedule_id: id.to_owned(),
                     channel: active.channel.clone(),
-                    text: text.clone(),
+                    text: under_its_chat(active.asked_in.as_ref(), text),
                     due: active.due.as_second(),
                     reason: String::from(PAUSED_BEFORE_DELIVERY),
                 };
@@ -2560,16 +2558,11 @@ fn tell_failed<S, L, D: Delivery>(notice: &Notice<'_>, services: &Services<'_, S
     told.is_ok()
 }
 
-/// `outcome` of a run asked for in the side chat `asked_in`, when it was in
-/// one, as it's delivered ([`AskedIn::told`]).
-fn answered(asked_in: Option<&AskedIn>, outcome: &Outcome) -> Outcome {
-    match (asked_in, outcome) {
-        (Some(asked), Outcome::Output { text, run }) => Outcome::Output {
-            text: asked.told(text),
-            run: run.clone(),
-        },
-        (_, ended) => ended.clone(),
-    }
+/// `text`, the answer of a run asked for in the side chat `asked_in`, when it
+/// was in one, as it's kept for the owner ([`AskedIn::told`]). Where it's
+/// delivered, the delivery says which chat it's of, or brings that back.
+fn under_its_chat(asked_in: Option<&AskedIn>, text: &str) -> String {
+    asked_in.map_or_else(|| text.to_owned(), |asked| asked.told(text))
 }
 
 /// Whether what `schedule`'s fire of `due` came to still waits to be told.
@@ -2610,10 +2603,13 @@ fn undelivered<S, L, D: Delivery>(
             if services.held.contains(&send) {
                 deliver_with_retry(services.delivery, (channel, asked_in), text, run.as_deref())
                     .err()
-                    .map(|error| parked(text, format!("delivery failed twice: {error}")))
+                    .map(|error| {
+                        let text = under_its_chat(asked_in, text);
+                        parked(&text, format!("delivery failed twice: {error}"))
+                    })
             } else {
                 Some(parked(
-                    text,
+                    &under_its_chat(asked_in, text),
                     String::from("channel-send was revoked before delivery"),
                 ))
             }
@@ -2714,6 +2710,7 @@ mod tests {
                 chat_id: String::from("chat-1"),
                 deleted: None,
                 apart,
+                back: None,
             }))
         };
         assert_eq!(past(Some(true)), Past::Apart);
@@ -2877,6 +2874,7 @@ mod tests {
                 chat_id: String::from("chat-1"),
                 deleted: None,
                 apart: None,
+                back: None,
             };
             for asked in [None, Some(&side)] {
                 let delivered = Shows(shown.clone()).deliver_scheduled("local", "hi", None, asked);
@@ -2947,6 +2945,7 @@ mod tests {
             chat_id: String::from("chat-1"),
             deleted: None,
             apart: Some(true),
+            back: None,
         };
         let start = Start {
             id: "sch-1",
@@ -3315,6 +3314,7 @@ mod tests {
             chat_id: String::from("chat-1"),
             deleted: Some(String::from("Taxes")),
             apart: None,
+            back: None,
         };
         let theirs = Notice {
             task: Some("Stretch"),
@@ -3544,6 +3544,7 @@ mod tests {
                     chat_id: String::from("chat-1"),
                     deleted: Some(String::from("Taxes")),
                     apart: None,
+                    back: None,
                 }),
                 script,
                 ended: None,

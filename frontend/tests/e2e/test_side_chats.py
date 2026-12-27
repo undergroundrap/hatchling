@@ -18,7 +18,7 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, isAway = false, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, held = null, heard = null;
+    let socket, isAway = false, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, isSlow = false, held = null, heard = null;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
@@ -27,7 +27,7 @@ BROKER = """(() => {
     const manage = op => {
         const at = chats.findIndex(one => one.chat_id === op.chat_id);
         if (op.op === 'list')
-            return list === 'read' ? { result: 'listed', chats } : refused(list, 'Your side chats can’t be read. Hatchling’s log says why.');
+            return list === 'read' ? { result: 'listed', chats: chats.map(one => ({ schedules: [], ...one })) } : refused(list, 'Your side chats can’t be read. Hatchling’s log says why.');
         if (op.op === 'open') {
             if (chats.length === 3)
                 return refused('full', 'You have as many side chats as there can be. Delete one to open another.');
@@ -85,7 +85,9 @@ BROKER = """(() => {
                 return { result: 'memory', outcome: keeps(action.op) };
             case 'manage_chats':
                 if (action.op.op !== 'list')
-                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? '']);
+                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? (action.op.cancel ?? []).join(' ')]);
+                else if (isSlow)
+                    return null;
                 return { result: 'chats', outcome: manage(action.op) };
             case 'send_message': {
                 if (isSilent)
@@ -110,7 +112,7 @@ BROKER = """(() => {
         }
     };
     window.__broker = {
-        asked, chats, chat, status,
+        asked, chats, chat, status, tell,
         list: now => { list = now; },
         // It has two models to choose from, which the app reads as its window comes back into view. A choice waits till it's said whether it's taken.
         models: () => {
@@ -130,6 +132,8 @@ BROKER = """(() => {
         },
         // It answers no message from here on: whether one arrived isn't known.
         silent: () => { isSilent = true; },
+        // It doesn't say any more which chats there are.
+        slow: () => { isSlow = true; },
         // Nothing can be written there, or it can again.
         stuck: now => { isStuck = now; },
         // What's asked of what's kept is answered only once it's let go.
@@ -959,11 +963,105 @@ class SideChatTests(unittest.TestCase):
         self.settle()
         self.assertLess(box.evaluate(left), 2)
 
-    def test_an_answer_asked_for_in_a_deleted_chat_says_so_in_the_main_one(self):
+    def test_an_answer_asked_for_in_a_chat_that_cant_come_back_says_so_in_the_main_one(self):
         self.open()
-        self.broker("broker.chat('local', 'late', 'agent', 'Asked in a chat you deleted, “Taxes”.\\n\\nThe rates changed.');")
+        self.broker("broker.chat('local', 'late', 'agent', 'Asked in a chat you deleted, “Taxes”. It can’t come back, as you have 32 side chats, the most there can be.\\n\\nThe rates changed.');")
         expect(self.words).to_contain_text('Asked in a chat you deleted, “Taxes”.')
         expect(self.words).to_contain_text('The rates changed.')
+
+    def answering(self, count):
+        """A chat in which `count` schedules answer."""
+        when = {'every': 'cron', 'expr': '0 9 * * *', 'tz': 'UTC'}
+        return {**TAXES, 'schedules': [{'id': f'sch-{n}', 'called': f'Look at the rates {n}', 'when': when} for n in range(1, count + 1)]}
+
+    def test_a_delete_names_the_schedules_and_cancels_them_unless_told_otherwise(self):
+        for keeps in (False, True):
+            self.open(self.answering(2), GARDEN)
+            self.manage('Taxes', 'Delete chat')
+            expect(self.dialog).to_contain_text('These 2 schedules answer in it:')
+            expect(self.dialog.get_by_role('listitem')).to_have_text(['Look at the rates 1Every day at 09:00 (UTC)', 'Look at the rates 2Every day at 09:00 (UTC)'])
+            box = self.dialog.get_by_role('checkbox', name='Cancel them too')
+            expect(box).to_be_checked()
+            if keeps:
+                self.dialog.get_by_text('Cancel them too').click()
+                expect(box).not_to_be_checked()
+            expect(self.dialog).to_contain_text('If you keep them, this chat comes back, empty, with the next answer.')
+            self.dialog.get_by_role('button', name='Delete chat').click()
+            expect(self.names).to_have_text(['Garden'])
+            self.assertEqual(self.asked(), [['delete', 'chat-taxes', '' if keeps else 'sch-1 sch-2']])
+
+    def test_a_delete_with_no_schedules_asks_nothing_of_them(self):
+        self.open(TAXES)
+        self.manage('Taxes', 'Delete chat')
+        expect(self.dialog).to_contain_text('Delete “Taxes”?')
+        expect(self.dialog.get_by_role('checkbox')).to_have_count(0)
+        expect(self.dialog).to_contain_text('the schedules you asked for, and files Hatchling made')
+
+    def test_a_delete_that_waits_shows_that_and_isnt_asked_once_the_owner_went_on(self):
+        self.open(self.answering(1), GARDEN)
+        self.broker('broker.slow();')
+        self.manage('Taxes', 'Delete chat')
+        button = self.row('Taxes').locator('summary')
+        expect(button).to_have_attribute('aria-busy', 'true')
+        expect(self.page.get_by_role('status').filter(has_text='Looking up which schedules answer in “Taxes”.')).to_have_count(1)
+        # By what's known, when Hatchling doesn't say.
+        expect(self.dialog).to_contain_text('This schedule answers in it:')
+        self.dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(button).not_to_have_attribute('aria-busy', 'true')
+        expect(button).to_be_focused()
+        self.manage('Taxes', 'Delete chat')
+        expect(button).to_have_attribute('aria-busy', 'true')
+        self.go('Garden')
+        expect(button).not_to_have_attribute('aria-busy', 'true')
+        # It would be there with the end of that, drawn at one moment.
+        expect(self.dialog).to_have_count(0)
+        self.assertEqual(self.asked(), [])
+
+    def test_a_delete_is_asked_with_a_document_open_beside_the_chat(self):
+        # So wide that the list of chats stays beside both.
+        self.open(self.answering(1), GARDEN, width=1720, height=900)
+        self.page.evaluate("""async () => {
+            const { SURFACE_EVENTS } = await import('/app/adapters/live/surface-fixtures.js');
+            const bodies = SURFACE_EVENTS.map(one => one.body);
+            window.__broker.tell(bodies.find(one => one.kind === 'artifact_listed'));
+            window.__broker.tell({ ...bodies.find(one => one.kind === 'attachment'), chat_id: 'local' });
+        }""")
+        self.words.locator('.native-file-open').click()
+        expect(self.page.locator('dialog.artifact-dock')).to_be_visible()
+        self.manage('Taxes', 'Delete chat')
+        # The panel is a dialog too. Found and read at one moment, once something is asked.
+        open_now = self.page.wait_for_function("""() => {
+            const asks = document.querySelector('dialog:modal');
+            return asks && { asks: asks.textContent.includes('Delete “Taxes”?'), names: asks.textContent.includes('This schedule answers in it:'), beside: document.querySelector('dialog.artifact-dock[open]:not(:modal)') !== null };
+        }""").json_value()
+        self.assertEqual(open_now, {'asks': True, 'names': True, 'beside': True})
+        self.assertEqual(self.asked(), [])
+
+    def test_a_delete_with_many_schedules_can_be_read_in_a_low_window(self):
+        self.open(self.answering(40), width=820, height=420)
+        self.manage('Taxes', 'Delete chat')
+        expect(self.dialog.get_by_role('listitem')).to_have_count(4)
+        expect(self.dialog.get_by_role('listitem').last).to_have_text('and 37 more')
+        press = self.dialog.get_by_role('button', name='Delete chat')
+        press.scroll_into_view_if_needed()
+        expect(press).to_be_in_viewport()
+        self.assertTrue(self.page.evaluate('() => document.documentElement.scrollWidth <= innerWidth'))
+
+    def test_a_deleted_chat_that_comes_back_is_in_the_list_with_its_answer(self):
+        self.open(self.answering(1))
+        self.go('Taxes')
+        self.send('Sort these')
+        self.manage('Taxes', 'Delete chat')
+        self.dialog.get_by_text('Cancel it too').click()
+        self.dialog.get_by_role('button', name='Delete chat').click()
+        expect(self.names).to_have_count(0)
+        self.broker("broker.elsewhere(chats => chats.push({ chat_id: 'chat-new', title: 'Taxes', opened_at: 1790000900, memory: 'shared' })); broker.chat('chat-new', 'b1', 'system', 'This chat came back because a schedule from it still answers here. What was in it is gone.'); broker.chat('chat-new', 'b2', 'agent', 'The rates changed.');")
+        expect(self.names).to_have_text(['Taxes'])
+        expect(self.row('Taxes').locator('.unread-dot')).to_have_count(1)
+        self.go('Taxes')
+        expect(self.words).to_contain_text('This chat came back because a schedule from it still answers here.')
+        expect(self.words).to_contain_text('The rates changed.')
+        expect(self.words).not_to_contain_text('Sort these')
 
     def test_on_a_phone_the_words_and_the_ways_fit(self):
         self.open(TAXES, width=360, height=740)

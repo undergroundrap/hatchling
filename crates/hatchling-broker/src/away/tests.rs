@@ -253,7 +253,13 @@ fn what_the_owner_does_with_chats_counts_as_being_there() {
             },
             true,
         ),
-        (SideChatOp::Delete { chat_id: chat_id() }, true),
+        (
+            SideChatOp::Delete {
+                chat_id: chat_id(),
+                cancel: Vec::new(),
+            },
+            true,
+        ),
         (SideChatOp::List, false),
     ];
     for (op, there) in ops {

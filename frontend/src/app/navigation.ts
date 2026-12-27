@@ -3,14 +3,16 @@ import { sideChatDisclosure, relativeChatTime, navigationResizer, setChatNavigat
 import { openShortcuts, openDownloads, openIssueReport } from './support.js';
 import type { AppContext, LibraryFilter, Route } from './context.js';
 import type { IconName } from '../protocol/models.js';
+import type { SideChatsPort } from '../session/side-chats.js';
 import { h, valueOf } from '../components/dom.js';
 import { bindIconMotion } from '../components/motion.js';
 import { icon } from '../components/icons.js';
+import { unlessPressed } from '../components/press.js';
 import { workingMark } from '../components/working-mark.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
 import { chatMemory, openChat, separateMark, sharingChoice, sharingOf } from '../features/chat/chat-memory.js';
-import { chatTurn, deletedWords, missedRun, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
+import { chatTurn, deletedSchedules, deletedWords, missedRun, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
 import { needsNotRead, needsYou } from '../features/notifications/needs.js';
 export const primaryAreas: readonly {
     route: Route;
@@ -116,6 +118,7 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
         const chats = chatGroups(ctx.state.chats, ctx.ui.showArchived).side.filter(chat => chat.title.toLowerCase().includes(ctx.ui.navSearch.toLowerCase()));
         const list = h('div', { class: 'side-chat-list', 'data-scroll': 'side-chats' });
         for (const chat of chats) {
+            const isAsked = ctx.sideChats !== undefined && isAbout === chat.id;
             const entry = button(chat.title, () => ctx.navigate('chat', chat.id), { variant: 'ghost', className: 'chat-nav-title' });
             if (chat.id === ctx.ui.chatId)
                 entry.setAttribute('aria-current', 'page');
@@ -129,7 +132,10 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
             list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, separateMark(ctx, chat.id), recency, mark,
             // A real install doesn't pin or archive one yet (#611).
-            ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Memory', icon: 'memory', action: () => chatMemory(ctx, chat) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => askToDelete(ctx, chat) }], `chat-menu-${encodeURIComponent(chat.id)}`) : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
+            ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Memory', icon: 'memory', action: () => chatMemory(ctx, chat) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => {
+                        if (ctx.sideChats)
+                            void askToDelete(ctx, ctx.sideChats, chat);
+                    } }], `chat-menu-${encodeURIComponent(chat.id)}`, isAsked) : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
                         void ctx.run({ type: 'chat.delete', id: chat.id }).then(result => {
                             if (result.ok && ctx.ui.chatId === chat.id)
                                 ctx.navigate('chat', 'main');
@@ -142,6 +148,7 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             const note = sideChatsNote(ctx, chats.length > 0);
             if (note)
                 list.prepend(note);
+            sidebar.append(deleteSaid());
         }
         else if (!chats.length)
             list.append(h('p', { class: 'sidebar-empty' }, ctx.ui.showArchived ? 'No archived side chats.' : 'Start a side chat to keep a topic separate.'));
@@ -194,21 +201,62 @@ function chatMark(ctx: AppContext, chatId: string, isUnread: boolean, entry: Ele
     entry.setAttribute('aria-description', said.join(' '));
     return h('span', { class: `chat-mark is-${at ?? 'new'}`, 'aria-hidden': true }, at === null ? null : at === 'working' ? workingMark() : icon(at === 'asking' ? 'shield' : 'clock', 14), isUnread ? h('span', { class: 'unread-dot' }) : null);
 }
-/** Asks before deleting a side chat, connected to Hatchling, saying what goes and what stays. */
-function askToDelete(ctx: AppContext, { id, title }: {
+/** How long a delete waits, in milliseconds, for which schedules answer in the chat now. After that it's asked by what's known. */
+const SCHEDULES_WAIT = 1500;
+/** How long, in milliseconds, that takes before it's said to who hears the page. */
+const SAID_AFTER = 100;
+/** The side chat whose delete is about to be asked about. Its row shows that. */
+let isAbout: string | null = null;
+/** That it is, for who hears the page. It's drawn anew each time, and a region that comes with its words isn't read out. */
+let heard: HTMLElement | undefined;
+function deleteSaid(): HTMLElement {
+    heard ??= h('p', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
+    return heard;
+}
+/** Whether the owner, who was at `from`, went on to something else: another page or chat, a dialog, a menu, or a box they write in. */
+function hasGoneOn(ctx: AppContext, from: string): boolean {
+    return from !== whereIsOwner(ctx) || document.querySelector('dialog:modal, details.menu[open]') !== null || document.activeElement?.matches('input, textarea, select, [contenteditable]') === true;
+}
+function whereIsOwner(ctx: AppContext): string {
+    return `${ctx.ui.route} ${ctx.ui.chatId}`;
+}
+/** Asks before deleting a side chat, connected to Hatchling, saying what goes and what stays. Which schedules answer in it is read first, and nothing is asked once the owner went on to something else. */
+async function askToDelete(ctx: AppContext, chats: SideChatsPort, { id, title }: {
     readonly id: string;
     readonly title: string;
-}): void {
+}): Promise<void> {
+    if (isAbout === id)
+        return;
+    isAbout = id;
+    const from = whereIsOwner(ctx);
+    ctx.render();
+    const saying = setTimeout(() => { deleteSaid().textContent = `Looking up which schedules answer in “${title}”.`; }, SAID_AFTER);
+    await Promise.race([chats.refresh(), new Promise(resolve => setTimeout(resolve, SCHEDULES_WAIT))]);
+    // Nothing the owner holds down by now goes from under their hand.
+    await new Promise<void>(resolve => unlessPressed(resolve));
+    clearTimeout(saying);
+    if (isAbout !== id)
+        return;
+    isAbout = null;
+    deleteSaid().textContent = '';
+    ctx.render();
+    // It went meanwhile, on another device, and the owner is told that.
+    if (!chats.mayHave(id) || hasGoneOn(ctx, from))
+        return;
+    const its = chats.schedules(id);
+    let cancels = true;
+    const schedules = deletedSchedules(its, isOn => { cancels = isOn; });
     const hasDraft = ctx.delivery.savedDrafts().some(draft => draft.chatId === id && draft.text.trim() !== '');
     ctx.dialogs.confirm(`Delete “${title}”?`, 'This can’t be undone.', () => {
-        void ctx.run({ type: 'chat.delete', id }).then(result => {
+        void chats.remove(id, cancels && its !== null ? its.map(schedule => schedule.id) : []).then(result => {
+            ctx.toast(result.message, !result.ok);
             if (!result.ok)
                 return;
             ctx.forgetChat(id);
             // The page may have gone on to the main chat already, as the list no longer has this one.
             (document.querySelector<HTMLElement>('.main-chat-link') ?? document.getElementById('main'))?.focus({ preventScroll: true });
         });
-    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft) });
+    }, { label: 'Delete chat', danger: true, detail: h('div', {}, schedules, deletedWords(ctx.delivery.left(id), hasDraft, its !== null && its.length > 0)) });
 }
 function chatForm(ctx: AppContext, id?: string): void {
     const chat = ctx.state.chats.find((item) => item.id === id);

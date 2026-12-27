@@ -270,12 +270,16 @@ fn a_changed_schedule_is_still_of_the_chat_it_was_asked_in() {
         let asked = kept.stored().asked_in.unwrap();
         (asked.chat_id, asked.deleted)
     };
-    let in_chat = |deleted: Option<&str>| (String::from("chat-1"), deleted.map(str::to_owned));
+    let in_chat = |id: &str, title: Option<&str>| (id.to_owned(), title.map(str::to_owned));
     assert_eq!(kept.edit(NOW, words), DONE);
-    assert_eq!(asked(), in_chat(None));
-    kept.store().chat_deleted("chat-1", "Taxes").unwrap();
+    assert_eq!(asked(), in_chat("chat-1", None));
+    let ids = ("chat-1", String::from("chat-2"));
+    let shared = hatchling_core::ui::ChatMemory::Shared;
+    kept.store()
+        .chat_deleted(ids, "Taxes", shared, &[])
+        .unwrap();
     assert_eq!(kept.edit(NOW, time), DONE);
-    assert_eq!(asked(), in_chat(Some("Taxes")));
+    assert_eq!(asked(), in_chat("chat-2", Some("Taxes")));
 }
 
 /// A follow-up that a run asked for before the place changed is a record of

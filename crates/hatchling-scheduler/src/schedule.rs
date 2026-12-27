@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use hatchling_core::ui::ChatMemory;
 use hatchling_core::{FeedSpec, ScheduleGrant, ScheduleRefusal, ScheduleSpec, ScriptRan};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -240,15 +241,20 @@ impl Creator {
 
 /// The side chat a schedule was asked in (WO-078).
 ///
-/// It's answered there (#1494). Once that chat is deleted its answers go to the
-/// main chat and say so, by its name: nothing else is left of it by then.
+/// It's answered there (#1494). Once that chat is deleted, it comes back for the
+/// next answer, empty: by the name and with the memory setting kept here, as
+/// nothing else is left of it by then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedIn {
-    /// The chat's id.
+    /// The chat's id. Of one that was deleted, the id it comes back under,
+    /// never the one it had ([`ComesBack::was`]).
     pub chat_id: String,
-    /// What the owner called it, once it was deleted.
+    /// What the owner called it, once it was deleted and until it's back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<String>,
+    /// How it comes back, or came back, since it was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<ComesBack>,
     /// Whether the chat was kept separate as this was asked (WO-082): what
     /// that says of the chat is given to no run there once it shares. Not
     /// known of a schedule stored before that was noted.
@@ -256,7 +262,58 @@ pub struct AskedIn {
     pub apart: Option<bool>,
 }
 
+/// What's kept of a deleted chat for it to come back (#1494).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComesBack {
+    /// The id it had. A run that was going as it was deleted still names it
+    /// by that. What may be left of it is under that id too, so nothing new
+    /// ever is.
+    pub was: String,
+    /// What it shared as it was deleted: nothing, unless this plainly says so.
+    #[serde(default = "separate", deserialize_with = "memory_said")]
+    pub memory: ChatMemory,
+}
+
+/// What a side chat shares when nothing is kept of it (WO-082).
+#[must_use]
+pub const fn separate() -> ChatMemory {
+    ChatMemory::Separate
+}
+
+/// What was kept of what a side chat shares. Anything but the one word for it
+/// is [`ChatMemory::Separate`], a later version's among them, and costs the
+/// owner nothing of what it's kept with.
+///
+/// # Errors
+///
+/// That what's there can't be read at all.
+pub fn memory_said<'de, D: serde::Deserializer<'de>>(said: D) -> Result<ChatMemory, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Known(ChatMemory),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Said::deserialize(said)? {
+        Said::Known(memory) => memory,
+        Said::Other(_) => ChatMemory::Separate,
+    })
+}
+
 impl AskedIn {
+    /// Whether the side chat `id` is the one this names, by the id it has or
+    /// the one it had before it was deleted.
+    #[must_use]
+    pub fn is_of(&self, id: &str) -> bool {
+        self.chat_id == id || self.back.as_ref().is_some_and(|back| back.was == id)
+    }
+
+    /// Whether it was deleted, isn't back yet, and isn't known to have shared.
+    pub(crate) fn comes_back_separate(&self) -> bool {
+        let shared = self.back.as_ref().map(|back| back.memory) == Some(ChatMemory::Shared);
+        self.deleted.is_some() && !shared
+    }
+
     /// `text` as the owner is given it in the main chat: under a line naming
     /// this chat, when it was deleted.
     #[must_use]
@@ -888,6 +945,26 @@ pub fn effective_grants(
 #[cfg(test)]
 mod tests {
     use crate::dispatcher::{Ending, SentTo};
+
+    /// A deleted chat's schedule is of the chat it was asked in by the id
+    /// that had, and by the one it comes back under (#1494).
+    #[test]
+    fn a_deleted_chats_schedule_is_of_it_by_both_its_ids() {
+        let mut asked = AskedIn {
+            chat_id: String::from("chat-new"),
+            deleted: None,
+            back: None,
+            apart: None,
+        };
+        let is_of =
+            |asked: &AskedIn| ["chat-new", "chat-old", "chat-other"].map(|id| asked.is_of(id));
+        assert_eq!(is_of(&asked), [true, false, false], "never deleted");
+        asked.back = Some(ComesBack {
+            was: String::from("chat-old"),
+            memory: ChatMemory::Shared,
+        });
+        assert_eq!(is_of(&asked), [true, true, false], "deleted");
+    }
 
     #[test]
     fn an_instant_is_read_on_a_zones_clock() {

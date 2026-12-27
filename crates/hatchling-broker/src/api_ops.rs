@@ -6448,7 +6448,7 @@ mod tests {
         assert!(fail_no_more(), "nothing failed");
         assert_eq!(failed, refused(ActionRefusal::Unavailable));
         assert_eq!(new().1, ApiOutcome::Served, "it's still there");
-        sides.remove(&side.id).unwrap();
+        sides.remove(&side.id, &[]).unwrap();
         assert_eq!(new(), refused(ActionRefusal::NoSuchChat));
     }
 
