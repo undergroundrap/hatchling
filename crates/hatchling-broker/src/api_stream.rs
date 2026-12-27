@@ -2017,4 +2017,49 @@ mod tests {
         assert_eq!(seqs(&bus.wait_after(None, Duration::from_secs(10))), [1]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Each browser of what a chat had done later is known to be of that chat
+    /// from its first word, before it says which, and each goes on in the main
+    /// chat once that one is deleted (#1494): not the last one alone.
+    #[test]
+    fn each_later_browser_is_its_chats_from_its_first_word() {
+        let bus = Bus::starting_at(1);
+        let ids = ["web-a", "web-b"];
+        for id in ids {
+            bus.browser_in(id, "chat-1", true);
+        }
+        let asks = |request: &str| {
+            for id in ids {
+                let code = UiEventBody::BrowserCode {
+                    session_id: id.to_owned(),
+                    request_id: request.to_owned(),
+                    origin: String::from("https://a.example"),
+                    state: CodeState::Asked,
+                };
+                bus.push(String::new(), code);
+            }
+        };
+        // Of what's held: whose it is, and whether it's a side chat's.
+        let asked = |request: &str| -> Vec<(String, bool)> {
+            let told = bus.wait_told(None, Duration::ZERO).into_iter();
+            told.filter_map(|told| {
+                if let UiEventBody::BrowserCode {
+                    session_id,
+                    request_id,
+                    ..
+                } = told.event.body
+                {
+                    (request_id == request).then_some((session_id, told.side))
+                } else {
+                    None
+                }
+            })
+            .collect()
+        };
+        asks("first");
+        assert_eq!(asked("first"), ids.map(|id| (id.to_owned(), true)));
+        bus.forget_chat("chat-1");
+        asks("later");
+        assert_eq!(asked("later"), ids.map(|id| (id.to_owned(), false)));
+    }
 }

@@ -6228,4 +6228,20 @@ mod tests {
             serde_json::json!({"outcome": "output", "text": "hi"})
         );
     }
+
+    /// What was asked for in a side chat is given to no run where it's told of
+    /// in the main one, whatever was said there before (#1494).
+    #[test]
+    fn whats_asked_for_in_a_chat_is_given_to_no_run_elsewhere() {
+        let asked = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: None,
+            apart: None,
+        };
+        let aside = HubDelivery::new(None).answering(None, "", |main, _| {
+            let elsewhere = main.answering(Some(&asked), "", |main, _| main.aside);
+            (main.aside, elsewhere)
+        });
+        assert_eq!(aside, (false, true));
+    }
 }

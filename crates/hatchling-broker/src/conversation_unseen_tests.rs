@@ -676,3 +676,22 @@ fn what_a_schedule_says_is_kept_with_what_its_run_read() {
         ]
     );
 }
+
+/// What schedules said is set aside, whether an app was sent it or not: no run
+/// is given it from then on, and the owner is shown it all the same. Whether
+/// one could have been given any is said, which nothing set aside already was.
+#[test]
+fn whats_set_aside_is_given_to_no_run_and_that_is_said_once() {
+    let (dir, key) = fresh("set-aside");
+    let store = ConversationStore::at(&dir.0, &key);
+    assert!(!store.sets_said_aside().unwrap(), "nothing was said");
+    let bread = store.hold_unseen(&answer("the bread", 9)).unwrap();
+    store.seen(&[bread]).unwrap();
+    store.hold_unseen(&answer("rain", 7)).unwrap();
+    assert_eq!(store.schedules_said().unwrap().len(), 2);
+    assert!(store.sets_said_aside().unwrap(), "both could be given");
+    assert!(store.schedules_said().unwrap().is_empty());
+    assert_eq!(told(&store), ["the bread"]);
+    assert_eq!(held(&store), ["rain"]);
+    assert!(!store.sets_said_aside().unwrap(), "neither could be");
+}

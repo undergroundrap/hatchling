@@ -614,3 +614,36 @@ fn a_word_forgotten_goes_from_what_every_chat_was_told() {
     let next = told_next(&mut broker, &echoes, &[taxes, trip]);
     assert_eq!(next, [["you said medlar"]; 3]);
 }
+
+/// A forget in one chat says whether a schedule told any other something, the
+/// main one too: what an app was sent, and what none was yet.
+#[test]
+fn a_forget_in_one_chat_says_whether_others_were_told_something() {
+    let (config, _scratch, key) = kept("asked-left");
+    let echoes = Echoes::from(0x1494_e000);
+    let broker = Broker::started(&config, &key);
+    let [taxes, trip] = ["Taxes", "Trip"].map(|title| broker.open(title));
+    let left = |broker: &Broker<'_>| {
+        [&taxes, &trip].map(|side| {
+            let main = broker.store(None);
+            main.forget_told(ToldIn::Chat(&side.id), |_| false).unwrap()
+        })
+    };
+    assert_eq!(left(&broker), [false; 2], "nothing was said");
+    for (id, side, after) in [
+        ("sch-1", Some(&trip), [true, false]),
+        ("sch-2", None, [true, true]),
+    ] {
+        let asked = side.map(|side| (&*side.id, Some(false)));
+        schedules(&broker, id, "look", asked);
+        fires(&broker, &echoes, id);
+        assert_eq!(left(&broker), after, "{id}, that no app was sent");
+        let hub = side.map_or(&broker.main, |side| &side.hub);
+        let store = broker.store(side.map(|side| &*side.id));
+        for (number, _) in store.unseen().unwrap().said {
+            hub.reached(number);
+        }
+        let_go(&store, hub);
+        assert_eq!(left(&broker), after, "{id}, that an app was sent");
+    }
+}
