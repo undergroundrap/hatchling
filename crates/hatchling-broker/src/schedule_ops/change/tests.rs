@@ -276,7 +276,7 @@ fn a_changed_schedule_is_still_of_the_chat_it_was_asked_in() {
     let ids = ("chat-1", String::from("chat-2"));
     let shared = hatchling_core::ui::ChatMemory::Shared;
     kept.store()
-        .chat_deleted(ids, "Taxes", shared, &[])
+        .chat_deleted(ids, "Taxes", (shared, false), &[])
         .unwrap();
     assert_eq!(kept.edit(NOW, time), DONE);
     assert_eq!(asked(), in_chat("chat-2", Some("Taxes")));

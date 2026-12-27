@@ -123,13 +123,20 @@ impl<'w> Chat<'w> {
     /// What the run in `cell` is told of a search for `query`.
     fn searches(&self, cell: &str, query: &str) -> hatchling_core::SaidFound {
         let asks = Asks { cell, own: true };
-        search(&self.config, self.key, asks, query, Timestamp::now()).unwrap()
+        search(
+            &self.config,
+            self.key,
+            asks,
+            (query, Timestamp::now()),
+            &mut crate::chat_picks::Reads::now(&self.config, self.key),
+        )
+        .unwrap()
     }
 
     /// It, as its runs have it once the owner made it separate (WO-082).
     fn separate(&self, world: &World<'w>) -> Self {
         let separate = ChatMemory::Separate;
-        world.sides.set_memory(&self.id, separate).unwrap();
+        world.sides.set_memory(&self.id, separate, &[]).unwrap();
         let mut config = self.config.clone();
         config.memory.own = Some(crate::config::OwnMemory {
             conversation: config.memory.root.with_file_name("own"),
@@ -715,7 +722,7 @@ fn what_is_written_in_a_separate_chat_is_found_there_alone() {
         assert_eq!(apart.finds_all(), of(&[3, 4, 5]));
         world
             .sides
-            .set_memory(&trip.id, ChatMemory::Shared)
+            .set_memory(&trip.id, ChatMemory::Shared, &[])
             .unwrap();
         assert_eq!(main.finds_all(), of(&[1, 2, 3]));
         assert_eq!(taxes.finds_all(), of(&[1, 2, 3]));
@@ -723,7 +730,7 @@ fn what_is_written_in_a_separate_chat_is_found_there_alone() {
         let again = trip.separate(world);
         assert_eq!(again.finds_all(), of(&[3, 4, 5]), "it's separate again");
         let shares = ChatMemory::Shared;
-        world.sides.set_memory(&trip.id, shares).unwrap();
+        world.sides.set_memory(&trip.id, shares, &[]).unwrap();
         // The owner has them all on their own page.
         let mut listed = world.page().1;
         listed.retain(|chat| *chat == trip.id);

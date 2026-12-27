@@ -272,6 +272,30 @@ pub struct ComesBack {
     /// What it shared as it was deleted: nothing, unless this plainly says so.
     #[serde(default = "separate", deserialize_with = "memory_said")]
     pub memory: ChatMemory,
+    /// Whether it ever read others: what it was asked to do later may be put in
+    /// words of theirs, so the chat that comes back counts as one that did. One
+    /// stored without it was deleted before a chat could read any, or never did.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "said_at_all"
+    )]
+    pub used_others: bool,
+}
+
+/// Whether what was kept says so: anything but a plain no does.
+///
+/// # Errors
+///
+/// That what's there can't be read at all.
+pub fn said_at_all<'de, D: serde::Deserializer<'de>>(said: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Known(bool),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(!matches!(Said::deserialize(said)?, Said::Known(false)))
 }
 
 /// What a side chat shares when nothing is kept of it (WO-082).
@@ -962,6 +986,7 @@ mod tests {
         asked.back = Some(ComesBack {
             was: String::from("chat-old"),
             memory: ChatMemory::Shared,
+            used_others: false,
         });
         assert_eq!(is_of(&asked), [true, true, false], "deleted");
     }

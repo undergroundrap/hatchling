@@ -57,7 +57,7 @@ pub use messages::{
     BrowserResult, BuildFailure, BuildState, CHAT_MORE_BYTES, ChannelAccount, ChannelOp,
     ChannelResult, ChatOp, ChatResult, ConflictEntry, DeliveryRefusal, DeliveryTarget,
     DeviceChallenge, DeviceHello, DeviceRefusal, DeviceWelcome, EGRESS_PART_BYTES, EgressOp,
-    EgressResult, FeedSpec, GoalsOp, GoalsResult, HeldFire, HeldHook, HookOp, HookResult,
+    EgressResult, FeedSpec, FoundIn, GoalsOp, GoalsResult, HeldFire, HeldHook, HookOp, HookResult,
     HookSource, IdeaRef, IdeaRefusal, IdeaSource, IdeaState, IdeaSummary, InspectionFinding,
     InspectionVerdict, LeftOut, MAX_SKILL_INPUT_BYTES, MAX_SKILL_OUTPUT_BYTES,
     MAX_SKILL_READ_BYTES, MediaHeader, MemoryOp, MemoryResult, ParkedSummary, QueryOp, QueryResult,

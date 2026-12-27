@@ -696,11 +696,12 @@ impl<'k> SealedScheduleStore<'k> {
         Ok(())
     }
 
-    /// The side chat `chat`, which the owner called `title` and which shared
-    /// `memory`, was deleted (WO-078): what was asked in it goes on, but for
-    /// `cancelled`, and it comes back as each says now, under the id `anew`
-    /// (#1494). Told again, after a stop part way, the rest have the id that
-    /// the first ones have. What they say, also when there are none.
+    /// The side chat `chat`, which the owner called `title`, which shared
+    /// `memory` and ever read others if `used_others`, was deleted (WO-078): what
+    /// was asked in it goes on, but for `cancelled`, and it comes back as each
+    /// says now, under the id `anew` (#1494). Told again, after a stop part way,
+    /// the rest have the id that the first ones have. What they say, also when
+    /// there are none.
     ///
     /// # Errors
     ///
@@ -710,7 +711,7 @@ impl<'k> SealedScheduleStore<'k> {
         &self,
         (chat, anew): (&str, String),
         title: &str,
-        memory: ChatMemory,
+        (memory, used_others): (ChatMemory, bool),
         cancelled: &[String],
     ) -> Result<AskedIn, Error> {
         let told = self.asked_now(chat)?;
@@ -722,6 +723,7 @@ impl<'k> SealedScheduleStore<'k> {
             back: Some(ComesBack {
                 was: chat.to_owned(),
                 memory,
+                used_others,
             }),
         });
         let unread = self.change_each(|stored| {
@@ -6090,7 +6092,7 @@ mod tests {
         for (anew, title) in [("chat-9", "Taxes"), ("chat-8", "Other")] {
             // Told once: a name it had after that isn't it.
             let ids = ("chat-1", String::from(anew));
-            let told = store.chat_deleted(ids, title, ChatMemory::Shared, &[]);
+            let told = store.chat_deleted(ids, title, (ChatMemory::Shared, false), &[]);
             told.unwrap();
         }
         expected.chat_id = String::from("chat-9");
@@ -6098,6 +6100,7 @@ mod tests {
         expected.back = Some(ComesBack {
             was: String::from("chat-1"),
             memory: ChatMemory::Shared,
+            used_others: false,
         });
         // Each says how that chat was kept as it was asked itself (#1494).
         expected.apart = Some(false);

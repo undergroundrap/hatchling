@@ -130,7 +130,7 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             entry.id = `chat-link-${encodeURIComponent(chat.id)}`;
             const updated = relativeChatTime(chat.updatedAt, ctx.state.clock);
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
-            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, separateMark(ctx, chat.id), recency, mark,
+            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, separateMark(ctx, chat), recency, mark,
             // A real install doesn't pin or archive one yet (#611).
             ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Memory', icon: 'memory', action: () => chatMemory(ctx, chat) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => {
                         if (ctx.sideChats)
@@ -256,7 +256,7 @@ async function askToDelete(ctx: AppContext, chats: SideChatsPort, { id, title }:
             // The page may have gone on to the main chat already, as the list no longer has this one.
             (document.querySelector<HTMLElement>('.main-chat-link') ?? document.getElementById('main'))?.focus({ preventScroll: true });
         });
-    }, { label: 'Delete chat', danger: true, detail: h('div', {}, schedules, deletedWords(ctx.delivery.left(id), hasDraft, its !== null && its.length > 0)) });
+    }, { label: 'Delete chat', danger: true, detail: h('div', {}, schedules, deletedWords(ctx.delivery.left(id), hasDraft, its !== null && its.length > 0, chats.usedBy(id).map(user => chats.called(user)))) });
 }
 function chatForm(ctx: AppContext, id?: string): void {
     const chat = ctx.state.chats.find((item) => item.id === id);

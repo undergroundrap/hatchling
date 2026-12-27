@@ -9,7 +9,11 @@
 //!   they weren't searched. The memory loop's run is told nothing: it may
 //!   recall nothing at all, so its search is refused before this.
 //! - **Not what was written in a chat kept apart from the run's** (WO-082,
-//!   [`crate::said_finds`]): it's told nothing of there being any.
+//!   [`crate::said_finds`]): it's told nothing of there being any. A separate
+//!   chat's run finds what's in the chats its owner picked for it (#1494,
+//!   [`crate::chat_picks`]), each named with its chat, ranked and bounded with
+//!   its own. One there that holds a secret isn't given, and isn't deleted
+//!   from here.
 //! - **Not what the run has already,** and not what went to another model
 //!   server, unless this run's is on this computer or the owner allowed it
 //!   ([`Reader::may_read`]). The run is told how many there are like that,
@@ -37,6 +41,7 @@ use hatchling_vault::OpensStores;
 
 use crate::Config;
 use crate::background_reads::Reader;
+use crate::chat_picks::Reads;
 use crate::conversation_store::said::{Message, Read, Said};
 use crate::said::InRun;
 use crate::said_rank::{self, BEST, FOLLOWED, Hit};
@@ -77,6 +82,7 @@ pub fn with_said(
     keys: &dyn OpensStores,
     asks: Asks<'_>,
     op: &MemoryOp,
+    reads: &mut Reads,
     mut recalled: MemoryResult,
 ) -> MemoryResult {
     let MemoryOp::RecallBudgeted {
@@ -88,7 +94,7 @@ pub fn with_said(
         return recalled;
     };
     if let MemoryResult::Recalled { said, .. } = &mut recalled {
-        *said = search(config, keys, asks, query, Timestamp::now());
+        *said = search(config, keys, asks, (query, Timestamp::now()), reads);
     }
     in_a_frame(recalled)
 }
@@ -111,16 +117,18 @@ fn in_a_frame(mut recalled: MemoryResult) -> MemoryResult {
     recalled
 }
 
-/// What `query` finds of the owner's earlier messages for the run `asks`:
-/// none when they aren't kept. A run that isn't given any is told that they
-/// weren't searched, never that nothing matches.
+/// What `query` finds of the owner's earlier messages for the run `asks`: none
+/// when they aren't kept.
+///
+/// Those in the chats it `reads` are among them. A run that isn't given any is
+/// told that they weren't searched, never that nothing matches.
 #[must_use]
 pub fn search(
     config: &Config,
     keys: &dyn OpensStores,
     asks: Asks<'_>,
-    query: &str,
-    now: Timestamp,
+    (query, now): (&str, Timestamp),
+    reads: &mut Reads,
 ) -> Option<SaidFound> {
     let only = |state| {
         Some(SaidFound {
@@ -150,7 +158,7 @@ pub fn search(
     }
     let read = store.read().and_then(|read| {
         Ok(Read {
-            messages: store.still_wanted(those(config, keys, read.messages))?,
+            messages: store.still_wanted(those(config, keys, reads, read.messages))?,
             ..read
         })
     });
@@ -176,7 +184,9 @@ pub fn search(
         unread: read.unread || unchecked,
         ..SaidFound::default()
     };
-    let hits = match still_there(&store, &messages, hits, |kept| those(config, keys, kept)) {
+    // By what the list says now of the chats it reads too.
+    let again = |kept| those(config, keys, &Reads::now(config, keys), kept);
+    let hits = match still_there(&store, &messages, hits, again) {
         Ok(hits) => hits,
         Err(error) => {
             tracing::warn!(%error, "the owner's earlier messages couldn't be read again");
@@ -191,8 +201,10 @@ pub fn search(
             id: format!("{ID}{}", message.id),
             day: day_of(message.at, now),
             elsewhere: message.chat != here,
+            from: reads.chat_of(message).map(str::to_owned),
             text,
         };
+        reads.gave(message);
         if message.marked {
             let shown = hit.text.trim_matches(said_rank::REST);
             crate::said::hold(config, keys, asks.cell, shown);
@@ -215,11 +227,17 @@ fn may_be_kept(scheduler: &crate::SchedulerConfig) -> bool {
     scheduler.subagent_depth > 0 || crate::said::keeps(&scheduler.owners())
 }
 
-/// Of `messages`, those the run `config` is of finds, by their chat (WO-082):
-/// the others are left out before anything is made of them.
-fn those(config: &Config, keys: &dyn OpensStores, mut messages: Vec<Message>) -> Vec<Message> {
+/// Of `messages`, those the run `config` is of finds, by their chat (WO-082),
+/// and those of the chats it `reads`: the others are left out before anything
+/// is made of them.
+fn those(
+    config: &Config,
+    keys: &dyn OpensStores,
+    reads: &Reads,
+    mut messages: Vec<Message>,
+) -> Vec<Message> {
     let finds = crate::said_finds::Finds::of(config, keys);
-    messages.retain(|message| finds.has(message));
+    messages.retain(|message| finds.has(message) || reads.chat_of(message).is_some());
     messages
 }
 
@@ -274,7 +292,8 @@ fn may_have(config: &Config, cell: &str, messages: Vec<Message>) -> (Vec<Message
 }
 
 /// Of `hits`, those whose messages hold no secret the vault has now. One
-/// that does is deleted: the owner saved the secret after they sent it.
+/// that does is deleted: the owner saved the secret after they sent it. One of
+/// a chat this one only reads stays for that chat's own search to delete.
 /// Whether some couldn't be checked, and so aren't given ([`checked`]).
 fn without_secrets(
     config: &Config,
@@ -288,7 +307,9 @@ fn without_secrets(
         crate::said::holds_secret(config, keys, Some(cell), text)
     });
     if !checked.secret.is_empty() {
-        match store.forget(|message| checked.secret.contains(&message.id)) {
+        let finds = crate::said_finds::Finds::of(config, keys);
+        let goes = |message: &Message| checked.secret.contains(&message.id) && finds.has(message);
+        match store.forget(goes) {
             Ok(gone) => tracing::info!(
                 messages = gone.messages,
                 "messages that hold a secret saved since were deleted"

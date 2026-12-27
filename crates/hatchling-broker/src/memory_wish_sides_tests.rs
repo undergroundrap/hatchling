@@ -25,7 +25,7 @@ impl Side {
         let mut config = owner.config();
         config.scheduler.side_chat = Some(id.clone());
         if separate {
-            sides.set_memory(&id, ChatMemory::Separate).unwrap();
+            sides.set_memory(&id, ChatMemory::Separate, &[]).unwrap();
             config.memory.own = Some(crate::config::OwnMemory {
                 conversation: config.scheduler.conversation.clone(),
                 chat: id.clone(),

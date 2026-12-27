@@ -114,6 +114,8 @@ pub struct ScriptAsk<'a> {
     /// What the run had read from outside before it asked: `None` when
     /// nothing. It's on the card, and the owner's decision is bound to it.
     pub before: Option<&'a str>,
+    /// What the run can read of the owner's other chats ([`SiteAsk::reads`]).
+    pub reads: Option<&'a str>,
     /// The scripts of the same file that are on the schedule already: a yes
     /// replaces them, and it's on the card.
     pub replaced: &'a [hatchling_scheduler::Schedule],
@@ -210,6 +212,13 @@ pub struct SignedAsk {
     pub sites: Vec<String>,
 }
 
+/// What a card's field that names the other chats a run can read is called.
+pub(crate) const ALSO_READS: &str = "What it can also read";
+
+/// The same, on the card of what's to be done later, in no chat: it's the
+/// chat that asks which can, and it may have put what it read in the task.
+const ASKER_READS: &str = "What this chat can also read";
+
 /// A site the agent asks to read, as the owner is asked about it (WO-028).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SiteAsk<'a> {
@@ -224,6 +233,11 @@ pub struct SiteAsk<'a> {
     /// Whether the owner may allow the site for 24 hours or always: the
     /// broker keeps standing grants.
     pub standing: bool,
+    /// Whether they already do, and are asked all the same: the run may know
+    /// things from other chats, and has read from outside (#1494). It's
+    /// offered for the task alone then, so a site is asked for once in a run,
+    /// and the card says why.
+    pub granted: bool,
     /// Whether it's for the agent's browser, whose once is the visit: the
     /// pages it opens on the site until it leaves. A page read is once
     /// that page.
@@ -235,6 +249,11 @@ pub struct SiteAsk<'a> {
     /// served it (WO-065): `None` when nothing. It's on the card, and the
     /// owner's decision is bound to it.
     pub before: Option<&'a str>,
+    /// What the run can read of the owner's other chats, which they picked for
+    /// its own (#1494): `None` when nothing. It's on the card, as what it read
+    /// from outside is: the two together are what they should know. Their
+    /// decision is bound to it too.
+    pub reads: Option<&'a str>,
 }
 
 /// A site the agent asked to read (WO-028).
@@ -880,8 +899,10 @@ impl Board {
             site,
             url,
             standing,
+            granted,
             warning,
             before,
+            reads,
             ..
         } = *ask;
         // The key is the broker's, from the site it resolved: a site with
@@ -890,6 +911,8 @@ impl Board {
         let key = crate::site_grants::GrantKey::site(site);
         let scopes = if warning.is_some() {
             vec![GrantScope::Once]
+        } else if granted {
+            vec![GrantScope::Task]
         } else if standing && key.is_some() {
             vec![
                 GrantScope::Once,
@@ -905,8 +928,14 @@ impl Board {
                 site: site.to_owned(),
                 page: url.to_owned(),
             }),
-            action: site_action(site, url, before),
-            fingerprint: json!({ "op": "web.visit", "site": site }),
+            action: site_action(site, url, (before, reads)),
+            // A no to one that's allowed is for the run that asked: the site
+            // stays allowed, and a later run asks anew.
+            fingerprint: if granted {
+                json!({ "op": "web.visit", "site": site, "run": task })
+            } else {
+                json!({ "op": "web.visit", "site": site })
+            },
             task: task.to_owned(),
             decide_secs: DECIDE_SECS,
             scopes,
@@ -1101,7 +1130,7 @@ impl Board {
     /// `grants`, which session task `asking` proposes, to the owner at `now`
     /// (v19). Approved, the worker creates exactly that, as theirs. Asked for
     /// in a chat kept `apart` (WO-082), its card says that it's given nothing
-    /// of what's remembered there.
+    /// of what's remembered there, and what that chat `reads` of others.
     ///
     /// # Errors
     ///
@@ -1113,9 +1142,14 @@ impl Board {
         task: &str,
         grants: &[hatchling_core::ScheduleGrant],
         asking: &str,
-        apart: bool,
+        (apart, reads): (bool, Option<&str>),
         now: i64,
     ) -> Result<Requested, Refusal> {
+        let mut action = self.answered_in(
+            json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
+            asking,
+        );
+        had_by(&mut action, None, reads);
         let requested = self.approvals.propose(
             Proposal {
                 run: Approved::Schedule(ScheduleCreate {
@@ -1125,10 +1159,7 @@ impl Board {
                     script: None,
                     by: self.asker(asking),
                 }),
-                action: self.answered_in(
-                    json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
-                    asking,
-                ),
+                action,
                 fingerprint: self.in_separate(
                     json!({ "op": "schedule.create", "when": when, "task": task }),
                     asking,
@@ -1161,13 +1192,15 @@ impl Board {
                     code: false,
                 },
             ];
-            let given = apart.then(|| ConfirmationField {
-                label: String::from("What it's given"),
-                value: String::from(ONLY_WHATS_HERE),
+            let broker = |label: &str, value: &str| ConfirmationField {
+                label: label.to_owned(),
+                value: value.to_owned(),
                 source: FieldSource::Broker,
                 code: false,
-            });
-            let fields = fields.into_iter().chain(given);
+            };
+            let given = apart.then(|| broker("What it's given", ONLY_WHATS_HERE));
+            let reads = reads.map(|reads| broker(ASKER_READS, reads));
+            let fields = fields.into_iter().chain(given).chain(reads);
             let fields = fields.chain(self.answers_there(asking)).collect();
             self.publish(schedule_card(&requested, "Schedule this?", fields));
         }
@@ -1759,9 +1792,7 @@ fn script_action(
         "grants": grants,
         "replaces": ask.replaced.iter().map(|old| old.id.as_str()).collect::<Vec<_>>(),
     });
-    if let (Some(before), Some(fields)) = (ask.before, action.as_object_mut()) {
-        fields.insert(String::from("before"), json!(before));
-    }
+    had_by(&mut action, ask.before, ask.reads);
     action
 }
 
@@ -1779,19 +1810,35 @@ fn schedule_wait(when: &hatchling_core::ScheduleSpec, now: i64) -> i64 {
 }
 
 /// The record a site's approval binds: the site, and the page the owner
-/// is shown (WO-028).
+/// is shown (WO-028), with what the run had: what it read from outside, and
+/// what it can read of their other chats.
 ///
 /// Approved once, it's that page the agent may read, not another on the
 /// site: a page's address is how a site can be told what the agent read,
 /// so a once is for the address the owner saw. A denial is the site's:
 /// its fingerprint names the site alone.
 #[must_use]
-pub fn site_action(site: &str, page: &str, before: Option<&str>) -> serde_json::Value {
+pub fn site_action(
+    site: &str,
+    page: &str,
+    (before, reads): (Option<&str>, Option<&str>),
+) -> serde_json::Value {
     let mut action = json!({ "format": 2, "op": "web.visit", "site": site, "page": page });
-    if let (Some(before), Some(fields)) = (before, action.as_object_mut()) {
-        fields.insert(String::from("before"), json!(before));
-    }
+    had_by(&mut action, before, reads);
     action
+}
+
+/// Binds `action` to what the run had read from outside `before` it asked, and
+/// to what it `reads` of the owner's other chats, where there's any.
+pub(crate) fn had_by(action: &mut serde_json::Value, before: Option<&str>, reads: Option<&str>) {
+    let Some(fields) = action.as_object_mut() else {
+        return;
+    };
+    for (name, value) in [("before", before), ("reads", reads)] {
+        if let Some(value) = value {
+            fields.insert(String::from(name), json!(value));
+        }
+    }
 }
 
 /// The confirmation the owner is shown for reading `site`: the broker's
@@ -1805,6 +1852,8 @@ fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRe
         visit,
         warning,
         before,
+        reads,
+        granted,
         standing: _,
     } = *ask;
     let offers = |scope| requested.scopes.contains(&scope);
@@ -1831,18 +1880,27 @@ fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRe
             if let Some(warning) = warning {
                 fields.push(field("Warning", warning, FieldSource::Broker));
             }
+            if granted {
+                let why = crate::chat_picks::WHY_IT_ASKS;
+                fields.push(field("Why it asks", why, FieldSource::Broker));
+            }
             if let Some(before) = before {
                 fields.push(field("Before it asked", before, FieldSource::Broker));
+            }
+            if let Some(reads) = reads {
+                fields.push(field(ALSO_READS, reads, FieldSource::Broker));
             }
             fields.extend([
                 field(
                     "What it allows",
                     &format!(
-                        "{} For this task: any page on this site until the agent's session ends; in a chat, that's this answer.{}{} The site sees whatever the agent puts in a page's address.",
-                        if visit {
-                            "Once: this visit, in the agent's browser: this page, and the pages it opens on this site until it leaves it."
+                        "{}For this task: any page on this site until the agent's session ends; in a chat, that's this answer.{}{} The site sees whatever the agent puts in a page's address.",
+                        if !offers(GrantScope::Once) {
+                            ""
+                        } else if visit {
+                            "Once: this visit, in the agent's browser: this page, and the pages it opens on this site until it leaves it. "
                         } else {
-                            "Once: this page, now."
+                            "Once: this page, now. "
                         },
                         if offers(GrantScope::Day) {
                             " For 24 hours: any page on this site, in every session, for 24 hours from your answer by Hatchling's clock, unless you revoke it sooner in the app."
@@ -2837,20 +2895,7 @@ mod tests {
         let bus = Arc::new(Bus::starting_at(1));
         board.attach(Arc::clone(&bus));
         let site = board
-            .propose_site(
-                &SiteAsk {
-                    site: "https://a.example",
-                    url: "https://a.example/x",
-                    reason: "to read it",
-                    led: None,
-                    standing: false,
-                    visit: false,
-                    warning: None,
-                    before: None,
-                },
-                "t1",
-                100,
-            )
+            .propose_site(&asking_after("https://a.example/x", None), "t1", 100)
             .unwrap();
         let memory = board
             .propose_memory(
@@ -2891,7 +2936,7 @@ mod tests {
                 "Water the plants.",
                 &[],
                 "t5",
-                false,
+                (false, None),
                 100,
             )
             .unwrap();
@@ -3209,9 +3254,84 @@ mod tests {
             reason: "to read it",
             led: None,
             standing: false,
+            granted: false,
             visit: false,
             warning: None,
             before,
+            reads: None,
+        }
+    }
+
+    /// A site card says what the run can read of the owner's other chats
+    /// (#1494) beside what it read from outside, each a field of the broker's.
+    /// The owner's yes is to both as they were: with more to read since, the
+    /// same page asked again is a request revised.
+    #[test]
+    fn a_site_card_says_what_the_run_can_also_read() {
+        let board = empty();
+        let bus = Arc::new(Bus::starting_at(1));
+        board.attach(Arc::clone(&bus));
+        let asks = |reads| {
+            let ask = SiteAsk {
+                reads,
+                ..asking_after("https://a.example/x", Some(READ_A_PAGE))
+            };
+            board.propose_site(&ask, "t1494", 100).unwrap()
+        };
+        let [none, one, same] =
+            [None, Some("the chat “Taxes”."), Some("the chat “Taxes”.")].map(asks);
+        assert_eq!([none.revision, one.revision, same.revision], [1, 2, 2]);
+        assert_ne!(none.digest, one.digest);
+        let cards = bus.after(None).into_iter().filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        let told: Vec<Vec<(String, FieldSource)>> = cards
+            .map(|card| {
+                let fields = card.fields.into_iter();
+                let of =
+                    fields.filter(|field| ["Before it asked", ALSO_READS].contains(&&*field.label));
+                of.map(|field| (field.value, field.source)).collect()
+            })
+            .collect();
+        let before = (READ_A_PAGE.to_owned(), FieldSource::Broker);
+        let reads = (String::from("the chat “Taxes”."), FieldSource::Broker);
+        assert_eq!(told, [vec![before.clone()], vec![before, reads]]);
+    }
+
+    /// The card for a site the owner allows already says why it asks, and that
+    /// a yes is for the task, which is all it offers: not once, nor what they
+    /// gave before.
+    #[test]
+    fn a_card_for_an_allowed_site_says_why_it_asks() {
+        let board = empty();
+        let bus = Arc::new(Bus::starting_at(1));
+        board.attach(Arc::clone(&bus));
+        for (task, granted) in [("t-new", false), ("t-had", true)] {
+            let ask = SiteAsk {
+                standing: true,
+                granted,
+                ..asking_after("https://a.example/x", Some(READ_A_PAGE))
+            };
+            let asked = board.propose_site(&ask, task, 100).unwrap();
+            assert_eq!(asked.scopes == [GrantScope::Task], granted);
+            let UiEventBody::Confirmation(card) = bus.after(None).pop().unwrap().body else {
+                unreachable!("no card")
+            };
+            let says = |label: &str| {
+                let mut fields = card.fields.iter();
+                let field = fields.find(|field| field.label == label);
+                field.map(|field| (field.source, field.value.clone()))
+            };
+            let why = String::from(crate::chat_picks::WHY_IT_ASKS);
+            let why = granted.then_some((FieldSource::Broker, why));
+            assert_eq!(says("Why it asks"), why);
+            let allows = says("What it allows").unwrap().1;
+            assert_eq!(allows.starts_with("For this task: any page"), granted);
+            assert_eq!(allows.contains("Once: this page, now. For this"), !granted);
         }
     }
 
@@ -3323,7 +3443,7 @@ mod tests {
         let found = |before| {
             board.approvals().find(
                 "t65b",
-                &site_action("https://a.example", "https://a.example/x", before),
+                &site_action("https://a.example", "https://a.example/x", (before, None)),
                 State::Approved,
             )
         };
@@ -3350,9 +3470,11 @@ mod tests {
             reason,
             led: None,
             standing: false,
+            granted: false,
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         };
         let site = board
             .propose_site(&ask("https://a.example/x", "to read it"), "t1", 100)
@@ -3422,14 +3544,14 @@ mod tests {
             Err(DecisionRejection::NotOffered)
         );
         assert_eq!(
-            site_action("https://a.example", "https://a.example/x", None),
+            site_action("https://a.example", "https://a.example/x", (None, None)),
             json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x" })
         );
         assert_eq!(
             site_action(
                 "https://a.example",
                 "https://a.example/x",
-                Some("it had read")
+                (Some("it had read"), None)
             ),
             json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x", "before": "it had read" })
         );
@@ -3456,9 +3578,11 @@ mod tests {
                 reason: "to read it",
                 led: None,
                 standing: false,
+                granted: false,
                 visit: false,
                 warning: None,
                 before: None,
+                reads: None,
             },
             &requested,
         );
@@ -3520,9 +3644,11 @@ mod tests {
                     reason: "to read it",
                     led: None,
                     standing: false,
+                    granted: false,
                     visit,
                     warning: None,
                     before: None,
+                    reads: None,
                 },
                 &requested,
             )
@@ -3563,9 +3689,11 @@ mod tests {
                 reason: "to read it",
                 led: None,
                 standing: false,
+                granted: false,
                 visit: false,
                 warning: None,
                 before: None,
+                reads: None,
             },
             &standing,
         );
@@ -3639,7 +3767,8 @@ mod tests {
                 expr: String::from("0 9 * * *"),
                 tz: String::from("UTC"),
             };
-            let put = board.propose_schedule((&when, "at nine"), words, &[], task, false, 100);
+            let put =
+                board.propose_schedule((&when, "at nine"), words, &[], task, (false, None), 100);
             put.unwrap()
         };
         let waits = |chat, tool| board.still_asks(chat, tool, 101);

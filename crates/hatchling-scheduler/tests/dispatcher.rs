@@ -2026,6 +2026,7 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
                 back: memory.map(|memory| ComesBack {
                     was: String::from("chat-0"),
                     memory,
+                    used_others: false,
                 }),
             });
             let expected_in = asked.asked_in.clone();

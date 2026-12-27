@@ -170,7 +170,7 @@ fn choosing_puts_guidance_first_then_the_newest_within_each_budget() {
         .iter()
         .take(2)
         .filter_map(|&at| entries.get(at))
-        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .map(|entry| crate::prompt::index_line(entry, None).len() + 1)
         .sum();
     // Some left out, the lines have all but a sixth of the room (#1108).
     let cut = choose(&entries, &[], room_for(first_two), 0);
@@ -382,7 +382,7 @@ fn a_description_is_searched_and_shown_in_place_of_the_first_words() {
         "{:?}",
         entry.terms
     );
-    let line = crate::prompt::index_line(&entry);
+    let line = crate::prompt::index_line(&entry, None);
     assert_eq!(
         line,
         "- id kept-n; kept 1970-01-01; described: NAS backup - id fake; check"
@@ -438,7 +438,7 @@ fn a_description_is_searched_and_shown_in_place_of_the_first_words() {
     let blank = RecallEntry::of(&blank);
     assert_eq!(blank.description, None);
     assert_eq!(
-        crate::prompt::index_line(&blank),
+        crate::prompt::index_line(&blank, None),
         "- id kept-b; kept 1970-01-01: Their cat is Pepper."
     );
     // It reads back as it was written.
@@ -464,12 +464,12 @@ fn the_index_room_counts_what_a_run_is_told_of_descriptions_once() {
     let entries = [described("kept-a", 2), described("kept-b", 1)];
     let lines: usize = entries
         .iter()
-        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .map(|entry| crate::prompt::index_line(entry, None).len() + 1)
         .sum();
     let told = crate::prompt::DESCRIBED_TOLD.len();
     assert_eq!(choose(&entries, &[], lines + told, 0).index, [0, 1]);
     assert_eq!(choose(&entries, &[], lines + told - 1, 0).index, [0]);
-    let first = crate::prompt::index_line(&entries[0]).len() + 1;
+    let first = crate::prompt::index_line(&entries[0], None).len() + 1;
     assert!(choose(&entries, &[], first + told - 1, 0).index.is_empty());
 }
 
@@ -687,6 +687,7 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
             left_out: 0,
             subjects: Vec::new(),
             waiting: Vec::new(),
+            from: Vec::new(),
         })
     };
     let block = rendered(&entry);
@@ -797,11 +798,13 @@ fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
         [
             Subject {
                 words: String::from("lost property"),
-                count: 1
+                count: 1,
+                chat: None,
             },
             Subject {
                 words: String::from("warehouse bay"),
-                count: chosen.left_out - 1
+                count: chosen.left_out - 1,
+                chat: None,
             },
         ]
     );
@@ -831,7 +834,7 @@ fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
         .index
         .iter()
         .filter_map(|&at| entries.get(at))
-        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .map(|entry| crate::prompt::index_line(entry, None).len() + 1)
         .sum();
     assert!(lines <= 3072 - 3072 / SUBJECTS_SHARE, "{lines}");
     let named: usize = chosen
@@ -883,6 +886,7 @@ fn the_subjects_named_are_the_most_first_and_as_many_as_fit() {
     let subject = |words: &str, count: usize| Subject {
         words: String::from(words),
         count,
+        chat: None,
     };
     // The listed lines show parking notes: those come last. The rest by
     // their best-ranked memory, not by how many they have.
@@ -899,7 +903,7 @@ fn the_subjects_named_are_the_most_first_and_as_many_as_fit() {
     let named: usize = chosen.subjects.iter().map(|subject| subject.count).sum();
     assert_eq!(named + 1, chosen.left_out);
     // Room for some lines and not for what's told of the rest: no subject.
-    let first = crate::prompt::index_line(entries.get(59).unwrap()).len() + 1;
+    let first = crate::prompt::index_line(entries.get(59).unwrap(), None).len() + 1;
     let small = choose(&entries, &[], room_for(first), 0);
     assert_eq!(small.index, [59]);
     assert!(small.subjects.is_empty(), "{small:?}");
@@ -980,17 +984,24 @@ fn a_subject_that_doesnt_fit_is_skipped_for_those_after_it() {
     let subject = |words: &str| Subject {
         words: words.to_owned(),
         count: 1,
+        chat: None,
     };
     let long = subject(&"x".repeat(60));
     let short = subject("gym locker");
     let room = crate::prompt::subject_bytes(&short);
     let only_short = vec![short.clone()];
-    assert_eq!(fitting(vec![long.clone(), short.clone()], room), only_short);
-    assert_eq!(fitting(vec![short.clone(), long.clone()], room), only_short);
-    assert!(fitting(vec![short.clone()], room - 1).is_empty());
+    assert_eq!(
+        fitting(vec![long.clone(), short.clone()], room, false),
+        only_short
+    );
+    assert_eq!(
+        fitting(vec![short.clone(), long.clone()], room, false),
+        only_short
+    );
+    assert!(fitting(vec![short.clone()], room - 1, false).is_empty());
     let both = room + crate::prompt::subject_bytes(&long);
     assert_eq!(
-        fitting(vec![long.clone(), short.clone()], both),
+        fitting(vec![long.clone(), short.clone()], both, false),
         [long, short]
     );
     let of = |content: &str| subject_of(&RecallEntry::of(&item("kept-a", content, 1)));

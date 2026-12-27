@@ -598,7 +598,7 @@ fn a_chat_that_shares_again_starts_afresh() {
     let mut broker = Broker::started(&config, &key);
     let side = broker.open("one");
     let set = |broker: &Broker<'_>, memory| {
-        broker.sides.set_memory(&side.id, memory).unwrap();
+        broker.sides.set_memory(&side.id, memory, &[]).unwrap();
     };
     let asks = |broker: &mut Broker<'_>, text: &str| {
         sends(&side.hub, text);
@@ -676,7 +676,7 @@ fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
     let echoes = Echoes::from(0x0082_2000);
     let mut broker = Broker::started(&config, key);
     let (apart, other) = (broker.open("Trip"), broker.open("Taxes"));
-    broker.sides.set_memory(&apart.id, Separate).unwrap();
+    broker.sides.set_memory(&apart.id, Separate, &[]).unwrap();
     let words = ["sorrel", "medlar", "rowan"];
     let chats = [Some(&apart), None, Some(&other)];
     let main = broker.main.clone();

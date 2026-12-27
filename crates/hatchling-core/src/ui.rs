@@ -226,7 +226,11 @@ pub use surfaces::{
 /// wrote before (WO-081): the action `manage_said`, answered `said`;
 /// `new_conversation`'s `forget`; a run summary's `said`; and what went and
 /// what stayed of it, when a memory is `forgotten` or the memory document
-/// is `saved`.
+/// is `saved`. A separate chat may read others that the owner picks
+/// (#1494): `set_memory`'s and a side chat's `uses`, its `used_others`, the
+/// chats that one made separate `left`, the refusals `pick_uses_others`,
+/// `is_picked`, `no_such_pick` and `not_separate`, and a run summary's
+/// `looked_in`.
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -1985,6 +1989,10 @@ pub enum ChatMemory {
     Separate,
 }
 
+/// What a separate chat's `uses` calls what the shared chats have together
+/// (v50, #1494). No chat has it for its id.
+pub const USES_SHARED: &str = "shared";
+
 /// An operation on the owner's side chats, from their app (v50, WO-078).
 ///
 /// The main chat, `local`, is always there: it's in no list, and can't be
@@ -2017,6 +2025,13 @@ pub enum SideChatOp {
         chat_id: String,
         /// What it shares from now on.
         memory: ChatMemory,
+        /// What a separate one may read besides itself from now on (#1494),
+        /// and never change: [`USES_SHARED`] for what the shared chats
+        /// remember and the owner wrote in them, `local` or a shared chat's
+        /// id for what they wrote there, and a separate chat's id for that
+        /// and its memories. None, when left out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uses: Vec<String>,
     },
     /// Delete one: its run stops, what it asked is withdrawn, and what was
     /// said in it is removed.
@@ -2046,6 +2061,15 @@ pub struct SideChatView {
     /// the list with a word of a later version in it.
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub memory: ChatMemory,
+    /// What it may read besides itself (#1494), as [`SideChatOp::SetMemory`]
+    /// has it. One that isn't there any more, or that this broker doesn't
+    /// know, gives it nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// Whether it ever might (#1494), also when it no longer does: what it
+    /// remembers may come from there, which the owner is told as they pick it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_others: bool,
     /// The schedules that answer in it (#1494), in a list alone: none said
     /// when they can't be read, or as only this chat was told of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2083,6 +2107,15 @@ pub enum SideChatRefusal {
     Unreadable,
     /// This broker keeps no side chats.
     Off,
+    /// A chat that was picked may read others itself (#1494): it can't be
+    /// read from another.
+    PickUsesOthers,
+    /// Another chat may read this one, so this one can't read any (#1494).
+    IsPicked,
+    /// What was picked isn't a chat that's there, or is this one (#1494).
+    NoSuchPick,
+    /// Only a separate chat may be given others to read (#1494).
+    NotSeparate,
     /// It couldn't be done: the broker's log says why.
     Failed,
 }
@@ -2111,6 +2144,10 @@ pub enum SideChatResult {
     MemorySet {
         /// It, as it is now.
         chat: SideChatView,
+        /// The chats that might read it until it was made separate (#1494),
+        /// by their ids: they can't any more.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<String>,
     },
     /// It was deleted.
     Deleted {
@@ -5082,6 +5119,7 @@ mod tests {
                     model: None,
                     chat_id: None,
                     context_parts: None,
+                    looked_in: Vec::new(),
                 },
                 ActivityState::Success,
             ),
@@ -6834,8 +6872,18 @@ mod tests {
                 SideChatOp::SetMemory {
                     chat_id: id(),
                     memory: ChatMemory::Separate,
+                    uses: Vec::new(),
                 },
                 json!({"op": "set_memory", "chat_id": "chat-1", "memory": "separate"}),
+            ),
+            // One that may read others (#1494).
+            (
+                SideChatOp::SetMemory {
+                    chat_id: id(),
+                    memory: ChatMemory::Separate,
+                    uses: vec![s(USES_SHARED), s("chat-2")],
+                },
+                json!({"op": "set_memory", "chat_id": "chat-1", "memory": "separate", "uses": ["shared", "chat-2"]}),
             ),
             (
                 SideChatOp::Delete {
@@ -6860,6 +6908,43 @@ mod tests {
         }
     }
 
+    /// A separate chat that may read others says which, and that it might
+    /// before (#1494). Its answers and refusals name what's of that.
+    #[test]
+    fn a_side_chat_that_may_read_others_travels_with_them() {
+        let reads = SideChatView {
+            chat_id: s("chat-1"),
+            title: s("Trip"),
+            opened_at: 5,
+            memory: ChatMemory::Separate,
+            uses: vec![s("local")],
+            used_others: true,
+            schedules: None,
+        };
+        let view = json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5, "memory": "separate", "uses": ["local"], "used_others": true});
+        pinned(&reads, &view);
+        pinned(
+            &SideChatResult::MemorySet {
+                chat: reads,
+                left: vec![s("chat-2")],
+            },
+            &json!({"result": "memory_set", "chat": view, "left": ["chat-2"]}),
+        );
+        for (reason, name) in [
+            (SideChatRefusal::PickUsesOthers, "pick_uses_others"),
+            (SideChatRefusal::IsPicked, "is_picked"),
+            (SideChatRefusal::NoSuchPick, "no_such_pick"),
+            (SideChatRefusal::NotSeparate, "not_separate"),
+        ] {
+            let refused = SideChatResult::Refused {
+                reason,
+                said: s("why"),
+            };
+            let wire = json!({"result": "refused", "reason": name, "said": "why"});
+            pinned(&refused, &wire);
+        }
+    }
+
     /// Every answer to those. The list says which schedules answer in a chat
     /// (#1494), none being said when that isn't known.
     #[test]
@@ -6870,6 +6955,8 @@ mod tests {
             title: s("Trip"),
             opened_at: 5,
             memory: ChatMemory::Shared,
+            uses: Vec::new(),
+            used_others: false,
             schedules,
         };
         let when = ScheduleSpec::Cron {
@@ -6917,7 +7004,10 @@ mod tests {
                 json!({"result": "renamed", "chat": view}),
             ),
             (
-                SideChatResult::MemorySet { chat: chat() },
+                SideChatResult::MemorySet {
+                    chat: chat(),
+                    left: Vec::new(),
+                },
                 json!({"result": "memory_set", "chat": view}),
             ),
             (
@@ -7511,6 +7601,7 @@ mod tests {
             id: s("said/7"),
             day: s("today"),
             elsewhere: false,
+            from: None,
             text: s("quillmere"),
         };
         let shown = format!("{kept:?}{hit:?}");

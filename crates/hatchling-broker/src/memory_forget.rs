@@ -33,6 +33,7 @@ use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Re
 
 use crate::Config;
 use crate::approval_board::board;
+use crate::chat_picks::{Reads, Still};
 use crate::config::MemoryAction;
 use crate::memory_keep::ProposedIn;
 use crate::memory_sealed::Place;
@@ -370,6 +371,10 @@ pub fn forget_asked(
     }
     // Its id only once it's one the broker gave: never the run's words.
     if !given.contains(id) {
+        let reads = key.map(|key| Reads::now(config, key));
+        if let Some(chat) = reads.and_then(|reads| reads.holds(config, id)) {
+            return elsewhere(&chat);
+        }
         tracing::info!("a forget was refused: its memory wasn't given to this run");
         return unasked(NOT_GIVEN);
     }
@@ -412,9 +417,12 @@ pub fn forget_asked(
                     "a memory was forgotten at the owner's word"
                 );
                 let forgot = forgot(config.memory.place(), &item.content);
-                let told = format!("{forgot}{}", went.told());
-                board(config).tell_from_run(from.chat.as_deref(), &told, None);
-                MemoryResult::Forgotten
+                let reads = !config.scheduler.uses.is_empty();
+                let told = format!("{forgot}{}", went.told_where(reads));
+                // Without the asking, where that's what was kept (#1519).
+                let words = crate::memory_asked::what_of(&item.content)
+                    .map_or_else(|| item.content.clone(), str::to_owned);
+                forgotten_here(config, key, from, told, &[words])
             }
             Ok((Forgot::Gone, _)) => unasked(NONE_KEPT),
             Ok((Forgot::Changed | Forgot::Turned, _)) => unasked(CHANGED),
@@ -445,6 +453,42 @@ pub fn forget_asked(
             wait(config, key, &what, &asked, from, waits)
         }
     }
+}
+
+/// The answer to a forget that asked for what another chat has, one that this
+/// one only reads (#1494): it's called `chat`.
+fn elsewhere(chat: &str) -> MemoryResult {
+    tracing::info!(
+        reason = crate::chat_picks::ELSEWHERE_LOGGED,
+        "a forget was refused"
+    );
+    unasked(&crate::chat_picks::only_read(chat))
+}
+
+/// Tells the owner `told`, where `from` says, now that `words` were forgotten,
+/// and the run that they were. In a chat that reads others (#1494), both are
+/// told of each that still says them, or something near them, and of each that
+/// couldn't be looked through: nothing was deleted there. The run is told so
+/// even when that's none, since it isn't promised there that it's given them no
+/// more.
+fn forgotten_here(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    from: &ProposedIn,
+    mut told: String,
+    words: &[String],
+) -> MemoryResult {
+    let still = key.and_then(|key| Still::of_run(config, key, words));
+    if let Some(still) = &still {
+        told.push_str(&still.told());
+    }
+    board(config).tell_from_run(from.chat.as_deref(), &told, None);
+    still.map_or(MemoryResult::Forgotten, |still| {
+        MemoryResult::ForgottenHere {
+            also_in: still.also_in,
+            unread: still.unread,
+        }
+    })
 }
 
 /// [`forget_now_since`], and then, with the store `key` opens, the owner's
@@ -506,6 +550,15 @@ fn forget_message(
     let Some(message) = found.first() else {
         return unasked(NO_MESSAGE);
     };
+    // A search gives a run those of the chats it reads too: they aren't its to
+    // delete.
+    if !Finds::of(config, key).has(message) {
+        if let Some(chat) = Reads::now(config, key).chat_of(message) {
+            return elsewhere(chat);
+        }
+        tracing::info!("a forget was refused: its message is of a chat kept apart");
+        return unasked(NOT_GIVEN);
+    }
     let day = crate::said_search::day_of(message.at, hatchling_scheduler::Timestamp::now());
     let ask = config
         .scheduler
@@ -533,8 +586,13 @@ fn forget_message(
         Ok(gone) => {
             tracing::info!("a message of the owner's was deleted at their word");
             let told = deleted(&format!(" on {day}"), gone);
-            board(config).tell_from_run(from.chat.as_deref(), &told, None);
-            MemoryResult::Forgotten
+            forgotten_here(
+                config,
+                Some(key),
+                from,
+                told,
+                std::slice::from_ref(&message.text),
+            )
         }
         Err(error) => {
             tracing::error!(%error, "a message of the owner's wasn't deleted");

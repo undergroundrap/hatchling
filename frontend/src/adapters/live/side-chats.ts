@@ -4,9 +4,10 @@
 // chat is shown while the broker lists it, and a refusal is in its words.
 import type { CommandResult } from '../../protocol/models.js';
 import { HIDDEN_TASK } from '../../session/attention.js';
-import type { AnswersHere, ChatSharing, GoneChat, SideChatList } from '../../session/side-chats.js';
+import { inWords, SHARED_CHATS, type AnswersHere, type ChatSharing, type GoneChat, type SideChatList } from '../../session/side-chats.js';
+import { appChat, MAIN_CHAT, wireChat } from './chat-id.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
-import type { SideChatOp, SideChatView } from './protocol/generated.js';
+import type { SideChatOp, SideChatRefusal, SideChatView } from './protocol/generated.js';
 import { describeWhen } from './schedules.js';
 /** What a side chat shares, by the broker's word for it: a word this app doesn't know is a chat kept separate (WO-082). */
 function sharingOf(said: string): ChatSharing {
@@ -17,6 +18,16 @@ const SET: Readonly<Record<ChatSharing, string>> = {
     shared: 'This chat is shared now, and the agent starts afresh in it. What was kept in it before stays in it.',
     separate: 'This chat is separate now, from your next message.',
 };
+/** What else `chat` may use, by the app's ids. */
+function usesOf(chat: SideChatView): readonly string[] {
+    return (chat.uses ?? []).map(appChat);
+}
+/** `chat` as it is once it can't use `chatId` any more. */
+function without(chat: SideChatView, chatId: string): SideChatView {
+    return chat.uses === undefined ? chat : { ...chat, uses: chat.uses.filter(used => used !== chatId) };
+}
+/** Those that say the list here isn't what it was. */
+const IS_OLD: ReadonlySet<SideChatRefusal> = new Set<SideChatRefusal>(['unknown', 'no_such_pick', 'pick_uses_others', 'is_picked']);
 /** How the broker's ids of side chats start: no other id can be one. */
 const PREFIX = 'chat-';
 const UNEXPECTED = 'Hatchling answered with something else, so this isn’t confirmed.';
@@ -40,6 +51,8 @@ export class LiveSideChats {
     readonly #deleting = new Map<string, boolean>();
     /** Those that went from the list while that answer was waited for. */
     #unsaid: readonly SideChatView[] = [];
+    /** Those whose change of memory wasn't answered, till the list says what they are. */
+    readonly #unsure = new Set<string>();
     #ready = false;
     /** Whether it was answered on this connection. */
     #fresh = false;
@@ -116,17 +129,53 @@ export class LiveSideChats {
         const chat = this.#chats.find(other => other.chat_id === chatId);
         return chat === undefined ? null : sharingOf(chat.memory);
     }
-    /** Sets what a chat shares: what the broker says it is now, not what was asked. */
-    async share(chatId: string, memory: ChatSharing): Promise<CommandResult> {
-        const reply = await this.#ask({ op: 'set_memory', chat_id: chatId, memory });
+    isUnsure(chatId: string): boolean {
+        return this.#unsure.has(chatId);
+    }
+    /** What else the side chat `chatId` may use, when it's listed (#1494). */
+    uses(chatId: string): readonly string[] {
+        return this.#chats.filter(chat => chat.chat_id === chatId).flatMap(usesOf);
+    }
+    /** The side chats that may use `chatId`, the one opened last first. */
+    usedBy(chatId: string): readonly string[] {
+        return this.chats().filter(chat => usesOf(chat).includes(chatId)).map(chat => chat.chat_id);
+    }
+    usedOthers(chatId: string): boolean {
+        return this.#chats.some(chat => chat.chat_id === chatId && chat.used_others === true);
+    }
+    /** What `chatId` is called in a sentence. One that isn't listed is gone, unless the list couldn't be read. */
+    called(chatId: string): string {
+        if (chatId === MAIN_CHAT)
+            return 'the main chat';
+        if (chatId === SHARED_CHATS)
+            return 'your shared chats';
+        const title = this.#chats.find(chat => chat.chat_id === chatId)?.title;
+        return title === undefined ? this.mayHave(chatId) ? 'a side chat' : 'a chat that’s gone' : `“${title}”`;
+    }
+    /** Sets what a chat shares, and what else it may use: what the broker says it is now, not what was asked. */
+    async share(chatId: string, memory: ChatSharing, uses: readonly string[] = []): Promise<CommandResult> {
+        const reply = await this.#ask({ op: 'set_memory', chat_id: chatId, memory, ...(uses.length > 0 ? { uses: uses.map(wireChat) } : {}) });
+        if (reply.kind === 'unknown')
+            this.#unsure.add(chatId);
+        else
+            this.#unsure.delete(chatId);
         return this.#answer(reply, outcome => {
             if (outcome.result !== 'memory_set')
                 return undefined;
-            const { chat } = outcome;
-            this.#know(this.#chats.map(other => other.chat_id === chat.chat_id ? chat : other));
+            const { chat, left = [] } = outcome;
+            this.#know(this.#chats.map(other => other.chat_id === chat.chat_id ? chat : left.includes(other.chat_id) ? without(other, chat.chat_id) : other));
             this.#changed();
-            return { ok: true, message: SET[sharingOf(chat.memory)], id: chat.chat_id };
+            const can = left.length === 0 ? '' : ` ${inWords(left.map(other => this.called(other)))} can’t use it any more.`;
+            return { ok: true, message: `${this.#isNow(chat)}${can}`, id: chat.chat_id };
         });
+    }
+    /** What `chat` is now, as the broker said it. */
+    #isNow(chat: SideChatView): string {
+        const uses = usesOf(chat).map(used => this.called(used));
+        if (uses.length > 0)
+            return `This chat is separate now, and may use ${inWords(uses)}, from your next message.`;
+        const shares = sharingOf(chat.memory);
+        return shares === 'separate' && chat.used_others === true ? 'This chat is separate now, and uses no other, from your next message. What it remembered from another stays in it.' : SET[shares];
     }
     async rename(chatId: string, title: string): Promise<CommandResult> {
         const reply = await this.#ask({ op: 'rename', chat_id: chatId, title });
@@ -150,7 +199,7 @@ export class LiveSideChats {
             if (outcome.result !== 'deleted')
                 return undefined;
             // The owner did it here, so it isn't told to them.
-            this.#know(this.#chats.filter(other => other.chat_id !== chatId));
+            this.#know(this.#chats.filter(other => other.chat_id !== chatId).map(other => without(other, chatId)));
             this.#letGo(chatId);
             this.#changed();
             return { ok: true, message: 'Side chat deleted.' };
@@ -181,8 +230,8 @@ export class LiveSideChats {
             this.#again = this.#reading !== null;
             return done(outcome) ?? { ok: false, message: UNEXPECTED };
         }
-        // It's gone already, and the list here doesn't say so yet.
-        if (outcome.reason === 'unknown')
+        // It's gone already, or another was changed, and the list here doesn't say so yet.
+        if (IS_OLD.has(outcome.reason))
             void this.refresh();
         return { ok: false, message: outcome.said };
     }
@@ -205,6 +254,7 @@ export class LiveSideChats {
             for (const [chatId, mayBeAnswered] of this.#deleting)
                 if (!mayBeAnswered)
                     this.#deleting.delete(chatId);
+            this.#unsure.clear();
             this.#list = { kind: 'read' };
             this.#know(chats);
             this.#letGo();

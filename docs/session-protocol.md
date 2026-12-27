@@ -58,7 +58,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | none | none | v2 to v45; gone in v46: a `vault` frame is a kind no session reads, and ends the session |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Kept`'s `words` v47, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44, its `said` v47; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Kept`'s `words` v47, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44, its `said` and `from` v47, `ForgottenHere` v47; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -886,6 +886,9 @@ same commit.
 - **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them, and nothing says of messages kept to a separate side chat (WO-082) that there are any.
 - **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
 - **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
+- **What's found in another chat names it** (#1494): in a separate chat that may read others its owner picked, `Recalled` gains `from`, the `id` and the `chat` of each memory that's of one of those, and a message of `said` its own `from`. Each is called what the owner calls it ("the chat “Trip”"), for the agent to say. The broker decides which are read: no request names a chat, and what's from another can't be corrected or forgotten here.
+- **A subject names its chat** (#1494): one of `subjects_json` that's of what another chat has gains `chat`, what that's called, and is never added up with this chat's own of the same words.
+- **`ForgottenHere`** answers each `Forget` that was done in such a chat, as nothing was deleted in those it reads: `also_in` names each that still has what went, or something near it, and `unread`, left out when empty, each that couldn't be looked through whole. With neither, nothing near it was found there. The agent never says there that it isn't given it any more.
 
 ## v46 — A cell asks the vault for nothing
 

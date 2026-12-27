@@ -18,6 +18,7 @@ hatchling_core::declare_environment! {
     HATCHLING_RUN_SUBAGENT: ("optional; default 0", "Broker-supplied subagent mode, 0 or 1."),
     HATCHLING_RUN_CHAT: ("optional; default 0", "Broker-supplied: the run answers the user's chat message, 0 or 1."),
     HATCHLING_RUN_APART: ("optional; default 0", "Broker-supplied: the chat is kept separate, with a memory of its own, 0 or 1."),
+    HATCHLING_RUN_USES: ("optional; default 0", "Broker-supplied: a separate chat that may read others its owner picked, 0 or 1."),
     HATCHLING_RUN_DEADLINE: ("optional", "Broker-supplied: when the broker ends the run, in Unix seconds; the run answers in its last 90 seconds."),
     HATCHLING_RUN_TOKEN_BUDGET: ("optional", "Broker-supplied: the run's input tokens, summed over its model calls; the run answers before its next call would cross it."),
     HATCHLING_RUN_NOW: ("optional", "Broker-supplied: when the run started, on the owner's machine: weekday, date, time and timezone, at most 128 bytes of printable text."),

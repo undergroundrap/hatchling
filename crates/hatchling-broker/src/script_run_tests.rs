@@ -738,7 +738,7 @@ fn a_script_of_a_deleted_chat_says_which_and_a_silent_one_nothing() {
     let shared = hatchling_core::ui::ChatMemory::Shared;
     world
         .store()
-        .chat_deleted(ids, "Taxes", shared, &[])
+        .chat_deleted(ids, "Taxes", (shared, false), &[])
         .unwrap();
     let named = "Asked in a chat you deleted, \u{201c}Taxes\u{201d}.\n\n";
     let gone = posts(DRY, hour(0));

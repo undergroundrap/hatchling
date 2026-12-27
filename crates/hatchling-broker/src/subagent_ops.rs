@@ -190,7 +190,7 @@ fn child_config_with(
     };
     // What of its chat's its parent has, it has: the parent's own memory
     // comes with `parent`, and isn't worked out again (WO-082).
-    let as_parent = (model, crate::chat_reach::Reach::Shared);
+    let as_parent = (model, &crate::chat_reach::Reach::Shared);
     let mut child =
         crate::run_launcher::scoped_config_with(parent, &request, as_parent, token, socket);
     child.scheduler = SchedulerConfig {
@@ -210,6 +210,10 @@ fn child_config_with(
         // What it asks the owner is asked where its parent asks (#1494).
         asked_in: parent.scheduler.asked_in.clone(),
         asked_apart: parent.scheduler.asked_apart,
+        // It reads none of them, and its cards say what its parent reads,
+        // which tells it things (#1494).
+        uses: parent.scheduler.uses.clone(),
+        used_others: parent.scheduler.used_others,
         // A child's model calls are the owner's usage too.
         usage: parent.scheduler.usage.clone(),
         // A child is a run with nobody there (WO-051).
@@ -739,6 +743,7 @@ fn child_run_with(
         subagent: true,
         chat: false,
         chat_memory: None,
+        uses_others: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -1055,6 +1060,7 @@ mod tests {
         parent.web.credentials = std::path::PathBuf::from("/srv/h/sign-ins");
         parent.scheduler.usage = std::path::PathBuf::from("/srv/h/schedules.usage");
         parent.scheduler.side_chat = Some(String::from("chat-1"));
+        parent.scheduler.used_others = true;
         parent.scheduler.asked_in = Some(String::from("chat-1"));
         parent.scheduler.asked_apart = true;
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
@@ -1064,6 +1070,7 @@ mod tests {
         assert_eq!(child.scheduler.subagent_depth, 1);
         // What it does is noted in its parent's chat (WO-078).
         assert_eq!(child.scheduler.side_chat.as_deref(), Some("chat-1"));
+        assert!(child.scheduler.used_others);
         // And asks where its parent asks, as separate as that is (#1494).
         assert_eq!(child.scheduler.asked_in.as_deref(), Some("chat-1"));
         assert!(child.scheduler.asked_apart);

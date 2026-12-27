@@ -5,7 +5,7 @@
 // only ever that.
 import type { AppContext } from '../../app/context.js';
 import type { TurnState } from '../../protocol/models.js';
-import { calledChat, type AnswersHere, type MissedRun } from '../../session/side-chats.js';
+import { calledChat, inWords, type AnswersHere, type MissedRun } from '../../session/side-chats.js';
 import type { TaskApproval } from '../../session/task-approvals.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
@@ -108,7 +108,11 @@ type Start = readonly [
 ];
 const SEPARATE_START: Start = ['Kept to itself', 'Hatchling isn’t given anything from your other chats or its memory here. What you ask it to remember stays in this chat, and goes when you delete it. What you schedule here answers here, without this chat’s memory. Files and calls are in the main chat. All chats use the same computer and browser.'];
 export function sideChatStart(ctx: AppContext): Start {
-    return ctx.sideChats?.sharing(ctx.ui.chatId) === 'separate' ? SEPARATE_START : SHARED_START;
+    const port = ctx.sideChats;
+    if (port?.sharing(ctx.ui.chatId) !== 'separate')
+        return SHARED_START;
+    const uses = port.uses(ctx.ui.chatId).map(id => port.called(id));
+    return uses.length === 0 ? SEPARATE_START : ['Kept to itself, and may use others', `Hatchling can also look in ${inWords(uses)} here, as you picked. It only reads there. What you ask it to remember stays in this chat, and goes when you delete it. What you schedule here answers here, without this chat’s memory. Files and calls are in the main chat. All chats use the same computer and browser.`];
 }
 const SHARED_START: Start = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept, but for those kept separate. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. What you schedule here answers here. Files and calls are in the main chat.'];
 /** The list's own place in the panel, connected to Hatchling: what it says when it has no chat to show, or couldn't be read. */
@@ -151,13 +155,13 @@ export function deletedSchedules(its: readonly AnswersHere[] | null, cancels: (i
     box.addEventListener('change', () => cancels(box.checked));
     return h('div', { class: 'delete-chat-schedules' }, h('p', {}, isOne ? 'This schedule answers in it:' : `These ${its.length} schedules answer in it:`), h('ul', {}, ...its.slice(0, MOST_NAMED).map(({ called, when }) => h('li', {}, h('strong', {}, called), h('span', {}, when))), more > 0 ? h('li', {}, `and ${more} more`) : null), h('label', {}, box, isOne ? 'Cancel it too' : 'Cancel them too'), h('p', { id: 'delete-chat-kept' }, `If you keep ${isOne ? 'it' : 'them'}, this chat comes back, empty, with the next answer.`));
 }
-/** What deleting a side chat does, and what it leaves, whatever it shared and when: `left`, the messages not known to have arrived. `hasSchedules`: some may be cancelled with it. */
-export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean, hasSchedules = false): HTMLElement {
+/** What deleting a side chat does, and what it leaves, whatever it shared and when: `left`, the messages not known to have arrived. `hasSchedules`: some may be cancelled with it. `users`: the chats that may use it, by what they're called. */
+export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean, hasSchedules = false, users: readonly string[] = []): HTMLElement {
     const many = left.unsent.length;
     const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
     const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
     const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
-    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more. If it was ever separate, what was kept for this chat alone goes too.`), h('p', {}, h('strong', {}, 'What stays: '), `what Hatchling remembers for all your chats, also what it learned here while this chat shared, ${hasSchedules ? 'the schedules you don’t cancel' : 'the schedules you asked for'}, and files Hatchling made. What you decided in it stays too, without its words if it was separate then or is now. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days. A backup made before still has the chat.`));
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more. If it was ever separate, what was kept for this chat alone goes too.`), users.length === 0 ? null : h('p', {}, `You let ${inWords(users)} use this chat, and that ends. What was remembered there from here stays there.`), h('p', {}, h('strong', {}, 'What stays: '), `what Hatchling remembers for all your chats, also what it learned here while this chat shared, ${hasSchedules ? 'the schedules you don’t cancel' : 'the schedules you asked for'}, and files Hatchling made. What you decided in it stays too, without its words if it was separate then or is now. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days. A backup made before still has the chat.`));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
 export function unknownChat(ctx: AppContext): HTMLElement {

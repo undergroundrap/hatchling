@@ -46,6 +46,21 @@ pub enum BrokerAddress {
     Connection(i32),
 }
 
+/// How the chat a run answers in is kept from the owner's others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Apart {
+    /// It shares with them.
+    #[default]
+    Shares,
+    /// It's kept separate (`HATCHLING_RUN_APART`, WO-082): the broker gives
+    /// the run nothing from outside it.
+    Alone,
+    /// Kept separate, it may read others that the owner picked
+    /// (`HATCHLING_RUN_USES`, #1494): the broker looks there as the run
+    /// searches. Never which they are.
+    ReadsOthers,
+}
+
 /// Validated agent configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -89,10 +104,9 @@ pub struct Config {
     /// (`HATCHLING_RUN_CHAT`): set by the broker for a chat turn, which
     /// then speaks with the chat prompt rather than the worker's.
     pub run_chat: bool,
-    /// Whether that chat is kept separate (`HATCHLING_RUN_APART`, WO-082):
-    /// set by the broker, which gives the run nothing from outside it. The
-    /// model is told so.
-    pub run_apart: bool,
+    /// Whether that chat is kept separate, and may read others all the same:
+    /// set by the broker, which goes by its own word. The model is told so.
+    pub run_apart: Apart,
     /// The conversation before a chat turn's message
     /// (`HATCHLING_RUN_HISTORY`, WO-026): the broker's record of its last
     /// exchanges, oldest first, bounded. Empty for every other run.
@@ -522,8 +536,16 @@ fn parse_context_window(raw: &str) -> Result<u32, Error> {
 }
 
 /// What kind of run the broker says it is, as `get` reads it: a subagent's,
-/// a chat turn's, and one of a chat kept separate.
-fn parse_run_kind(get: &impl Fn(&str) -> Option<String>) -> Result<(bool, bool, bool), Error> {
+/// a chat turn's, and how its chat is kept.
+fn parse_run_kind(get: &impl Fn(&str) -> Option<String>) -> Result<(bool, bool, Apart), Error> {
+    let is_apart = run_flag(
+        get(env::HATCHLING_RUN_APART.name).as_deref(),
+        "HATCHLING_RUN_APART",
+    )?;
+    let uses = run_flag(
+        get(env::HATCHLING_RUN_USES.name).as_deref(),
+        "HATCHLING_RUN_USES",
+    )?;
     Ok((
         run_flag(
             get(env::HATCHLING_RUN_SUBAGENT.name).as_deref(),
@@ -533,10 +555,11 @@ fn parse_run_kind(get: &impl Fn(&str) -> Option<String>) -> Result<(bool, bool, 
             get(env::HATCHLING_RUN_CHAT.name).as_deref(),
             "HATCHLING_RUN_CHAT",
         )?,
-        run_flag(
-            get(env::HATCHLING_RUN_APART.name).as_deref(),
-            "HATCHLING_RUN_APART",
-        )?,
+        match (is_apart, uses) {
+            (false, _) => Apart::Shares,
+            (true, false) => Apart::Alone,
+            (true, true) => Apart::ReadsOthers,
+        },
     ))
 }
 
@@ -1215,12 +1238,36 @@ mod tests {
         }
     }
 
+    /// #1494: whether a separate chat may read others, 0 or 1 and nothing else.
+    #[test]
+    fn a_chat_that_may_read_others_is_read_strictly() {
+        let mut vars = valid_vars();
+        for (apart, uses, expected) in [
+            ("1", "0", Apart::Alone),
+            ("1", "1", Apart::ReadsOthers),
+            ("0", "1", Apart::Shares),
+        ] {
+            vars.insert("HATCHLING_RUN_APART", apart);
+            vars.insert("HATCHLING_RUN_USES", uses);
+            assert_eq!(Config::parse(lookup(&vars)).unwrap().run_apart, expected);
+        }
+        vars.insert("HATCHLING_RUN_USES", "shared");
+        assert!(matches!(
+            Config::parse(lookup(&vars)),
+            Err(Error::InvalidConfig {
+                key: "HATCHLING_RUN_USES",
+                ..
+            })
+        ));
+    }
+
     /// WO-082: whether the chat is kept separate, 0 or 1 and nothing else.
     #[test]
     fn a_separate_chat_is_read_strictly() {
         let mut vars = valid_vars();
-        assert!(!Config::parse(lookup(&vars)).unwrap().run_apart);
-        for (raw, expected) in [("0", false), ("1", true)] {
+        let unset = Config::parse(lookup(&vars)).unwrap().run_apart;
+        assert_eq!(unset, Apart::Shares);
+        for (raw, expected) in [("0", Apart::Shares), ("1", Apart::Alone)] {
             vars.insert("HATCHLING_RUN_APART", raw);
             assert_eq!(Config::parse(lookup(&vars)).unwrap().run_apart, expected);
         }

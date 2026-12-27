@@ -668,7 +668,10 @@ fn what_a_chat_shares_is_kept_before_its_run_is_stopped() {
     let hit = crate::held_check::HeldHit::default();
     let _run = crate::run_launcher::Stoppable::new(cell, &hit);
     crate::follow_ups::began(cell, &side.hub, 0);
-    let set = || chats.set_memory(&side.id, ChatMemory::Separate);
+    let set = || {
+        let set = chats.set_memory(&side.id, ChatMemory::Separate, &[]);
+        set.map(|(chat, _)| chat)
+    };
     let shares = || chats.list().unwrap().first().unwrap().memory;
     fail_next(Step::TempWrite);
     assert!(matches!(set(), Err(Refused::Store(_))));
@@ -677,10 +680,10 @@ fn what_a_chat_shares_is_kept_before_its_run_is_stopped() {
     assert_eq!((shares(), hit.over()), (ChatMemory::Separate, true));
     let _ = crate::follow_ups::ended(cell);
     let unknown = format!("{PREFIX}{}", "0".repeat(64));
-    let none = chats.set_memory(&unknown, ChatMemory::Shared);
+    let none = chats.set_memory(&unknown, ChatMemory::Shared, &[]);
     assert_eq!(none, Err(Refused::Unknown));
     chats.remove(&side.id, &[]).unwrap();
-    let going = chats.set_memory(&side.id, ChatMemory::Shared);
+    let going = chats.set_memory(&side.id, ChatMemory::Shared, &[]);
     assert_eq!(going, Err(Refused::Unknown));
 }
 
@@ -696,7 +699,11 @@ fn a_chat_shares_again_only_once_its_kept_where_the_agent_starts() {
     let chats = SideChats::at_start(&config, &key, &hub());
     let side = chats.open("a").unwrap();
     let store = of(&config, &key, &side.id);
-    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    let to = |memory| {
+        chats
+            .set_memory(&side.id, memory, &[])
+            .map(|(chat, _)| chat.memory)
+    };
     let told = || {
         let events = bus.after(None).into_iter();
         let said = events.filter_map(|event| {
@@ -736,8 +743,8 @@ fn a_chat_shares_again_only_once_its_kept_where_the_agent_starts() {
     // What's sent as the list is written was sent before, and is answered so.
     assert_eq!(to(ChatMemory::Separate), separate);
     let sends = || assert_eq!(side.hub.inject(message("m")), IngressEvent::Queued);
-    let set = chats.set_memory_then(&side.id, ChatMemory::Shared, sends);
-    assert_eq!(set.map(|chat| chat.memory), shared);
+    let set = chats.set_memory_then(&side.id, (ChatMemory::Shared, &[]), sends);
+    assert_eq!(set.map(|(chat, _)| chat.memory), shared);
     sends();
     let took = || side.hub.take().map(|_| side.hub.took_apart());
     assert_eq!([took(), took()], [Some(true), Some(false)]);
@@ -763,10 +770,12 @@ fn a_chat_that_shares_already_doesnt_start_afresh() {
     let nothing = super::super::given::Fresh::default();
     let before = store.given();
     assert!(before != nothing, "it's given what was said");
-    chats.set_memory(&side.id, ChatMemory::Shared).unwrap();
+    chats.set_memory(&side.id, ChatMemory::Shared, &[]).unwrap();
     assert!(store.given() == before, "it lost what was said");
-    chats.set_memory(&side.id, ChatMemory::Separate).unwrap();
-    chats.set_memory(&side.id, ChatMemory::Shared).unwrap();
+    chats
+        .set_memory(&side.id, ChatMemory::Separate, &[])
+        .unwrap();
+    chats.set_memory(&side.id, ChatMemory::Shared, &[]).unwrap();
     assert!(store.given() == nothing, "it was separate");
 }
 
@@ -778,7 +787,11 @@ fn a_chat_that_cant_be_set_loses_nothing() {
     let (config, _scratch, key) = kept("side-shares-stays");
     let chats = SideChats::at_start(&config, &key, &hub());
     let side = chats.open("a").unwrap();
-    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    let to = |memory| {
+        chats
+            .set_memory(&side.id, memory, &[])
+            .map(|(chat, _)| chat.memory)
+    };
     assert_eq!(to(ChatMemory::Separate), Ok(ChatMemory::Separate));
     side.hub.note(String::from("k"), String::from("a note"));
     side.hub.may_keep_going(side.hub.conversation(), true);
@@ -808,7 +821,11 @@ fn a_chat_stays_separate_when_where_it_starts_cant_be_kept() {
     let chats = SideChats::at_start(&config, &key, &hub());
     let side = chats.open("a").unwrap();
     fill(&of(&config, &key, &side.id), "said");
-    let to = |memory| chats.set_memory(&side.id, memory).map(|chat| chat.memory);
+    let to = |memory| {
+        chats
+            .set_memory(&side.id, memory, &[])
+            .map(|(chat, _)| chat.memory)
+    };
     let says = || {
         let mut listed = chats.list().unwrap().into_iter();
         listed.find(|chat| chat.id == side.id).unwrap().memory
@@ -940,4 +957,344 @@ fn an_entry_is_a_side_chats_by_its_whole_id_and_a_dash() {
     let not_one = id.replace('a', "g");
     assert_eq!(id_in(&format!("{not_one}-said-open")), None, "no id");
     assert_eq!(id_in("said-list"), None, "the install's own");
+}
+
+/// Opens a chat called `title`, separate when `apart`: its id.
+fn opened(chats: &SideChats<'_>, title: &str, apart: bool) -> String {
+    let memory = if apart {
+        ChatMemory::Separate
+    } else {
+        ChatMemory::Shared
+    };
+    chats.open_listed(title, memory).unwrap().0.id
+}
+
+/// Has the separate chat `id` use `uses`.
+fn uses(chats: &SideChats<'_>, id: &str, uses: &[&str]) -> Result<(Listed, Vec<String>), Refused> {
+    let uses: Vec<String> = uses.iter().map(|word| (*word).to_owned()).collect();
+    chats.set_memory(id, ChatMemory::Separate, &uses)
+}
+
+/// What the line of the side chat `id` says it uses, and whether it ever did.
+fn used(chats: &SideChats<'_>, id: &str) -> (Vec<String>, bool) {
+    let listed = chats.list().unwrap();
+    let line = listed.into_iter().find(|chat| chat.id == id).unwrap();
+    (line.uses, line.used_others)
+}
+
+fn titled(title: &str) -> Titled {
+    Titled(String::from(title))
+}
+
+/// What the owner picks for a separate chat stays as they picked it, each once
+/// (#1494), and a chat that never used another says nothing of it on its line.
+#[test]
+fn what_a_chat_uses_is_kept_as_the_owner_picked_it() {
+    let (config, _scratch, key) = kept("side-uses");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let [taxes, trip, shop] = [("Taxes", true), ("Trip", false), ("Shop", true)]
+        .map(|(t, apart)| opened(&chats, t, apart));
+    let picks = ["shared", &taxes, "local", &trip, &taxes, "shared"];
+    let (line, left) = uses(&chats, &shop, &picks).unwrap();
+    let once = ["shared", &taxes, "local", &trip].map(str::to_owned);
+    assert_eq!((line.uses, line.used_others), (once.to_vec(), true));
+    assert_eq!(left, [""; 0]);
+    let again = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(used(&again, &shop).0, once);
+    let lines = serde_json::to_string(&again.list().unwrap()).unwrap();
+    assert_eq!(lines.matches("uses").count(), 1);
+    assert_eq!(lines.matches("used_others").count(), 1);
+}
+
+/// Only a separate chat uses others, and only ones that are there, aren't
+/// itself, and use none themselves. One that another uses can't start to. The
+/// owner is told which chat stands in the way, and nothing is written.
+#[test]
+fn a_chat_uses_only_what_makes_no_chain() {
+    let (config, _scratch, key) = kept("side-uses-refused");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let [taxes, trip, shop, gone] = [
+        ("Taxes", true),
+        ("Trip", false),
+        ("Shop", true),
+        ("Gone", true),
+    ]
+    .map(|(title, apart)| opened(&chats, title, apart));
+    uses(&chats, &taxes, &["shared"]).unwrap();
+    chats.remove(&gone, &[]).unwrap();
+    let before = files(&config);
+    let not_separate = chats.set_memory(&trip, ChatMemory::Shared, &[String::from("shared")]);
+    assert_eq!(not_separate, Err(Refused::NotSeparate));
+    let unknown = format!("{PREFIX}{}", "0".repeat(64));
+    for word in ["", "main", "everything", &unknown, &gone, &shop] {
+        assert_eq!(
+            uses(&chats, &shop, &["shared", word]),
+            Err(Refused::NoSuchPick)
+        );
+    }
+    let by_taxes = Err(Refused::PickUsesOthers(titled("Taxes")));
+    assert_eq!(uses(&chats, &shop, &["shared", &taxes]), by_taxes);
+    assert_eq!(files(&config), before, "nothing is written");
+    uses(&chats, &shop, &[&trip]).unwrap();
+    let before = files(&config);
+    // Separate, it would go out of what the other uses: picked again, it can't
+    // use any itself.
+    chats.set_memory(&trip, ChatMemory::Separate, &[]).unwrap();
+    uses(&chats, &shop, &[&trip]).unwrap();
+    let by_shop = Err(Refused::IsPicked(titled("Shop")));
+    assert_eq!(uses(&chats, &trip, &["shared"]), by_shop);
+    assert_ne!(files(&config), before);
+    assert_eq!(used(&chats, &trip), (Vec::new(), false));
+    // As before for one that's picked and uses nothing.
+    uses(&chats, &trip, &[]).unwrap();
+    assert_eq!(used(&chats, &shop).0, [trip]);
+}
+
+/// Of two changes that together would make a chain, the second is refused,
+/// whichever it is, and so when they come at the same moment.
+#[test]
+fn two_changes_never_make_a_chain() {
+    let (config, _scratch, key) = kept("side-uses-both");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let [first, second, third] = ["A", "B", "C"].map(|title| opened(&chats, title, true));
+    let to_second = || uses(&chats, &first, &[&second]);
+    let to_third = || uses(&chats, &second, &[&third]);
+    let anew = || {
+        uses(&chats, &first, &[]).unwrap();
+        uses(&chats, &second, &[]).unwrap();
+    };
+    to_second().unwrap();
+    assert_eq!(to_third(), Err(Refused::IsPicked(titled("A"))));
+    anew();
+    to_third().unwrap();
+    assert_eq!(to_second(), Err(Refused::PickUsesOthers(titled("B"))));
+    for _ in 0..12 {
+        anew();
+        let start = std::sync::Barrier::new(2);
+        let done = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                start.wait();
+                to_second().is_ok()
+            });
+            start.wait();
+            let other = to_third().is_ok();
+            [one.join().unwrap(), other]
+        });
+        assert_eq!(done.into_iter().filter(|done| *done).count(), 1);
+        let both = [&first, &second].map(|id| used(&chats, id).0.len());
+        assert_eq!(both.into_iter().sum::<usize>(), 1);
+    }
+}
+
+/// A chat that's made separate goes out of what every other uses, and the
+/// owner is told of which: picked while it shared, it would give more now. One
+/// that starts to share stays, and gives less.
+#[test]
+fn a_chat_made_separate_leaves_every_pick() {
+    let (config, _scratch, key) = kept("side-uses-left");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let [trip, one, two, three] = [
+        ("Trip", false),
+        ("One", true),
+        ("Two", true),
+        ("Three", true),
+    ]
+    .map(|(title, apart)| opened(&chats, title, apart));
+    uses(&chats, &one, &[&trip]).unwrap();
+    uses(&chats, &two, &["shared", &trip]).unwrap();
+    uses(&chats, &three, &["shared"]).unwrap();
+    // Made separate, and to use others itself, in one change.
+    let (line, left) = uses(&chats, &trip, &["shared"]).unwrap();
+    assert_eq!(
+        (line.uses, left),
+        (vec![String::from("shared")], vec![one.clone(), two.clone()])
+    );
+    let now = [&one, &two, &three].map(|id| used(&chats, id).0);
+    let shared = vec![String::from("shared")];
+    assert_eq!(now, [Vec::new(), shared.clone(), shared]);
+    // Picked again as it's separate, it stays when it's set so once more.
+    uses(&chats, &trip, &[]).unwrap();
+    uses(&chats, &one, &[&trip]).unwrap();
+    assert_eq!(uses(&chats, &trip, &[]).unwrap().1, [""; 0]);
+    assert_eq!(
+        chats.set_memory(&trip, ChatMemory::Shared, &[]).unwrap().1,
+        [""; 0]
+    );
+    assert_eq!(used(&chats, &one).0, [trip]);
+}
+
+/// That a chat once used others stays on its line when the picks are taken
+/// away, and when it shares since: what it remembers may be from them. It goes
+/// with the chat, and a line without it says never.
+#[test]
+fn that_a_chat_once_used_others_is_never_taken_back() {
+    let (config, _scratch, key) = kept("side-used");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let shop = opened(&chats, "Shop", true);
+    uses(&chats, &shop, &[]).unwrap();
+    assert_eq!(used(&chats, &shop), (Vec::new(), false));
+    uses(&chats, &shop, &["shared"]).unwrap();
+    uses(&chats, &shop, &[]).unwrap();
+    assert_eq!(used(&chats, &shop), (Vec::new(), true));
+    chats.set_memory(&shop, ChatMemory::Shared, &[]).unwrap();
+    let again = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(used(&again, &shop), (Vec::new(), true));
+    uses(&chats, &shop, &[]).unwrap();
+    // It may be picked all the same: the owner is shown it.
+    let taxes = opened(&chats, "Taxes", true);
+    uses(&chats, &taxes, &[&shop]).unwrap();
+    let old = r#"{"id":"chat-1","title":"T","opened_at":1,"memory":"separate"}"#;
+    let old: Listed = serde_json::from_str(old).unwrap();
+    assert_eq!((old.uses, old.used_others), (Vec::new(), false));
+}
+
+/// Deleted, a chat is out of every pick in the one write that marks it: a stop
+/// right after it, and at any other point of its going, leaves no other chat
+/// that uses it. Come back, it's a new chat, that none uses and that uses none.
+#[test]
+fn a_deleted_chat_leaves_every_pick_at_once() {
+    let (config, _scratch, key) = kept("side-uses-gone");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| opened(&chats, title, true));
+    uses(&chats, &shop, &[&taxes, "shared"]).unwrap();
+    let mut was_out = false;
+    let stopped = || was_out = used(&chats, &shop).0 == ["shared"];
+    chats.remove_then(&taxes, &[], stopped).unwrap();
+    assert!(was_out, "a stop there leaves it picked");
+    let again = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(ids(&again), std::slice::from_ref(&shop));
+    assert_eq!(used(&again, &shop).0, ["shared"]);
+    // One marked by an older broker goes out as it's let go of.
+    let trip = opened(&chats, "Trip", true);
+    uses(&chats, &shop, &[&trip]).unwrap();
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let marks = |chats: &mut Vec<Listed>| {
+        chats
+            .iter_mut()
+            .filter(|chat| chat.id == trip)
+            .for_each(|chat| chat.going = true);
+        Ok(())
+    };
+    store.change_list(marks).unwrap();
+    let _again = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(used(&chats, &shop).0, [""; 0]);
+}
+
+/// A change stops the run of each chat that reads anything else since, once
+/// it's written, and no other's: the chat's own, and one that uses the chat
+/// that was changed or deleted. Written nowhere, it changes nothing and stops
+/// none.
+#[test]
+fn a_change_stops_each_run_that_reads_otherwise_since() {
+    let (config, _scratch, key) = kept("side-uses-stops");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let names = [("Taxes", true), ("Shop", true), ("Diary", true)];
+    let [taxes, shop, diary] = names.map(|(title, apart)| opened(&chats, title, apart));
+    let cells = [
+        "run-000000000000000014941001",
+        "run-000000000000000014941002",
+        "run-000000000000000014941003",
+    ];
+    let stops = |change: &dyn Fn()| {
+        let hits: [crate::held_check::HeldHit; 3] =
+            std::array::from_fn(|_| crate::held_check::HeldHit::default());
+        let runs: Vec<_> = std::iter::zip(cells, &hits)
+            .map(|(cell, hit)| crate::run_launcher::Stoppable::new(cell, hit))
+            .collect();
+        for (cell, id) in std::iter::zip(cells, [&taxes, &shop, &diary]) {
+            if let Some(side) = chats.get(id) {
+                crate::follow_ups::began(cell, &side.hub, 0);
+            }
+        }
+        change();
+        for cell in cells {
+            let _ = crate::follow_ups::ended(cell);
+        }
+        drop(runs);
+        hits.each_ref().map(crate::held_check::HeldHit::over)
+    };
+    let picks = |id: &str, of: &[&str]| {
+        uses(&chats, id, of).unwrap();
+    };
+    let fails = || {
+        fail_next(Step::TempWrite);
+        assert!(matches!(
+            uses(&chats, &shop, &[&taxes]),
+            Err(Refused::Store(_))
+        ));
+        assert_eq!(used(&chats, &shop), (Vec::new(), false));
+    };
+    assert_eq!(stops(&fails), [false; 3]);
+    assert_eq!(stops(&|| picks(&shop, &[&taxes])), [false, true, false]);
+    assert_eq!(
+        stops(&|| picks(&shop, &[&taxes])),
+        [false; 3],
+        "it's so already"
+    );
+    assert_eq!(stops(&|| picks(&diary, &["shared"])), [false, false, true]);
+    let shares = |memory| {
+        chats.set_memory(&taxes, memory, &[]).unwrap();
+    };
+    // It gives other things to the one that uses it.
+    assert_eq!(stops(&|| shares(ChatMemory::Shared)), [true, true, false]);
+    assert_eq!(stops(&|| shares(ChatMemory::Separate)), [true, true, false]);
+    picks(&shop, &[&taxes]);
+    let goes = || {
+        chats.remove(&taxes, &[]).unwrap();
+    };
+    assert_eq!(stops(&goes), [true, true, false]);
+}
+
+/// A line of this broker's with picks reads as plain separate in one from
+/// before them, and what stands there that no broker writes costs the owner no
+/// chat: it gives nothing, and its chat still counts as one that uses others.
+#[test]
+fn what_a_line_says_it_uses_costs_no_chat_whatever_it_is() {
+    /// The line as builds before this one read it.
+    #[derive(Deserialize)]
+    struct Before {
+        #[serde(default = "separate", deserialize_with = "memory_said")]
+        memory: ChatMemory,
+    }
+    let (config, _scratch, key) = kept("side-uses-odd");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let odd = [
+        r#"["shared"]"#,
+        r#"["later-word"]"#,
+        "7",
+        "null",
+        r#"{"shared":1}"#,
+        r#"[7,"shared",["local"]]"#,
+        "[7]",
+        r#""shared""#,
+    ];
+    let line = |(number, uses): (usize, &&str)| {
+        format!(
+            r#"{{"id":"{PREFIX}{number:064x}","title":"T{number}","opened_at":1,"memory":"separate","uses":{uses},"used_others":3}}"#
+        )
+    };
+    let lines: Vec<String> = odd.iter().enumerate().map(line).collect();
+    for line in &lines {
+        let before: Before = serde_json::from_str(line).unwrap();
+        assert_eq!(before.memory, ChatMemory::Separate);
+    }
+    let list = format!(r#"{{"chats":[{}]}}"#, lines.join(","));
+    let vault = main.install().unwrap();
+    ConversationStore::write(&vault, LIST, list.into_bytes()).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let shop = opened(&chats, "Shop", true);
+    let listed = chats.list().unwrap();
+    assert_eq!(listed.len(), odd.len() + 1);
+    for (number, chat) in listed.iter().take(odd.len()).enumerate() {
+        assert!(!chat.uses.is_empty() && chat.used_others);
+        let by = Err(Refused::PickUsesOthers(titled(&format!("T{number}"))));
+        assert_eq!(uses(&chats, &shop, &[&chat.id]), by);
+    }
+    // Written again, it says the same.
+    chats.rename(&shop, "Shop two").unwrap();
+    let again = SideChats::at_start(&config, &key, &hub());
+    let words = |chats: &[Listed]| -> Vec<Vec<String>> {
+        chats.iter().map(|chat| chat.uses.clone()).collect()
+    };
+    assert_eq!(words(&again.list().unwrap()), words(&listed));
 }

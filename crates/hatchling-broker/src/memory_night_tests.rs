@@ -293,7 +293,7 @@ fn a_night_reads_nothing_of_a_separate_chat() {
     let sides = crate::conversation_store::side::SideChats::at_start(&main.config, main.key, &hub);
     let id = sides.open("Trip").unwrap().id;
     let separate = hatchling_core::ui::ChatMemory::Separate;
-    sides.set_memory(&id, separate).unwrap();
+    sides.set_memory(&id, separate, &[]).unwrap();
     let mut config = main.config();
     config.scheduler.side_chat = Some(id.clone());
     config.memory.own = Some(crate::config::OwnMemory {
@@ -586,8 +586,14 @@ fn what_was_said_is_found_after_a_night_and_a_restart() {
     crate::conversation_taint::given(cell, "When does Ines train?");
     let asks = crate::said_search::Asks { cell, own: true };
     let now = hatchling_scheduler::Timestamp::from_second(1_798_113_600).unwrap();
-    let found =
-        crate::said_search::search(&owner.config, owner.key, asks, "Ines gymnastics", now).unwrap();
+    let found = crate::said_search::search(
+        &owner.config,
+        owner.key,
+        asks,
+        ("Ines gymnastics", now),
+        &mut crate::chat_picks::Reads::default(),
+    )
+    .unwrap();
     assert_eq!(found.own.len(), 1);
     let hit = found.own.first().unwrap();
     assert!(hit.text == passing && hit.day.contains("days ago"));

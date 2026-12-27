@@ -126,8 +126,8 @@ WAITS = CONNECTED + """
 # Side chats, connected (WO-078): the demo's stand in for the owner's, and `sides` says how they are. 'chat-far' is one
 # the app doesn't know yet.
 SIDES = CONNECTED + """
-    const sides = { list: { kind: 'read' }, waits: {}, gone: [], separate: '' };
-    app.adapter.sideChats = { list: () => sides.list, refresh: async () => {}, mayHave: id => id === 'chat-far', turn: id => id === 'chat-0' || id in sides.waits ? 'working' : 'idle', waitsFor: id => sides.waits[id] ?? null, missed: () => null, stop: async () => ({ ok: true, message: 'Stopped.' }), gone: () => sides.gone.splice(0), sharing: id => id === sides.separate ? 'separate' : 'shared', share: async () => ({ ok: true, message: 'This chat is shared now.' }), schedules: () => [], remove: async () => ({ ok: true, message: 'Deleted.' }) };
+    const sides = { list: { kind: 'read' }, waits: {}, gone: [], separate: '', uses: {} };
+    app.adapter.sideChats = { list: () => sides.list, refresh: async () => {}, mayHave: id => id === 'chat-far', turn: id => id === 'chat-0' || id in sides.waits ? 'working' : 'idle', waitsFor: id => sides.waits[id] ?? null, missed: () => null, stop: async () => ({ ok: true, message: 'Stopped.' }), gone: () => sides.gone.splice(0), sharing: id => id === sides.separate || id in sides.uses ? 'separate' : 'shared', uses: id => sides.uses[id] ?? [], usedBy: of => Object.keys(sides.uses).filter(id => sides.uses[id].includes(of)), usedOthers: id => id in sides.uses, called: id => `\u201c${id}\u201d`, share: async () => ({ ok: true, message: 'This chat is shared now.' }), schedules: () => [], remove: async () => ({ ok: true, message: 'Deleted.' }) };
     app.adapter.state.chats[1].unread = true;
 """
 # One of them kept separate (WO-082), with a memory of its own: 'chat-0', which `APART_MEMORY` opens the page of.
@@ -270,6 +270,9 @@ STATES = {
     'connected, a chat kept separate': APART + "app.navigate('chat', 'chat-0'); app.ui.navOpen = true; app.render(); if (document.querySelectorAll('.chat-separate').length !== 2) throw new Error('it isn\u2019t said');",
     'connected, a separate chat\u2019s memory': APART + APART_MEMORY + " })();",
     'connected, a separate chat to be shared': APART + APART_MEMORY + " document.querySelector('.sharing-option > input[value=shared]').click(); if (document.querySelector('#chat-memory-change').disabled) throw new Error('it can\u2019t be changed'); })();",
+    # One that may use others (#1494): with ticks to keep, and in the list and the header.
+    'connected, what a separate chat may use': APART + APART_MEMORY + " document.querySelector('.sharing-option > input[value=uses]').click(); document.querySelector('#chat-pick-main').click(); if (document.querySelector('#chat-memory-change').disabled) throw new Error('it can\u2019t be changed'); document.querySelector('.chat-picks').scrollIntoView(); })();",
+    'connected, a chat that may use others': APART + "sides.uses['chat-0'] = ['main', 'shared']; app.navigate('chat', 'chat-0'); app.ui.navOpen = true; app.render(); if ([...document.querySelectorAll('.chat-separate')].filter(one => one.textContent === 'Uses others').length !== 2) throw new Error('it isn\u2019t said');",
     'connected, a chat that keeps some, on the memory page': APART + "app.navigate('memory'); if (!document.querySelector('.chats-keeping')) throw new Error('it isn\u2019t said');",
     'connected, deleting a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.chat-nav-row .menu .danger').click();",
     'connected, a side chat deleted on another device': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.saveComposer(); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",

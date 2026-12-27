@@ -45,7 +45,8 @@
 
   python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
       --earlier none \\
-      --one ARM DIR --two ARM DIR --hosted openrouter --model NAME
+      --one ARM DIR --two ARM DIR --hosted openrouter --model NAME \\
+      [--questions 2]
   sudo python3 -m hatchling_bench weeks FILE --arm ARM --life N --release DIR
   sudo -E python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N --claude CMD
   python3 -m hatchling_bench weeks-sheet FILE --out SHEET [--half | --third]
@@ -72,7 +73,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_round, weeks_run, wire
+from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_lists, weeks_round, weeks_run, wire
 from .api import Api, ApiError, fresh_nonce, nonce_for
 from .install import Existing, Install, InstallError, owner, present
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -597,8 +598,8 @@ def cmd_weeks_declare(args):
                          "via": args.hosted or args.endpoint, **install}
     if len(arms) != (2 if args.two else 1):
         raise SystemExit("the two arms need two names")
-    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.earlier, args.standin)
-    say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}")
+    hash_ = weeks_lists.declare(args.questions, args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.earlier, args.standin)
+    say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}, asked list {args.questions} of the questions")
     say(f"its hash, to post before the first life: {hash_}")
     return 0
 
@@ -618,7 +619,7 @@ def weeks_begin(args, is_):
     for asked in (signal.SIGTERM, signal.SIGINT):
         signal.signal(asked, end_the_life)
     args.wait, args.model = round_.declared["wait"], declared["model"]
-    return weeks.life(round_.declared["round"], args.life), declared
+    return weeks_round.lives.life(round_.declared["round"], args.life), declared
 
 
 def end_the_life(signum, frame):
@@ -695,7 +696,8 @@ def cmd_weeks_rival(args):
 
 
 def cmd_weeks_show(args):
-    life = weeks.life(args.round, args.life)
+    with weeks_lists.placed(args.questions):
+        life = weeks_round.lives.life(args.round, args.life)
     for number, day in enumerate(life.days):
         for chat, messages in enumerate(day, start=1):
             for message in messages:
@@ -743,6 +745,8 @@ def cmd_weeks_half(args):
 
 def cmd_weeks_compare(args):
     round_ = weeks_round.Round(args.file)
+    # `report` says nothing of it: it's in the print of older rounds.
+    say(f"asked list {weeks_lists.of(args.file)} of the questions")
     sys.stdout.write(weeks_round.report(round_, weeks_round.compare(round_)))
     return 0
 
@@ -761,6 +765,8 @@ def cmd_lost_declare(args):
     limit = None if args.standin else spend_limit(args)
     if not args.standin and not limit:
         raise SystemExit("--spend-limit says the most the whole trial may cost, in dollars")
+    if weeks_lists.of(args.round) != 1:
+        raise weeks_round.NotARound("lost facts are asked of a round with the first list of questions")
     round_ = weeks_round.Round(args.round)
     by = (args.release, args.model or "stand-in", args.hosted, limit, clone_commit(), args.wait, args.earlier, args.standin)
     if args.list:
@@ -901,6 +907,15 @@ def weeks_checked(command):
     return run
 
 
+def weeks_listed(command):
+    """`command` on a round's file, `weeks_checked`, with the list of
+    questions in place that the round was declared with."""
+    def run(args):
+        with weeks_lists.placed(weeks_lists.of(args.file)):
+            return command(args)
+    return weeks_checked(run)
+
+
 def cmd_versus(args):
     with open(args.file, encoding="utf-8") as theirs:
         doc = json.load(theirs)
@@ -1031,6 +1046,8 @@ def main(argv=None):
     said.add_argument("--two", nargs=2, metavar=("ARM", "SOURCE"), help="the side that may be better; a pilot may have none")
     said.add_argument("--earlier", nargs="+", required=True, metavar="ROUND",
                       help="every round of the same comparison before this one, those stopped or undecided too; or: none")
+    said.add_argument("--questions", type=int, choices=sorted(weeks_lists.LISTS), default=1,
+                      help="which list of questions its lives are asked: 1, or 2, which is harder")
     said.add_argument("--model")
     said.add_argument("--standin", action="store_true", help="no model: scripted stand-ins, to prove the way through")
     said.add_argument("--hosted", help="a hosted provider install.sh knows")
@@ -1053,17 +1070,18 @@ def main(argv=None):
     lived = sub.add_parser("weeks", help="one life of a round: five weeks of one owner's talk on a throwaway install, then questions")
     a_life(lived)
     lived.add_argument("--release", required=True, help="the release's folder the arm was declared with")
-    lived.set_defaults(func=weeks_checked(cmd_weeks))
+    lived.set_defaults(func=weeks_listed(cmd_weeks))
 
     theirs = sub.add_parser("weeks-rival", help="the same life with Claude Code as a new user has it (paid for)")
     a_life(theirs)
     theirs.add_argument("--claude", default="claude")
     theirs.add_argument("--as-user", help="the account Claude Code is signed in as, to run on its subscription")
-    theirs.set_defaults(func=weeks_checked(cmd_weeks_rival))
+    theirs.set_defaults(func=weeks_listed(cmd_weeks_rival))
 
     shown = sub.add_parser("weeks-show", help="print a life as it's told and asked")
     shown.add_argument("--round", required=True)
     shown.add_argument("--life", type=int, required=True)
+    shown.add_argument("--questions", type=int, choices=sorted(weeks_lists.LISTS), default=1, help="the round's list of questions")
     shown.set_defaults(func=cmd_weeks_show)
 
     def a_part(p):
@@ -1075,7 +1093,7 @@ def main(argv=None):
     given.add_argument("file", help="the round's file")
     given.add_argument("--out", required=True)
     a_part(given)
-    given.set_defaults(func=weeks_checked(cmd_weeks_sheet))
+    given.set_defaults(func=weeks_listed(cmd_weeks_sheet))
 
     read = sub.add_parser("weeks-read", help="put a reader's reading into the round's file, whether it counts or not")
     read.add_argument("file", help="the round's file")
@@ -1085,15 +1103,15 @@ def main(argv=None):
     who.add_argument("--person", action="store_true", help="the reader is a person")
     who.add_argument("--model", nargs=2, metavar=("MODEL", "VERSION"), help="the reader is this model")
     a_part(read)
-    read.set_defaults(func=weeks_checked(cmd_weeks_read))
+    read.set_defaults(func=weeks_listed(cmd_weeks_read))
 
     look = sub.add_parser("weeks-half", help="the one look at the first half: go on, or stop as not shown")
     look.add_argument("file", help="the round's file")
-    look.set_defaults(func=weeks_checked(cmd_weeks_half))
+    look.set_defaults(func=weeks_listed(cmd_weeks_half))
 
     judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than the other, by the rule")
     judged.add_argument("file", help="the round's file")
-    judged.set_defaults(func=weeks_checked(cmd_weeks_compare))
+    judged.set_defaults(func=weeks_listed(cmd_weeks_compare))
 
     fixed = sub.add_parser("lost-declare", help="a draft: which questions of a finished round of weeks are asked again, with what "
                            "the owner said in the store and without it")

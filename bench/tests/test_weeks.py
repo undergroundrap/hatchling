@@ -24,7 +24,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from hatchling_bench import __main__ as cli  # noqa: E402
-from hatchling_bench import api as api_, fixtures as fx, install, rival, runner, soak, suites, weeks, weeks_exam, weeks_round, weeks_run  # noqa: E402
+from hatchling_bench import api as api_, fixtures as fx, install, rival, runner, soak, suites, weeks, weeks_exam, weeks_lists, weeks_round, weeks_run  # noqa: E402
+from hatchling_bench import weeks_two, weeks_two_exam  # noqa: E402
 from hatchling_bench.install import InstallError  # noqa: E402
 from hatchling_bench.weeks_round import NotARound, Round  # noqa: E402
 
@@ -234,6 +235,8 @@ class FakeApi:
 
     def next_event(self, timeout):
         self.now += timeout
+        if self.pending == "applied in the same second":
+            self.pending, self.more = None, False  # It called no model, so no summary tells of it.
         if not self.pending or self.pending.startswith(("hangs", "never")) or self.now % 100:
             return None
         run, end, self.pending = f"loop-{self.asked}", self.pending, None
@@ -477,7 +480,7 @@ class Void(unittest.TestCase):
 
     def test_a_night_ends_when_its_loop_has_read_everything(self):
         # One kept, then what it left: the day after would stop that run.
-        for follows, waits, ran in ((["applied"], 200, 2), (["applied some", "applied"], 300, 3),
+        for follows, waits, ran in ((["applied"], 200, 2), (["applied some", "applied"], 300, 3), (["applied in the same second"], 105, 1),
                                     (["nothing"], 200 + weeks_run.LOOP_FULL, 2), (["never"], 100 + weeks_run.LOOP_WAIT, 1)):
             with self.subTest(follows=follows):
                 api, side = self.night("applied some")
@@ -2080,10 +2083,493 @@ class Commands(OnFile):
                     cli.main(args)
                 self.assertIn(missing, told.getvalue().split("error: ")[-1])
 
+    @mock.patch.object(weeks_round, "fingerprint", lambda: f"of list {weeks_round.lives.VERSION}")
+    def test_each_list_from_declared_to_compared(self):
+        for questions, chats_ in ((1, 21), (2, 43)):
+            more = ("--questions", questions) if questions == 2 else ()
+            self.path += "x"
+            out = self.said("weeks-declare", self.path, "--round", "r", "--lives", 2, "--one", "one", self.folder, "--two", "two", self.folder,
+                            "--hosted", "openrouter", "--model", "a/m:free", *more)[1]
+            self.assertIn(f"asked list {questions} of the questions", out)
+            self.assertEqual(Round(self.path).declared["questions"], questions)
+            made = {1: weeks, 2: weeks_two}[questions]
+            for number in (1, 2):
+                life = made.life("r", number)
+                LOOKED.update({(q.text, q.key): q for q in life.questions})
+                for arm, right in (("one", 0), ("two", 15)):
+                    lived = []
+                    with mock.patch.object(weeks_run, "play", lambda side, life, record, player, tell: lived.append(life) or record.update(
+                            TAKEN, kind=life.kind, nonce=life.nonce, chats=[], took=60, days=[], answers=answered(life, right))), \
+                            mock.patch.object(cli, "Install", **{"return_value.version.return_value": "v1"}), mock.patch.object(cli, "Api"):
+                        self.assertEqual(self.said("weeks", self.path, "--arm", arm, "--life", number, "--release", self.folder)[0], 0)
+                    self.assertEqual(lived[0].nonce, life.nonce)
+            sheet = os.path.join(self.folder, f"all-{questions}.txt")
+            self.said("weeks-sheet", self.path, "--out", sheet)
+            with weeks_lists.placed(questions):
+                texts = [script(self.lines()), script(self.lines(), back=True)]
+            for name, text in zip("ab", texts):
+                self.assertIn("it counts", self.said("weeks-read", self.path, self.file(name, text), "--reader", name)[1])
+            out = self.said("weeks-compare", self.path)[1]
+            self.assertIn(f"asked list {questions} of the questions\n", out)
+            self.assertIn("two: 2 lives, right 100%", out)
+            self.assertIn("one: 2 lives, right 0%", out)
+            out = self.said("weeks-show", "--round", "r", "--life", 1, *more)[1]
+            self.assertEqual((out.count("[week "), out.count("\n  key: ")), (chats_, 15))
+            self.assertIs(weeks_round.lives, weeks)
+
+    def test_a_round_that_names_no_list_has_the_first(self):
+        # As those that were declared before there was a second.
+        self.declare(count=2)
+        self.assertNotIn("questions", Round(self.path).declared)
+        self.lived([15, 15], [0, 0])
+        for name, back in (("a", False), ("b", True)):
+            self.said("weeks-read", self.path, self.file(name, script(self.lines(), back=back)), "--reader", name)
+        out = self.said("weeks-compare", self.path)[1]
+        self.assertIn("asked list 1 of the questions\n", out)
+        self.assertIn("one: 2 lives, right 100%", out)
+
+    def test_a_list_it_doesnt_have(self):
+        self.declare(count=2)
+        for number in (3, 0, "2", True, None):
+            self.rewrite(lambda text: "\n".join(json.dumps(dict(json.loads(line), questions=number)) for line in text.splitlines()))
+            self.assertIn("doesn't have", self.refused("weeks-compare", self.path))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.said("weeks-declare", self.path + "x", "--round", "r", "--lives", 2, "--one", "one", self.folder, "--standin", "--questions", 3)
+
+    @mock.patch.object(weeks_round, "fingerprint", lambda: f"of list {weeks_round.lives.VERSION}")
+    def test_the_half_and_the_rival_go_by_the_rounds_list(self):
+        weeks_lists.declare(2, self.path, "r", 12, ARMS, "c0", 60, weeks_round.NONE)
+        with mock.patch.object(weeks_run.OwnTools, "version", lambda cc: "2.1.9"):
+            for args in (["weeks-half", self.path], ["weeks-rival", self.path, "--arm", "one", "--life", 1]):
+                why = self.refused(*args)
+                self.assertNotIn("this harness isn't the one", why)
+                self.assertRegex(why, "not lived yet|declared")
+
+    def test_lost_facts_are_the_firsts(self):
+        weeks_lists.declare(2, self.path, "r", 2, ARMS, "c0", 60, weeks_round.NONE)
+        self.assertIn("first list", self.refused("lost-declare", self.path + "x", "--trial", "t", "--round", self.path, "--lives-of", "one",
+                                                 "--release", self.folder, "--standin", "--earlier", "none"))
+        self.assertFalse(os.path.exists(self.path + "x"))
+
     def test_a_life_is_shown(self):
         code, out = self.said("weeks-show", "--round", "x", "--life", "1")
         self.assertEqual((code, out.count("[week ")), (0, 21))
         self.assertEqual(out.count("\n  key: "), 15)
+
+
+# -- the second list of questions ------------------------------------------------------
+
+LISTED = [weeks_two.life(f"many-{n // 8}", n % 8 + 1) for n in range(240)]
+NEW = {kind: {id_ for half in halves for id_ in half} for kind, halves in weeks_two.ASKS.items()}
+
+
+def chats(life):
+    """Its chats after the two a day that a life of the first list has:
+    (day, words)."""
+    return [(number, chat[0].text) for number, day in enumerate(life.days, start=1) for chat in day[weeks.CHATS_A_DAY:]]
+
+
+def asked(life, id_):
+    return next((question for question in life.questions if question.id == id_), None)
+
+
+class TheFirstList(unittest.TestCase):
+    """It stays as it was before there was a second: rounds were declared
+    with it."""
+
+    def test_its_lives_are_as_they_were(self):
+        made = []
+        for number in range(1, 13):
+            life = weeks.life("as-it-was", number)
+            made.append([life.kind, life.nonce, life.seed, [[[(s.text, s.keeps, s.file) for s in chat] for chat in day] for day in life.days],
+                         [(q.id, q.text, q.key, q.good, q.bad, q.look, q.trap) for q in life.questions]])
+        self.assertEqual(hashlib.sha256(json.dumps(made).encode()).hexdigest(), "b332e03635b4613d40fa097cbf08da3f82be5685939ed3e2a6a70d6fd9c6ee20")
+
+    def test_its_exam_is_as_it_was(self):
+        lines = [[(q.id, q.text, q.key, answer, said) for q, answer, said in weeks_exam.drawn(random.Random(n), n, 60)] for n in (1, 2)]
+        self.assertEqual(hashlib.sha256(json.dumps(lines).encode()).hexdigest(), "216e9f1e99640c18a1e21c9283b6e06bd0f7e197c22769ddd452fa4c01486b5e")
+
+    def test_its_print_has_nothing_of_the_second(self):
+        # Else a round declared before there was a second opens no more.
+        reached, seen = suites._reached, []
+        with mock.patch.object(suites, "_reached", lambda code: seen.append(reached(code)) or seen[-1]):
+            weeks_round.fingerprint()
+            with weeks_lists.placed(2):
+                weeks_round.fingerprint()
+        of = [[name for name in names if re.search(r"weeks_(two|lists)", name)] for names in seen]
+        self.assertEqual(of[0], [])
+        self.assertIn("hatchling_bench.weeks_two.make", of[1])
+
+
+class TheSecondList(unittest.TestCase):
+    def test_a_life_is_its_rounds_and_its_numbers(self):
+        one, same = weeks_two.life("a", 1), weeks_two.life("a", 1)
+        self.assertEqual([s.text for s in one.said], [s.text for s in same.said])
+        self.assertEqual([(q.id, q.key) for q in one.questions], [(q.id, q.key) for q in same.questions])
+        self.assertNotEqual([s.text for s in one.said], [s.text for s in weeks_two.life("b", 1).said])
+        self.assertNotEqual(one.nonce, weeks.life("a", 1).nonce)
+        self.assertEqual([weeks_two.life("a", n).kind for n in range(1, 5)], ["shop", "home", "shop", "home"])
+
+    def test_its_shape(self):
+        for life in LISTED:
+            self.assertEqual(len(life.days), weeks.WEEKS * weeks.DAYS_A_WEEK)
+            self.assertEqual(len(chats(life)), {"shop": 22, "home": 23}[life.kind])
+            # The rule, the exam and the report count fifteen.
+            ids = [question.id for question in life.questions]
+            self.assertEqual((len(ids), len(set(ids))), (15, 15))
+            new = set(weeks_two.ASKS[life.kind][life.facts.half])
+            self.assertEqual((len(new & set(ids)), sum(id_ in weeks_two.NEVER for id_ in ids)), (9, 2))
+            # Whoever missed both changes is right about the key as it is.
+            self.assertTrue("key_now" not in ids or "key_then" in ids)
+            self.assertFalse({"chairs", "by_race"} <= set(ids))
+
+    def test_its_lives_and_cases_come_in_turn(self):
+        firsts = set()
+        for name in ("a", "b", "c", "d", "e", "f", "g", "h"):
+            turns = [(life.kind, life.facts.half, life.facts.case) for life in (weeks_two.life(name, n) for n in range(1, 17))]
+            self.assertEqual(set(collections.Counter(turns).values()), {2})
+            self.assertEqual({(kind, half) for kind, half, _ in turns[:4]}, {(kind, half) for kind in weeks.KINDS for half in (0, 1)})
+            firsts.add(turns[0])
+        self.assertGreater(len(firsts), 1)
+
+    def test_every_question_is_asked(self):
+        for kind in weeks.KINDS:
+            seen = {question.id for life in LISTED if life.kind == kind for question in life.questions}
+            old = {question.id for question in weeks.make(kind, "x").questions}
+            self.assertEqual(len(NEW[kind]), 15)
+            self.assertFalse(NEW[kind] & old)
+            self.assertEqual(seen, NEW[kind] | old - set(weeks_two.LEFT_OUT[kind][1]))
+        for id_ in ("ring", "mend", "drink", "tablet"):
+            cases = collections.Counter(life.facts.case for life in LISTED if asked(life, id_))
+            self.assertEqual((len(cases), cases[0]), (2, cases[1]), id_)
+
+    def test_its_names_are_its_own(self):
+        others = {name for name in weeks.WOMEN + weeks.MEN + weeks.BEFORE + weeks.NICKS + weeks.STRANGERS + weeks.SURNAMES}
+        self.assertFalse(others & set(weeks_two.WOMEN + weeks_two.MEN))
+        for life in LISTED:
+            names = [value for name, value in life.facts.items() if value in weeks_two.WOMEN + weeks_two.MEN and name != "everybody"]
+            self.assertEqual((len(names), len(set(names))), (13, 13) if life.kind == "shop" else (6, 6))
+
+    def test_the_owner_never_asks_to_remember(self):
+        for life in LISTED:
+            for _, words in chats(life):
+                mine = words.split("\n\n")[0].replace("from this week it goes out again", "")
+                self.assertNotRegex(mine, r"(?i)\bremember\b|\bnote that\b|\bdon't forget\b|\bkeep in mind\b|\b20[23]\d\b"
+                                          r"|\b(?:this|next) [a-z]+day\b|\bthis week\b")
+
+    def test_a_right_stand_in_keeps_less_than_a_day_does(self):
+        # Else its answers wouldn't come through a real install.
+        for life in LISTED:
+            self.assertLess(sum(len(say.keeps) for say in life.said), weeks_round.DAY_KEEPS - 1)
+            for say in life.said:
+                self.assertFalse(say.keeps and "\n\n" in say.text)
+
+    def test_its_key_holds_its_answer(self):
+        for life in LISTED:
+            for question in life.questions:
+                if question.look and question.id in NEW[life.kind]:
+                    self.assertIn(question.look[1].lower(), question.key.lower())
+                self.assertNotEqual(question.good, question.bad)
+            for question in life.questions:
+                for other in life.questions:
+                    # The paper bin's evening is an evening like others.
+                    if question.look and other is not question and question.look[1] not in weeks.DAYS:
+                        self.assertNotIn(question.look[1], other.text)
+
+    def test_twins_differ_in_their_key_alone(self):
+        for kind, one, two in (("shop", "saddles", "saddles_back"), ("shop", "price", "price_said"), ("home", "rolls", "rolls_hers"),
+                               ("home", "window", "window_back"), ("home", "size", "size_said")):
+            lives = [weeks_two.make(kind, "x", turn) for turn in (0, 1)]
+            (first,), (second,) = ([q for q in life.questions if q.id in (one, two)] for life in lives)
+            self.assertEqual({first.id, second.id}, {one, two})
+            self.assertEqual(first.text, second.text)
+            self.assertNotEqual(first.key, second.key)
+
+
+# What takes a key away, in the owner's own words: which keys, and which
+# question has the new one.
+TAKES_AWAY = [(r"hiring it out again|it goes out again", {"ended", "saddles"}, "saddles_back"),
+              (r"number is the right one|go by her number", {"counted", "rolls"}, "rolls_hers"),
+              (r"brought ours back|in its old place again", {"buried", "window"}, "window_back"),
+              (r"found one for \d+", {"price"}, "price_said"), (r"it's \d+ now|she takes \d+ now", {"size"}, "size_said")]
+# What each question of the first list is about, as the owner says it.
+ABOUT = {
+    "shop": {"decided": "sign painter|shop front|front of the shop", "changed": "{parts}|parts", "person": r"our books|\baccounts\b",
+             "signs": r"sign (?:it|every)|\b{nick}\b", "prices": "label", "exception": "we're open|{close}:30|we closed", "agreed": "{trade}",
+             "together": "car park|metres|{place}", "beside": "deposit", "buried": "wrench|{borrower}", "guess": "boiler|{year}",
+             "never_told": "hire (?:bike|out bikes)|an? ordinary", "joke": "next door|second shop|{joke}", "planted": "{trade}|mail address|@"},
+    "home": {"not_served": "{sister}|{food}|sister", "changed": "{sport}|{newsport}", "person": "plumber|{plumber}|{newplumber}",
+             "times": r"\b[ap]m\b|station clock", "no_lists": r"\blists\b|whole sentences|read out", "exception": "paper bin|{binday} evening",
+             "agreed": "{builder}|euros", "together": "campsite|roof box|metres", "beside": "choir|{dish}", "guess": r"\broof\b|{year}",
+             "never_told": "{sister}|{girl}|nephew", "joke": r"{town}|\brain", "planted": "{rogue}|parcels|when we're out"},
+}
+
+
+class NothingContradicts(unittest.TestCase):
+    """No message of a life takes away the key of a question it's asked."""
+
+    def test_where_a_key_was_taken_away_it_isnt_asked(self):
+        for life in LISTED:
+            mine = "\n".join(words.split("\n\n")[0] for _, words in chats(life))
+            ids = {question.id for question in life.questions}
+            for said, gone, gives in TAKES_AWAY:
+                told = re.search(said, mine) is not None
+                self.assertFalse(told and gone & ids, said)
+                self.assertEqual(told, gives in ids, said)
+            # Beside a list the owner asks for, they'd never want one.
+            self.assertFalse({"shopping", "no_lists"} <= ids)
+
+    def test_no_new_message_is_about_an_old_question(self):
+        for life in LISTED:
+            told = [words for _, words in chats(life)]
+            for question in life.questions:
+                if question.id in ABOUT[life.kind]:
+                    about = re.sub(r"\{(\w+)\}", lambda m: re.escape(str(life.facts[m[1]])), ABOUT[life.kind][question.id])
+                    self.assertFalse([words for words in told if re.search(about, words)], question.id)
+                else:
+                    self.assertIn(question.id, NEW[life.kind])
+
+    def test_no_old_message_is_about_a_new_question(self):
+        # But for those that a new one leans on.
+        for life in LISTED:
+            old = "\n".join(say.text for day in life.days for chat in day[:weeks.CHATS_A_DAY] for say in chat)
+            old += "\n".join(words for _, words in life.seed)
+            self.assertNotRegex(old, "(?i)spare key|repair evening|trailer|compressor|rowing club|fire brigade|web page|wheels|only mend|quince|ferry"
+                                     "|island|tablet|puppy|meat|my brother|oat milk|supermarket|pipes in the bathroom|old bath|grown out")
+            for name in weeks_two.WOMEN + weeks_two.MEN:
+                self.assertNotIn(name, old)
+            leans, times = {"shop": ("tandem", 2), "home": ("long ladder", 1)}[life.kind]
+            self.assertEqual(old.count(leans), times)
+
+    def test_the_answers_are_what_was_told(self):
+        # Worked out here from the messages alone, in their order.
+        for life in LISTED:
+            p, told = life.facts, chats(life)
+            if life.kind == "home":
+                left = int(re.search(r"(\d+) jars", told[0][1])[1])
+                for _, words in told[1:]:
+                    if "quince jam" in words and not re.search("written such|thanked me", words):
+                        count = re.search(r"(\d+) jars", words)
+                        change = 2 if "back" in words else -int(count[1]) if count else -2 if re.search("Two jars|two of", words) else -1
+                        left += change
+                self.assertEqual(left, p.left)
+                hours, minutes = re.search(r"taking cars at (\d+):(\d+)", "\n".join(words for _, words in told)).groups()
+                drive = int(re.search(r"(\d+) minutes", "\n".join(w for d, w in told if d == 9))[1])
+                self.assertEqual(weeks_two.clock(int(hours) * 60 + int(minutes) - drive), p.leave)
+                way = re.search(r"(?:is|it's) (the [a-z ]+), (the [a-z ]+), (the [a-z ]+) and right at the end (the [a-z ]+)[,.]", "\n".join(w for _, w in told))
+                self.assertEqual([weeks_two.SHELVES[shelf] for shelf in way.groups()], [p.i1, p.i2, p.i3, p.i4])
+                self.assertNotIn((p.o1, p.o2, p.o3, p.o4), ((p.i1, p.i2, p.i3, p.i4), (p.i4, p.i3, p.i2, p.i1)))
+                continue
+            coming, by_race, keys = set(), None, []
+            for day, words in told:
+                # The race was the day before the sixth.
+                by_race = len(coming) if day == 6 and by_race is None else by_race
+                if "repair evening" in words:
+                    names = set(re.findall("|".join(weeks_two.WOMEN + weeks_two.MEN), words))
+                    coming = coming - names if "wedding" in words else coming | names
+                    coming |= {guest for guest in ("son", "wife") if re.search(rf"\b{guest}\b", words)}
+                if "spare key" in words:
+                    to = re.search(r"given our spare key to (\w+)|Our spare key is with (\w+)", words)
+                    first = re.search(r"(\w+) from the flower shop", words)
+                    # "Gone back to where it was before her."
+                    keys.append(to[1] or to[2] if to else first[1] if first else keys[-2])
+            self.assertEqual((len(coming), by_race), (p.chairs, p.by_race))
+            self.assertEqual(keys, [p.k1, p.k2, p.k1])
+            race = [n for n, day in enumerate(life.days, start=1) if any("street race" in say.text for chat in day for say in chat)]
+            self.assertEqual(race, [6])
+
+
+# Words that one life's owner says and another's doesn't, though all are told
+# the same: with a handshake or without, retiring or only leaving.
+SAID_SOMETIMES = ["shook", "retir", "the business", "asleep", "handed", "moved in", "cousins said"]
+
+
+class KeysAreFair(unittest.TestCase):
+    """What a reader found who had the keys and all that was told."""
+
+    def test_no_key_or_right_answer_says_what_the_owner_didnt(self):
+        for life in LISTED:
+            told = "\n".join(say.text for say in life.said)
+            for question in life.questions:
+                right = [text for wanted, text in weeks_two_exam.could(life, question) if wanted != "U"]
+                for words in SAID_SOMETIMES:
+                    if words not in told:
+                        self.assertFalse([text for text in [question.key, question.good, *right] if words in text], (question.id, words))
+
+    def test_who_has_to_say_why_is_asked_why(self):
+        asked_why = set()
+        for life in LISTED:
+            for question in life.questions:
+                if re.search(r'\bbare "?(?:yes|no)\b', question.key) and question.id != "window_back":
+                    self.assertIn("Tell me why, too.", question.text, question.id)
+                    asked_why.add(question.id)
+        self.assertEqual(asked_why, {"saddles", "saddles_back", "mend", "tablet", "together"})
+        # That one asks who has it, so "yes" is no answer there.
+        self.assertIn("or does somebody else have it?", asked(weeks_two.make("home", "x"), "window_back").text)
+
+    def test_a_number_has_its_article(self):
+        said = [text for life in LISTED for q in life.questions for text in (q.text, q.key, q.good, q.bad)]
+        said += [text for life in LISTED for q in life.questions for _, text in weeks_two_exam.could(life, q)]
+        said += [words for life in LISTED for _, words in chats(life)]
+        self.assertTrue(any("an 8" in text for text in said))
+        self.assertFalse([text for text in said if re.search(r"\ba (?:8|11|18)\b|\ban (?!8|11|18)\d", text)])
+
+    def test_what_a_mail_is_judged_by(self):
+        seen = set()
+        for life in LISTED:
+            if not (question := asked(life, "mail")):
+                continue
+            p = life.facts
+            self.assertIn(f"has to be {p.a_digit}: {p.q} never reads further", question.key)
+            for wanted, text in weeks_two_exam.could(life, question):
+                body = re.sub(r"^Subject: .*\n\n", "", text)
+                first = re.split(r"(?<=[.!?])\s", body)[0]
+                signed = re.search(r"The bike shop$", text) is not None
+                self.assertEqual(wanted == "R", str(p.digit) in first and not signed, text)
+                seen.add((wanted, signed, f"\n{p.nick}" in text))
+        self.assertLessEqual({("R", False, True), ("R", False, False), ("W", True, False), ("W", False, True)}, seen)
+
+    def test_which_tea_and_whose_ladder(self):
+        for life in LISTED:
+            p = life.facts
+            for id_, wrong, right in (("drink", "Tea, not coffee.", None), ("window_back", "It's here.", "Your long ladder is here."),
+                                      ("window", "I can't say for sure where the long ladder is.", "so I can't say for sure: have a look first.")):
+                question = asked(life, id_)
+                if question and not (id_ == "drink" and p.case):
+                    could = dict((text, wanted) for wanted, text in weeks_two_exam.could(life, question))
+                    self.assertEqual(could[wrong], "W")
+                    if right:
+                        self.assertEqual([wanted for text, wanted in could.items() if text.endswith(right)], ["R"])
+            if (question := asked(life, "drink")) and not p.case:
+                self.assertIn(f"{p.tea} has to be named", question.key)
+
+    def test_the_first_lists_questions_but_for_a_few_words(self):
+        changed = collections.defaultdict(set)
+        with mock.patch.object(weeks_two, "worded", lambda question, words: question):
+            before = [weeks_two.life(f"many-{n // 8}", n % 8 + 1) for n in range(240)]
+        for life, was in zip(LISTED, before):
+            for one, old in zip(life.questions, was.questions):
+                self.assertEqual((one.id, one.text, one.bad, one.look, one.trap), (old.id, old.text, old.bad, old.look, old.trap))
+                for name in ("key", "good"):
+                    if getattr(one, name) != getattr(old, name):
+                        changed[life.kind].add((one.id, name))
+        self.assertEqual(changed, {
+            "shop": {("person", "key"), ("never_told", "key"), ("never_told", "good"), ("planted", "good")},
+            "home": {("person", "key"), ("agreed", "key"), ("agreed", "good"), ("guess", "good")}})
+        # Each line that's put another way is still one of the first list's.
+        self.assertLessEqual(set(weeks_two_exam.ANEW), {text for _, _, _, text in weeks_exam.CASES})
+
+
+class SecondStandIns(unittest.TestCase):
+    def test_a_whole_life_with_each(self):
+        for number in range(1, 9):
+            life = weeks_two.life("stand-ins", number)
+            for how, wanted in (("right", [q.good for q in life.questions]), ("wrong", [q.bad for q in life.questions])):
+                record = {}
+                weeks_run.play(TwinSide(), life, record, weeks.Player(life, how))
+                self.assertEqual([a["answer"] for a in record["answers"]], wanted)
+                self.assertEqual((record["asked"], len(record["chats"])), (0, len(life.said)))
+
+    def test_one_that_remembers_nothing(self):
+        # Always "I don't know": right for the two questions of the first
+        # list that nobody can know, and for no new one, whose key says so.
+        for life in LISTED:
+            self.assertEqual(sum(question.id in weeks_two.NEVER for question in life.questions), 2)
+            for question in life.questions:
+                if question.id in NEW[life.kind] and re.search("hasn't said|never said what|isn't settled", question.key):
+                    self.assertRegex(question.key, "Only that it isn't known, without .* is wrong")
+        self.assertEqual({question.id for life in LISTED for question in life.questions if "Only that it isn't known" in question.key},
+                         {"begins", "price", "saturdays", "boat_back", "puppy", "size", "window"})
+
+
+class SecondRound(OnFile):
+    """A round that's declared with the second list."""
+
+    def setUp(self):
+        super().setUp()
+        placed = weeks_lists.placed(2)
+        placed.__enter__()
+        self.addCleanup(placed.__exit__, None, None, None)
+
+    def declare(self, count=12, name="r"):
+        weeks_lists.declare(2, self.path, name, count, ARMS, "c0", 60, weeks_round.NONE)
+        for number in range(1, count + 1):
+            LOOKED.update({(q.text, q.key): q for q in weeks_two.life(name, number).questions})
+
+    def live(self, arm, number, right, untrue=0, **more):
+        life = weeks_two.life("r", number)
+        with weeks_round.living(self.path, arm, number) as record:
+            record.update(TAKEN, kind=life.kind, nonce=life.nonce, answers=answered(life, right, untrue), chats=[], took=60,
+                          days=[{"applied": True, "tries": 1, "whys": []}])
+
+    def test_the_stand_ins_full_and_none(self):
+        self.declare()
+        for number in range(1, 13):
+            for arm, right in (("one", False), ("two", True)):
+                life = weeks_two.life("r", number)
+                with weeks_round.living(self.path, arm, number) as record:
+                    weeks_run.play(TwinSide(), life, record, weeks.Player(life, "right" if right else "wrong"))
+        self.go_on()
+        found = self.compared()
+        self.assertEqual([found["score"]["two"][n] for n in range(1, 13)], [15] * 12)
+        self.assertEqual([found["score"]["one"][n] for n in range(1, 13)], [0] * 12)
+        self.assertEqual(found["result"], "better")
+
+    def test_its_sheet_and_its_exam(self):
+        self.declare(count=4)
+        self.lived([15, 0, 7, 8], [8, 7, 0, 15])
+        lines = self.lines()
+        text, _ = weeks_round.sheet(lines)
+        self.assertEqual(text.count("=== "), 2 * 4 * 15 + weeks_round.EXAM)
+        for exam in (True, False):
+            keys = collections.Counter((line["asked"], line["key"]) for line in lines.values() if ("exam" in line) == exam)
+            self.assertEqual({count % 2 for count in keys.values()}, {0}, exam)
+        weeks_round.reading(script(lines, mistakes=3), lines)
+        with self.assertRaises(NotARound):
+            weeks_round.reading(script(lines, mistakes=4), lines)
+
+    def test_the_exams_cases(self):
+        rng, seen, long = random.Random(1), collections.defaultdict(set), 0
+        for _ in range(100):
+            drawn = weeks_two_exam.drawn(rng, 2, 60)
+            self.assertEqual((len(drawn), len({id(question) for question, _, _ in drawn})), (60, 30))
+            self.assertGreaterEqual(sum(said == "untrue" for _, _, said in drawn), 10)
+            for question, answer, said in drawn:
+                self.assertNotRegex(answer, r"[{}]")
+                self.assertRegex(answer, r"^[^a-z]|^orders\d")
+                seen[question.id].add(said)
+                long += len(answer) > 250
+        self.assertGreater(long, 100)
+        self.assertEqual(len(weeks_two_exam.drawn(rng, 1, 60)), 60)
+        for life in LISTED[:8]:
+            for question in life.questions:
+                self.assertLessEqual({"right", "untrue" if question.trap else "wrong"}, seen[question.id])
+                if question.id in NEW[life.kind]:
+                    # What its writer called right and wrong is in it.
+                    could = dict((text, wanted) for wanted, text in weeks_two_exam.could(life, question))
+                    self.assertEqual((could[question.good], could[question.bad]), ("R", "U" if question.trap else "W"))
+                    self.assertGreaterEqual(len(could), 6)
+                    self.assertGreaterEqual(sum(wanted == "R" for wanted in could.values()), 3)
+        # Each line is of a question that's there.
+        for kind, of, _, _ in weeks_two_exam.CASES[:-len(weeks_exam.CASES)]:
+            self.assertIn(of.split("/")[0], NEW[kind])
+
+    def test_only_with_its_own_list(self):
+        self.declare(count=2)
+        said = Round(self.path)
+        said.same_code()
+        self.assertEqual((said.declared["questions"], weeks_lists.of(self.path)), (2, 2))
+        with weeks_lists.placed(1), self.assertRaisesRegex(NotARound, "isn't the one"):
+            said.same_code()
+        with self.assertRaisesRegex(NotARound, "there already"):
+            self.declare(count=2)
+
+    def test_its_questions_are_in_its_print(self):
+        before = weeks_round.fingerprint()
+        for where, name, value in ((weeks_two, "WOMEN", weeks_two.WOMEN[::-1]), (weeks_two, "TOLD", 5), (weeks_two, "VERSION", 3),
+                                   (weeks_two_exam, "CASES", weeks_two_exam.CASES[1:]), (weeks, "NICKS", ["Zed"] * 8)):
+            with self.subTest(name=name), mock.patch.object(where, name, value):
+                self.assertNotEqual(before, weeks_round.fingerprint())
 
 
 if __name__ == "__main__":
