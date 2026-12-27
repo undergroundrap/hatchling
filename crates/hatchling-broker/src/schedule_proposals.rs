@@ -629,7 +629,10 @@ mod tests {
                 unreachable!("no card")
             };
             let says = card.fields.iter().any(|field| {
-                field.label == "What it's given" && field.value.starts_with("Only what's written")
+                field.label == "What it's given"
+                    && field
+                        .value
+                        .ends_with("Nothing remembered in any chat is given to it.")
             });
             (of(request.run()).unwrap(), says)
         };

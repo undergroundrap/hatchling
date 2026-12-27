@@ -1046,14 +1046,9 @@ impl Board {
                     code: false,
                 },
             ];
-            // Of a chat that isn't there, this one isn't said to be separate.
             let given = apart.then(|| ConfirmationField {
                 label: String::from("What it's given"),
-                value: String::from(if self.is_from_elsewhere(asking) {
-                    NOTHING_REMEMBERED
-                } else {
-                    ONLY_WHATS_HERE
-                }),
+                value: String::from(ONLY_WHATS_HERE),
                 source: FieldSource::Broker,
                 code: false,
             });
@@ -1563,12 +1558,9 @@ impl Board {
 }
 
 /// What the card of scheduled work that a separate chat asks for says of what
-/// it runs with (WO-082).
-const ONLY_WHATS_HERE: &str = "Only what's written here. This chat is kept separate, so nothing remembered in it is given to it.";
-
-/// The same, of a separate chat's that the main one asks for, as that chat
-/// isn't there (#1494).
-const NOTHING_REMEMBERED: &str =
+/// it runs with (WO-082). Not that its chat is separate: by now it may share,
+/// or be gone.
+const ONLY_WHATS_HERE: &str =
     "Only what's written here. Nothing remembered in any chat is given to it.";
 
 /// Where scheduled work is from that a deleted side chat's run asks for in the

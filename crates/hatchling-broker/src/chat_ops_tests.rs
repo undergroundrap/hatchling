@@ -858,8 +858,8 @@ fn what_a_schedules_run_asks_is_asked_in_its_chat() {
 /// What a run that a side chat had done later asks to schedule once that chat
 /// is gone is that chat's still, though the main chat asks (#1494): stored as
 /// asked there, and as separate as it was, or the main chat's runs would be
-/// told what comes of it. The card says where it's from, not that the chat it's
-/// shown in is separate. So it is when the chat goes as the run works, was gone
+/// told what comes of it. The card says where it's from, not that a chat is
+/// separate. So it is when the chat goes as the run works, was gone
 /// before it, or can't be found as the list of them can't be read. Of a
 /// separate chat that's gone, the unsealed history keeps no word.
 #[test]
@@ -894,7 +894,9 @@ fn what_a_deleted_chats_run_schedules_is_still_that_chats() {
                 assert_eq!(card.chat_id.as_deref(), Some(LOCAL_CHAT));
                 let says = |words: &str| card.fields.iter().any(|it| it.value.contains(words));
                 assert!(says(said), "{:?}", card.fields);
-                assert!(!says("This chat is kept separate"));
+                let bare = says("Nothing remembered in any chat is given to it");
+                assert_eq!(bare, apart && !is_script, "{task}");
+                assert!(!says("kept separate"), "{task}");
                 world.approves(&asked);
                 assert!(world.works().unwrap().starts_with("Scheduled: "));
                 let mut kept = world.schedules().into_iter();
