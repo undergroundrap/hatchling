@@ -53,11 +53,10 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     }
     // With words that couldn't be read, one that says it may be left.
     let says = words.as_deref().unwrap_or_default();
-    let all = crate::said_finds::Finds::All;
     let went = if crate::memory_keep::is_of_a_chat(id) {
-        crate::said::forget_messages(config, key, says, &[], &all)
+        crate::said::forget_of_chat(config, key, says)
     } else {
-        crate::said::forget_with(config, key, says, &[], &all)
+        crate::said::forget_with(config, key, says, &[], &crate::said_finds::Finds::All)
     };
     let told = crate::said::told_of(went.asks);
     if !told.is_empty() {

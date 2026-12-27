@@ -46,12 +46,17 @@ pub const ASKED_APART: &str = "Asked in a separate chat you deleted";
 pub fn forget_words(path: &Path, chat: &str, is_apart: bool) -> std::io::Result<()> {
     crate::kept_log::change(path, |record: &DecisionRecord| {
         let of_chat = record.chat_id.as_deref() == Some(chat);
-        (of_chat && (is_apart || record.apart)).then(|| DecisionRecord {
-            summary: String::from(ASKED_APART),
-            fields: Vec::new(),
-            ..record.clone()
-        })
+        (of_chat && (is_apart || record.apart)).then(|| without_words(record))
     })
+}
+
+/// What's kept of `record` once the separate chat it's of is deleted.
+pub(crate) fn without_words(record: &DecisionRecord) -> DecisionRecord {
+    DecisionRecord {
+        summary: String::from(ASKED_APART),
+        fields: Vec::new(),
+        ..record.clone()
+    }
 }
 
 #[cfg(test)]

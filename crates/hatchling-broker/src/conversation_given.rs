@@ -299,6 +299,8 @@ impl ConversationStore<'_> {
             note.record.apart = true;
             Self::write_json(&vault, IN_FLIGHT, &note)?;
         }
+        // Nor what schedules told the owner there (#1494).
+        any |= Self::set_said_aside(&vault)?;
         Ok(any)
     }
 }

@@ -1797,10 +1797,10 @@ pub fn keep_for_the_app(hub: &LocalHub, bus: &Arc<Bus>) {
     watch(LOCAL_CHAT, hub, bus);
 }
 
-/// As [`keep_for_the_app`], for the side chat `side` (WO-078): its replies
-/// are said there. None is held for an app that hasn't been sent it, as the
-/// main chat's are: no schedule's answer comes there.
+/// As [`keep_for_the_app`], for the side chat `side` (WO-078): its replies are
+/// said there, and what was scheduled in it is answered there (#1494).
 pub(crate) fn keep_side_for_the_app(side: &Side, bus: &Arc<Bus>) {
+    bus.tells_in(&side.id, &side.hub);
     side.hub
         .set_fallback(sink_of(Arc::clone(bus), side.id.clone()));
     watch(&side.id, &side.hub, bus);
@@ -1848,7 +1848,7 @@ fn sink_of(bus: Arc<Bus>, chat_id: String) -> hatchling_channel::Sink {
                 brings_back: None,
                 spoken: false,
             }),
-            cleared.held().filter(|_| chat_id == LOCAL_CHAT),
+            cleared.held(),
         );
         Ok(())
     })
@@ -8025,7 +8025,7 @@ mod tests {
             &mut |_| Some(7),
         )
         .unwrap();
-        assert!(bus.holds(7));
+        assert!(bus.holds(LOCAL_CHAT, 7));
         let (chat, others): (Vec<UiEvent>, Vec<UiEvent>) = bus
             .after(None)
             .into_iter()
@@ -8039,7 +8039,7 @@ mod tests {
             bus.sent(event.seq);
         }
         assert_eq!(hub.take_reached(), [7]);
-        assert!(!bus.holds(7));
+        assert!(!bus.holds(LOCAL_CHAT, 7));
     }
 
     /// v30: an answer said to have run out of steps reaches the app so,

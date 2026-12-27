@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::ChatMemory;
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{AskedIn, Timestamp};
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
@@ -249,6 +249,26 @@ impl ConversationStore<'_> {
         Ok(list)
     }
 
+    /// The ids of the side chats there are, those being removed too.
+    pub(super) fn side_ids(vault: &Entries<'_>) -> Result<Vec<String>, String> {
+        let chats = Self::list_in(vault)?.chats.into_iter();
+        Ok(chats.map(|chat| chat.id).collect())
+    }
+
+    /// The ids of those that share what's remembered.
+    pub(super) fn sharing_ids(vault: &Entries<'_>) -> Result<Vec<String>, String> {
+        let chats = Self::list_in(vault)?.chats.into_iter();
+        let shares = chats.filter(|chat| chat.memory == ChatMemory::Shared);
+        Ok(shares.map(|chat| chat.id).collect())
+    }
+
+    /// Whether the side chat `id` is kept separate, if that can be read.
+    pub(super) fn is_apart(vault: &Entries<'_>, id: &str) -> Option<bool> {
+        let mut chats = Self::list_in(vault).ok()?.chats.into_iter();
+        let chat = chats.find(|chat| chat.id == id)?;
+        Some(chat.memory == ChatMemory::Separate)
+    }
+
     /// The side chats there are, those being removed too, in the order they
     /// were opened.
     ///
@@ -325,6 +345,7 @@ impl ConversationStore<'_> {
             Self::remove_side(&vault, side)?;
         }
         (0..SLOTS).try_for_each(|slot| Self::clear_slot(&vault, slot))?;
+        Self::forget_unseen(&vault)?;
         let is_it = |chat: &str| self.side.as_deref() == Some(chat);
         for file in std::fs::read_dir(self.root).map_err(|error| error.to_string())? {
             let file = file.map_err(|error| error.to_string())?.file_name();
@@ -374,6 +395,20 @@ impl Side {
     pub fn is_going(&self) -> bool {
         self.hub.is_closed()
     }
+}
+
+/// Where what was asked for in a side chat is answered (#1494).
+#[derive(Debug)]
+pub(crate) enum Answers {
+    /// There.
+    There(Side),
+    /// In the main chat, given to no run: the chat was deleted, and was called
+    /// this when that's known now.
+    Deleted(Option<String>),
+    /// The same, and the schedule itself knows the name and says it.
+    Named,
+    /// In the main chat, given to no run: which chats there are can't be read.
+    Unread,
 }
 
 /// The side chats of one broker's owner.
@@ -449,6 +484,7 @@ impl<'k> SideChats<'k> {
             })
         });
         chats.tell_doctor();
+        crate::approval_board::board(config).chats_unread(chats.unread);
         for chat in listed.iter().filter(|chat| chat.going) {
             // Said when it was deleted, and logged each time since.
             let _stay = chats.let_go(&chat.id);
@@ -562,6 +598,27 @@ impl<'k> SideChats<'k> {
             .iter()
             .find(|side| side.id == id && !side.is_going())
             .cloned()
+    }
+
+    /// Where what was `asked` for in a side chat is answered now.
+    pub(crate) fn answers(&self, asked: &AskedIn) -> Answers {
+        if asked.deleted.is_some() {
+            return Answers::Named;
+        }
+        if let Some(side) = self.get(&asked.chat_id) {
+            return Answers::There(side);
+        }
+        match self.listed().and_then(|store| Ok(store.side_chats()?)) {
+            Ok(chats) => {
+                let mut chats = chats.into_iter();
+                let chat = chats.find(|chat| chat.id == asked.chat_id);
+                Answers::Deleted(chat.map(|chat| chat.title))
+            }
+            Err(error) => {
+                tracing::warn!(?error, "a side chat to be answered can't be found");
+                Answers::Unread
+            }
+        }
     }
 
     /// The store, or why there's nothing to do with the list in it.
@@ -704,6 +761,13 @@ impl<'k> SideChats<'k> {
             if afresh {
                 let _went = side.hub.start_afresh();
                 said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
+                said |= list
+                    .in_chat(Some(id.to_owned()))
+                    .sets_said_aside()
+                    .unwrap_or_else(|error| {
+                        tracing::error!(%error, "what a schedule said just as its chat began to share may be given to that chat's runs");
+                        false
+                    });
             }
             self.stop(&side);
             if said {

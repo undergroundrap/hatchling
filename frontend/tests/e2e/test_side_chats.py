@@ -308,7 +308,7 @@ class SideChatTests(unittest.TestCase):
         self.dialog.get_by_role('textbox').fill('Surprise')
         shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
         expect(shared).to_be_checked()
-        expect(self.dialog).to_contain_text('Knows nothing from outside this chat. What you write and what it remembers stay here. Schedules and follow-ups you ask for here answer in the main chat.')
+        expect(self.dialog).to_contain_text('Knows nothing from outside this chat. What you write and what it remembers stay here. Schedules and follow-ups you ask for here answer here, without this chat’s memory.')
         expect(self.dialog).to_contain_text('This keeps memory apart, not files or the sites you’re signed in to. All chats use the same computer and browser')
         # By the keyboard alone, from the name.
         self.page.keyboard.press('Tab')

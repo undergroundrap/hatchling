@@ -479,6 +479,24 @@ test('a handoff the table does not allow ends the connection, and is not counted
     other.transport.deliver(control('nobody', 'granted'));
     assert.equal(other.adapter.chatSession.getSnapshot().connection.kind, 'ready');
 });
+test('a browser whose chat was deleted goes on in the main chat, whoever drives it, and the app stays connected', () => {
+    // What the broker sends, which its own tests hold to this file: whether the app was open, is opened after, or knows no side chats.
+    const MOVED = JSON.parse(readFileSync(new URL('../fixtures/moved-browser.json', import.meta.url), 'utf8'));
+    const DRIVES = { 'asked for': ['switching', 'user'], 'taken over': ['user', 'switching'], 'handed back': ['switching', 'agent'], 'taken over and handed back': ['agent', 'switching'] };
+    assert.deepEqual(Object.keys(MOVED).sort(), Object.keys(DRIVES).sort());
+    for (const [name, { before, after, then, ...sent }] of Object.entries(MOVED)) {
+        const [now, next] = DRIVES[name];
+        const frames = numbers => numbers.map(number => after.find(frame => frame.seq === number));
+        const apps = { 'was open': [...before, ...frames(sent.open)], 'is opened after': frames(sent.opened_after), 'knows no side chats': frames(sent.knows_no_side_chats) };
+        for (const [which, events] of Object.entries(apps)) {
+            const { transport, adapter } = connected(events);
+            const at = () => [adapter.chatSession.getSnapshot().connection.kind, task(adapter, 'web-on').controller, task(adapter, 'web-on').chatId];
+            assert.deepEqual(at(), ['ready', now, 'main'], `${name}, the app ${which}`);
+            transport.deliver(then);
+            assert.deepEqual(at(), ['ready', next, 'main'], `${name} and then on, the app ${which}`);
+        }
+    }
+});
 test('browser commands: refusals in plain words, ended and unknown sessions, Stop whoever drives', async () => {
     const { transport, adapter } = connected();
     const refusals = { unknown_session: /no longer available/, finished: /has ended/, switching: /changing hands/, not_allowed: /cannot move that way/, stale_frame: /page changed since you last saw it/, site_blocked: /You blocked a site this browser had been allowed, so it was closed/ };
