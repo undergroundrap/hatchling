@@ -32,9 +32,10 @@
 //!   [`GAP_SECS`] count at a time, and only past the latest time it ever said.
 //!   A file goes once either comes to [`WAITING_SECS`] and one such gap more.
 //!   The first is never more than what passed, and the second only by how far
-//!   the clock was ahead, a gap at most: so one that's ahead, once or at every
-//!   start and however far, cuts no wait short of seven days. When in doubt it
-//!   waits longer: with a clock that's right, at most till Hatchling has
+//!   the clock was ahead, a gap at most: so one that's ahead, once or by the
+//!   same at every start, cuts no wait short of seven days. One that gets
+//!   further ahead from start to start, by more than a day in all, can. When in
+//!   doubt it waits longer: with a clock that's right, at most till Hatchling has
 //!   started on eight more days, and with any clock, till it has run for eight
 //!   days in all, by the hours between its sweeps.
 //! - **Only what can't be a file is dropped.** A read that fails for a moment
