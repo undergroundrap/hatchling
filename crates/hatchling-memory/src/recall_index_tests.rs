@@ -1058,3 +1058,76 @@ fn many_subjects_stay_within_the_index_room() {
     // Nearly all of it: the subjects fill what the lines leave.
     assert!(given > 3072 - 3072 / SUBJECTS_SHARE, "{given}");
 }
+
+/// What a run is told of other chats' lines and topics takes its room once,
+/// with the first of them (#1494).
+#[test]
+fn what_is_told_of_other_chats_takes_its_room_once() {
+    let trip = "the chat “Trip”";
+    let entries = ["kept-a", "kept-b"].map(|id| RecallEntry::of(&item(id, "Tea on the train.", 1)));
+    let elsewhere = Elsewhere {
+        chats: vec![Some(trip); 2],
+        ..Elsewhere::default()
+    };
+    let ordered = elsewhere.ordered(&entries, &[]);
+    let line = crate::prompt::index_line(&entries[0], Some(trip)).len() + 1;
+    let told = crate::prompt::FOUND_IN_TOLD.len();
+    for (room, fits) in [
+        (line + told - 1, (0, 0)),
+        (line + told, (1, line + told)),
+        (2 * line + told - 1, (1, line + told)),
+        (2 * line + told, (2, 2 * line + told)),
+    ] {
+        assert_eq!(elsewhere.listed(&ordered, 2, room), fits, "{room}");
+    }
+    let about = |words: &str| Subject {
+        words: words.to_owned(),
+        count: 2,
+        chat: Some(trip.to_owned()),
+    };
+    let subjects = vec![about("tea train"), about("tax debts")];
+    let bytes: usize = subjects.iter().map(crate::prompt::subject_bytes).sum();
+    for (room, told_from, fits) in [
+        (bytes + told, false, 2),
+        (bytes + told - 1, false, 1),
+        (bytes, true, 2),
+        (bytes - 1, true, 1),
+    ] {
+        assert_eq!(
+            fitting(subjects.clone(), room, told_from).len(),
+            fits,
+            "{room}"
+        );
+    }
+}
+
+/// Once a line of another chat is given, the topics leave alone what's kept
+/// back of the room too (#1494).
+#[test]
+fn topics_beside_another_chats_lines_leave_what_is_kept_back() {
+    let trip = "the chat “Trip”";
+    let entries: Vec<RecallEntry> = (0..200)
+        .map(|n| {
+            RecallEntry::of(&item(
+                &format!("kept-{n:03}"),
+                &format!("Word{n} thing{n}."),
+                1,
+            ))
+        })
+        .collect();
+    let elsewhere = Elsewhere {
+        chats: vec![Some(trip); entries.len()],
+        own_first: true,
+        kept_back: 600,
+    };
+    let room = 3072;
+    let chosen = choose_beside(&entries, &elsewhere, &[], (room, 0));
+    assert!(!chosen.index.is_empty() && !chosen.subjects.is_empty());
+    let given = chosen.index.iter().filter_map(|at| entries.get(*at));
+    let lines: usize = given
+        .map(|entry| crate::prompt::index_line(entry, Some(trip)).len() + 1)
+        .sum();
+    let subjects = chosen.subjects.iter().map(crate::prompt::subject_bytes);
+    let told = crate::prompt::FOUND_IN_TOLD.len() + crate::prompt::SUBJECTS_TOLD_BYTES;
+    assert!(lines + subjects.sum::<usize>() + told + elsewhere.kept_back <= room);
+}

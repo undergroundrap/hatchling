@@ -991,6 +991,21 @@ mod tests {
         assert_eq!(is_of(&asked), [true, true, false], "deleted");
     }
 
+    /// Whether a deleted chat ever read others is taken for a yes unless what's
+    /// kept is a plain no (#1494).
+    #[test]
+    fn a_chat_that_comes_back_read_others_unless_its_plainly_not_so() {
+        use serde::de::IntoDeserializer as _;
+        use serde::de::value::Error;
+        assert_eq!(
+            said_at_all(false.into_deserializer()),
+            Ok::<_, Error>(false)
+        );
+        assert_eq!(said_at_all(true.into_deserializer()), Ok::<_, Error>(true));
+        assert_eq!(said_at_all(().into_deserializer()), Ok::<_, Error>(true));
+        assert_eq!(said_at_all("no".into_deserializer()), Ok::<_, Error>(true));
+    }
+
     #[test]
     fn an_instant_is_read_on_a_zones_clock() {
         // 1_790_000_000 is 2026-09-21 14:13:20 UTC.

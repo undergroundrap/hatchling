@@ -643,16 +643,15 @@ impl Elsewhere<'_> {
         // order the run's own, when those come first.
         let score: Vec<f64> = if self.own_first {
             let mut score = vec![0.0; entries.len()];
-            for is_after in [false, true] {
-                let part: Vec<usize> = (0..entries.len())
-                    .filter(|at| self.after(*at) == is_after)
-                    .collect();
+            let (others, own): (Vec<usize>, Vec<usize>) =
+                (0..entries.len()).partition(|at| self.after(*at));
+            for part in [&own, &others] {
                 let of: Vec<RecallEntry> = part
                     .iter()
                     .filter_map(|at| entries.get(*at).cloned())
                     .collect();
-                for (at, found) in part.into_iter().zip(scores(&of, query)) {
-                    if let Some(score) = score.get_mut(at) {
+                for (at, found) in part.iter().zip(scores(&of, query)) {
+                    if let Some(score) = score.get_mut(*at) {
                         *score = found;
                     }
                 }
@@ -732,15 +731,14 @@ pub fn choose_beside(
     if listed < ordered.len() {
         // The run's own that all fit by themselves stay.
         let keeps = if listed >= own { own } else { 0 };
-        let mut used;
-        (listed, used) = elsewhere.listed(
-            &ordered,
-            ordered.len(),
-            index_bytes - index_bytes / SUBJECTS_SHARE,
-        );
-        if listed < keeps {
-            (listed, used) = elsewhere.listed(&ordered, keeps, index_bytes);
-        }
+        let used;
+        (listed, used) = elsewhere
+            .listed(
+                &ordered,
+                ordered.len(),
+                index_bytes - index_bytes / SUBJECTS_SHARE,
+            )
+            .max(elsewhere.listed(&ordered, keeps, index_bytes));
         let (listed_now, left) = ordered.split_at(listed.min(ordered.len()));
         let shown: std::collections::HashSet<About<'_>> = listed_now
             .iter()

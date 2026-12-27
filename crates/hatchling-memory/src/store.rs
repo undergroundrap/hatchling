@@ -160,12 +160,6 @@ impl Look {
         Self { store, chat }
     }
 
-    /// The chat, as the owner is told of it.
-    #[must_use]
-    pub fn chat(&self) -> &str {
-        &self.chat
-    }
-
     /// What it has in `spaces`, with the space of each.
     fn entries(
         &self,
@@ -2718,7 +2712,6 @@ mod tests {
         const ALLOWED: &[&str] = &[
             // What another chat's memories give, which has no write (#1494).
             "new",
-            "chat",
             "items",
             "open",
             "with_backing",
