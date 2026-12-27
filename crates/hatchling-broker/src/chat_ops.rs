@@ -19,6 +19,7 @@ impl From<Listed> for SideChatView {
             title: chat.title,
             opened_at: u64::try_from(chat.opened_at).unwrap_or(0),
             memory: chat.memory,
+            schedules: None,
         }
     }
 }
@@ -56,7 +57,14 @@ fn act(
 ) -> Result<SideChatResult, Refused> {
     match op {
         SideChatOp::List => {
-            let chats = sides.list()?.into_iter().map(SideChatView::from).collect();
+            let listed = sides.list()?.into_iter().map(SideChatView::from);
+            let mut chats: Vec<_> = listed.collect();
+            if let Some(schedules) = sides.schedules() {
+                for chat in &mut chats {
+                    let its = schedules.iter().filter(|(id, _)| *id == chat.chat_id);
+                    chat.schedules = Some(its.map(|(_, its)| its.clone()).collect());
+                }
+            }
             Ok(SideChatResult::Listed { chats })
         }
         SideChatOp::Open { title, memory } => {
@@ -69,7 +77,7 @@ fn act(
         }
         SideChatOp::Rename { chat_id, .. }
         | SideChatOp::SetMemory { chat_id, .. }
-        | SideChatOp::Delete { chat_id }
+        | SideChatOp::Delete { chat_id, .. }
             if chat_id == LOCAL_CHAT =>
         {
             Err(Refused::MainChat)
@@ -82,9 +90,9 @@ fn act(
             tracing::info!(memory = ?chat.memory, "the owner set what a side chat shares");
             Ok(SideChatResult::MemorySet { chat: chat.into() })
         }
-        SideChatOp::Delete { chat_id } => {
-            sides.remove(chat_id)?;
-            tracing::info!("the owner deleted a side chat");
+        SideChatOp::Delete { chat_id, cancel } => {
+            let cancelled = sides.remove(chat_id, cancel)?;
+            tracing::info!(cancelled, "the owner deleted a side chat");
             Ok(SideChatResult::Deleted {
                 chat_id: chat_id.clone(),
             })

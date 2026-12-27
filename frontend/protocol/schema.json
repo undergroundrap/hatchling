@@ -3075,6 +3075,31 @@
         }
       ]
     },
+    "ChatSchedule": {
+      "description": "A schedule that answers in a side chat (v50, #1494).",
+      "properties": {
+        "called": {
+          "description": "What it's called: the start of its task, or its script's name. None\nwhen an agent wrote the task and the owner wasn't shown it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id, for [`SideChatOp::Delete`].",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/ScheduleSpec",
+          "description": "When it fires, which tells one that isn't named from another."
+        }
+      },
+      "required": [
+        "id",
+        "when"
+      ],
+      "type": "object"
+    },
     "ChildFailure": {
       "description": "Why a child failed on its own.",
       "oneOf": [
@@ -15295,6 +15320,13 @@
         {
           "description": "Delete one: its run stops, what it asked is withdrawn, and what was\nsaid in it is removed.",
           "properties": {
+            "cancel": {
+              "description": "The schedules that answer in it to cancel with it (#1494), by their\nids: each that the owner was shown and chose. One that isn't named\ngoes on, and has the chat come back, empty, as it next answers.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "chat_id": {
               "description": "The side chat.",
               "type": "string"
@@ -15489,6 +15521,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "schedules": {
+          "description": "The schedules that answer in it (#1494), in a list alone: none said\nwhen they can't be read, or as only this chat was told of.",
+          "items": {
+            "$ref": "#/$defs/ChatSchedule"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "title": {
           "description": "What the owner calls it.",

@@ -1594,6 +1594,27 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "ChatSchedule": {
+        "properties": {
+            "called": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
+            "id": {
+                "type": "string"
+            },
+            "when": {
+                "$ref": "#/$defs/ScheduleSpec"
+            }
+        },
+        "required": [
+            "id",
+            "when"
+        ],
+        "type": "object"
+    },
     "ChildFailure": {
         "oneOf": [
             {
@@ -7322,6 +7343,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "cancel": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
                     "chat_id": {
                         "type": "string"
                     },
@@ -7488,6 +7515,15 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "opened_at": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "schedules": {
+                "items": {
+                    "$ref": "#/$defs/ChatSchedule"
+                },
+                "type": [
+                    "array",
+                    "null"
+                ]
             },
             "title": {
                 "type": "string"

@@ -734,7 +734,12 @@ fn a_script_of_a_deleted_chat_says_which_and_a_silent_one_nothing() {
         matches!(&there[..], [one] if !one.contains("Asked in a chat")),
         "a chat that's there was named"
     );
-    world.store().chat_deleted("chat-1", "Taxes").unwrap();
+    let ids = ("chat-1", String::from("chat-2"));
+    let shared = hatchling_core::ui::ChatMemory::Shared;
+    world
+        .store()
+        .chat_deleted(ids, "Taxes", shared, &[])
+        .unwrap();
     let named = "Asked in a chat you deleted, \u{201c}Taxes\u{201d}.\n\n";
     let gone = posts(DRY, hour(0));
     assert!(

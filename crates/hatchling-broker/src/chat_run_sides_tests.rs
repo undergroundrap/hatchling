@@ -56,6 +56,8 @@ struct Echoes {
     asked: RefCell<Vec<RunRequest>>,
     going: Rc<Cell<usize>>,
     known: Rc<Cell<Option<bool>>>,
+    /// Whether several may go at once, as schedules' do.
+    together: Cell<bool>,
 }
 
 impl Echoes {
@@ -68,6 +70,7 @@ impl Echoes {
             asked: RefCell::default(),
             going: Rc::default(),
             known: Rc::default(),
+            together: Cell::new(false),
         }
     }
 
@@ -87,7 +90,8 @@ impl Launcher for Echoes {
 
     fn launch(&self, request: RunRequest) -> Result<Echo, String> {
         self.going.set(self.going.get() + 1);
-        assert_eq!(self.going.get(), 1, "two chat runs at once");
+        let alone = self.going.get() == 1;
+        assert!(alone || self.together.get(), "two chat runs at once");
         let said = request.task.clone();
         self.asked.borrow_mut().push(request);
         let cell = self.cells.get();
@@ -560,7 +564,7 @@ fn a_chat_removed_as_its_run_works_is_gone_with_it() {
     let cell = Echoes::cell(0x0078_7000);
     let [at_once, after] = [HeldHit::default(), HeldHit::default()];
     let _run = Stoppable::new(&cell, &at_once);
-    broker.sides.remove(&side.id).unwrap();
+    broker.sides.remove(&side.id, &[]).unwrap();
     assert!(at_once.stopped());
     // As one that was only starting then.
     let _run_after = Stoppable::new(&cell, &after);
@@ -791,6 +795,7 @@ fn schedules(broker: &Broker<'_>, id: &str, task: &str, asked: Option<(&str, Opt
         chat_id: chat.to_owned(),
         deleted: None,
         apart,
+        back: None,
     });
     assert!(store.insert(&daily).unwrap());
 }
@@ -846,8 +851,9 @@ fn said_where(bus: &crate::api_stream::Bus) -> Vec<(String, String)> {
 /// What the owner calls a side chat is given to no run (WO-078), which is told
 /// its id alone: not to one of that chat's, not to the main chat's, not to a
 /// schedule's that was asked for in it. Nor is it once the chat was deleted and
-/// its name was said above that schedule's answer in the main chat, where the
-/// next run answers, also after a restart.
+/// its name was said above that schedule's answer in the main chat, as there's
+/// no room for it to come back (#1494), where the next run answers, also after
+/// a restart.
 #[test]
 fn a_side_chats_title_is_given_to_no_run() {
     let (config, _scratch, key) = kept("sides-title");
@@ -868,12 +874,19 @@ fn a_side_chats_title_is_given_to_no_run() {
     sends(&broker.main, "in main");
     broker.settle(&echoes);
     broker.shown();
-    broker.sides.remove(&side.id).unwrap();
+    broker.sides.remove(&side.id, &[]).unwrap();
     broker.settle(&echoes);
+    for _ in 0..conversation_store::side::MOST {
+        broker.open("Other");
+    }
     fires(&broker, &echoes, "sch-title");
-    let answer =
-        "Asked in a chat you deleted, \u{201c}Zanzibar trip\u{201d}.\n\nyou said Look at the news.";
+    let answer = "Asked in a chat you deleted, \u{201c}Zanzibar trip\u{201d}. It can't come back, \
+                  as you have 32 side chats, the most there can be.\n\nyou said Look at the news.";
     assert_eq!(broker.shown(), [(String::new(), String::from(answer))]);
+    // The id it would come back under.
+    let later = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, &key);
+    let later = later.load().unwrap().pop().unwrap().asked_in;
+    let later = later.map(|asked| asked.chat_id);
     sends(&broker.main, "what was that?");
     broker.settle(&echoes);
     drop(broker);
@@ -890,7 +903,7 @@ fn a_side_chats_title_is_given_to_no_run() {
             (false, &its),
             (true, &its),
             (true, &mains),
-            (false, &its),
+            (false, &later),
             (true, &mains),
             (true, &mains),
         ]
@@ -901,8 +914,9 @@ fn a_side_chats_title_is_given_to_no_run() {
         let run = crate::run_launcher::scoped_config(&config, request, "run-1", socket);
         let given = format!("{request:?} {run:?}");
         assert!(!given.contains("Zanzibar"), "the title is given: {given}");
-        let names_it = its.as_ref().is_some_and(|id| given.contains(id));
-        assert_eq!(names_it, request.side.is_some(), "{given}");
+        let names = |id: &Option<String>| id.as_ref().is_some_and(|id| given.contains(id));
+        assert_eq!(names(&its), request.side == its, "{given}");
+        assert_eq!(names(&later), request.side == later, "{given}");
     }
 }
 
@@ -1032,6 +1046,9 @@ fn a_start_on_an_older_versions_entries_finds_the_main_chat_whole() {
         assert_eq!(records, both.get(..if cut { 2 } else { 1 }).unwrap());
     }
 }
+
+#[path = "comes_back_tests.rs"]
+mod comes_back;
 
 #[path = "where_asked_tests.rs"]
 mod where_asked;

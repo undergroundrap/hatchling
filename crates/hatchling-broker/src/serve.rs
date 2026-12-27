@@ -1540,7 +1540,13 @@ fn proposed(
     script: Option<&str>,
 ) -> ScheduleResult {
     let Some(path) = script else {
-        return crate::schedule_proposals::propose(config, web.task(), timing.0, timing.1, task);
+        return crate::schedule_proposals::propose(
+            (config, key),
+            web.task(),
+            timing.0,
+            timing.1,
+            task,
+        );
     };
     crate::script_proposal::propose(
         (config, key),
@@ -6817,7 +6823,7 @@ mod run_record_tests {
                 .unwrap();
             });
             let _ = crate::run_record::take("run-0000000000000000000000c9");
-            sides.remove(&opened).unwrap();
+            sides.remove(&opened, &[]).unwrap();
             sides.finish(&opened);
             assert!(sides.list().unwrap().is_empty(), "the chat is still there");
         });

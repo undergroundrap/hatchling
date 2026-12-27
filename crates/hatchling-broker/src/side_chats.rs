@@ -18,8 +18,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hatchling_channel::LocalHub;
-use hatchling_core::ui::ChatMemory;
-use hatchling_scheduler::{AskedIn, Timestamp};
+use hatchling_core::ui::{ChatMemory, ChatSchedule};
+use hatchling_scheduler::{AskedIn, Creator, Timestamp, memory_said, separate};
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +54,35 @@ struct Stayed {
     decided: bool,
     /// What its runs' models were sent (#1427).
     traces: bool,
+    /// A schedule asked for in it that the owner cancelled with it (#1494).
+    schedule: bool,
+    /// Those they kept don't all say how it comes back.
+    untold: bool,
     /// What tracing, now off, had kept of runs: not said to be this chat's,
     /// and no reason for its line to stay.
     left: bool,
+}
+
+/// What became of the schedules asked for in a chat as it's removed (#1494).
+#[derive(Debug, Default)]
+struct Settled {
+    /// How many were cancelled with it now.
+    cancelled: usize,
+    /// Why one that was to be cancelled may still be there.
+    stayed: Option<String>,
+    /// Why one that was kept may not say how the chat comes back.
+    untold: Option<String>,
+}
+
+impl Settled {
+    /// Nothing, once all of it is done.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't.
+    fn all(self) -> Result<(), String> {
+        self.stayed.or(self.untold).map_or(Ok(()), Err)
+    }
 }
 
 impl Stayed {
@@ -67,6 +93,8 @@ impl Stayed {
         asked: true,
         decided: true,
         traces: true,
+        schedule: false,
+        untold: false,
         left: false,
     };
 
@@ -91,6 +119,12 @@ impl Stayed {
                 first.join(", ")
             ));
         }
+        if self.schedule {
+            said.push(String::from(SCHEDULE_STAYED));
+        }
+        if self.untold {
+            said.push(String::from(KEPT_UNTOLD));
+        }
         if self.left {
             said.push(String::from(TRACING_LEFT));
         }
@@ -101,6 +135,23 @@ impl Stayed {
         Some(said.join(" "))
     }
 }
+
+/// What the owner is told of a schedule they cancelled with a chat that's
+/// still there: until it's gone, it answers in the main chat.
+const SCHEDULE_STAYED: &str =
+    "A schedule you cancelled with it couldn't be removed yet, so it may still run.";
+
+/// What the owner is told when how the chat comes back couldn't be kept with
+/// each schedule asked for in it: there may be none, which isn't known when
+/// they can't be read.
+const KEPT_UNTOLD: &str = "Your schedules couldn't be read or changed, so any you kept from it answer in the main chat for now.";
+
+/// Why a deleted chat doesn't come back for an answer (#1494): there are as
+/// many side chats as there can be.
+const NO_ROOM: &str = "It can't come back, as you have 32 side chats, the most there can be.";
+
+/// The same, when it couldn't be written down.
+const CANT_COME: &str = "It couldn't come back: the broker's log says why.";
 
 /// What the owner is told of what tracing left, as a chat was deleted.
 pub const TRACING_LEFT: &str = "Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer.";
@@ -117,6 +168,10 @@ const MOST_LISTED: usize = 2 * MOST;
 
 /// The most characters a side chat's title has.
 pub const MOST_TITLE_CHARS: usize = 60;
+
+/// The most characters of what a schedule is called that the list of side
+/// chats has: a dialog's line.
+const MOST_CALLED_CHARS: usize = 80;
 
 /// What a side chat's id starts with. No entry of the main chat's does.
 const PREFIX: &str = "chat-";
@@ -139,23 +194,11 @@ pub struct Listed {
     /// What it shares (WO-082): nothing, unless its line plainly says so.
     #[serde(default = "separate", deserialize_with = "memory_said")]
     pub memory: ChatMemory,
-}
-
-/// What a line shares that doesn't say.
-const fn separate() -> ChatMemory {
-    ChatMemory::Separate
-}
-
-/// What a line of the list says that its chat shares. Anything but the one
-/// word for it is [`ChatMemory::Separate`], a later version's among them, and
-/// costs the owner neither that line nor the list.
-fn memory_said<'de, D: serde::Deserializer<'de>>(said: D) -> Result<ChatMemory, D::Error> {
-    let said = serde_json::Value::deserialize(said)?;
-    Ok(if said == "shared" {
-        ChatMemory::Shared
-    } else {
-        ChatMemory::Separate
-    })
+    /// While it's being removed, the schedules asked for in it that the owner
+    /// cancelled with it (#1494), by their ids: what's still there of them
+    /// goes at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancel: Vec<String>,
 }
 
 /// The list, as it's kept: in the order they were opened.
@@ -199,6 +242,12 @@ pub(crate) fn is_id(id: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
+}
+
+/// An id for a side chat that nothing was ever kept under.
+fn new_id() -> Result<String, Refused> {
+    crate::approval::random_hex(PREFIX)
+        .map_err(|error| Refused::Store(format!("no id can be made: {error}")))
 }
 
 /// The side chat whose the entry `name` is: none for the main chat's, and for
@@ -401,12 +450,20 @@ impl Side {
 #[derive(Debug)]
 pub(crate) enum Answers {
     /// There.
-    There(Side),
-    /// In the main chat, given to no run: the chat was deleted, and was called
-    /// this when that's known now.
-    Deleted(Option<String>),
-    /// The same, and the schedule itself knows the name and says it.
-    Named,
+    There {
+        /// The chat.
+        side: Side,
+        /// Whether it was deleted and came back for this, and its owner is
+        /// yet to be told so there ([`SideChats::is_back`]).
+        is_back: bool,
+    },
+    /// In the main chat, given to no run: the chat was deleted.
+    Deleted {
+        /// What it was called, when that's known.
+        title: Option<String>,
+        /// Why it doesn't come back, when a schedule that was kept has it.
+        why: Option<&'static str>,
+    },
     /// In the main chat, given to no run: which chats there are can't be read.
     Unread,
 }
@@ -417,6 +474,9 @@ pub struct SideChats<'k> {
     keys: &'k dyn OpensStores,
     main: LocalHub,
     sides: Mutex<Vec<Side>>,
+    /// Held while a chat is deleted, and its schedules told, and while one
+    /// comes back (#1494): neither finds the other half done.
+    coming: Mutex<()>,
     /// The list couldn't be read as the broker started: nothing is done with
     /// it until the next start, as the chats in it aren't served.
     unread: bool,
@@ -474,6 +534,7 @@ impl<'k> SideChats<'k> {
             keys,
             main,
             sides: Mutex::default(),
+            coming: Mutex::default(),
             unread: false,
         };
         let mut listed = chats.store().map_or_else(Vec::new, |store| {
@@ -600,19 +661,117 @@ impl<'k> SideChats<'k> {
             .cloned()
     }
 
-    /// Where what was `asked` for in a side chat is answered now.
-    pub(crate) fn answers(&self, asked: &AskedIn) -> Answers {
-        if asked.deleted.is_some() {
-            return Answers::Named;
+    /// Where what was `asked` for in a side chat is answered now. One that was
+    /// deleted comes back for it (#1494), if it `may_come` and a schedule that
+    /// the owner kept still has it: what was `asked` may be of before that.
+    pub(crate) fn answers(&self, asked: &AskedIn, may_come: bool) -> Answers {
+        let there = |asked: &AskedIn| {
+            let is_back = false;
+            let side = self.get(&asked.chat_id);
+            side.map(|side| Answers::There { side, is_back })
+        };
+        // Before it's looked for: what's said in a chat that's being deleted
+        // goes with it.
+        let _one = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(there) = there(asked).filter(|_| asked.deleted.is_none()) {
+            return there;
         }
-        if let Some(side) = self.get(&asked.chat_id) {
-            return Answers::There(side);
+        let now = (!self.unread).then(|| self.asked_now(asked)).flatten();
+        let Some(now) = now else {
+            return self.not_there(asked);
+        };
+        if let Some(title) = now.deleted.clone().filter(|_| may_come) {
+            return self.comes_back(&now, title);
         }
+        there(&now).unwrap_or_else(|| self.not_there(&now))
+    }
+
+    /// What the schedules that are there say now of the chat that was `asked`
+    /// in: none when none is of it, or that can't be read. One deleted before
+    /// it was kept how it comes back does as a separate chat.
+    fn asked_now(&self, asked: &AskedIn) -> Option<AskedIn> {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.keys);
+        let read = || {
+            store.asked_now(&asked.chat_id).unwrap_or_else(|error| {
+                tracing::error!(%error, "a deleted chat can't come back: the schedules can't be read");
+                None
+            })
+        };
+        let now = read()?;
+        let Some(title) = now.deleted.as_ref().filter(|_| now.back.is_none()) else {
+            return Some(now);
+        };
+        let line = Listed {
+            id: now.chat_id.clone(),
+            title: title.clone(),
+            opened_at: 0,
+            going: true,
+            memory: separate(),
+            cancel: Vec::new(),
+        };
+        if let Err(error) = self.name_in_schedules(&line) {
+            tracing::error!(%error, "a chat deleted before it was kept how it comes back may not come back yet");
+        }
+        read().filter(|now| now.back.is_some())
+    }
+
+    /// Has the deleted chat that `now` is of come back, called `title`: empty,
+    /// sharing what it did, and under an id that nothing was ever kept under.
+    /// It's there already when its owner wasn't told so yet.
+    fn comes_back(&self, now: &AskedIn, title: String) -> Answers {
+        let is_back = true;
+        if let Some(side) = self.get(&now.chat_id) {
+            return Answers::There { side, is_back };
+        }
+        let line = Listed {
+            id: now.chat_id.clone(),
+            title: title.clone(),
+            opened_at: Timestamp::now().as_second(),
+            going: false,
+            memory: now.back.as_ref().map_or_else(separate, |back| back.memory),
+            cancel: Vec::new(),
+        };
+        match self.list_new(line) {
+            Ok(side) => {
+                tracing::info!(
+                    "a side chat the owner had deleted came back, for a schedule they kept"
+                );
+                crate::app_stream::stream(self.config).opens_chat(&side);
+                Answers::There { side, is_back }
+            }
+            Err(refused) => {
+                tracing::warn!(
+                    ?refused,
+                    "a deleted side chat can't come back for a schedule's answer"
+                );
+                let is_full = refused == Refused::Full;
+                Answers::Deleted {
+                    title: Some(title),
+                    why: Some(if is_full { NO_ROOM } else { CANT_COME }),
+                }
+            }
+        }
+    }
+
+    /// The side chat `id` came back, and its owner was told so there.
+    pub(crate) fn is_back(&self, id: &str) {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.keys);
+        if let Err(error) = store.chat_is_back(id) {
+            tracing::warn!(%error, "a chat that came back says so again at the next answer");
+        }
+    }
+
+    /// Where what was `asked` for in a side chat that isn't there is answered:
+    /// in the main one.
+    fn not_there(&self, asked: &AskedIn) -> Answers {
+        let why = None;
         match self.listed().and_then(|store| Ok(store.side_chats()?)) {
             Ok(chats) => {
                 let mut chats = chats.into_iter();
                 let chat = chats.find(|chat| chat.id == asked.chat_id);
-                Answers::Deleted(chat.map(|chat| chat.title))
+                let title = chat.map(|chat| chat.title);
+                let title = asked.deleted.clone().or(title);
+                Answers::Deleted { title, why }
             }
             Err(error) => {
                 tracing::warn!(?error, "a side chat to be answered can't be found");
@@ -644,6 +803,32 @@ impl<'k> SideChats<'k> {
         Ok(listed)
     }
 
+    /// The schedules that answer in a side chat (#1494), each with that chat's
+    /// id: none when they can't be read.
+    pub(crate) fn schedules(&self) -> Option<Vec<(String, ChatSchedule)>> {
+        let scheduler = &self.config.scheduler;
+        if !scheduler.enabled() {
+            return Some(Vec::new());
+        }
+        let store = SealedScheduleStore::new(&scheduler.root, self.keys);
+        let asked = store.asked_in_chats().map_err(|error| {
+            tracing::error!(%error, "which schedules answer in a side chat can't be read");
+        });
+        let its = asked.ok()?.into_iter().map(|(asked, schedule)| {
+            let shown = schedule.task_shown.then(|| {
+                let called = schedule.called().chars();
+                called.take(MOST_CALLED_CHARS).collect()
+            });
+            let its = ChatSchedule {
+                id: schedule.id,
+                called: shown,
+                when: schedule.when,
+            };
+            (asked.chat_id, its)
+        });
+        Some(its.collect())
+    }
+
     /// Opens a side chat the owner calls `title`, which shares as chats do
     /// when nothing else is said: listed first, so none of its entries is
     /// ever written unnamed.
@@ -662,27 +847,33 @@ impl<'k> SideChats<'k> {
     ///
     /// As [`Self::open`].
     pub fn open_listed(&self, title: &str, memory: ChatMemory) -> Result<(Side, Listed), Refused> {
-        let title = title_of(title).ok_or(Refused::Title)?;
-        let id = crate::approval::random_hex(PREFIX)
-            .map_err(|error| Refused::Store(format!("no id can be made: {error}")))?;
         let listed = Listed {
-            id: id.clone(),
-            title,
+            id: new_id()?,
+            title: title_of(title).ok_or(Refused::Title)?,
             opened_at: Timestamp::now().as_second(),
             going: false,
             memory,
+            cancel: Vec::new(),
         };
+        Ok((self.list_new(listed.clone())?, listed))
+    }
+
+    /// Lists `new`, and serves it from now on: an empty chat, while there's
+    /// room for it.
+    fn list_new(&self, new: Listed) -> Result<Side, Refused> {
+        let id = new.id.clone();
         self.listed()?.change_list(|chats| {
             if chats.iter().filter(|chat| !chat.going).count() >= MOST {
                 return Err(Refused::Full);
             }
-            if chats.len() >= MOST_LISTED {
+            // One id is never listed twice: that list couldn't be read.
+            if chats.len() >= MOST_LISTED || chats.iter().any(|chat| chat.id == new.id) {
                 return Err(Refused::Going);
             }
-            chats.push(listed.clone());
+            chats.push(new);
             Ok(())
         })?;
-        Ok((self.serve(id, AtStart::default()), listed))
+        Ok(self.serve(id, AtStart::default()))
     }
 
     /// Calls the side chat `id` `title` from now on: its line in the list.
@@ -782,25 +973,52 @@ impl<'k> SideChats<'k> {
     /// of it, its run is stopped, and what it asked the owner is taken back.
     /// The chat's loop lets it go once that run has ended ([`Self::finish`]).
     ///
+    /// Of the schedules asked for in it, those in `cancel` go too, which the
+    /// owner was shown and chose (#1494): the mark names them, so a stop
+    /// anywhere after it leaves none behind. The others go on, and bring the
+    /// chat back.
+    ///
+    /// How many it cancelled so far.
+    ///
     /// # Errors
     ///
     /// Why it isn't: then nothing changed.
-    pub fn remove(&self, id: &str) -> Result<(), Refused> {
-        self.listed()?.change_list(|chats| {
+    pub fn remove(&self, id: &str, cancel: &[String]) -> Result<usize, Refused> {
+        self.remove_then(id, cancel, || {})
+    }
+
+    /// [`Self::remove`], with what goes on `meanwhile`: once the list says that
+    /// it goes, and before its schedules do.
+    pub(crate) fn remove_then(
+        &self,
+        id: &str,
+        cancel: &[String],
+        meanwhile: impl FnOnce(),
+    ) -> Result<usize, Refused> {
+        let one = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+        let cancel = self.of_chat(id, cancel)?;
+        let marked = self.listed()?.change_list(|chats| {
             let chat = chats
                 .iter_mut()
                 .find(|chat| chat.id == id && !chat.going)
                 .ok_or(Refused::Unknown)?;
             chat.going = true;
-            Ok(())
+            chat.cancel = cancel;
+            Ok(chat.clone())
         })?;
-        for side in self.all().iter().filter(|side| side.id == id) {
-            side.hub.close();
+        meanwhile();
+        // Before it's closed: what's said from then on goes by them. What
+        // isn't done here is tried again as the chat is let go.
+        let settled = self.settle_schedules(&marked);
+        let sides = self.all().into_iter().filter(|side| side.id == id);
+        let sides: Vec<_> = sides.inspect(|side| side.hub.close()).collect();
+        drop(one);
+        for side in &sides {
             crate::app_stream::stream(self.config).forget_chat(id);
             self.stop(side);
         }
         crate::approval_board::board(self.config).forget_chat(id);
-        Ok(())
+        Ok(settled.cancelled)
     }
 
     /// Stops the run `side` has in flight, if it has one. What that run had
@@ -822,7 +1040,8 @@ impl<'k> SideChats<'k> {
     /// (WO-081) and nothing they wrote in another, its entries, the memories it
     /// asked to keep or forget that still wait for the owner, its runs'
     /// traces, and its line in the list last. What was scheduled in it goes
-    /// on, and names it as it answers in the main chat. One that can't all go
+    /// on, but for what was cancelled with it, and brings an empty chat of its
+    /// name back as it answers. One that can't all go
     /// keeps its line, and is served no more: the next start does the rest.
     /// What stays of it.
     fn let_go(&self, id: &str) -> Stayed {
@@ -830,9 +1049,7 @@ impl<'k> SideChats<'k> {
         let gone = self.listed().and_then(|store| {
             let listed = store.side_chats()?;
             let line = listed.iter().find(|chat| chat.id == id);
-            if let Some(chat) = line {
-                self.name_in_schedules(chat);
-            }
+            let settled = line.map_or_else(Settled::default, |chat| self.settle_schedules(chat));
             // Each is tried, whatever became of the others: what the owner
             // wrote first, which may note something in the chat's entries.
             let said = self.forget_said(id);
@@ -850,6 +1067,8 @@ impl<'k> SideChats<'k> {
                 asked: waiting.is_err(),
                 decided: decided.is_err(),
                 traces: traces.is_err(),
+                schedule: settled.stayed.is_some(),
+                untold: settled.untold.is_some(),
                 left: traces == Ok(Forgotten::TracingLeft),
             };
             said?;
@@ -857,6 +1076,7 @@ impl<'k> SideChats<'k> {
             waiting.map_err(|error| error.to_string())?;
             decided.map_err(|error| error.to_string())?;
             traces?;
+            settled.all()?;
             store.change_list(|chats| {
                 chats.retain(|chat| chat.id != id);
                 Ok(())
@@ -871,21 +1091,71 @@ impl<'k> SideChats<'k> {
             );
         }
         self.held().retain(|side| side.id != id);
+        crate::approval_board::board(self.config).chat_goes(id, stayed.name);
         stayed
     }
 
-    /// Keeps on each schedule asked for in `chat`, which is going, what the
-    /// owner called it. One it can't be kept on answers without saying: what
-    /// was said in the chat is removed all the same.
-    fn name_in_schedules(&self, chat: &Listed) {
+    /// The schedules asked for in the side chat `id` that `ids` names: no
+    /// other's is cancelled with it.
+    ///
+    /// # Errors
+    ///
+    /// That they can't be read, when some are named.
+    fn of_chat(&self, id: &str, ids: &[String]) -> Result<Vec<String>, Refused> {
         let scheduler = &self.config.scheduler;
-        if !scheduler.enabled() {
-            return;
+        if ids.is_empty() || !scheduler.enabled() {
+            return Ok(Vec::new());
         }
         let store = SealedScheduleStore::new(&scheduler.root, self.keys);
-        if let Err(error) = store.chat_deleted(&chat.id, &chat.title) {
-            tracing::warn!(%error, "a schedule asked for in a deleted chat won't say so");
+        let asked = store.asked_in_chats().map_err(|error| error.to_string())?;
+        let of_it = asked.into_iter().filter(|(asked, _)| asked.chat_id == id);
+        let of_it = of_it.map(|(_, schedule)| schedule.id);
+        Ok(of_it.filter(|one| ids.contains(one)).collect())
+    }
+
+    /// Cancels the schedules that `chat`, which is going, was deleted with, and
+    /// has the others keep how it comes back. Done again, it does the rest.
+    fn settle_schedules(&self, chat: &Listed) -> Settled {
+        let scheduler = &self.config.scheduler;
+        let mut settled = Settled::default();
+        if !scheduler.enabled() {
+            return settled;
         }
+        let store = SealedScheduleStore::new(&scheduler.root, self.keys);
+        for id in &chat.cancel {
+            match store.cancel(id, Creator::Owner) {
+                Ok(was_there) => settled.cancelled += usize::from(was_there),
+                Err(error) => {
+                    tracing::error!(schedule = %id, %error, "a schedule cancelled with its chat may still be there: the next start tries again");
+                    settled.stayed = Some(error.to_string());
+                }
+            }
+        }
+        match self.name_in_schedules(chat) {
+            Ok(now) => crate::approval_board::board(self.config).chat_moved(&chat.id, &now),
+            Err(error) => {
+                tracing::error!(%error, "a schedule asked for in a deleted chat may not say how that comes back: the next start tries again");
+                settled.untold = Some(error);
+            }
+        }
+        settled
+    }
+
+    /// Keeps on each schedule asked for in `chat`, which is going, how that
+    /// comes back: its name, what it shares, and an id of its own. What they
+    /// say of it now.
+    ///
+    /// # Errors
+    ///
+    /// Why one may not say it, which answers in the main chat then. `chat` has
+    /// to stay in the list until each does: one that says still what was so
+    /// before could bring it back as it was then.
+    fn name_in_schedules(&self, chat: &Listed) -> Result<AskedIn, String> {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.keys);
+        let anew = new_id().map_err(|error| format!("{error:?}"))?;
+        let ids = (chat.id.as_str(), anew);
+        let told = store.chat_deleted(ids, &chat.title, chat.memory, &chat.cancel);
+        told.map_err(|error| error.to_string())
     }
 
     /// Deletes what the owner wrote in the side chat `id`, from the one list of

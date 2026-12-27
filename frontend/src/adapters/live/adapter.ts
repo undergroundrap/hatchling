@@ -182,7 +182,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#sides = new LiveSideChats(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, only => this.#letGo(only));
         const [sides, { work }] = [this.#sides, this.#surfaces];
-        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), missed: chatId => this.#missed(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
+        this.sideChats = { list: () => sides.list(), refresh: () => sides.refresh(), mayHave: chatId => sides.mayHave(chatId), turn: chatId => work.turn(chatId), waitsFor: chatId => work.waitsFor(chatId), missed: chatId => this.#missed(chatId), stop: chatId => this.#stop(chatId), gone: () => sides.gone(), sharing: chatId => sides.sharing(chatId), schedules: chatId => sides.schedules(chatId), remove: (chatId, cancel) => this.#removeChat(chatId, cancel), open: (title, memory) => sides.open(title, memory), share: (chatId, memory) => sides.share(chatId, memory) };
         this.#chats = new ChatBook(sides);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
@@ -632,6 +632,13 @@ export class LiveAdapter implements ProtocolAdapter {
                 void this.#sides.refresh();
                 return undefined;
         }
+    }
+    /** Deletes a side chat. What it cancelled with it is off the list of schedules at once. */
+    async #removeChat(chatId: string, cancel: readonly string[]): Promise<CommandResult> {
+        const result = await this.#sides.delete(chatId, cancel);
+        if (cancel.length > 0)
+            void this.#schedules.refresh();
+        return result;
     }
     /** A new snapshot, then the listeners: a view never reads a stale one. */
     #publish(): void {

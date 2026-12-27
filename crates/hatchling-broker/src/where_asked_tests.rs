@@ -237,9 +237,10 @@ fn with_the_chats_unread_the_main_one_answers_and_says_so() {
     assert!(broker.store(Some(&id)).unseen().unwrap().said.is_empty());
 }
 
-/// An answer that comes as its chat is being deleted is said in the main one,
-/// under that chat's name, and to no run. Nothing is kept in a chat that's
-/// going, and once it's gone nothing that a schedule said there is left.
+/// An answer that comes as its chat is being deleted, its schedule cancelled
+/// with it (#1494), is said in the main one, under that chat's name while
+/// that's known, and to no run. Nothing is kept in a chat that's going, and
+/// once it's gone nothing that a schedule said there is left.
 #[test]
 fn a_chat_that_goes_leaves_its_answers_to_the_main_one() {
     let (config, _scratch, key) = kept("asked-deleted");
@@ -251,7 +252,11 @@ fn a_chat_that_goes_leaves_its_answers_to_the_main_one() {
     let store = broker.store(Some(&side.id));
     assert_eq!(store.unseen().unwrap().said.len(), 1);
     broker.shown();
-    broker.sides.remove(&side.id).unwrap();
+    let schedules = SealedScheduleStore::new(&config.scheduler.root, &key);
+    let asked = schedules.load().unwrap().pop().unwrap().asked_in;
+    let cancelled = [String::from("sch-1")];
+    broker.sides.remove(&side.id, &cancelled).unwrap();
+    assert!(schedules.load().unwrap().is_empty());
     let late = Said {
         at: Timestamp::now().to_string(),
         notice: false,
@@ -262,13 +267,16 @@ fn a_chat_that_goes_leaves_its_answers_to_the_main_one() {
         aside: false,
     };
     assert!(store.hold_unseen_in(&side.hub, late, Some(false)).is_err());
-    let named = "Asked in a chat you deleted, “Taxes”.\n\nyou said look";
-    for gone in [false, true] {
-        if gone {
-            broker.settle(&echoes);
-        }
-        fires(&broker, &echoes, "sch-1");
-        assert_eq!(broker.shown(), [(String::new(), String::from(named))]);
+    let named = "Asked in a chat you deleted, “Taxes”.\n\nlook";
+    for expected in [named, "Asked in a chat you deleted.\n\nlook"] {
+        let main = broker.store(None);
+        HubDelivery::new(Some(&broker.main))
+            .beside(Some(&broker.sides))
+            .held_until_seen(Some(&main))
+            .deliver_scheduled("local", "look", None, asked.as_ref())
+            .unwrap();
+        assert_eq!(broker.shown(), [(String::new(), String::from(expected))]);
+        broker.settle(&echoes);
     }
     assert_eq!(told_next(&mut broker, &echoes, &[]), [[""; 0]]);
     let left = std::fs::read_dir(&config.scheduler.conversation).unwrap();
@@ -278,7 +286,7 @@ fn a_chat_that_goes_leaves_its_answers_to_the_main_one() {
 
 /// The list of side chats cleared, as a reset of the conversation does, leaves
 /// a schedule that no one told of its chat's name: its answer says that the
-/// chat was deleted all the same. One that has the name says it once.
+/// chat was deleted all the same, and it stays away.
 #[test]
 fn an_answer_says_its_chat_is_gone_also_without_a_name() {
     let (config, _scratch, key) = kept("asked-nameless");
@@ -293,12 +301,7 @@ fn an_answer_says_its_chat_is_gone_also_without_a_name() {
     let line = "Asked in a chat you deleted.\n\nyou said look";
     assert_eq!(broker.shown(), [(String::new(), String::from(line))]);
     assert_eq!(told_next(&mut broker, &echoes, &[]), [[""; 0]]);
-    broker.shown();
-    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
-    store.chat_deleted(&id, "Taxes").unwrap();
-    fires(&broker, &echoes, "sch-1");
-    let named = "Asked in a chat you deleted, “Taxes”.\n\nyou said look";
-    assert_eq!(broker.shown(), [(String::new(), String::from(named))]);
+    assert!(broker.sides.all().is_empty());
 }
 
 /// What was said in a chat while it shared stays its runs' to know once it's
@@ -421,6 +424,7 @@ fn what_became_of_a_run_is_told_where_it_was_asked() {
         chat_id: side.id.clone(),
         deleted: None,
         apart: Some(false),
+        back: None,
     };
     let gone = hatchling_scheduler::AskedIn {
         deleted: Some(String::from("Old")),

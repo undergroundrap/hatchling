@@ -95,7 +95,7 @@ fn a_run_reaches_what_its_chat_shares() {
     assert_eq!(of(None), [Reach::Shared; 2]);
     assert_eq!(of(Some(&shares)), [Reach::Shared; 2]);
     assert_eq!(of(Some(&apart)), [Reach::Separate; 2]);
-    sides.remove(&shares).unwrap();
+    sides.remove(&shares, &[]).unwrap();
     sides.finish(&shares);
     assert_eq!(of(Some(&shares)), [Reach::Separate, Reach::Shared]);
     let list = config.scheduler.conversation.join("chats");

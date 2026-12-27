@@ -5,11 +5,12 @@ use std::time::Duration;
 use hatchling_channel::{ChannelId, Message, OutputGate, SenderId};
 use hatchling_core::conversation::Conversation;
 use hatchling_core::ui::{
-    ActionRefusal, ApiOutcome, ChatAuthor, ChatMemory, ConfirmationRequest, Decision, UiAction,
-    UiActionResult,
+    ActionRefusal, ApiOutcome, ChatAuthor, ChatMemory, ChatSchedule, ConfirmationRequest, Decision,
+    UiAction, UiActionResult,
 };
 use hatchling_core::{ScheduleGrant, ScheduleSpec};
-use hatchling_scheduler::{Schedule, Store as _};
+use hatchling_scheduler::{AskedIn, Creator, Delivery as _, Schedule, Store as _};
+use hatchling_vault::fault::{Step, fail_from, fail_no_more};
 use hatchling_vault::{MasterKey, OpensStores, StoreKeys};
 
 use super::*;
@@ -20,10 +21,11 @@ use crate::approval_board::board;
 use crate::approvals::State;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::Before;
+use crate::conversation_store::side::MOST;
 use crate::conversation_store::tests::{kept, running};
 use crate::held_check::HeldHit;
 use crate::run_launcher::Stoppable;
-use crate::schedule_ops::{SealedScheduleStore, held_grants};
+use crate::schedule_ops::{CAME_BACK, HubDelivery, SealedScheduleStore, held_grants};
 use crate::skills::Skills;
 use crate::trace_store::tests::{Stuck, names, recorded, spoil_the_index};
 use crate::trace_store::{TraceStore, run_name};
@@ -133,7 +135,13 @@ impl World<'_> {
         let gone = SideChatResult::Deleted {
             chat_id: chat_id.clone(),
         };
-        assert_eq!(self.chats(SideChatOp::Delete { chat_id }), gone);
+        assert_eq!(
+            self.chats(SideChatOp::Delete {
+                chat_id,
+                cancel: Vec::new()
+            }),
+            gone
+        );
     }
 
     fn listed(&self) -> Vec<(String, String)> {
@@ -256,7 +264,7 @@ impl World<'_> {
     fn cancels_all(&self) {
         let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
         for schedule in self.schedules() {
-            let owner = hatchling_scheduler::Creator::Owner;
+            let owner = Creator::Owner;
             assert!(store.cancel(&schedule.id, owner).unwrap());
         }
     }
@@ -350,7 +358,10 @@ fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
                     chat_id: chat_id(),
                     memory: ChatMemory::Separate,
                 },
-                SideChatOp::Delete { chat_id: chat_id() },
+                SideChatOp::Delete {
+                    chat_id: chat_id(),
+                    cancel: Vec::new(),
+                },
             ] {
                 let asked = UiAction::ManageChats { op };
                 assert_eq!(
@@ -399,6 +410,7 @@ fn what_cant_be_done_is_said_in_plain_words() {
         };
         let delete = |chat_id: &str| SideChatOp::Delete {
             chat_id: chat_id.to_owned(),
+            cancel: Vec::new(),
         };
         let separate = |chat_id: &str| SideChatOp::SetMemory {
             chat_id: chat_id.to_owned(),
@@ -1467,7 +1479,7 @@ fn a_deleted_chats_traces_go_and_no_others() {
             } else {
                 id.clone()
             };
-            sides.remove(&id).unwrap();
+            sides.remove(&id, &[]).unwrap();
             sides.finish(&id);
             assert_eq!(sides.list().unwrap(), []);
             assert_eq!(is_traced(world.config), !off);
@@ -1512,7 +1524,7 @@ fn what_tracing_left_and_cant_go_is_said_and_holds_up_no_chat() {
         let since = sides.open("Since").unwrap().id;
         let store = ConversationStore::of(world.config, world.key).unwrap();
         for id in [&id, &since] {
-            sides.remove(id).unwrap();
+            sides.remove(id, &[]).unwrap();
             sides.finish(id);
             let lines = store.side_chats().unwrap();
             assert!(lines.iter().all(|line| line.id != *id), "it has its line");
@@ -1669,7 +1681,7 @@ fn traces_a_chat_left_behind_go_once_tracing_is_on_again() {
         let off = untraced(world.config);
         let keys = world.keys_with(&off);
         let sides = SideChats::at_start(&off, &keys, world.hub);
-        sides.remove(&id).unwrap();
+        sides.remove(&id, &[]).unwrap();
         sides.finish(&id);
         assert_eq!(sides.list().unwrap().len(), 1, "it holds up no chat");
         assert_eq!(names(&traces).len(), 4);
@@ -1723,7 +1735,7 @@ fn what_stayed_of_a_chat_is_said_before_what_tracing_left() {
         let id = sides.open("Mine").unwrap().id;
         let page = held.scheduler.root.join("review-index");
         std::fs::create_dir(page).unwrap();
-        sides.remove(&id).unwrap();
+        sides.remove(&id, &[]).unwrap();
         sides.finish(&id);
         let left = "The chat you deleted isn't all gone: its name and what it asked to remember or forget may still be on this computer. Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer. Hatchling tries again when it next starts, and its log says why.";
         let said = (
@@ -2138,7 +2150,7 @@ fn a_script_keeps_the_chat_it_was_asked_in() {
             .map(|schedule| {
                 let asked = schedule
                     .asked_in
-                    .map(|asked| (asked.chat_id, asked.deleted));
+                    .map(|asked| (asked.back.unwrap().was, asked.deleted));
                 (schedule.script.unwrap().path, asked)
             })
             .collect();
@@ -2175,6 +2187,7 @@ fn an_approved_schedule_is_kept_with_its_chat_in_one_write() {
                 Some(crate::schedule_ops::SideAsk {
                     chat: &id,
                     apart: true,
+                    back: None,
                 }),
                 Timestamp::now(),
             );
@@ -2231,9 +2244,378 @@ fn a_schedule_of_a_deleted_chat_says_which_it_was() {
         for schedule in &mut after {
             if let Some(asked) = &mut schedule.asked_in {
                 asked.deleted = None;
+                if let Some(back) = asked.back.take() {
+                    assert_ne!(asked.chat_id, back.was, "its id is its own");
+                    asked.chat_id = back.was;
+                }
             }
         }
         assert_eq!(after, before);
+    });
+}
+
+/// The list says which schedules answer in each side chat (#1494), so the owner
+/// is shown them before one is deleted: its script's name, or the start of its
+/// task, unless they weren't shown that. Those they chose go with it. Which
+/// there are isn't said once they can't be read, and then none is cancelled.
+#[test]
+fn the_list_says_which_schedules_answer_in_each_chat() {
+    world("side-answers", |world| {
+        let [taxes, trip] = ["Taxes", "Trip"].map(|title| world.open(title));
+        let store = SealedScheduleStore::new(&world.config.scheduler.root, world.key);
+        let long = "\u{e9}".repeat(200);
+        for (id, task, chat, task_shown) in [
+            ("sch-a", "Call", Some(&taxes), true),
+            ("sch-b", "sorrel", Some(&taxes), false),
+            ("sch-c", &long, Some(&trip), true),
+            ("sch-d", "Main", None, true),
+        ] {
+            let mut one = daily(id);
+            task.clone_into(&mut one.task);
+            one.task_shown = task_shown;
+            assert!(store.insert(&one).unwrap());
+            if let Some(chat) = chat {
+                store.keep_asked_in(id, chat).unwrap();
+            }
+        }
+        let when = daily("sch-a").when;
+        let its = |id: &str, called: Option<String>| ChatSchedule {
+            id: id.to_owned(),
+            called,
+            when: when.clone(),
+        };
+        let listed = |world: &World<'_>| {
+            let SideChatResult::Listed { chats } = world.chats(SideChatOp::List) else {
+                unreachable!("they aren't listed")
+            };
+            let of = chats.into_iter().map(|chat| (chat.chat_id, chat.schedules));
+            of.collect::<Vec<_>>()
+        };
+        let of_taxes = vec![its("sch-a", Some(String::from("Call"))), its("sch-b", None)];
+        let of_trip = vec![its("sch-c", Some("\u{e9}".repeat(80)))];
+        let trips = (trip.clone(), Some(of_trip));
+        let both = [(taxes.clone(), Some(of_taxes)), trips.clone()];
+        assert_eq!(listed(world), both);
+
+        let delete = |chat_id: &str, cancel: &[&str]| SideChatOp::Delete {
+            chat_id: chat_id.to_owned(),
+            cancel: cancel.iter().map(|id| String::from(*id)).collect(),
+        };
+        let index = world.config.scheduler.root.join("schedule-index");
+        let was = std::fs::read(&index).unwrap();
+        std::fs::write(&index, b"unread").unwrap();
+        assert_eq!(listed(world), [(taxes.clone(), None), (trip, None)]);
+        let (reason, _) = world.why_not(delete(&taxes, &["sch-a"]));
+        assert_eq!(reason, SideChatRefusal::Failed);
+        std::fs::write(&index, was).unwrap();
+        assert_eq!(listed(world), both, "nothing changed");
+
+        // A schedule that isn't this chat's isn't cancelled with it.
+        let gone = world.chats(delete(&taxes, &["sch-a", "sch-c", "sch-d"]));
+        assert_eq!(gone, SideChatResult::Deleted { chat_id: taxes });
+        assert_eq!(listed(world), [trips]);
+        let left: Vec<_> = world.schedules().into_iter().map(|it| it.id).collect();
+        assert_eq!(left, ["sch-b", "sch-c", "sch-d"]);
+    });
+}
+
+/// One the owner cancelled with its chat that couldn't be removed yet: they're
+/// told, and the next start removes it, before it can bring the chat back.
+#[test]
+fn a_schedule_that_couldnt_be_cancelled_is_told_and_goes_at_the_next_start() {
+    world("side-uncancelled", |world| {
+        let taxes = world.open("Taxes");
+        let store = SealedScheduleStore::new(&world.config.scheduler.root, world.key);
+        for id in ["sch-a", "sch-b"] {
+            assert!(store.insert(&daily(id)).unwrap());
+            store.keep_asked_in(id, &taxes).unwrap();
+        }
+        // The list is written, and nothing after it.
+        fail_from(Step::TempWrite, 1, usize::MAX);
+        let cancel = vec![String::from("sch-a")];
+        world.chats(SideChatOp::Delete {
+            chat_id: taxes.clone(),
+            cancel,
+        });
+        assert!(fail_no_more(), "nothing failed");
+        // Of all that goes with it, only the cancelling fails: its line stays
+        // for that alone.
+        fail_from(Step::TempWrite, 0, 1);
+        world.sides.finish(&taxes);
+        assert!(fail_no_more(), "nothing failed");
+        assert_eq!(world.schedules().len(), 2);
+        let told: Vec<_> = world.said().into_iter().map(|(.., text)| text).collect();
+        let stays =
+            "A schedule you cancelled with it couldn't be removed yet, so it may still run.";
+        assert!(told.iter().any(|text| text.contains(stays)), "{told:?}");
+        let next = SideChats::at_start(world.config, world.key, world.hub);
+        assert_eq!(next.list().unwrap(), []);
+        let [kept]: [_; 1] = world.schedules().try_into().unwrap();
+        let asked = kept.asked_in.unwrap();
+        assert_eq!(
+            (&*kept.id, asked.deleted.as_deref()),
+            ("sch-b", Some("Taxes"))
+        );
+    });
+}
+
+/// The owner is told that what's to be answered in the chat they deleted comes
+/// in the main one for now, when the schedules can't be read as it goes: not
+/// that they cancelled any. The next start does the rest, and says no more.
+#[test]
+fn that_a_schedule_couldnt_be_told_is_told() {
+    world("side-untold", |world| {
+        let taxes = world.open("Taxes");
+        let store = SealedScheduleStore::new(&world.config.scheduler.root, world.key);
+        assert!(store.insert(&daily("sch-a")).unwrap());
+        store.keep_asked_in("sch-a", &taxes).unwrap();
+        let index = world.config.scheduler.root.join("schedule-index");
+        let was = std::fs::read(&index).unwrap();
+        std::fs::write(&index, b"unread").unwrap();
+        world.delete(&taxes);
+        world.sides.finish(&taxes);
+        std::fs::write(&index, was).unwrap();
+        let told: Vec<_> = world.said().into_iter().map(|(.., text)| text).collect();
+        assert_eq!(
+            told,
+            [
+                "The chat you deleted isn't all gone: its name may still be on this computer. \
+              Your schedules couldn't be read or changed, so any you kept from it answer in \
+              the main chat for now. Hatchling tries again when it next starts, and its log \
+              says why."
+            ]
+        );
+        let _next = SideChats::at_start(world.config, world.key, world.hub);
+        let asked = world.schedules().pop().unwrap().asked_in.unwrap();
+        assert_eq!(asked.deleted.as_deref(), Some("Taxes"));
+        assert_eq!(asked.back.unwrap().was, taxes);
+        assert_eq!(world.said().len(), 1);
+    });
+}
+
+impl World<'_> {
+    /// Has a run of something that the side chat `chat` had done later ask to
+    /// schedule `what`: its card's id, and what that says of where it's from.
+    fn asks_later(&self, chat: &str, what: &str) -> (String, String) {
+        let mut config = self.config.clone();
+        config.scheduler.asked_in = Some(chat.to_owned());
+        let task = format!("later {what}");
+        let asks = crate::serve::asks_from(&config, &task).0;
+        let _put =
+            crate::schedule_proposals::propose((&config, self.key), &task, "every", "15m", what);
+        drop(asks);
+        let card = self.cards().pop().unwrap();
+        let mut fields = card.fields.into_iter();
+        let from = fields.find(|field| field.label == "Where it's from");
+        (card.confirmation_id, from.unwrap().value)
+    }
+
+    /// Has the owner say yes to the card `id`, which asks to schedule `what`:
+    /// what its schedule says of the chat it was asked for in.
+    fn schedules_it(&self, id: &str, what: &str) -> AskedIn {
+        self.approves(id);
+        let told = self.works().unwrap();
+        assert!(told.starts_with("Scheduled: "), "{told}");
+        let mut all = self.schedules().into_iter();
+        let made = all.find(|it| it.task == what).unwrap();
+        made.asked_in.unwrap()
+    }
+
+    /// Has a schedule `asked` in a chat answer: which chat that's said in, and
+    /// what's said there.
+    fn answers(&self, asked: &AskedIn, text: &str) -> (String, String) {
+        let chats = HubDelivery::new(Some(self.hub)).beside(Some(self.sides));
+        let said = chats.deliver_scheduled("local", text, None, Some(asked));
+        assert_eq!(said, Ok(true));
+        let (chat, _, said) = self.said().pop().unwrap();
+        (chat, said)
+    }
+
+    /// Has the schedule `id`, of no chat, in the store of them.
+    fn keeps(&self, id: &str) -> SealedScheduleStore<'_> {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
+        assert!(store.insert(&daily(id)).unwrap());
+        store
+    }
+
+    /// A chat called "Taxes", kept separate, with the schedule "sch-a" of its,
+    /// deleted while a run of that goes on: the id it had. Its schedule goes
+    /// with it if `cancelled`.
+    fn deletes_taxes(&self, cancelled: bool) -> String {
+        let taxes = self.open("Taxes");
+        let store = self.keeps("sch-a");
+        store.keep_asked_in("sch-a", &taxes).unwrap();
+        self.sides.set_memory(&taxes, ChatMemory::Separate).unwrap();
+        let cancel = cancelled.then(|| String::from("sch-a"));
+        let cancel: Vec<String> = cancel.into_iter().collect();
+        self.sides.remove(&taxes, &cancel).unwrap();
+        self.sides.finish(&taxes);
+        taxes
+    }
+
+    /// The one schedule that brings the chat back answers a last time.
+    fn answers_a_last_time(&self) -> (String, String) {
+        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
+        let asked = self.schedules().pop().unwrap().asked_in.unwrap();
+        let said = self.answers(&asked, "The last one.");
+        assert!(store.cancel("sch-a", Creator::Owner).unwrap());
+        said
+    }
+}
+
+/// What a deleted chat's run asks to schedule brings that chat back, as its
+/// card says, also once the schedule whose run it was is done: the chat it came
+/// back as, or, when that was deleted since, once more as that was, under an id
+/// of its own.
+#[test]
+fn what_a_deleted_chats_run_asks_for_brings_it_back() {
+    for is_deleted_again in [false, true] {
+        world(&format!("ops-later-back-{is_deleted_again}"), |world| {
+            let old = world.deletes_taxes(false);
+            let (card, from) = world.asks_later(&old, "Look again.");
+            assert!(from.contains("comes back for its answer"), "{from}");
+            let (back, _) = world.answers_a_last_time();
+            assert_ne!(back, LOCAL_CHAT);
+            if is_deleted_again {
+                world.sides.rename(&back, "Tax").unwrap();
+                world.delete(&back);
+                world.sides.finish(&back);
+            }
+            let asked = world.schedules_it(&card, "Look again.");
+            let (now, said) = world.answers(&asked, "It's the 9th.");
+            assert_eq!(said, "It's the 9th.");
+            assert_eq!(now == back, !is_deleted_again);
+            // Why it's there is said once, at the first answer in it.
+            let said = world.said().into_iter();
+            let why = said.filter(|(chat, _, text)| *chat == now && text == CAME_BACK);
+            assert_eq!(why.count(), 1);
+            assert!(![LOCAL_CHAT, &old].contains(&&*now), "{now}");
+            let chats = world.sides.list().unwrap().into_iter();
+            let chats: Vec<_> = chats.map(|chat| (chat.id, chat.title)).collect();
+            let title = if is_deleted_again { "Tax" } else { "Taxes" };
+            assert_eq!(chats, [(now, String::from(title))]);
+            let memory = world.sides.list().unwrap().pop().unwrap().memory;
+            assert_eq!(memory, ChatMemory::Separate);
+        });
+    }
+}
+
+/// So it does when there was no room for the chat as the schedule whose run
+/// asked was done: once there is, it's back. The card says that it needs room.
+#[test]
+fn what_a_deleted_chats_run_asks_for_waits_for_room() {
+    world("ops-later-full", |world| {
+        let old = world.deletes_taxes(false);
+        let other = world.open("Other");
+        for _ in 1..MOST {
+            world.open("Another");
+        }
+        let (card, from) = world.asks_later(&old, "Look again.");
+        assert!(from.contains("room"), "{from}");
+        assert_eq!(world.answers_a_last_time().0, LOCAL_CHAT);
+        let asked = world.schedules_it(&card, "Look again.");
+        assert_eq!(world.answers(&asked, "It's the 9th.").0, LOCAL_CHAT);
+        world.delete(&other);
+        world.sides.finish(&other);
+        let (now, said) = world.answers(&asked, "It's the 10th.");
+        assert_eq!(said, "It's the 10th.");
+        assert_eq!(world.listed().pop(), Some((now, String::from("Taxes"))));
+    });
+}
+
+/// Its owner cancelled all of a chat's schedules with it: what a run of one
+/// that goes on asks for then is the main chat's to answer, and the card says
+/// so. The chat stays away.
+#[test]
+fn a_chat_whose_schedules_were_all_cancelled_stays_away() {
+    world("ops-later-none", |world| {
+        let old = world.deletes_taxes(true);
+        assert_eq!(world.schedules(), []);
+        let (card, from) = world.asks_later(&old, "Look again.");
+        assert!(from.ends_with("It answers in the main chat."), "{from}");
+        let asked = world.schedules_it(&card, "Look again.");
+        let (chat, said) = world.answers(&asked, "It's the 9th.");
+        assert_eq!(chat, LOCAL_CHAT);
+        assert_eq!(said, "Asked in a chat you deleted.\n\nIt's the 9th.");
+        assert_eq!(world.listed(), []);
+    });
+}
+
+/// The card says that nothing brings the chat back only when that's sure: not
+/// while its schedules, or one of any chat, can't be read, nor when one that
+/// was kept doesn't say how, or the chat isn't all removed. What another card
+/// waits for brings it back too, and then this one does.
+#[test]
+fn a_card_says_nothing_brings_a_chat_back_only_when_thats_sure() {
+    const SURE: &str = "From a side chat you deleted, by work you had scheduled there.";
+    let says = |name: &str, setup: fn(&World<'_>, &str), is_going: bool| {
+        world(&format!("ops-sure-{name}"), |world| {
+            let old = world.deletes_taxes(true);
+            // As when something of it couldn't be removed.
+            board(world.config).chat_goes(&old, is_going);
+            setup(world, &old);
+            let (_, from) = world.asks_later(&old, "Look again.");
+            assert_eq!(from, SURE, "{name}");
+        });
+    };
+    says(
+        "unread",
+        |world, _| {
+            let index = world.config.scheduler.root.join("schedule-index");
+            std::fs::write(index, b"unread").unwrap();
+        },
+        false,
+    );
+    says(
+        "damaged",
+        |world, _| {
+            let _store = world.keeps("sch-b");
+            let record = world.config.scheduler.root.join("schedule-sch-b");
+            std::fs::write(record, b"unread").unwrap();
+        },
+        false,
+    );
+    says(
+        "untold",
+        |world, old| {
+            let store = world.keeps("sch-b");
+            store.keep_asked_in("sch-b", old).unwrap();
+        },
+        false,
+    );
+    says("going", |_, _| {}, true);
+    world("ops-sure-waits", |world| {
+        let old = world.deletes_taxes(false);
+        let (_, first) = world.asks_later(&old, "Look again.");
+        // Of no chat, which says nothing of this one.
+        let store = world.keeps("sch-b");
+        assert!(store.cancel("sch-a", Creator::Owner).unwrap());
+        let (_, second) = world.asks_later(&old, "And again.");
+        assert_eq!(second, first);
+        assert!(first.contains("comes back for its answer"), "{first}");
+    });
+}
+
+/// So it is with a chat that couldn't all be removed: the next start still
+/// tells its schedules how it comes back. Once it has, that's sure.
+#[test]
+fn a_card_says_no_more_than_is_sure_until_the_chat_is_all_removed() {
+    world("ops-sure-left", |world| {
+        let taxes = world.open("Taxes");
+        let store = world.keeps("sch-a");
+        store.keep_asked_in("sch-a", &taxes).unwrap();
+        let index = world.config.scheduler.root.join("schedule-index");
+        let was = std::fs::read(&index).unwrap();
+        std::fs::write(&index, b"unread").unwrap();
+        world.sides.remove(&taxes, &[]).unwrap();
+        world.sides.finish(&taxes);
+        std::fs::write(&index, was).unwrap();
+        assert!(store.cancel("sch-a", Creator::Owner).unwrap());
+        let (_, from) = world.asks_later(&taxes, "Look again.");
+        assert!(from.ends_with("by work you had scheduled there."), "{from}");
+        let _next = SideChats::at_start(world.config, world.key, world.hub);
+        let (_, from) = world.asks_later(&taxes, "And again.");
+        assert!(from.ends_with("It answers in the main chat."), "{from}");
     });
 }
 

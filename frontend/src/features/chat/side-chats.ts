@@ -5,7 +5,7 @@
 // only ever that.
 import type { AppContext } from '../../app/context.js';
 import type { TurnState } from '../../protocol/models.js';
-import { calledChat, type MissedRun } from '../../session/side-chats.js';
+import { calledChat, type AnswersHere, type MissedRun } from '../../session/side-chats.js';
 import type { TaskApproval } from '../../session/task-approvals.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
@@ -137,13 +137,27 @@ export function offersSideChats(ctx: Chats): {
         return { isShown: true, canOpen: true };
     return { isShown: list.kind !== 'none' || list.why !== '', canOpen: list.kind !== 'none' };
 }
-/** What deleting a side chat does, and what it leaves, whatever it shared and when: `left`, the messages not known to have arrived. */
-export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean): HTMLElement {
+/** The most schedules a chat's delete names, before it says how many more there are. */
+const MOST_NAMED = 3;
+/** The schedules that answer in the chat being deleted (#1494): `its`, null when that isn't known. Whether they're cancelled with it, which they are till the owner says otherwise, is told to `cancels`. None when none does. */
+export function deletedSchedules(its: readonly AnswersHere[] | null, cancels: (isOn: boolean) => void): HTMLElement | null {
+    if (its === null)
+        return h('p', { class: 'delete-chat-schedules' }, 'Hatchling couldn’t read which schedules answer in this chat. Any that do go on, and bring it back, empty, with their next answer.');
+    if (its.length === 0)
+        return null;
+    const isOne = its.length === 1;
+    const more = its.length - MOST_NAMED;
+    const box = h('input', { type: 'checkbox', checked: true, 'aria-describedby': 'delete-chat-kept' });
+    box.addEventListener('change', () => cancels(box.checked));
+    return h('div', { class: 'delete-chat-schedules' }, h('p', {}, isOne ? 'This schedule answers in it:' : `These ${its.length} schedules answer in it:`), h('ul', {}, ...its.slice(0, MOST_NAMED).map(({ called, when }) => h('li', {}, h('strong', {}, called), h('span', {}, when))), more > 0 ? h('li', {}, `and ${more} more`) : null), h('label', {}, box, isOne ? 'Cancel it too' : 'Cancel them too'), h('p', { id: 'delete-chat-kept' }, `If you keep ${isOne ? 'it' : 'them'}, this chat comes back, empty, with the next answer.`));
+}
+/** What deleting a side chat does, and what it leaves, whatever it shared and when: `left`, the messages not known to have arrived. `hasSchedules`: some may be cancelled with it. */
+export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean, hasSchedules = false): HTMLElement {
     const many = left.unsent.length;
     const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
     const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
     const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
-    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more. If it was ever separate, what was kept for this chat alone goes too.`), h('p', {}, h('strong', {}, 'What stays: '), 'what Hatchling remembers for all your chats, also what it learned here while this chat shared, the schedules you asked for, and files Hatchling made. What you decided in it stays too, without its words if it was separate then or is now. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days. A backup made before still has the chat.'));
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn. It can’t look up what you wrote there any more. If it was ever separate, what was kept for this chat alone goes too.`), h('p', {}, h('strong', {}, 'What stays: '), `what Hatchling remembers for all your chats, also what it learned here while this chat shared, ${hasSchedules ? 'the schedules you don’t cancel' : 'the schedules you asked for'}, and files Hatchling made. What you decided in it stays too, without its words if it was separate then or is now. What scheduled work or a follow-up from here was sent and answered stays for up to 7 days. A backup made before still has the chat.`));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
 export function unknownChat(ctx: AppContext): HTMLElement {
