@@ -972,6 +972,69 @@ fn what_says_a_wish_again_is_dropped_and_takes_no_place_in_the_day() {
     assert_eq!(verdicts, [Verdict::Apply, again, Verdict::Apply]);
 }
 
+/// A wish that says one before it once more takes no place in the day either
+/// (#1511), however often it's said.
+#[test]
+fn a_wish_found_twice_takes_one_place_in_the_day() {
+    let again = "Please always write prices as 40 euros.";
+    let other = "From now on call me Ana.";
+    let said = said(&[WISH, again, other, again]);
+    let facts = Facts {
+        keeps_left: 2,
+        ..said.facts()
+    };
+    let checked = hatchling_core::seat::Checked {
+        grounded: Vec::new(),
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let wishes = [
+        found(10, WISH),
+        found(11, again),
+        found(12, other),
+        found(13, again),
+    ];
+    let judged = crate::memory_loop::judge(checked, &wishes, &said.snapshot, &facts);
+    let kept: Vec<bool> = judged
+        .iter()
+        .map(|each| each.verdict == Verdict::Apply && each.proposal.is_some())
+        .collect();
+    assert_eq!(kept, [true, false, true, false]);
+    for at in [1, 3] {
+        let dropped = judged.get(at).unwrap();
+        assert_eq!(dropped.verdict, Verdict::Drop(Dropped::SaidTwice));
+        assert!(dropped.proposal.is_none());
+    }
+}
+
+/// The first took the day's last place: what the second says it replaces is the
+/// first's still, as nothing else holds the second back.
+#[test]
+fn a_full_day_loses_no_place_a_wish_said_again_takes() {
+    let again = "Please always write prices as 40 euros.";
+    let said = said(&[WISH, again]);
+    let facts = Facts {
+        keeps_left: 1,
+        ..said.facts()
+    };
+    let checked = hatchling_core::seat::Checked {
+        grounded: Vec::new(),
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let older: Handle = "memory:user/kept-1".parse().unwrap();
+    let second = Found {
+        replaces: Some(older.clone()),
+        ..found(11, again)
+    };
+    let wishes = [found(10, WISH), second];
+    let judged = crate::memory_loop::judge(checked, &wishes, &said.snapshot, &facts);
+    let verdicts: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
+    let twice = Verdict::Drop(Dropped::SaidTwice);
+    assert_eq!(verdicts, [Verdict::Apply, twice]);
+    assert_eq!(judged.first().unwrap().stead, Some(older));
+}
+
 /// What the seat is told to look for is what code keeps: each example of a wish
 /// in its assignment is one, and the pair of which one replaces the other is.
 #[test]

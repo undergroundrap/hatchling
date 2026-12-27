@@ -1695,7 +1695,8 @@ fn what_is_left_out_is_counted_by_why() {
         (Dropped::OutsideOnly, 1),
         (Dropped::NotTheOwners, 1),
         (Dropped::Unsupported, 3),
-        (Dropped::AlreadyKept, 4),
+        (Dropped::AlreadyKept, 3),
+        (Dropped::SaidTwice, 1),
         (Dropped::Refused, 5),
         (Dropped::Secret, 6),
         (Dropped::Unfit, 7),
@@ -1718,6 +1719,7 @@ fn what_is_left_out_is_counted_by_why() {
             proposal: None,
             said_at: None,
             stead: None,
+            its_run: None,
         };
         std::iter::repeat_n(judged, times)
     })
@@ -1766,6 +1768,7 @@ fn what_is_left_out_is_counted_by_why() {
                 proposal: None,
                 said_at: None,
                 stead: None,
+                its_run: None,
             };
             let applied = crate::memory_apply::apply(
                 config,
