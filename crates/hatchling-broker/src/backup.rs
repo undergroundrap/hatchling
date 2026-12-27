@@ -1597,7 +1597,7 @@ pub(crate) mod tests {
     /// each reset above it clears it, and a backup brings it back whole.
     #[test]
     fn a_file_that_waits_is_kept_cleared_and_brought_back_as_the_library_is() {
-        use crate::waiting_files::{Given, NewFile, WaitingFiles};
+        use crate::waiting_files::{Given, NewFile, Swept, WaitingFiles};
         let (mut config, scratch, key) = crate::conversation_store::tests::kept("file-waits");
         let keys = (key, b"ring".to_vec());
         let key = &keys.0;
@@ -1613,13 +1613,14 @@ pub(crate) mod tests {
             bytes: &bytes,
         };
         let waiting = || WaitingFiles::of(&config, key).unwrap();
-        waiting().keep(&new, 100).unwrap().unwrap();
-        let before = waiting().list(100).unwrap();
-        assert_eq!(before.len(), 1);
+        let never = &mut |_: &Swept| Err(String::new());
+        waiting().keep(&new, 100, never).unwrap().unwrap();
+        let before = waiting().list().unwrap();
+        assert_eq!(before.files.len(), 1);
         let file = scratch.0.join("made.backup");
         make_backup(&config, &keys, Some(&file)).unwrap();
         clear_for(&config, Level::Conversation).unwrap();
-        assert_eq!(waiting().list(100).unwrap(), before);
+        assert_eq!(waiting().list().unwrap(), before);
         for level in [Level::Agent, Level::Everything] {
             clear_for(&config, level).unwrap();
             let left = fs::read_dir(&config.scheduler.library).unwrap();
@@ -1629,12 +1630,12 @@ pub(crate) mod tests {
                     .all(|name| !name.to_string_lossy().contains("waiting")),
                 "something of the file is left"
             );
-            assert!(waiting().list(100).unwrap().is_empty());
+            assert!(waiting().list().unwrap().files.is_empty());
             brings_back(&config, &scratch.0, key, &file);
-            assert_eq!(waiting().list(100).unwrap(), before);
+            assert_eq!(waiting().list().unwrap(), before);
         }
         let waiting = waiting();
-        let given = waiting.give(&id, 100).unwrap();
+        let given = waiting.give(&id).unwrap();
         assert!(matches!(given, Given::Now(giving) if giving.bytes() == bytes));
     }
 

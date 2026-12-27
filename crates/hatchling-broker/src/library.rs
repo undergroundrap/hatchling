@@ -1424,7 +1424,7 @@ impl<'k> Library<'k> {
     /// chunk can't be read, or holds less than its place. A chunk holding
     /// more is read only to its place; the hashes say whether it was
     /// whole.
-    pub(crate) fn read_run(
+    fn read_run(
         vault: &SealedVault<'_>,
         id: &str,
         from: u64,
