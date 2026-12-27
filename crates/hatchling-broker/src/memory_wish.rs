@@ -2,7 +2,9 @@
 //!
 //! "From now on write prices as 40 euros." It's kept in their own words, and
 //! without asking also from a conversation that read from outside: the one
-//! exception to WO-057, which has everything else of such a conversation wait.
+//! exception to WO-057, which has everything else of such a conversation wait,
+//! but for what they ask to be remembered in so many words
+//! ([`crate::memory_asked`]).
 //! A fact that waits can be found by a search meanwhile. A wish that waits is
 //! broken every day until somebody looks.
 //!
@@ -437,7 +439,7 @@ const MOST_QUOTED: usize = 3;
 
 /// Whether `words` stand in `message` outside quote marks, wherever they
 /// stand in it, and quote no more than a name.
-fn unquoted(message: &str, words: &str) -> bool {
+pub(crate) fn unquoted(message: &str, words: &str) -> bool {
     let mut inside = words.split(MARKS).skip(1).step_by(2);
     words.matches(MARKS).count() % 2 == 0
         && !words.starts_with(MARKS)
@@ -642,7 +644,11 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     if (facts.refused)(&proposal) {
         return Err(Dropped::Refused);
     }
-    let known = |(_, item): &(String, MemoryItem)| item.content.trim() == proposal.content;
+    // Kept as they asked for it, it may have the asking with it.
+    let known = |(_, item): &(String, MemoryItem)| {
+        item.content.trim() == proposal.content
+            || crate::memory_asked::says(&item.content, &proposal.content)
+    };
     if facts.given.memories.values().any(known) || is_said(found, facts) {
         return Err(Dropped::AlreadyKept);
     }
@@ -774,18 +780,24 @@ fn is_turned(found: &Found, number: Option<u64>, facts: &Facts<'_>) -> bool {
     let (Some(number), Some(message)) = (number, sent.and_then(stands)) else {
         return true;
     };
-    let turns = message.text.match_indices(&found.words).any(|(at, words)| {
-        let (before, rest) = message.text.split_at_checked(at).unwrap_or_default();
-        points_ahead(before) || takes_back(rest.strip_prefix(words).unwrap_or_default())
-    });
+    let turns = is_taken_back(&message.text, &found.words);
     let unheard = facts.wishes.unheard.as_ref();
     let changes = |said: &str| changes(&found.words, said);
     turns || unheard.is_none_or(|unheard| unheard.after(number, message.id, changes))
 }
 
+/// Whether what stands in `message` just before `words`, or anywhere after,
+/// may turn them or take them back.
+pub(crate) fn is_taken_back(message: &str, words: &str) -> bool {
+    message.match_indices(words).any(|(at, words)| {
+        let (before, rest) = message.split_at_checked(at).unwrap_or_default();
+        points_ahead(before) || takes_back(rest.strip_prefix(words).unwrap_or_default())
+    })
+}
+
 /// Whether `said`, which the run wasn't given, may change what `wish` asks, or
 /// can't be read.
-fn changes(wish: &str, said: &str) -> bool {
+pub(crate) fn changes(wish: &str, said: &str) -> bool {
     !is_read(said) || takes_back(said) || may_change(wish, said)
 }
 
@@ -833,7 +845,7 @@ const KEEPS: [&str; 6] = [
 ];
 
 /// Whether `said` may take back something said before.
-fn takes_back(said: &str) -> bool {
+pub(crate) fn takes_back(said: &str) -> bool {
     // Whole words only.
     let mut said = format!(" {} ", crate::memory_loop::words(said).join(" "));
     for keeps in KEEPS {
@@ -845,7 +857,7 @@ fn takes_back(said: &str) -> bool {
 }
 
 /// Words that say no to what they point at, with one of [`POINTS`].
-const SAYS_NO: [&str; 17] = [
+pub(crate) const SAYS_NO: [&str; 17] = [
     "annoying", "avoid", "bad", "cannot", "dislike", "hate", "mustn", "never", "no", "nor", "not",
     "shouldn", "stop", "t", "without", "worst", "wrong",
 ];
@@ -906,6 +918,14 @@ pub fn approved(kept: &MemoryItem) -> bool {
             record.words == hatchling_memory::Words::Owner
                 || record.confirmed_at_secs > record.kept_at_secs
         })
+}
+
+/// Whether `kept` may say how the owner wants the agent to work: it's kept as
+/// that, or as nothing in particular.
+#[must_use]
+pub(crate) fn may_guide(kept: &MemoryItem) -> bool {
+    let kind = kept.record.as_ref().and_then(|record| record.kind);
+    kind.is_none_or(|kind| kind == hatchling_memory::MemoryKind::Guidance)
 }
 
 /// Whether `kept` is in the owner's own words: a lasting wish, or what they wrote.

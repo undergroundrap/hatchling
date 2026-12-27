@@ -81,7 +81,7 @@ fn keep(config: &Config, key: &dyn OpensStores, content: &str) -> String {
         in_chat(),
         true,
     );
-    let MemoryResult::Kept { id } = kept else {
+    let MemoryResult::Kept { id, .. } = kept else {
         unreachable!("{kept:?}");
     };
     id

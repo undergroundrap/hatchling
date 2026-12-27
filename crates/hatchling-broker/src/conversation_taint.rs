@@ -229,6 +229,9 @@ struct Run {
     /// Its session went on before the chat had noted what it was given
     /// ([`Runs::unsure`]).
     unsure: bool,
+    /// How many forgets were noted before it was given its message
+    /// ([`Runs::forgot`]).
+    turn: u64,
 }
 
 /// What the chat registers a run with ([`Runs::begun`]).
@@ -242,6 +245,9 @@ pub struct Given<'a> {
     pub told: bool,
     /// The owner's messages it was given.
     pub said: &'a [String],
+    /// The one it answers, as they sent it, when nothing says that it may not
+    /// be all their own words.
+    pub answers: Option<&'a str>,
     /// What it was given, or its conversation has, that isn't the owner's own
     /// words, whatever it looks like.
     pub held: &'a [String],
@@ -272,6 +278,7 @@ impl Run {
             told: Told::Nothing,
             said: crate::said::InRun::default(),
             unsure: false,
+            turn: 0,
         }
     }
 
@@ -429,6 +436,11 @@ pub struct Runs {
     most: usize,
     early: Vec<Run>,
     described: Described,
+    /// How many forgets were noted.
+    turn: u64,
+    /// The last forget of each owner, by where their records are: the
+    /// broker's one.
+    forgets: std::collections::BTreeMap<std::path::PathBuf, u64>,
 }
 
 impl Default for Runs {
@@ -454,6 +466,8 @@ impl Runs {
                 texts: Vec::new(),
                 known: true,
             },
+            turn: 0,
+            forgets: std::collections::BTreeMap::new(),
         }
     }
 
@@ -475,6 +489,7 @@ impl Runs {
         self.registered.push(Run {
             earlier: tainted,
             files,
+            turn: self.turn,
             ..run
         });
     }
@@ -492,6 +507,37 @@ impl Runs {
         for text in given.held {
             self.held(cell, text);
         }
+        if let (Some(run), Some(text)) = (self.said(cell), given.answers) {
+            run.answers(text);
+        }
+    }
+
+    /// The owner's message that the run in `cell` answers, as they sent it,
+    /// and those it was given since: none when the chat didn't register it, or
+    /// the message may hold somebody else's words.
+    #[must_use]
+    pub fn answering(&self, cell: &str) -> Option<(String, Vec<String>)> {
+        let run = self.registered.iter().find(|run| run.cell == cell)?;
+        let (message, since) = run.said.answering()?;
+        Some((message.to_owned(), since.to_vec()))
+    }
+
+    /// The `owner`, by where their records are, had something forgotten, or said
+    /// no to it: what the message a run answers asks to have kept may be that
+    /// very thing, so none has anything kept from here on by asking for it
+    /// ([`Self::forgot_since`]).
+    pub fn forgot(&mut self, owner: std::path::PathBuf) {
+        self.turn = self.turn.saturating_add(1);
+        self.forgets.insert(owner, self.turn);
+    }
+
+    /// Whether the `owner`, by where their records are, had something forgotten
+    /// since the run in `cell` was given its message, or it isn't known.
+    #[must_use]
+    pub fn forgot_since(&self, cell: &str, owner: &std::path::Path) -> bool {
+        let run = self.registered.iter().find(|run| run.cell == cell);
+        let forgot = self.forgets.get(owner);
+        run.is_none_or(|run| forgot.is_some_and(|forgot| *forgot > run.turn))
     }
 
     /// The run in `cell` was answered before the chat had noted what it was
@@ -777,6 +823,23 @@ pub fn unheld(cell: &str) {
 /// the chat didn't register.
 pub fn said<T>(cell: &str, with: impl FnOnce(&mut crate::said::InRun) -> T) -> Option<T> {
     shared().said(cell).map(with)
+}
+
+/// [`Runs::answering`], of the broker's own.
+#[must_use]
+pub fn answering(cell: &str) -> Option<(String, Vec<String>)> {
+    shared().answering(cell)
+}
+
+/// [`Runs::forgot`], of the broker's own.
+pub fn forgot(owner: std::path::PathBuf) {
+    shared().forgot(owner);
+}
+
+/// [`Runs::forgot_since`], of the broker's own.
+#[must_use]
+pub fn forgot_since(cell: &str, owner: &std::path::Path) -> bool {
+    shared().forgot_since(cell, owner)
 }
 
 /// [`Runs::from_paste`], of the broker's own.
@@ -1271,6 +1334,7 @@ mod tests {
                     files: false,
                     told,
                     said: &[own.clone(), String::from(paste)],
+                    answers: Some(&own),
                     held: std::slice::from_ref(&others),
                 },
             );

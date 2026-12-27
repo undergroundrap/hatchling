@@ -312,6 +312,20 @@ pub fn whole_sentences(message: &str, words: &str) -> bool {
         .any(|(at, _)| starts.contains(&at) && ends.contains(&at.saturating_add(words.len())))
 }
 
+/// The whole sentences of `message`, in order, each with where it starts.
+#[must_use]
+pub fn sentences(message: &str) -> Vec<(usize, &str)> {
+    let (starts, ends) = edges(message);
+    let starts: std::collections::BTreeSet<usize> = starts.into_iter().collect();
+    starts
+        .into_iter()
+        .filter_map(|start| {
+            let end = ends.iter().filter(|end| **end > start).min()?;
+            Some((start, message.get(start..*end)?))
+        })
+        .collect()
+}
+
 /// The neighbouring whole sentences of `message` that `quote` stands in, each
 /// time it does.
 #[must_use]

@@ -717,7 +717,7 @@ fn proposes(
 
 /// The record of what `kept` says was kept at once.
 fn record_of(owner: &Owner, kept: &MemoryResult) -> hatchling_memory::KeptRecord {
-    let MemoryResult::Kept { id } = kept else {
+    let MemoryResult::Kept { id, .. } = kept else {
         unreachable!("it wasn't kept at once");
     };
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();

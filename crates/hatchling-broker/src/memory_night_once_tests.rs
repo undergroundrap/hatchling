@@ -202,6 +202,47 @@ fn only_the_run_it_was_said_to_may_say_it_in_other_words() {
     }
 }
 
+/// Kept at once as the owner asked for it in so many words, a wish isn't kept
+/// again by the night, however much of the sentence that finds: the asking with
+/// it, or without.
+#[test]
+fn asked_for_and_kept_a_wish_isnt_kept_again() {
+    let before = "Always give me temperatures in Celsius.";
+    let both = format!("{before} Please remember that.");
+    let one = "Please remember that you always give me temperatures in Celsius.";
+    for (at, (message, found)) in [(one, one), (both.as_str(), before), (&both, &both)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut owner = Owner::new(&format!("once-asked-for-{at}"));
+        owner.sends_to(FIRST, message, SAID);
+        let kept = crate::memory_proposal::check_owners(message, MemoryKind::Guidance).unwrap();
+        let when = u64::try_from(SAID + 9).unwrap();
+        let record =
+            KeptRecord::automatic(Some(FIRST.to_owned()), Some(String::from("local")), when);
+        crate::memory_keep::keep_as(&owner.config, &kept, record, SAID + 9, None).unwrap();
+        owner.new_conversation();
+        let applied = owner.night(0, &[found], "run-1");
+        let came = (applied.kept, applied.waiting, applied.reasons.known);
+        assert_eq!(came, (0, 0, 1), "{at}");
+        assert_eq!(owner.keeps(&[message]), [1], "{at}");
+    }
+}
+
+/// What's said beside the asking isn't kept with what's there: found with it, it
+/// goes on.
+#[test]
+fn asked_for_and_kept_what_is_said_beside_it_goes_on() {
+    let kept = "Prices go in euros.";
+    let found = "Please remember that prices go in euros. Never write dollars.";
+    let mut owner = Owner::new("once-asked-beside");
+    owner.sends_to(FIRST, found, SAID);
+    owner.run_keeps(SECOND, kept, SAID - 100, None);
+    let applied = owner.night(0, &[found], "run-1");
+    assert_eq!(applied.reasons.known, 0);
+    assert_eq!(applied.kept + applied.waiting, 1);
+}
+
 /// Two wishes in one message, of which the run kept the first: the second is
 /// kept at night, and the first isn't kept again.
 #[test]

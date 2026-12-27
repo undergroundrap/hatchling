@@ -58,11 +58,11 @@ export function memoryModeToggle(ctx: AppContext, after: () => void): HTMLElemen
         return null;
     return h('div', { class: 'settings-group memory-mode' }, toggle('Keep what you tell it automatically', mode === 'automatic', (automatic) => {
         void port.setMode(automatic).then((result) => { ctx.toast(result.message, !result.ok); after(); });
-    }, 'At once, from a conversation that read nothing from outside, at most 20 a day, each said in the chat. Off, the agent asks you first every time.'));
+    }, 'At once, at most 20 a day, each said in the chat. From a conversation that read something from outside, only your own sentence, when you ask in so many words: “please remember that”. Off, the agent asks you first every time.'));
 }
 /** The page's intro, by the mode the broker said; none said, neither mode's. */
 const INTRO: Readonly<Record<MemoryModeView, string>> = {
-    automatic: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here, and edit what’s yours.',
+    automatic: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Ask it to remember something in so many words, and your own are kept all the same. Forget anything here, and edit what’s yours.',
     ask: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here, and edit what’s yours.',
     unread: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. Forget anything here, and edit what’s yours.',
     off: 'What the agent is given in every chat and scheduled run, but for side chats you keep separate. Forget anything here, and edit what’s yours.',
