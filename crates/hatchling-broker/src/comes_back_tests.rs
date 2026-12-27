@@ -129,6 +129,26 @@ fn a_deleted_chat_comes_back_once_and_empty_for_what_was_kept() {
     }
 }
 
+/// One that's back takes nothing from another that's still away: that one keeps
+/// the name it comes back by.
+#[test]
+fn one_that_is_back_leaves_another_its_name() {
+    let (config, _scratch, key) = kept("back-other");
+    let echoes = together(0x1495_ff00);
+    let mut broker = Broker::started(&config, &key);
+    for id in ["one", "two"] {
+        let chat = taxes(&broker, Shared, &[id]);
+        broker.sides.remove(&chat, &[]).unwrap();
+    }
+    broker.settle(&echoes);
+    let names = || ["one", "two"].map(|id| asked_of(&broker, id).deleted);
+    let called = Some(String::from("Taxes"));
+    assert_eq!(names(), [called.clone(), called.clone()]);
+    let back = asked_of(&broker, "one").chat_id;
+    store_of(&broker).chat_is_back(&back).unwrap();
+    assert_eq!(names(), [None, called]);
+}
+
 /// How it shared is kept with the schedule. When that isn't there, as with one
 /// deleted before it was kept, it's a separate chat: none shares by mistake.
 #[test]
