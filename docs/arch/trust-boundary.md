@@ -696,12 +696,14 @@ was whole among them.
   routes messages, enforces grants, and serves the local API.
   The broker never executes untrusted code directly.
 - **The vault.** Stores secrets (API keys, credentials).
-  No secret reaches the model, and no cell can read one: a fetch is
-  refused whatever a grant says, and the egress proxy substitutes
-  the real credential at the boundary. One named exception: a saved
-  sign-in's password enters the browser's cell at the moment it
-  fills a login. That's because something has to type it, not
-  because that cell is trusted, and it extends to nothing else.
+  No cell can read one: a fetch is refused whatever a grant says,
+  and the egress proxy substitutes the real credential at the
+  boundary. So the agent has no key of yours to send its model.
+  What you type in the chat, and what the agent reads, does go to
+  the model you chose. One named exception: a saved sign-in's
+  password enters the browser's cell at the moment it fills a
+  login. That's because something has to type it, not because that
+  cell is trusted, and it extends to nothing else.
 - **The owner.** You. You can inspect everything: cell contents,
   broker state, vault metadata, audit logs. There is no seal
   against the owner.
