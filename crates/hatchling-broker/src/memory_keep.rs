@@ -501,7 +501,7 @@ fn propose_from(
         if let Some(bare) = bare {
             leave_out(&mut proposal, &bare);
         }
-        return keep_at_once(config, &proposal, &from, now);
+        return keep_at_once((config, key), &proposal, &from, now);
     }
     if automatic && !clean {
         // Words the owner didn't say are named to the agent once (#1110).
@@ -691,8 +691,11 @@ pub fn keep(
 ///
 /// Not once the chat it was asked in is deleted (WO-078): looked at again
 /// right before it's written, with nothing left to wait for.
+///
+/// What waits on the Memory page and says the same goes from there (#1511): that
+/// page is for what every chat shares, so not when it's one chat's own.
 fn keep_at_once(
-    config: &Config,
+    (config, key): (&Config, Option<&dyn hatchling_vault::OpensStores>),
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
     now: u64,
@@ -705,6 +708,14 @@ fn keep_at_once(
     }
     let kept = keep_alone(config, proposal, record, now, None);
     drop(correcting);
+    if let (Ok(_), Some(key), None) = (&kept, key, &config.memory.own) {
+        let kept = NowKept {
+            content: &proposal.content,
+            guides: proposal.kind == hatchling_memory::MemoryKind::Guidance,
+            its_run: None,
+        };
+        no_longer_waits(config, key, &kept);
+    }
     match kept {
         Ok(keeping) => {
             let said = said(config.memory.place(), &proposal.content, &keeping);
@@ -990,19 +1001,59 @@ fn waits_to_keep(item: &hatchling_core::ui::ReviewItem, content: &str) -> bool {
         && same_words(&item.change, content)
 }
 
-/// Takes what waits for the owner to have `content` kept off their Memory page,
-/// as it's kept now: there's nothing left to decide. One that would replace a
-/// memory stays, as that isn't done.
+/// What's kept now, as [`no_longer_waits`] weighs it.
+pub(crate) struct NowKept<'a> {
+    /// Its words.
+    pub content: &'a str,
+    /// Whether it's how the owner wants the agent to work.
+    pub guides: bool,
+    /// The run that answered the message it's from, when that's known.
+    pub its_run: Option<&'a crate::memory_wish::ItsRun>,
+}
+
+impl NowKept<'_> {
+    /// Whether it says what `item` waits to have kept (#1511): the same words,
+    /// or, both `guidance`, the same by [`crate::memory_once`], which holds an ask
+    /// of the run that answered the same message to less. "The owner is German."
+    /// waits on, whatever is kept of "Always answer in German."
+    fn says(
+        &self,
+        item: &hatchling_core::ui::ReviewItem,
+        guidance: impl Fn(&hatchling_core::ui::ReviewItem) -> bool,
+    ) -> bool {
+        let asked_by = |run: &str| {
+            crate::review_queue::askers(&item.evidence)
+                .iter()
+                .any(|asked| asked.run.as_deref() == Some(run))
+        };
+        let says = || {
+            crate::memory_once::same(&item.change, self.content)
+                || self.its_run.is_some_and(|run| {
+                    asked_by(&run.id)
+                        && crate::memory_once::is_all_in(self.content, &item.change, &run.said)
+                })
+        };
+        waits_to_keep(item, self.content) || (self.guides && says() && guidance(item))
+    }
+}
+
+/// Takes what waits for the owner to have what's in `kept` kept off their Memory
+/// page, as it's kept now: there's nothing left to decide. One that would
+/// replace a memory stays, as that isn't done.
 pub(crate) fn no_longer_waits(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
-    content: &str,
+    kept: &NowKept<'_>,
 ) {
     let scheduler = &config.scheduler.owners();
     let items = crate::review_queue::list(scheduler, key).unwrap_or_default();
+    let guidance = |item: &hatchling_core::ui::ReviewItem| {
+        waiting(scheduler, key, &item.item_id)
+            .is_some_and(|asked| asked.proposal.kind == hatchling_memory::MemoryKind::Guidance)
+    };
     let done = items
         .iter()
-        .filter(|item| item.target.is_none() && waits_to_keep(item, content));
+        .filter(|item| item.target.is_none() && kept.says(item, guidance));
     for item in done {
         if let Err(error) = crate::review_queue::mark_stale(scheduler, key, &item.item_id) {
             tracing::error!(%error, "a memory that waited, and is kept now, couldn't be taken off the Memory page");

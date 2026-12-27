@@ -76,6 +76,7 @@ fn keep(number: u64, verdict: Verdict) -> Judged {
         proposal: None,
         said_at: None,
         stead: None,
+        its_run: None,
     }
 }
 
@@ -196,6 +197,7 @@ fn a_dropped_claim_says_why_as_the_page_does() {
         (Dropped::Secret, Some(LoopLeftWhy::Secret)),
         (Dropped::Unfit, Some(LoopLeftWhy::Unfit)),
         (Dropped::AlreadyKept, None),
+        (Dropped::SaidTwice, None),
         (Dropped::TooMany, None),
         (Dropped::LeftForClean, None),
     ];
