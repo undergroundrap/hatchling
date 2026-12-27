@@ -35,6 +35,10 @@ Each night the memory loop says of each message of yours what it made of it. A l
 
 **A lasting wish** ("From now on write prices as 40 euros") is kept in your exact words, and Hatchling says so in the chat with **Forget**. It waits on this page for you instead when it may be only for a time ("until Friday", "for now"), isn't in English, or when something you said just before it or later may change it. In the list it says when you said it. One that a memory says already isn't kept again: the nightly run counts it as remembered already, and what waited here for the same goes. Two wishes that may not go together both stay, and the notice names the other one. Only what you say in the main chat is read for one, not in a side chat.
 
+## What isn't on this page
+
+When the agent asks to schedule something and you answer the card, the chat it asked in keeps a note of what came of it for the agent's next answers there, so it doesn't ask you again for what you declined. That's no memory, so it isn't counted here: it's kept for a week at most, "New conversation" ends it, and what you forget here goes from it too, when it says it.
+
 ## The tidy card
 
 Once your memory holds more than three times what a run is shown, the memory loop puts a card on this page after its run: **Memories you might not need**. It lists up to 20, each with why:

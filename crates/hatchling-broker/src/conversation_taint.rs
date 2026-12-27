@@ -788,6 +788,11 @@ fn shared() -> std::sync::MutexGuard<'static, Runs> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What `looks` finds in the broker's own.
+pub(crate) fn with<T>(looks: impl FnOnce(&Runs) -> T) -> T {
+    looks(&shared())
+}
+
 /// [`Runs::began`], of the broker's own.
 pub fn began(cell: &str, tainted: bool, files: bool) {
     shared().began(cell, tainted, files);

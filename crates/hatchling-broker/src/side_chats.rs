@@ -318,6 +318,18 @@ impl ConversationStore<'_> {
         Some(chat.memory == ChatMemory::Separate)
     }
 
+    /// Whether the side chat `id` is there, not being removed, and kept as
+    /// `apart` says.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    pub(super) fn is_there_as(vault: &Entries<'_>, id: &str, apart: bool) -> Result<bool, String> {
+        let mut chats = Self::list_in(vault)?.chats.into_iter();
+        let chat = chats.find(|chat| chat.id == id && !chat.going);
+        Ok(chat.is_some_and(|chat| (chat.memory == ChatMemory::Separate) == apart))
+    }
+
     /// The side chats there are, those being removed too, in the order they
     /// were opened.
     ///

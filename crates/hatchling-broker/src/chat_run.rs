@@ -1607,7 +1607,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     |_| one.at.clone(),
                     hatchling_scheduler::clock::machine_stamp,
                 );
-                ScheduleSaid::new(at, one.asked.as_deref(), &one.text)
+                // Hatchling's own is a note for runs: no other is given.
+                ScheduleSaid::new(at, one.asked.as_deref(), &one.text).noted(one.notice)
             })
             .collect();
         // The rest is never given, so it says nothing of the conversation.

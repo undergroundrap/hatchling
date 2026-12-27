@@ -696,3 +696,43 @@ fn whats_set_aside_is_given_to_no_run_and_that_is_said_once() {
     assert_eq!(held(&store), ["rain"]);
     assert!(!store.sets_said_aside().unwrap(), "neither could be");
 }
+
+/// A note of what became of a schedule asked for in the chat is its next runs'
+/// alone (#1494): the owner is shown it by no restart, and an app that's sent
+/// what schedules said settles none of it. Set aside, it's given to none, which
+/// is said as of any that could be.
+#[test]
+fn a_note_for_runs_is_given_and_never_shown() {
+    let (dir, key) = fresh("note");
+    let store = ConversationStore::at(&dir.0, &key);
+    let note = Said {
+        notice: true,
+        asked: Some(String::from("the dentist")),
+        ..answer("The owner said no.", 0)
+    };
+    assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    let rain = store.hold_unseen(&answer("rain", 7)).unwrap();
+    let given = || store.schedules_said().unwrap();
+    // Oldest first, though the note was kept first.
+    let texts: Vec<_> = given().into_iter().map(|said| said.text).collect();
+    assert_eq!(texts, ["rain", "The owner said no."]);
+    assert_eq!(
+        (held(&store), told(&store)),
+        (vec![String::from("rain")], vec![])
+    );
+    store.seen(&[rain]).unwrap();
+    assert_eq!(told(&store), ["rain"]);
+    assert_eq!(given().len(), 2);
+    let bus = Bus::starting_at(1);
+    show(&bus, &store.unseen().unwrap());
+    let all: Vec<_> = shown(&bus).into_iter().map(|(.., text)| text).collect();
+    assert_eq!(all, [TOLD, "rain"]);
+
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("rain"))
+        .unwrap();
+    assert_eq!(given(), [note]);
+    assert!(store.sets_said_aside().unwrap(), "it could be given");
+    assert_eq!(given(), []);
+    assert!(!store.sets_said_aside().unwrap(), "it can't be now");
+}

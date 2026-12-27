@@ -33,6 +33,7 @@ use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
 use crate::prices::{Offered, Told};
+use crate::schedule_told::AskedBy;
 use crate::secrets::Secrets;
 use crate::{
     CellConfig, Config, EgressConfig, Error, SkillRuntime, Skills, VaultConfig, bind_listener,
@@ -1539,6 +1540,9 @@ fn proposed(
     task: &str,
     script: Option<&str>,
 ) -> ScheduleResult {
+    // What becomes of it is told the chat's next runs as this one is now.
+    let by = AskedBy::now(config, web.cell().map(CellId::as_str));
+    let _asks = crate::approval_board::board(config).asks_as(web.task(), by);
     let Some(path) = script else {
         return crate::schedule_proposals::propose(
             (config, key),
@@ -6250,6 +6254,74 @@ mod run_record_tests {
             .collect();
         let read = "it had read from outside: what an earlier run in this conversation read, or files sent in to it. What it read could be steering this request.";
         assert_eq!(marks, [None, Some(String::from(read))]);
+    }
+
+    /// What becomes of a schedule is told as of the run that asked for it, as
+    /// the broker knows it when it asks (#1494): a chat's, with its
+    /// conversation, and a schedule's. One that had read from outside by then,
+    /// or isn't known, isn't clean.
+    #[test]
+    fn a_schedule_is_asked_for_by_the_run_the_broker_knows() {
+        use crate::approval_board::Approved;
+        let dir = crate::api_auth::tests::scratch("serve-asked-by");
+        let chat = chat_run_config(&dir.0);
+        let mut later = chat_run_config(&dir.0);
+        later.web.attended = false;
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let board = crate::approval_board::board(&chat);
+        let asks = |config: &Config, cell: &str| {
+            let task = format!("Look, says {cell}.");
+            let op = SessionRequest::Schedule(ScheduleOp::Propose {
+                timing: String::from("daily"),
+                value: String::from("07:30"),
+                task: task.clone(),
+                script: None,
+            });
+            let op = serde_json::to_vec(&op).unwrap();
+            with_session((config, &key, &hub), cell, &HeldHit::default(), |agent| {
+                write_frame(agent, &op).unwrap();
+                let _answer = read_frame(agent).unwrap();
+            });
+            // The newest of this task: an earlier session's may wait too.
+            let asked = std::cell::RefCell::new(Vec::new());
+            let _any = board.approvals().any_waits(0, |_, run| {
+                if let Approved::Schedule(it) = run {
+                    if it.task == task {
+                        asked.borrow_mut().push(it.by.clone());
+                    }
+                }
+                false
+            });
+            asked.into_inner()
+        };
+        let clean = "run-0000000000000000000000001494a001";
+        let read = "run-0000000000000000000000001494a002";
+        for (cell, had_read) in [(clean, false), (read, true)] {
+            crate::conversation_taint::began(cell, had_read, false);
+            crate::follow_ups::began(cell, &hub, 7);
+        }
+        let of = |clean| AskedBy::chats(Some((hub.clone(), 7)), clean);
+        assert_eq!(asks(&chat, clean), [of(true)]);
+        assert_eq!(asks(&chat, read), [of(false)]);
+        for cell in [clean, read] {
+            let _ = crate::follow_ups::ended(cell);
+            let _ = crate::conversation_taint::ended(cell);
+        }
+
+        let of_schedule = "run-0000000000000000000000001494a003";
+        let request = hatchling_scheduler::RunRequest {
+            depth: 0,
+            by: hatchling_scheduler::TaskBy::Owner,
+            ..crate::run_launcher::tests::request(Vec::new())
+        };
+        crate::outside_reads::began(of_schedule, &request);
+        assert_eq!(asks(&later, of_schedule), [AskedBy::later(true)]);
+        let unknown = "run-0000000000000000000000001494a004";
+        assert_eq!(asks(&later, unknown), [AskedBy::later(false)]);
+        let let_go = "run-0000000000000000000000001494a005";
+        assert_eq!(asks(&chat, let_go), [AskedBy::chats(None, false)]);
+        assert_eq!(AskedBy::now(&later, None), AskedBy::default());
     }
 
     /// Only a chat can put a script on a schedule to the owner (WO-079), or

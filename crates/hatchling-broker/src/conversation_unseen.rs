@@ -29,6 +29,10 @@
 //! - **A new conversation the owner starts** removes them with the rest. One
 //!   that starts because the conversation couldn't be read doesn't.
 //!
+//! - **What became of a schedule asked for in the chat is a note for its next
+//!   runs** ([`ConversationStore::note_for_runs`], #1494): a notice among those
+//!   told. The app has said it already, so it's shown by none of this.
+//!
 //! Each chat has its own (#1494), as a schedule is answered in the chat it was
 //! asked in. The chat's own answers aren't here: the conversation keeps those.
 
@@ -89,7 +93,8 @@ pub struct Said {
     pub run: Option<String>,
     /// What was said.
     pub text: String,
-    /// What the schedule was asked, when that's known (#1506).
+    /// What the schedule was asked, when that's known (#1506): of one that was
+    /// asked for, what the run that did wrote.
     #[serde(default)]
     pub asked: Option<String>,
     /// Whether it may hold words from outside the owner's own
@@ -110,10 +115,11 @@ impl Said {
     }
 
     /// Whether a run of the chat it was said in may be told of it at `now`:
-    /// not a notice of Hatchling's own, nor one said there `aside`, nor one
-    /// past its week.
+    /// not one said there `aside`, nor one past its week. Nor a notice of
+    /// Hatchling's own that no app was sent: one among those told is a note
+    /// for runs.
     fn is_for_a_run(&self, now: Timestamp) -> bool {
-        !self.notice && !self.aside && !is_past(self, now)
+        !self.aside && !is_past(self, now)
     }
 }
 
@@ -252,6 +258,47 @@ impl ConversationStore<'_> {
         })
     }
 
+    /// Keeps `note`, Hatchling's own of what became of a schedule asked for in
+    /// this chat, for its next runs: whether it did. The app isn't shown it.
+    ///
+    /// Asked for by a run of the chat's own in `conversation`, its hub's and
+    /// its number, it's kept only while that's open. In a side chat, only while
+    /// that's kept as it was when it was asked for, separate or not, as
+    /// `asked_apart` says.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be kept.
+    pub(crate) fn note_for_runs(
+        &self,
+        note: &Said,
+        conversation: Option<(&LocalHub, u64)>,
+        asked_apart: bool,
+    ) -> Result<bool, String> {
+        // A new conversation, a delete and a change of what's shared each hold
+        // this, so none comes between the look and the write.
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        // A closed one keeps its number, and a chat may have come back since.
+        if conversation
+            .is_some_and(|(hub, sent_in)| hub.is_closed() || hub.conversation() != sent_in)
+        {
+            return Ok(false);
+        }
+        if let Some(id) = &self.side {
+            if !Self::is_there_as(&self.install()?, id, asked_apart)? {
+                return Ok(false);
+            }
+        }
+        let vault = self.vault()?;
+        // A number of the list's own, so what an app is sent never settles it.
+        let mut list = Self::unseen_list(&vault)?;
+        let number = list.next;
+        list.next = number.saturating_add(1);
+        Self::write_json(&vault, LIST, &list)?;
+        Self::keep_told(&vault, number, note)?;
+        Ok(true)
+    }
+
     /// Keeps `said`, which an app was sent, as `number`: the oldest goes past
     /// the most kept.
     fn keep_told(vault: &Entries<'_>, number: u64, said: &Said) -> Result<(), String> {
@@ -383,15 +430,15 @@ impl ConversationStore<'_> {
         let told = Self::told_list(vault)?.kept.into_iter();
         let unseen = Self::unseen_list(vault)?.kept.into_iter();
         let names = told
-            .map(|(_, slot)| told_entry(slot))
-            .chain(unseen.map(|(_, slot)| entry(slot)));
+            .map(|(_, slot)| (told_entry(slot), true))
+            .chain(unseen.map(|(_, slot)| (entry(slot), false)));
         let mut any = false;
-        for name in names {
+        for (name, is_told) in names {
             // One that never reads is given to none already.
             let Some(Ok(mut said)) = Self::read_json::<Said>(vault, &name)? else {
                 continue;
             };
-            any |= said.is_for_a_run(now);
+            any |= (is_told || !said.notice) && said.is_for_a_run(now);
             if !said.aside {
                 said.aside = true;
                 Self::write_json(vault, &name, &said)?;
@@ -408,8 +455,10 @@ impl ConversationStore<'_> {
 
     /// What schedules said in the chat's conversation open now, oldest first
     /// (#1506): what no app was sent yet, and what one was, as long as it's
-    /// kept. Hatchling's own notices aren't among them, nor what was said there
-    /// aside ([`Said::aside`]), nor what the owner had forgotten since.
+    /// kept, with the notes of what became of the schedules asked for there
+    /// ([`Self::note_for_runs`]). Hatchling's other notices aren't among them,
+    /// nor what was said there aside ([`Said::aside`]), nor what the owner had
+    /// forgotten since.
     ///
     /// # Errors
     ///
@@ -431,13 +480,16 @@ impl ConversationStore<'_> {
                 continue;
             }
             match Self::read_whole::<Said>(&vault, &entry(*slot)) {
-                Ok(Some(one)) if one.is_for_a_run(now) => said.push(one),
+                Ok(Some(one)) if !one.notice && one.is_for_a_run(now) => said.push(one),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%error, number, "what a schedule said can't be read: the chat's run isn't told of it");
                 }
             }
         }
+        // A note is among those told at once, before what was said earlier and
+        // no app was sent yet.
+        said.sort_by_key(|one| one.at.parse::<Timestamp>().ok());
         Ok(said)
     }
 
@@ -549,6 +601,7 @@ impl ConversationStore<'_> {
         unseen.told = Self::told_before(&vault, &numbers, Timestamp::now())
             .inspect_err(|error| tracing::warn!(%error, "what an app was sent can't be read"))
             .unwrap_or_default();
+        unseen.told.retain(|said| !said.notice);
         Ok(unseen)
     }
 

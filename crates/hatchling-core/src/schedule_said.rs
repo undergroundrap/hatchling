@@ -1,5 +1,8 @@
 //! What the owner's schedules said in the chat, as a chat run is told it
 //! (#1506): so the owner can answer one right there.
+//!
+//! Beside them, what became of a schedule that a run asked for there (#1494),
+//! once the owner decided or their time ran out: a note of Hatchling's own.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,9 @@ pub const MOST_OF_ALL: usize = 6 * 1024;
 /// What JSON adds to one: its braces, its names and its quotes, at most.
 const AROUND: usize = 40;
 
+/// What it adds to a note.
+const NOTED: usize = 12;
+
 /// What ends one that was cut.
 const CUT: &str = " [cut here]";
 
@@ -31,11 +37,25 @@ const CUT: &str = " [cut here]";
 pub struct ScheduleSaid {
     /// When, on the owner's machine, in words.
     pub at: String,
-    /// What the schedule was asked to do, when that's known.
+    /// Whether it's Hatchling's own note of what became of a schedule asked
+    /// for in the chat. That's said here alone: what a schedule said may claim
+    /// anything.
+    #[serde(default, skip_serializing_if = "is_no_note")]
+    pub note: bool,
+    /// What the schedule was asked to do, when that's known: a run's words, of
+    /// one asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<String>,
     /// What it said.
     pub text: String,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde gives a field by reference"
+)]
+const fn is_no_note(note: &bool) -> bool {
+    !*note
 }
 
 impl ScheduleSaid {
@@ -45,9 +65,16 @@ impl ScheduleSaid {
     pub fn new(at: String, asked: Option<&str>, text: &str) -> Self {
         Self {
             at,
+            note: false,
             asked: asked.map(|asked| cut(asked, MOST_ASKED)),
             text: cut(text, MOST_OF_ONE),
         }
+    }
+
+    /// The same, as Hatchling's own note if `note`.
+    #[must_use]
+    pub fn noted(self, note: bool) -> Self {
+        Self { note, ..self }
     }
 
     /// The bytes it takes in JSON, or a few more.
@@ -56,7 +83,10 @@ impl ScheduleSaid {
         let asked = self.asked.as_deref().map_or(0, escaped);
         [escaped(&self.at), asked, escaped(&self.text)]
             .into_iter()
-            .fold(AROUND, usize::saturating_add)
+            .fold(
+                if self.note { AROUND + NOTED } else { AROUND },
+                usize::saturating_add,
+            )
     }
 }
 
@@ -182,11 +212,23 @@ mod tests {
             let said = [
                 one(text),
                 ScheduleSaid::new(String::from("now"), None, text),
+                one(text).noted(true),
             ];
             let raw = serde_json::to_string(&said).unwrap();
             assert!(raw.len() <= bytes(&said) + said.len() + 1, "{raw}");
             assert_eq!(parse(&raw).unwrap(), said);
         }
+    }
+
+    /// Only a note says that it's one, and counts what that takes.
+    #[test]
+    fn only_a_note_is_marked_as_one() {
+        let [said, note] = [false, true].map(|note| one("it's Hatchling's").noted(note));
+        let raw = |one: &ScheduleSaid| serde_json::to_string(one).unwrap();
+        assert!(!raw(&said).contains("note"));
+        assert!(raw(&note).contains(r#""note":true"#));
+        assert_eq!(raw(&note).len() - raw(&said).len(), NOTED);
+        assert_eq!(note.bytes() - said.bytes(), NOTED);
     }
 
     /// Never more than the broker sends.
