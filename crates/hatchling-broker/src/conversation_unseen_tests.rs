@@ -697,6 +697,68 @@ fn whats_set_aside_is_given_to_no_run_and_that_is_said_once() {
     assert!(!store.sets_said_aside().unwrap(), "neither could be");
 }
 
+/// How many entries of those told are on the disk, by their names, whichever
+/// slots there are.
+fn told_files(dir: &std::path::Path) -> usize {
+    let files = std::fs::read_dir(dir).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.contains("told-at-")).count()
+}
+
+/// Notes for runs and what an app was sent are held to a number each, so
+/// neither takes a place of the other (#1505): the owner may not have seen what
+/// an app was sent. A forget and a new conversation reach both.
+#[test]
+fn notes_take_no_place_of_what_an_app_was_sent() {
+    let (dir, key) = fresh("note-places");
+    let store = ConversationStore::at(&dir.0, &key);
+    let tells = |text: String| {
+        let number = store.hold_unseen(&answer(&text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    };
+    let notes = |text: String| {
+        let note = Said {
+            notice: true,
+            ..answer(&text, 0)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    };
+    let all = |kind: &str, from: usize| -> Vec<String> {
+        (from..from + MOST_TOLD)
+            .map(|at| format!("{kind} {at}"))
+            .collect()
+    };
+    let for_runs = || -> Vec<String> {
+        let said = store.schedules_said().unwrap().into_iter();
+        let notes = said.filter(|said| said.notice);
+        notes.map(|said| said.text).collect()
+    };
+    notes(String::from("note first"));
+    for at in 0..MOST_TOLD {
+        tells(format!("answer {at}"));
+    }
+    assert_eq!(for_runs(), ["note first"], "answers take none of a note's");
+    for at in 0..MOST_TOLD + 2 {
+        notes(format!("note {at}"));
+    }
+    assert_eq!(told(&store), all("answer", 0));
+    assert_eq!(for_runs(), all("note", 2));
+    tells(format!("answer {MOST_TOLD}"));
+    assert_eq!(told(&store), all("answer", 1));
+    assert_eq!(for_runs(), all("note", 2));
+    assert_eq!(told_files(&dir.0), 2 * MOST_TOLD, "what went left its slot");
+
+    store
+        .forget_told(ToldIn::Every, |text| text.ends_with('4'))
+        .unwrap();
+    let left = (told(&store), for_runs());
+    assert_eq!((left.0.len(), left.1.len()), (MOST_TOLD - 1, MOST_TOLD - 1));
+    assert_eq!(told_files(&dir.0), 2 * MOST_TOLD - 2);
+    store.start_new(|| {}).unwrap();
+    assert_eq!((told(&store), for_runs()), (vec![], vec![]));
+    assert_eq!(told_files(&dir.0), 0);
+}
+
 /// A note of what became of a schedule asked for in the chat is its next runs'
 /// alone (#1494): the owner is shown it by no restart, and an app that's sent
 /// what schedules said settles none of it. Set aside, it's given to none, which

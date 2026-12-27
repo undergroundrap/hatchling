@@ -77,8 +77,12 @@ impl Eq for AskedBy {}
 
 impl AskedBy {
     /// The run in `cell`, whose session has `config`, as it is now: one that
-    /// isn't known with none.
-    pub(crate) fn now(config: &Config, cell: Option<&str>) -> Self {
+    /// isn't known with none. A subagent asks as the run `of`, which its tree
+    /// is of.
+    pub(crate) fn now(config: &Config, cell: Option<&str>, of: &str) -> Self {
+        if config.scheduler.subagent_depth > 0 {
+            return Self::subagents(of);
+        }
         let Some(cell) = cell else {
             return Self::default();
         };
@@ -90,6 +94,16 @@ impl AskedBy {
             );
         }
         Self::later(!crate::outside_reads::what(cell).0)
+    }
+
+    /// A subagent of the run `of`: what it read isn't followed, so it may have
+    /// from outside. One whose run is over, or isn't known, is nobody's.
+    fn subagents(of: &str) -> Self {
+        let sent_in = crate::follow_ups::sent_in(of);
+        if sent_in.is_none() && crate::outside_reads::is_known(of) {
+            return Self::later(false);
+        }
+        Self::chats(sent_in, false)
     }
 
     /// A chat's own run, which was sent its message `sent_in` there.
@@ -149,7 +163,7 @@ fn words(asked: &ScheduleCreate, became: &Became) -> String {
             format!("The owner said yes, but it isn't scheduled. They were told: “{told}”")
         }
         Became::Unanswered => String::from(
-            "The owner didn't answer in time, so it isn't scheduled, and they aren't asked any more.",
+            "The owner didn't answer in time, so it isn't scheduled. The owner can still ask for it.",
         ),
     };
     format!("{what} {then}")

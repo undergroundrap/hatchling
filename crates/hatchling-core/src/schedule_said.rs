@@ -11,6 +11,10 @@ use crate::conversation::escaped;
 /// The most a run is told of: the newest.
 pub const MOST: usize = 8;
 
+/// How many of the newest notes are among them, whatever was said since: a no
+/// holds for longer than a schedule takes to say eight things more.
+pub const NOTES: usize = 2;
+
 /// The most bytes of one, as [`ScheduleSaid::new`] cuts it.
 pub const MOST_OF_ONE: usize = 4 * 1024;
 
@@ -109,23 +113,52 @@ fn cut(text: &str, most: usize) -> String {
     kept
 }
 
-/// The newest of `said`, oldest first, that fit `budget` bytes: whole ones,
-/// at most [`MOST`]. One that doesn't fit ends them there, so none is left
-/// out between two that are told.
+/// Which of `said`, oldest first, are told in `budget` bytes, each in its
+/// place.
+///
+/// Whole ones, at most [`MOST`]: the newest [`NOTES`] notes first, and then the
+/// newest that fit beside them. One that doesn't fit ends them there, so past
+/// those notes none is left out between two that are told.
+#[must_use]
+pub fn chosen(said: &[ScheduleSaid], budget: usize) -> Vec<bool> {
+    let mut left = budget;
+    let mut fits = |one: &ScheduleSaid| {
+        let rest = left.checked_sub(one.bytes());
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    };
+    let notes: Vec<usize> = said
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, one)| one.note)
+        .take(NOTES)
+        .take_while(|(_, one)| fits(one))
+        .map(|(at, _)| at)
+        .collect();
+    let others = MOST.saturating_sub(notes.len());
+    let others: Vec<usize> = said
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(at, _)| !notes.contains(at))
+        .take(others)
+        .take_while(|(_, one)| fits(one))
+        .map(|(at, _)| at)
+        .collect();
+    (0..said.len())
+        .map(|at| notes.contains(&at) || others.contains(&at))
+        .collect()
+}
+
+/// Those of `said` that are [`chosen`] for `budget` bytes, oldest first.
 #[must_use]
 pub fn fitted(said: &[ScheduleSaid], budget: usize) -> Vec<ScheduleSaid> {
-    let mut left = budget;
-    let mut given: Vec<ScheduleSaid> = said
-        .iter()
-        .rev()
-        .take(MOST)
-        .map_while(|one| {
-            left = left.checked_sub(one.bytes())?;
-            Some(one.clone())
-        })
-        .collect();
-    given.reverse();
-    given
+    said.iter()
+        .zip(chosen(said, budget))
+        .filter(|(_, is_told)| *is_told)
+        .map(|(one, _)| one.clone())
+        .collect()
 }
 
 /// The bytes `said` takes, as [`fitted`] counts them.
@@ -184,6 +217,40 @@ mod tests {
         );
         assert_eq!(texts(&fitted(&three, 300)), ["c"], "not a, past a gap");
         assert_eq!(fitted(&three, 10), []);
+    }
+
+    /// The newest two notes are told however much was said since, in the same
+    /// room and the same number, and what's fitted once is fitted the same
+    /// again.
+    #[test]
+    fn the_newest_two_notes_are_told_all_the_same() {
+        let note = |text: &str| one(text).noted(true);
+        let mut all = vec![note("no 1"), note("no 2"), one("early"), note("no 3")];
+        all.extend((0..MOST).map(|n| one(&format!("said {n}"))));
+        let given = fitted(&all, MOST_OF_ALL);
+        let last: Vec<String> = (2..MOST).map(|n| format!("said {n}")).collect();
+        let mut expected = vec!["no 2", "no 3"];
+        expected.extend(last.iter().map(String::as_str));
+        assert_eq!(texts(&given), expected);
+        assert_eq!(fitted(&given, MOST_OF_ALL), given);
+
+        // Long ones since take what room the notes leave.
+        let long = |n: usize| one(&format!("{n}{}", "b".repeat(1500)));
+        let mut all = vec![note("no 1"), note("no 2")];
+        all.extend((0..6).map(long));
+        let given = fitted(&all, MOST_OF_ALL);
+        assert_eq!(given.len(), 5);
+        assert_eq!(texts(&given).get(..2).unwrap(), ["no 1", "no 2"]);
+        assert_eq!(given.last(), all.last());
+        assert!(bytes(&given) <= MOST_OF_ALL);
+        assert_eq!(fitted(&given, MOST_OF_ALL), given);
+
+        // Two that don't fit together: the newer one, and the newest beside.
+        let whole = "c".repeat(MOST_OF_ONE);
+        let all = [note(&whole), note(&whole), one("last")];
+        let given = fitted(&all, MOST_OF_ALL);
+        assert_eq!(given.as_slice(), all.get(1..).unwrap());
+        assert_eq!(fitted(&all, 10), []);
     }
 
     /// What's told of one takes no more than its bound, whatever it holds,

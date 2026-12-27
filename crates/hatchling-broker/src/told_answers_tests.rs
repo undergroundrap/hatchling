@@ -438,9 +438,56 @@ fn a_forget_reaches_the_task_it_quotes() {
     assert!(matches!(&left[..], [one] if one.asked.as_deref() == Some("medlar")));
 }
 
+/// What an open app was sent of a chat's schedules is shown after a restart,
+/// however much is asked for there and left unanswered since (#1505): nobody
+/// has to have seen it. The chat that's deleted takes both along.
+#[test]
+fn an_answer_the_owner_may_not_have_seen_is_still_shown() {
+    use crate::conversation_store::unseen::MOST_TOLD;
+    let (config, _scratch, key) = kept("told-shown");
+    let echoes = Echoes::from(0x1494_fa00);
+    let broker = started(&config, &key);
+    let side = broker.open("Taxes");
+    let words: Vec<_> = (0..MOST_TOLD).map(|n| format!("news-{n}")).collect();
+    for word in &words {
+        schedules(&broker, word, word, Some((&*side.id, Some(false))));
+        fires(&broker, &echoes, word);
+        let store = broker.store(Some(&side.id));
+        // Written to the app that's open.
+        for (number, _) in store.unseen().unwrap().said {
+            side.hub.reached(number);
+        }
+        store.seen_in(&side.hub).unwrap();
+    }
+    for n in 0..=MOST_TOLD {
+        let by = AskedBy::later(true);
+        let at = now();
+        asks(&broker, Some((&side, Shared)), by, &format!("task {n}"));
+        assert_eq!(works(&broker, at + 3 * 24 * 60 * 60), None);
+    }
+    let id = side.id.clone();
+    drop((side, broker));
+
+    let broker = started(&config, &key);
+    let told = broker.store(Some(&id)).unseen().unwrap().told.into_iter();
+    let told: Vec<_> = told.map(|said| said.text).collect();
+    let all: Vec<_> = words
+        .iter()
+        .map(|word| format!("you said {word}"))
+        .collect();
+    assert_eq!(told, all);
+    let notes = kept_in(&broker, Some(&id));
+    assert_eq!(notes.iter().filter(|one| one.notice).count(), MOST_TOLD);
+    broker.sides.remove(&id, &[]).unwrap();
+    broker.sides.finish(&id);
+    let left = std::fs::read_dir(&config.scheduler.conversation).unwrap();
+    let mut left = left.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert!(!left.any(|name| name.contains(&id)));
+}
+
 /// The newest are given, oldest first, whichever they are: what a schedule
 /// said and what became of one asked for, up to as many as ever, each task cut
-/// to its bound. That a schedule's answer is shown isn't changed by it.
+/// to its bound.
 #[test]
 fn the_newest_are_given_with_what_schedules_said() {
     use hatchling_core::schedule_said::MOST;
@@ -467,8 +514,23 @@ fn the_newest_are_given_with_what_schedules_said() {
     let tasks: Vec<_> = given.iter().map(|(_, task, _)| task.clone()).collect();
     let all: Vec<_> = (0..MOST).map(|n| format!("task {n}")).collect();
     assert_eq!(tasks, all);
-    let unseen = broker.store(None).unseen().unwrap();
-    assert_eq!((unseen.said.len(), unseen.lost), (1, 0));
+    // However often its schedules answer after it, the last no is given.
+    for n in 0..MOST {
+        let word = format!("again-{n}");
+        schedules(&broker, &word, &word, None);
+        fires(&broker, &echoes, &word);
+    }
+    let given = next(&mut broker, &echoes, &[]).pop().unwrap();
+    let notes: Vec<_> = given
+        .iter()
+        .map(|(note, task, _)| (*note, &**task))
+        .collect();
+    assert_eq!(notes.len(), MOST);
+    assert_eq!(
+        notes.get(..2).unwrap(),
+        [(true, "task 6"), (true, "task 7")]
+    );
+    assert!(notes.iter().skip(2).all(|(note, _)| !note));
 }
 
 /// A script on a schedule is told of as one, by what it's called. A request

@@ -48,7 +48,7 @@ fn what_became_is_told_in_pinned_words_without_the_task() {
                 "{here} The owner said yes, but it isn't scheduled. They were told: “Approved, but it wasn't scheduled: its time had already passed.”"
             ),
             format!(
-                "{here} The owner didn't answer in time, so it isn't scheduled, and they aren't asked any more."
+                "{here} The owner didn't answer in time, so it isn't scheduled. The owner can still ask for it."
             ),
         ]
     );

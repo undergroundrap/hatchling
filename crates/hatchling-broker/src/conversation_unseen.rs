@@ -31,7 +31,9 @@
 //!
 //! - **What became of a schedule asked for in the chat is a note for its next
 //!   runs** ([`ConversationStore::note_for_runs`], #1494): a notice among those
-//!   told. The app has said it already, so it's shown by none of this.
+//!   told. The app has said it already, so it's shown by none of this. The
+//!   notes have slots of their own there, as many, so none takes a place of an
+//!   answer that a restart still has to show.
 //!
 //! Each chat has its own (#1494), as a schedule is answered in the chat it was
 //! asked in. The chat's own answers aren't here: the conversation keeps those.
@@ -59,7 +61,8 @@ const LIST: &str = "unseen-list";
 /// What the app shows above them.
 pub const UNSEEN: &str = "Kept from before the broker restarted: what Hatchling told you that may not have reached an app.";
 
-/// The most answers kept once an app was sent them.
+/// The most answers kept once an app was sent them, and the most notes for
+/// runs beside them.
 pub const MOST_TOLD: usize = 8;
 
 /// How long they are, in seconds: a week.
@@ -67,6 +70,10 @@ pub const TOLD_SECS: i64 = 7 * 24 * 60 * 60;
 
 /// The slots they're kept in, as [`UNSEEN_SLOTS`] is.
 const TOLD_SLOTS: u64 = 9;
+
+/// The end of the slots after those, which are the notes for runs: which kind
+/// one is, its slot says.
+const NOTE_SLOTS: u64 = 2 * TOLD_SLOTS;
 
 /// The entry that lists them.
 const TOLD_LIST: &str = "told-list";
@@ -242,7 +249,7 @@ impl ConversationStore<'_> {
         Self::remove_side(vault, LIST)?;
         Self::empty_slots(vault)?;
         Self::remove_side(vault, TOLD_LIST)?;
-        (0..TOLD_SLOTS).try_for_each(|slot| Self::remove_side(vault, &told_entry(slot)))
+        (0..NOTE_SLOTS).try_for_each(|slot| Self::remove_side(vault, &told_entry(slot)))
     }
 
     /// What's listed of those told: none when the list can't be read, whose
@@ -299,21 +306,31 @@ impl ConversationStore<'_> {
         Ok(true)
     }
 
-    /// Keeps `said`, which an app was sent, as `number`: the oldest goes past
-    /// the most kept.
+    /// Keeps `said`, which an app was sent or is a note for runs, as `number`:
+    /// past the most kept of its kind, the oldest of that goes.
     fn keep_told(vault: &Entries<'_>, number: u64, said: &Said) -> Result<(), String> {
         let mut list = Self::told_list(vault)?;
         if list.kept.iter().any(|(known, _)| *known == number) || list.forgotten.contains(&number) {
             return Ok(());
         }
         let taken = |slot: &u64| list.kept.iter().any(|(_, taken)| taken == slot);
-        let slot = (0..TOLD_SLOTS)
+        let slots = if said.notice {
+            TOLD_SLOTS..NOTE_SLOTS
+        } else {
+            0..TOLD_SLOTS
+        };
+        let slot = slots
+            .clone()
             .find(|slot| !taken(slot))
             .ok_or_else(|| String::from("no slot is free for what an app was sent"))?;
         // It before the list names it, as with one no app was sent.
         Self::write_json(vault, &told_entry(slot), said)?;
         list.kept.push((number, slot));
-        let oldest = (list.kept.len() > MOST_TOLD).then(|| list.kept.remove(0));
+        let of_kind = |(_, slot): &(u64, u64)| slots.contains(slot);
+        let oldest = (list.kept.iter().copied().filter(of_kind).count() > MOST_TOLD)
+            .then(|| list.kept.iter().position(of_kind))
+            .flatten()
+            .map(|at| list.kept.remove(at));
         Self::write_json(vault, TOLD_LIST, &list)?;
         oldest.map_or(Ok(()), |(_, slot)| {
             Self::remove_side(vault, &told_entry(slot))
