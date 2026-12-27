@@ -139,6 +139,26 @@ pub enum Past {
     Apart,
 }
 
+/// Whose words a run's task is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskBy {
+    /// The owner's: they wrote it, or approved it as it is.
+    Owner,
+    /// Another's, or not known whose: it may be a run's.
+    Another,
+}
+
+impl TaskBy {
+    /// Whose the task of a fire of `schedule` is, if it's one of a schedule.
+    fn of(schedule: Option<&Schedule>) -> Self {
+        if schedule.is_some_and(|schedule| schedule.task_shown) {
+            Self::Owner
+        } else {
+            Self::Another
+        }
+    }
+}
+
 /// One scheduled or hook run, as the launcher is asked to start it.
 /// Every field is the broker's: none comes from a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +194,8 @@ pub struct RunRequest {
     /// none for the main chat's. For a schedule's, the one that was asked in.
     /// Its answer still goes to `channel`, the local one.
     pub side: Option<String>,
+    /// Whose words `task` is.
+    pub by: TaskBy,
     /// Whether it's a fire of a schedule the owner marked to keep running
     /// while they're away (WO-070): Hatchling's pausing for their being
     /// away spares it, and their own pause doesn't.
@@ -191,6 +213,10 @@ pub struct RunRequest {
     /// run's own account. Empty for every other run, and for a chat run
     /// that follows one that answered.
     pub records: Vec<hatchling_core::run_record::RunRecord>,
+    /// For the main chat's run, what schedules said there, oldest first
+    /// (#1506): what other runs wrote, never the owner's words. Empty for
+    /// every other run.
+    pub schedules_said: Vec<hatchling_core::schedule_said::ScheduleSaid>,
     /// For a chat run, which of its chat's past that is (WO-082).
     pub past: Past,
 }
@@ -556,6 +582,27 @@ pub trait Delivery {
     ) -> Result<bool, String> {
         let _ = (run, out_of_steps);
         self.deliver_verbatim(channel, text)
+    }
+
+    /// Delivers a scheduled run's answer as
+    /// [`deliver_answer`](Self::deliver_answer) does, and says whether that
+    /// was asked for `aside`, in a side chat: the main chat's runs are never
+    /// given what was said in one (WO-078).
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver`](Self::deliver).
+    fn deliver_scheduled(
+        &self,
+        channel: &str,
+        text: &str,
+        run: Option<&str>,
+        aside: bool,
+    ) -> Result<bool, String> {
+        let _ = aside;
+        // Only a chat's answer is said to have run out of steps: what a
+        // scheduled run was asked is the schedule's, kept already.
+        self.deliver_answer(channel, text, run, false)
     }
 
     /// Delivers a run's answer as [`deliver_answer`](Self::deliver_answer)
@@ -1829,7 +1876,7 @@ impl<R: Run> Dispatcher<R> {
                 None
             } else {
                 let answer = answered(schedule.asked_in.as_ref(), outcome);
-                undelivered(&answer, &schedule.channel, services, &parked)
+                undelivered(&answer, schedule.answers_to(), services, &parked)
             };
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
@@ -2173,10 +2220,12 @@ impl<R: Run> Dispatcher<R> {
             feed: start.feed.cloned(),
             chat: false,
             side: start.asked_in.map(|asked| asked.chat_id.clone()),
+            by: TaskBy::of(start.schedule),
             keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             past: Past::Shared,
         };
         // It has its turn: one they retry after this starts again.
@@ -2513,12 +2562,12 @@ fn nothing_said(outcome: &Outcome, script: bool) -> bool {
 }
 
 /// What becomes of `outcome`: `None` once delivered on `channel`, or the
-/// record to park it under. A failure is always kept, and [`tell_failed`]
+/// record to park it under, asked for `aside` or not. A failure is always kept, and [`tell_failed`]
 /// tells the person of it: one that isn't told of, as they know of it already
 /// ([`Telling::Known`]), isn't kept either, and never comes here.
 fn undelivered<S, L, D: Delivery>(
     outcome: &Outcome,
-    channel: &str,
+    (channel, aside): (&str, bool),
     services: &Services<'_, S, L, D>,
     parked: &impl Fn(&str, String) -> Parked,
 ) -> Option<Parked> {
@@ -2534,7 +2583,7 @@ fn undelivered<S, L, D: Delivery>(
                 channel: channel.to_owned(),
             };
             if services.held.contains(&send) {
-                deliver_with_retry(services.delivery, channel, text, run.as_deref())
+                deliver_with_retry(services.delivery, (channel, aside), text, run.as_deref())
                     .err()
                     .map(|error| parked(text, format!("delivery failed twice: {error}")))
             } else {
@@ -2577,7 +2626,12 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         report.failed_again.push(id.to_owned());
         return;
     }
-    match undelivered(outcome, &active.channel, services, &parked) {
+    match undelivered(
+        outcome,
+        (&active.channel, active.asked_in.is_some()),
+        services,
+        &parked,
+    ) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
             tracing::warn!(schedule = %id, reason = %parked.reason, "scheduled result parked");
@@ -2604,18 +2658,16 @@ fn authenticated(event: &HookSource, channels: &BTreeSet<String>) -> bool {
 /// one, retrying once after a logged failure.
 fn deliver_with_retry<D: Delivery>(
     delivery: &D,
-    channel: &str,
+    (channel, aside): (&str, bool),
     text: &str,
     run: Option<&str>,
 ) -> Result<(), String> {
-    // Only a chat's answer is said to have run out of steps: what a
-    // scheduled run was asked is the schedule's, kept already.
-    match delivery.deliver_answer(channel, text, run, false) {
+    match delivery.deliver_scheduled(channel, text, run, aside) {
         Ok(_) => Ok(()),
         Err(first) => {
             tracing::warn!(channel, error = %first, "scheduled delivery failed; retrying once");
             delivery
-                .deliver_answer(channel, text, run, false)
+                .deliver_scheduled(channel, text, run, aside)
                 .map(|_| ())
         }
     }
@@ -2776,7 +2828,12 @@ mod tests {
             let mut kept = 0;
             let delivered =
                 Shows(shown.clone()).deliver_kept("local", "hi", None, false, &mut || kept += 1);
-            assert_eq!((delivered, kept), (shown, times));
+            assert_eq!((delivered, kept), (shown.clone(), times));
+            // And a schedule's says the same, wherever it was asked.
+            for aside in [false, true] {
+                let delivered = Shows(shown.clone()).deliver_scheduled("local", "hi", None, aside);
+                assert_eq!(delivered, shown);
+            }
         }
     }
 
@@ -3334,15 +3391,18 @@ mod tests {
             run: None,
         };
         assert_eq!(
-            undelivered(&failed, "local", &services, &park).map(|p| p.reason),
+            undelivered(&failed, ("local", false), &services, &park).map(|p| p.reason),
             Some(String::from("the run failed"))
         );
         assert_eq!(
-            undelivered(&unstarted, "local", &services, &park).map(|p| p.reason),
+            undelivered(&unstarted, ("local", false), &services, &park).map(|p| p.reason),
             Some(String::from("the run did not start"))
         );
-        assert_eq!(undelivered(&output, "local", &services, &park), None);
-        assert!(undelivered(&output, "elsewhere", &services, &park).is_some());
+        assert_eq!(
+            undelivered(&output, ("local", false), &services, &park),
+            None
+        );
+        assert!(undelivered(&output, ("elsewhere", false), &services, &park).is_some());
         // deliver_now: no record to wait in: delivered at once.
         let active = Active::<Done> {
             run: None,
@@ -3991,7 +4051,7 @@ mod tests {
         }
         let flaky = Flaky(RefCell::new(Vec::new()));
         assert_eq!(
-            deliver_with_retry(&flaky, "local", "hi", Some("run-1")),
+            deliver_with_retry(&flaky, ("local", false), "hi", Some("run-1")),
             Ok(())
         );
         assert_eq!(

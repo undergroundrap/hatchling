@@ -256,4 +256,8 @@ exclude_re = [
     # look falls on the very nanosecond the time is up: it's looked at once
     # more 20 ms later, or ended then.
     "hatchling-broker/src/doctor\\.rs:.*replace < with <= in answered$",
+    # `Keeps::schedules_said`, for a chat that keeps nothing: `Vec::new()`
+    # and `vec![]` are the same empty list. What a chat that keeps gives is
+    # pinned by `what_schedules_said_is_told_to_the_chat`.
+    "hatchling-broker/src/chat_run\\.rs:.*replace Keeps::schedules_said -> Vec<Said> with vec!\\[\\]$",
 ]

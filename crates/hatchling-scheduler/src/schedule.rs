@@ -407,6 +407,12 @@ impl Schedule {
             .map_or(self.task.as_str(), |script| script.name.as_str())
     }
 
+    /// The channel its answers go to, and whether it was asked for in a side
+    /// chat.
+    pub(crate) fn answers_to(&self) -> (&str, bool) {
+        (&self.channel, self.asked_in.is_some())
+    }
+
     /// Makes `words` what its owner is shown it by.
     pub(crate) fn call(&mut self, words: &str) {
         let kept = self

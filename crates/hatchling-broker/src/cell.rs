@@ -657,6 +657,10 @@ pub struct ScheduledRun {
     /// oldest first, fitted to the window it's told (WO-053).
     #[serde(default)]
     pub records: Vec<hatchling_core::run_record::RunRecord>,
+    /// For a chat run, what the owner's schedules said in its chat, oldest
+    /// first, fitted to the window it's told (#1506).
+    #[serde(default)]
+    pub schedules_said: Vec<hatchling_core::schedule_said::ScheduleSaid>,
     /// For a chat run, the builder the operator names for each kind
     /// (WO-032): what its agent may propose with. Empty for every other
     /// run.
@@ -779,6 +783,11 @@ impl ScheduledRun {
         if !self.records.is_empty() {
             if let Ok(records) = serde_json::to_string(&self.records) {
                 env.push(("HATCHLING_RUN_RECORD", records));
+            }
+        }
+        if !self.schedules_said.is_empty() {
+            if let Ok(said) = serde_json::to_string(&self.schedules_said) {
+                env.push(("HATCHLING_RUN_SCHEDULES_SAID", said));
             }
         }
         if !self.builders.is_empty() {
@@ -3005,6 +3014,7 @@ mod run_cell_tests {
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
@@ -3273,6 +3283,35 @@ mod run_cell_tests {
         assert_eq!(named(&worker), None, "only a chat turn is given them");
     }
 
+    /// #1506: what schedules said reaches a chat run's agent typed, and no
+    /// other run's.
+    #[test]
+    fn only_a_chat_turn_is_told_what_schedules_said() {
+        use hatchling_core::schedule_said::ScheduleSaid;
+        let said = vec![ScheduleSaid::new(
+            String::from("now"),
+            Some("Look at the sky."),
+            "It rained.",
+        )];
+        let told = |chat, schedules_said: &[ScheduleSaid]| {
+            let run = ScheduledRun {
+                chat,
+                schedules_said: schedules_said.to_vec(),
+                ..run()
+            };
+            let mut env = run.env().into_iter();
+            env.find(|(name, _)| *name == "HATCHLING_RUN_SCHEDULES_SAID")
+                .map(|(_, value)| value)
+        };
+        let raw = told(true, &said).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<ScheduleSaid>>(&raw).unwrap(),
+            said
+        );
+        assert_eq!(told(true, &[]), None);
+        assert_eq!(told(false, &said), None);
+    }
+
     /// WO-026: a chat run's history, and what the owner said earlier,
     /// reach its agent typed, as sent, and no other run carries them.
     #[test]
@@ -3295,6 +3334,7 @@ mod run_cell_tests {
             history: history.clone(),
             earlier: earlier.clone(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
             builders: std::collections::BTreeMap::new(),
             tools: None,
             ..run()

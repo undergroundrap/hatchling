@@ -213,6 +213,9 @@ fn a_forget_reaches_what_schedules_told() {
             notice: false,
             run: None,
             text: text.to_owned(),
+            asked: None,
+            from_outside: false,
+            aside: false,
         };
         let number = store.hold_unseen(&said).unwrap();
         store.seen(&[number]).unwrap();
@@ -256,6 +259,9 @@ fn a_forget_that_leaves_what_a_schedule_told_says_so() {
             notice: false,
             run: None,
             text: PARKING.to_owned(),
+            asked: None,
+            from_outside: false,
+            aside: false,
         };
         let number = store.hold_unseen(&said).unwrap();
         store.seen(&[number]).unwrap();

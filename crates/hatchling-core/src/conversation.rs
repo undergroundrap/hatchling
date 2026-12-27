@@ -151,7 +151,7 @@ impl ChatExchange {
 
 /// The size of `text` in a JSON string, quotes aside: what `serde_json`
 /// writes for it.
-fn escaped(text: &str) -> usize {
+pub(crate) fn escaped(text: &str) -> usize {
     text.chars()
         .map(|c| match c {
             '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,

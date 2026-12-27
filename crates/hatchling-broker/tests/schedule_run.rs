@@ -470,6 +470,8 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     std::thread::scope(|scope| {
@@ -560,6 +562,8 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     let now = ts("2026-09-21T12:02:00Z");
@@ -703,6 +707,8 @@ fn run_to_end(launcher: &CellLauncher<'_, '_>, task: &str) -> Result<String, Str
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
+            schedules_said: Vec::new(),
+            by: hatchling_scheduler::TaskBy::Another,
             past: hatchling_scheduler::Past::Shared,
         })
         .unwrap();
@@ -1621,6 +1627,8 @@ fn one_run_cannot_reach_another_run_s_socket() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     std::thread::scope(|scope| {
@@ -1790,6 +1798,8 @@ fn scheduled(id: &str, task: String, due: Timestamp) -> RunRequest {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     }
 }
@@ -1930,6 +1940,8 @@ fn dropping_a_running_cell_cancels_it_and_cleans_its_resources() {
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),
+                schedules_said: Vec::new(),
+                by: hatchling_scheduler::TaskBy::Another,
                 past: hatchling_scheduler::Past::Shared,
             })
             .unwrap();

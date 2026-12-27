@@ -301,6 +301,9 @@ fn what_is_the_installs_is_the_same_from_every_chat() {
         notice: false,
         run: None,
         text: String::from("It rained."),
+        asked: None,
+        from_outside: false,
+        aside: false,
     };
     side.hold_unseen(&said).unwrap();
     side.start_new(|| {}).unwrap();

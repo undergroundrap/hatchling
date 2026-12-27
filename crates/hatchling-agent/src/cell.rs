@@ -655,7 +655,7 @@ impl Cell<Ready> {
             }
             None => asking,
         };
-        let result = asking
+        let result = with_the_chat(asking, self.config())
             .with_budget(budget)
             .with_ledger(ledger)
             .with_last_step(String::from(LAST_STEP))
@@ -666,17 +666,6 @@ impl Cell<Ready> {
             .with_memory_provider(Box::new(crate::memory_provider::BrokerMemoryProvider::new(
                 self.connection(),
             )))
-            .with_prior_turns(
-                self.config()
-                    .run_history
-                    .iter()
-                    .map(|turn| (turn.user.clone(), turn.assistant.clone()))
-                    .collect(),
-            )
-            .with_earlier(hatchling_core::conversation::render_earlier(
-                &self.config().run_earlier,
-            ))
-            .with_records(carried(&self.config().run_records).as_deref())
             .run(model, request);
         // The orphan rule: no child outlives the run that spawned it.
         let _ = children.reap(self.connection(), hatchling_core::subagent::ORPHANED);
@@ -758,13 +747,31 @@ impl Cell<Ready> {
     }
 }
 
-/// The broker's records of the runs a chat turn continues, as the JSON the
-/// loop puts in their envelope (WO-053): none when it continues none.
-fn carried(records: &[hatchling_core::run_record::RunRecord]) -> Option<String> {
-    if records.is_empty() {
-        return None;
-    }
-    serde_json::to_string(records).ok()
+/// `asking`, given what a chat turn is given of its chat: what was said, what
+/// schedules said there, and the records of the runs it continues.
+fn with_the_chat<'t, 'r, 'm>(
+    asking: hatchling_loop::Loop<'t, 'r, 'm>,
+    config: &Config,
+) -> hatchling_loop::Loop<'t, 'r, 'm> {
+    let turns = config.run_history.iter();
+    asking
+        .with_prior_turns(
+            turns
+                .map(|turn| (turn.user.clone(), turn.assistant.clone()))
+                .collect(),
+        )
+        .with_earlier(hatchling_core::conversation::render_earlier(
+            &config.run_earlier,
+        ))
+        .with_schedules_said(carried(serde_json::to_string(&config.run_schedules_said)).as_deref())
+        .with_records(carried(serde_json::to_string(&config.run_records)).as_deref())
+}
+
+/// The broker's records of the runs a chat turn continues (WO-053), or what
+/// schedules said in its chat (#1506), as the JSON the loop puts in their
+/// envelope: none when there are none.
+fn carried(list: serde_json::Result<String>) -> Option<String> {
+    list.ok().filter(|json| json != "[]")
 }
 
 #[cfg(test)]
@@ -772,10 +779,11 @@ mod tests {
     /// The records reach the loop as their JSON, and none adds nothing.
     #[test]
     fn carried_records_are_given_as_their_json() {
-        assert_eq!(carried(&[]), None);
+        let none: [hatchling_core::run_record::RunRecord; 0] = [];
+        assert_eq!(carried(serde_json::to_string(&none)), None);
         let record = hatchling_core::run_record::RunRecord::new("run-1");
-        let given = carried(std::slice::from_ref(&record)).unwrap();
-        assert_eq!(given, serde_json::to_string(&[record]).unwrap());
+        let json = serde_json::to_string(&[record]).unwrap();
+        assert_eq!(carried(Ok(json.clone())), Some(json));
     }
 
     use super::*;
@@ -815,6 +823,7 @@ mod tests {
             run_earlier: Vec::new(),
             run_now: None,
             run_records: Vec::new(),
+            run_schedules_said: Vec::new(),
             run_builders: std::collections::BTreeMap::new(),
             run_tools: None,
             run_deadline: None,
@@ -898,6 +907,13 @@ mod tests {
             assistant: String::from("1. Tea. 2. Coffee."),
         }];
         config.run_earlier = vec![String::from("I only drink hot drinks.")];
+        let rain = hatchling_core::schedule_said::ScheduleSaid::new(
+            String::from("now"),
+            None,
+            "It rained.",
+        );
+        let raining = serde_json::to_string(&[&rain]).unwrap();
+        config.run_schedules_said = vec![rain];
         // The model the broker's settings name (WO-056).
         config.model_name = Some(String::from("gemma4:12b"));
         config.model_endpoint = Some(String::from("http://localhost:11434/v1"));
@@ -939,6 +955,13 @@ mod tests {
         );
         let told = matches!(history.first(), Some(Message::System(text)) if text.contains(crate::capabilities::APART));
         assert_eq!(told, apart);
+        is_the_conversation(history, &raining);
+    }
+
+    /// `history`, after its instructions, is the conversation of
+    /// [`a_chat_turns_loop`], in order, `raining` told before its message.
+    fn is_the_conversation(history: &[hatchling_loop::Message], raining: &str) {
+        use hatchling_loop::Message;
         let earlier = hatchling_core::conversation::render_earlier(&[String::from(
             "I only drink hot drinks.",
         )]);
@@ -949,8 +972,10 @@ mod tests {
         assert!(
             matches!(history.get(3), Some(Message::Assistant(text)) if text == "1. Tea. 2. Coffee.")
         );
-        assert!(matches!(history.get(4), Some(Message::User(text)) if text == "The second one."));
-        assert_eq!(history.len(), 5, "{history:?}");
+        let said = hatchling_prompt::schedules_said(raining);
+        assert!(matches!(history.get(4), Some(Message::Assistant(text)) if *text == said));
+        assert!(matches!(history.get(5), Some(Message::User(text)) if text == "The second one."));
+        assert_eq!(history.len(), 6, "{history:?}");
     }
 
     /// A broker for a cell's loop: it welcomes the cell, then answers each

@@ -1191,6 +1191,7 @@ fn serve_session(
                 used.filter(|tool| crate::conversation_taint::outside(*tool, config))
             {
                 crate::conversation_taint::read(cell_id.as_str(), tool);
+                crate::outside_reads::read(cell_id.as_str());
             }
             // A command is noted before it's started. A subagent starts
             // none: it has no computer.
@@ -5948,6 +5949,50 @@ mod run_record_tests {
             .map(|one| (one.chat_id.is_some(), one.apart))
             .collect();
         assert_eq!(asked, [(true, true), (false, false)], "the newest first");
+    }
+
+    /// A background run that asks for what's from outside is one that read,
+    /// however it's answered, and one that asks for what isn't doesn't become
+    /// one (#1506).
+    #[test]
+    fn a_background_run_that_reads_from_outside_is_noted() {
+        use hatchling_core::SkillOp;
+        let dir = crate::api_auth::tests::scratch("serve-background-reads");
+        let config = chat_run_config(&dir.0);
+        let key = crate::held_keys::published().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+            tag: String::from(crate::memory_keep::RECALL_TAG),
+            index_bytes: 4096,
+            full_bytes: 4096,
+            query: None,
+            id: None,
+        });
+        for (cell, request, reads) in [
+            ("run-15060000000000000000000000000001", recall, false),
+            (
+                "run-15060000000000000000000000000002",
+                SessionRequest::Skill(SkillOp::Read {
+                    skill: String::from("notes"),
+                    path: None,
+                }),
+                true,
+            ),
+        ] {
+            let tool = crate::run_trail::tool_of(&request).unwrap();
+            assert_eq!(crate::conversation_taint::outside(tool, &config), reads);
+            let asked = hatchling_scheduler::RunRequest {
+                depth: 0,
+                by: hatchling_scheduler::TaskBy::Owner,
+                ..crate::run_launcher::tests::request(Vec::new())
+            };
+            crate::outside_reads::began(cell, &asked);
+            with_session((&config, key, &hub), cell, &HeldHit::default(), |agent| {
+                write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+                let _ = read_frame(agent).unwrap();
+            });
+            assert_eq!(crate::outside_reads::what(cell).0, reads, "{cell}");
+        }
     }
 
     /// The words in each place something of the owner's is kept, for

@@ -24,6 +24,7 @@ hatchling_core::declare_environment! {
     HATCHLING_RUN_HISTORY: ("optional; chat runs only", "Broker-supplied: the conversation's last exchanges, a JSON array of {user, assistant}."),
     HATCHLING_RUN_EARLIER: ("optional; chat runs only", "Broker-supplied: what the owner said earlier in the conversation, before its last exchanges, a JSON array of strings."),
     HATCHLING_RUN_RECORD: ("optional; chat runs only", "Broker-supplied: the broker's records of the runs this one continues, a JSON array of run records, oldest first, at most 3, within the history's window."),
+    HATCHLING_RUN_SCHEDULES_SAID: ("optional; chat runs only", "Broker-supplied: what the owner's schedules said in the chat, a JSON array of {at, asked, text}, oldest first, at most 8 and 6 KiB, out of the history's room."),
     HATCHLING_RUN_BUILDERS: ("optional; chat runs only", "Broker-supplied: the builder the operator names for each build kind, as kind=name@version, comma-separated; offers the idea tools."),
     HATCHLING_SEAT_PROMPT: ("required for seat", "Broker-supplied: a background loop's seat's system prompt."),
     HATCHLING_SEAT_ASSIGNMENT: ("required for seat", "Broker-supplied: what the seat's step is to do, and the shape of its claims."),

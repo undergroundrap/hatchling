@@ -774,6 +774,8 @@ fn artifacts_are_denied_without_a_store_and_in_a_run_session() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     let run = hatchling_broker::scoped_config(
@@ -1909,6 +1911,8 @@ fn an_idea_a_chat_run_rewrites_is_no_longer_labelled_the_owners() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     let socket = "/tmp/hatchling-test-artifacts-refine.sock".parse().unwrap();
@@ -1953,6 +1957,8 @@ fn a_chat_runs_proposal_reaches_the_owner_and_builds_nothing_on_its_own() {
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
+        schedules_said: Vec::new(),
+        by: hatchling_scheduler::TaskBy::Another,
         past: hatchling_scheduler::Past::Shared,
     };
     let socket = || "/tmp/hatchling-test-artifacts-chat.sock".parse().unwrap();

@@ -45,15 +45,17 @@ use std::time::Duration;
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Compacted, Conversation};
 use hatchling_core::run_record::{Effect, MAX_CARRIED, RunRecord};
+use hatchling_core::schedule_said::{self, ScheduleSaid};
 use hatchling_core::subagent::ToolUse;
 use hatchling_core::unbuilt::Unbuilt;
 
 use hatchling_channel::{ChannelId, LocalHub, Message};
 use hatchling_core::ScheduleGrant;
-use hatchling_scheduler::{Delivery, Launcher, Past, Run, RunRequest, Timestamp};
+use hatchling_scheduler::{Delivery, Launcher, Past, Run, RunRequest, TaskBy, Timestamp};
 
 use crate::conversation_store::given::{Fresh, Gives};
 use crate::conversation_store::side::{Side, SideChats};
+use crate::conversation_store::unseen::Said;
 use crate::conversation_store::{self, AtStart, ConversationStore, Resumed, SealedConversation};
 
 /// How often an idle chat looks for a message, and a running one for its
@@ -446,6 +448,12 @@ pub trait Keeps {
         false
     }
 
+    /// What schedules said in the conversation `sent_in`, oldest first, when
+    /// it's the one open in the main chat (#1506).
+    fn schedules_said(&self, _sent_in: u64) -> Vec<Said> {
+        Vec::new()
+    }
+
     /// Notes from where on a run that shares is given the conversation
     /// `sent_in`, before the exchange is kept in which the owner said `user`,
     /// by a run kept `apart` or not. Whether it's noted: that exchange isn't
@@ -537,6 +545,11 @@ impl<K: Keeps> Keeps for Option<K> {
 
     fn still_asks(&self, tool: Option<ToolUse>) -> bool {
         self.as_ref().is_some_and(|keeps| keeps.still_asks(tool))
+    }
+
+    fn schedules_said(&self, sent_in: u64) -> Vec<Said> {
+        self.as_ref()
+            .map_or_else(Vec::new, |keeps| keeps.schedules_said(sent_in))
     }
 
     fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
@@ -1524,6 +1537,12 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// not be all their own words (`others`), with what's held in the
     /// conversation as not the owner's own ([`crate::said::hold`]). Its
     /// further messages wait where that one did.
+    ///
+    /// What it's given of schedules isn't among that (#1506). One that may be
+    /// from outside marks the run, so whatever it asks to keep or forget
+    /// waits. Any other counts as an earlier answer of the agent's own, and is
+    /// trusted no further. Held as a paste is, a daily reminder would have the
+    /// owner's own "forget that" wait.
     fn marks(
         &self,
         cell: &str,
@@ -1554,6 +1573,56 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
     }
 
+    /// What a run is asked: the owner's `text`, under the files `given` with
+    /// it, whether one `holds` for their word, and what they're still `untold`.
+    fn task(&self, text: &str, given: &[(String, String)], holds: bool, untold: bool) -> String {
+        let mut told = Vec::new();
+        if !given.is_empty() {
+            told.push(crate::file_in::told(given, holds));
+        }
+        if untold {
+            told.push(untold_note(&self.untold));
+        }
+        if told.is_empty() {
+            text.to_owned()
+        } else {
+            format!("{}\n\n{text}", told.join("\n"))
+        }
+    }
+
+    /// What a run for a message sent in `sent_in` is told that schedules said
+    /// in the chat (#1506), oldest first, and whether any of it may hold words
+    /// from outside the owner's own.
+    ///
+    /// A clean one's run may have been told of a skill, as the chat's own is,
+    /// and have reworded what its line says. That isn't noted run by run, so
+    /// while any such line is held, being given one counts as being told.
+    fn schedules_said(&mut self, sent_in: u64) -> (Vec<ScheduleSaid>, bool) {
+        let said = self.keeps.schedules_said(sent_in);
+        let all: Vec<ScheduleSaid> = said
+            .iter()
+            .map(|one| {
+                let at = one.at.parse::<Timestamp>().map_or_else(
+                    |_| one.at.clone(),
+                    hatchling_scheduler::clock::machine_stamp,
+                );
+                ScheduleSaid::new(at, one.asked.as_deref(), &one.text)
+            })
+            .collect();
+        // The rest is never given, so it says nothing of the conversation.
+        let given = schedule_said::fitted(&all, schedule_said::MOST_OF_ALL);
+        let from_outside = said
+            .iter()
+            .rev()
+            .take(given.len())
+            .any(|one| one.from_outside);
+        if !given.is_empty() && resumes_told(crate::conversation_taint::held_described().as_deref())
+        {
+            self.skills_told = true;
+        }
+        (given, from_outside)
+    }
+
     /// Starts a run for the owner's `message`, sent in `sent_in`, given
     /// `notes` before it.
     fn start<L, D>(
@@ -1576,6 +1645,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             records,
             untold,
         } = self.past(sent_in);
+        let (schedules_said, from_outside) = self.schedules_said(sent_in);
         // What the run is given of the owner's messages, for the pastes
         // among them (#794).
         let said: Vec<String> = std::iter::once(message.text.clone())
@@ -1583,18 +1653,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             .chain(earlier.iter().cloned())
             .collect();
         let given = notes.take();
-        let mut told = Vec::new();
-        if !given.is_empty() {
-            told.push(crate::file_in::told(&given, notes.holds()));
-        }
-        if untold {
-            told.push(untold_note(&self.untold));
-        }
-        let task = if told.is_empty() {
-            message.text.clone()
-        } else {
-            format!("{}\n\n{}", told.join("\n"), message.text)
-        };
+        let task = self.task(&message.text, &given, notes.holds(), untold);
         let request = RunRequest {
             schedule_id: String::from(CHAT_LABEL),
             task,
@@ -1612,6 +1671,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             history,
             earlier,
             records,
+            schedules_said,
+            by: TaskBy::Owner,
             past,
         };
         // The Room's copy of the skills the owner enabled, brought in line
@@ -1633,8 +1694,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 // isn't told of doesn't (#612): a run that finds it is
                 // marked as it reads, as by anything else in there.
                 let files = !given.is_empty();
-                let earlier = sent_in == self.conversation && self.tainted;
-                if files {
+                // So does what a schedule said that may hold words from
+                // outside (#1506), before the run can ask for anything.
+                let earlier = from_outside || (sent_in == self.conversation && self.tainted);
+                if files || from_outside {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
@@ -3999,6 +4062,178 @@ mod tests {
             let requests = launches.requests.borrow();
             let given = &requests.first().unwrap().records;
             assert_eq!(given.first().unwrap().entries.len(), 1 + usize::from(waits));
+        }
+    }
+
+    /// What schedules said, for a chat's keep, and how often it was marked.
+    #[derive(Default)]
+    struct Heard {
+        said: Vec<Said>,
+        tainted: std::cell::Cell<usize>,
+    }
+
+    impl Keeps for &Heard {
+        fn keep(
+            &self,
+            _: u64,
+            _: &Conversation,
+            _: Option<&str>,
+            _: Option<&RunRecord>,
+            _: Option<&str>,
+        ) {
+        }
+        fn taint(&self, _: u64) {
+            self.tainted.set(self.tainted.get() + 1);
+        }
+        fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+        fn schedules_said(&self, _: u64) -> Vec<Said> {
+            self.said.clone()
+        }
+    }
+
+    /// #1506: the chat's run is told what schedules said there. Where one may
+    /// be from outside, the conversation is marked, and the run with it. One
+    /// too old to be told marks nothing. None counts as a paste of the
+    /// owner's, or whatever they ask to forget would wait below a reminder.
+    #[test]
+    fn a_chat_run_is_told_what_schedules_said() {
+        let said = |text: &str, from_outside| Said {
+            at: String::from("2026-12-26T13:00:00Z"),
+            notice: false,
+            run: None,
+            text: text.to_owned(),
+            asked: Some(String::from("Look at the sky.")),
+            from_outside,
+            aside: false,
+        };
+        let many = |first: bool| {
+            let clean = (1..=schedule_said::MOST).map(|_| said("The bread is baked.", false));
+            std::iter::once(said("0", first)).chain(clean).collect()
+        };
+        for (cell, all, given, marked) in [
+            (
+                "run-15060000000000000000000000000011",
+                vec![said("It rained.", false)],
+                1,
+                false,
+            ),
+            (
+                "run-15060000000000000000000000000012",
+                vec![said("It rained.", true), said("The bread is baked.", false)],
+                2,
+                true,
+            ),
+            (
+                "run-15060000000000000000000000000013",
+                many(true),
+                schedule_said::MOST,
+                false,
+            ),
+            ("run-15060000000000000000000000000014", Vec::new(), 0, false),
+        ] {
+            let heard = Heard {
+                said: all.clone(),
+                ..Heard::default()
+            };
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let mut chat = Chat::<Spent, _>::resuming(
+                vec![send_local()],
+                hub.conversation(),
+                Conversation::default(),
+                Some(&heard),
+            )
+            .with_follow_ups(&hub);
+            let launches = SpentSeen::default();
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let answers = Answers::default();
+            let mut step = |text: Option<&str>| {
+                let next = || text.map(|text| (message(text), 0));
+                chat.step(next, 0, &launches, &answers, Timestamp::now())
+            };
+            assert_eq!(step(Some("Which one?")), Step::Started);
+            // Marked before the run can ask, or a broker that dies now leaves
+            // the conversation without it.
+            assert_eq!(heard.tainted.get(), usize::from(marked), "{cell}");
+            assert!(!crate::conversation_taint::given_a_paste(cell));
+            assert_eq!(crate::conversation_taint::clean(cell), !marked, "{cell}");
+            assert_eq!(step(None), Step::Answered);
+            let told = launches
+                .requests
+                .borrow()
+                .first()
+                .unwrap()
+                .schedules_said
+                .clone();
+            assert_eq!(told.len(), given, "{cell}");
+            let newest: Vec<_> = all.iter().skip(all.len() - given).collect();
+            for (told, said) in told.iter().zip(&newest) {
+                assert_eq!((&told.text, &told.asked), (&said.text, &said.asked));
+                assert!(told.at.contains("26 December 2026"), "{}", told.at);
+            }
+            assert_eq!(
+                (chat.is_tainted(), heard.tainted.get() > 0),
+                (marked, marked)
+            );
+        }
+    }
+
+    /// #1506: a schedule's run may have reworded a skill's line, so while one
+    /// is held, a chat's run given what schedules said counts as told of it,
+    /// and so do the later ones in that conversation. One given nothing doesn't.
+    #[test]
+    fn what_a_schedule_said_counts_as_told_of_the_skills_held() {
+        let listing = hatchling_core::SessionResponse::Skill(hatchling_core::SkillResult::Listed {
+            skills: vec![hatchling_core::SkillEntry {
+                name: String::from("weather-told"),
+                version: String::from("1"),
+                description: String::from("Use when the owner's Thornwick barometer comes up."),
+                playbook: false,
+                capabilities: Vec::new(),
+                files: false,
+            }],
+            more: 0,
+        });
+        crate::conversation_taint::listed("run-15060000000000000000000000000020", &listing);
+        let answers = Answers::default();
+        for (first, second, told) in [
+            (
+                "run-15060000000000000000000000000021",
+                "run-15060000000000000000000000000022",
+                true,
+            ),
+            (
+                "run-15060000000000000000000000000023",
+                "run-15060000000000000000000000000024",
+                false,
+            ),
+        ] {
+            let mut heard = Heard::default();
+            if told {
+                heard.said.push(Said {
+                    at: Timestamp::now().to_string(),
+                    notice: false,
+                    run: None,
+                    text: String::from("It rained."),
+                    asked: None,
+                    from_outside: false,
+                    aside: false,
+                });
+            }
+            let mut chat = Chat::resuming(
+                vec![send_local()],
+                12,
+                Conversation::default(),
+                Some(&heard),
+            );
+            for cell in [first, second] {
+                let run = OneAnswersIn(RefCell::new(Some(AnswersIn(cell))));
+                let now = Timestamp::now();
+                chat.step(|| Some((message("hello"), 12)), 12, &run, &answers, now);
+                assert_eq!(crate::conversation_taint::told_of_a_skill(cell), told);
+                assert!(crate::conversation_taint::clean(cell), "{cell}");
+                assert!(!crate::conversation_taint::given_a_paste(cell), "{cell}");
+                assert_eq!(chat.step(|| None, 12, &run, &answers, now), Step::Answered);
+            }
         }
     }
 

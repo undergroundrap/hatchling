@@ -111,6 +111,10 @@ pub struct Config {
     /// oldest first, at most three, within the window's budget for them.
     /// Empty for every other run.
     pub run_records: Vec<hatchling_core::run_record::RunRecord>,
+    /// What the owner's schedules said in a chat turn's chat
+    /// (`HATCHLING_RUN_SCHEDULES_SAID`, #1506): the newest, oldest first,
+    /// bounded. Empty for every other run.
+    pub run_schedules_said: Vec<hatchling_core::schedule_said::ScheduleSaid>,
     /// The builder the operator names for each build kind
     /// (`HATCHLING_RUN_BUILDERS`, WO-032): what a chat turn may propose
     /// for the owner to approve. Empty for every other run, and then the
@@ -232,6 +236,10 @@ impl Config {
         let model_max_steps = set_max_steps.unwrap_or_else(|| default_steps(run_chat));
         let (run_history, run_earlier, run_records) =
             parse_run_conversation(&get, run_chat, model_context_window)?;
+        let run_schedules_said = parse_run_schedules_said(
+            get(env::HATCHLING_RUN_SCHEDULES_SAID.name).as_deref(),
+            run_chat,
+        )?;
         let run_builders =
             parse_run_builders(get(env::HATCHLING_RUN_BUILDERS.name).as_deref(), run_chat)?;
         let run_deadline = number(
@@ -271,6 +279,7 @@ impl Config {
             run_earlier,
             run_now: parse_run_now(get(env::HATCHLING_RUN_NOW.name))?,
             run_records,
+            run_schedules_said,
             run_builders,
             run_tools,
             run_deadline,
@@ -412,6 +421,28 @@ fn parse_run_records(
         )));
     }
     Ok(records)
+}
+
+/// `HATCHLING_RUN_SCHEDULES_SAID`: what the owner's schedules said in a chat
+/// turn's chat (#1506), which only a chat turn may be given, within the
+/// bounds the broker fitted it to.
+fn parse_run_schedules_said(
+    value: Option<&str>,
+    run_chat: bool,
+) -> Result<Vec<hatchling_core::schedule_said::ScheduleSaid>, Error> {
+    let refused = |reason: String| Error::InvalidConfig {
+        key: "HATCHLING_RUN_SCHEDULES_SAID",
+        reason,
+    };
+    let Some(raw) = value else {
+        return Ok(Vec::new());
+    };
+    if !run_chat {
+        return Err(refused(String::from(
+            "only a chat run (HATCHLING_RUN_CHAT=1) is told what schedules said",
+        )));
+    }
+    hatchling_core::schedule_said::parse(raw).map_err(refused)
 }
 
 /// `HATCHLING_RUN_EARLIER`: what the owner said earlier in a chat turn's
@@ -886,6 +917,33 @@ mod tests {
     /// The bytes one entry takes, as the record counts them.
     fn exact_size(entry: &hatchling_core::run_record::Entry) -> usize {
         serde_json::to_vec(entry).unwrap().len()
+    }
+
+    /// #1506: a chat run reads what schedules said, within the bounds, and
+    /// nothing else does.
+    #[test]
+    fn a_chat_run_reads_what_schedules_said_within_the_bounds() {
+        use hatchling_core::schedule_said::ScheduleSaid;
+        let read = |value: Option<&str>, chat| {
+            parse_run_schedules_said(value, chat).map_err(|error| error.to_string())
+        };
+        assert_eq!(read(None, false), Ok(Vec::new()));
+        let one = |size: usize| ScheduleSaid::new(String::from("now"), None, &"x".repeat(size));
+        let json = |said: &[ScheduleSaid]| serde_json::to_string(said).unwrap();
+        let few = [one(10), one(20)];
+        assert_eq!(read(Some(&json(&few)), true), Ok(few.to_vec()));
+        let much = [one(3500), one(3500)];
+        for (value, chat) in [
+            (json(&much), true),
+            (json(&few), false),
+            (String::new(), true),
+        ] {
+            let refused = read(Some(&value), chat).unwrap_err();
+            assert!(
+                refused.contains("HATCHLING_RUN_SCHEDULES_SAID"),
+                "{refused}"
+            );
+        }
     }
 
     /// WO-053: a chat run reads the records of the runs it continues, at

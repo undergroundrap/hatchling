@@ -2575,6 +2575,20 @@ impl Keeps for SealedConversation<'_> {
         )
     }
 
+    fn schedules_said(&self, sent_in: u64) -> Vec<unseen::Said> {
+        // Schedules speak in the main chat alone, and only what was said in
+        // the conversation that's open is kept.
+        if self.store.side.is_some() || self.hub.conversation() != sent_in {
+            return Vec::new();
+        }
+        self.store
+            .schedules_said()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "what schedules said can't be read: the chat's run isn't told of it");
+            })
+            .unwrap_or_default()
+    }
+
     fn note_given(&self, sent_in: u64, apart: bool, user: &str) -> bool {
         if self.store.side.is_none() {
             return true;
@@ -3145,6 +3159,9 @@ pub(crate) mod tests {
         assert_eq!(store.keep_waiting(&hub), Ok(true));
         store
             .hold_unseen(&unseen::Said {
+                asked: None,
+                from_outside: false,
+                aside: false,
                 at: String::from("2026-12-19T09:00:00Z"),
                 notice: false,
                 run: None,
@@ -5121,6 +5138,35 @@ pub(crate) mod tests {
                 .unwrap();
         }
         assert_eq!(all(kinds), [false; 4]);
+    }
+
+    /// #1506: what schedules said is the open conversation's of the main chat.
+    #[test]
+    fn only_the_main_chats_run_is_told_what_schedules_said() {
+        let (config, _scratch, key) = kept("schedules-said");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        store
+            .hold_unseen(&unseen::Said {
+                at: Timestamp::now().to_string(),
+                notice: false,
+                run: None,
+                text: String::from("It rained."),
+                asked: None,
+                from_outside: true,
+                aside: false,
+            })
+            .unwrap();
+        let sealed = SealedConversation::new(store, &hub, &config);
+        let open = hub.conversation();
+        let told = |keeps: &SealedConversation<'_>, sent_in| keeps.schedules_said(sent_in).len();
+        assert_eq!(told(&sealed, open), 1);
+        assert_eq!(told(&sealed, open + 1), 0, "not the one that's open");
+        let mut side = ConversationStore::of(&config, &key).unwrap();
+        side.side = Some(format!("chat-{:064x}", 7));
+        assert_eq!(told(&SealedConversation::new(side, &hub, &config), open), 0);
+
+        assert_eq!(Some(sealed).schedules_said(open).len(), 1);
     }
 
     /// Records at their most, as many as are ever carried, are kept in one
