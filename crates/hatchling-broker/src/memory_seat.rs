@@ -704,15 +704,9 @@ impl MemoryRun<'_, '_> {
             })
             .ok()
             .map(|kept| {
-                let guides = |item: &hatchling_memory::MemoryItem| {
-                    item.record
-                        .as_ref()
-                        .and_then(|record| record.kind)
-                        .is_none_or(|kind| kind == hatchling_memory::MemoryKind::Guidance)
-                };
                 kept.into_iter()
                     .map(|(_, item)| item)
-                    .filter(guides)
+                    .filter(crate::memory_wish::may_guide)
                     .collect()
             });
         let late = self.state.read_to.map(|to| to.saturating_add(1));

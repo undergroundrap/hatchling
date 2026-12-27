@@ -251,6 +251,9 @@ pub enum Proposal {
     Asked,
     /// Kept at once, as the memory with this id (v40, WO-057).
     Kept(String),
+    /// The owner's own sentence was kept, and none of what was proposed (v47):
+    /// its id and its words.
+    KeptTheirs(String, String),
     /// Not put to them, and why.
     Unasked(String),
 }
@@ -417,7 +420,11 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
     };
     match request(stream, &op)? {
         MemoryResult::Proposed => Ok(Proposal::Asked),
-        MemoryResult::Kept { id } => Ok(Proposal::Kept(id)),
+        MemoryResult::Kept { id, words: None } => Ok(Proposal::Kept(id)),
+        MemoryResult::Kept {
+            id,
+            words: Some(words),
+        } => Ok(Proposal::KeptTheirs(id, words)),
         MemoryResult::Unasked { reason } => Ok(Proposal::Unasked(reason)),
         MemoryResult::Denied => Err(denied(&op)),
         MemoryResult::MemoryError => Err(Error::MemoryFailed),

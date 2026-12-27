@@ -128,8 +128,18 @@ fn take(digests: &mut Vec<String>, digest: &str) -> bool {
     digests.len() != before
 }
 
+/// What `words` are refused as, and what they say without the asking to
+/// remember it ([`crate::memory_asked::however_asked`]).
+fn digests(words: &str) -> Vec<String> {
+    let all = crate::memory_asked::however_asked(words);
+    all.iter().map(|words| digest(words)).collect()
+}
+
 /// Keeps that the owner refused to have `words` kept at `place`, from now
 /// on, written whole beside and put in place.
+///
+/// No run's message has anything kept from here on by asking for it
+/// ([`crate::conversation_taint::forgot`]).
 ///
 /// Refusals that didn't read are started over: they were already unreadable, and this one is kept.
 ///
@@ -138,9 +148,17 @@ fn take(digests: &mut Vec<String>, digest: &str) -> bool {
 /// Why it couldn't be kept: scheduling keeps nothing
 /// ([`std::io::ErrorKind::Unsupported`]), or the write failed.
 pub fn refuse(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std::io::Result<()> {
-    let digest = digest(words);
+    crate::conversation_taint::forgot(scheduler.owner_dir());
+    let digests = digests(words);
+    let add_all = |kept: &mut Vec<String>| {
+        let mut added = false;
+        for digest in digests {
+            added |= add(kept, digest);
+        }
+        added
+    };
     if place.is_own() {
-        return crate::memory_sealed::change_refused(place, true, |kept| add(kept, digest))
+        return crate::memory_sealed::change_refused(place, true, add_all)
             .map(|_| ())
             .map_err(std::io::Error::other);
     }
@@ -153,7 +171,7 @@ pub fn refuse(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std
     let dir = scheduler.owner_dir();
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = read(&dir).unwrap_or_default();
-    if add(&mut kept.digests, digest) {
+    if add_all(&mut kept.digests) {
         write(&dir, &kept)?;
     }
     Ok(())
@@ -170,9 +188,16 @@ pub fn refuse(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std
 /// ([`std::io::ErrorKind::Unsupported`]), the file doesn't read, or the
 /// write failed.
 pub fn lift(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std::io::Result<bool> {
-    let digest = digest(words);
+    let digests = digests(words);
+    let take_all = |kept: &mut Vec<String>| {
+        let mut taken = false;
+        for digest in &digests {
+            taken |= take(kept, digest);
+        }
+        taken
+    };
     if place.is_own() {
-        return crate::memory_sealed::change_refused(place, false, |kept| take(kept, &digest))
+        return crate::memory_sealed::change_refused(place, false, take_all)
             .map_err(std::io::Error::other);
     }
     if !scheduler.enabled() {
@@ -189,7 +214,7 @@ pub fn lift(scheduler: &SchedulerConfig, place: Place<'_>, words: &str) -> std::
             "the owner's refused memories don't read",
         )
     })?;
-    if !take(&mut kept.digests, &digest) {
+    if !take_all(&mut kept.digests) {
         return Ok(false);
     }
     write(&dir, &kept).map(|()| true)

@@ -294,7 +294,7 @@ fn a_correction_waits_naming_what_it_corrects_and_approved_retires_it() {
         in_chat(),
         true,
     );
-    let old = if let MemoryResult::Kept { id } = kept {
+    let old = if let MemoryResult::Kept { id, .. } = kept {
         Some(id)
     } else {
         None
@@ -327,7 +327,7 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
     let (config, dir, bus) = broker("correct-already");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",
@@ -391,7 +391,7 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",
@@ -748,7 +748,7 @@ fn a_memory_that_waits_shows_all_that_approving_it_keeps() {
     let propose = |asked: &Asked<'_>, heard| {
         propose_heard(&config, Some(&key), "task-f", asked, in_chat(), heard)
     };
-    let MemoryResult::Kept { id } =
+    let MemoryResult::Kept { id, .. } =
         propose(&Asked::about_owner("They never share files."), Heard::Clean)
     else {
         unreachable!("not kept")
@@ -1289,7 +1289,7 @@ fn kept_at_once(config: &Config, key: &MasterKey, content: &str) -> String {
         in_chat(),
         true,
     );
-    if let MemoryResult::Kept { id } = kept {
+    if let MemoryResult::Kept { id, .. } = kept {
         id
     } else {
         String::new()
@@ -1695,7 +1695,7 @@ fn a_correction_names_from_its_memory_as_it_is_now() {
     let (config, dir, _bus) = broker("rename");
     let key = MasterKey::generate().unwrap();
     let keep_now = |content: &str| {
-        let MemoryResult::Kept { id } = propose_in(
+        let MemoryResult::Kept { id, .. } = propose_in(
             &config,
             Some(&key),
             "task-k",

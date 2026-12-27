@@ -3379,6 +3379,12 @@ export type MemoryResult = {
      */
     readonly id: string;
     readonly result: 'kept';
+    /**
+     * The owner's own sentence, when that's what was kept, and not the
+     * words proposed (v47): they asked for it to be remembered, in a
+     * conversation that read from outside. Left out for any other.
+     */
+    readonly words?: string | null;
 } | {
     readonly result: 'forgotten';
 } | {

@@ -30,7 +30,7 @@ A model asked "is this safe to keep?" can be talked out of it by the injected te
    Once tainted, the conversation stays tainted until a new one starts.
 4. **Under the day's cap:** at most 20 memories kept automatically a day. Past it, proposals go to the card as today.
 
-**One exception since** ([WO-081](workorder-081-what-you-said.md), 2026-12-24): a lasting wish in the owner's exact words, found at night by a run that was given nothing of what was read, is kept also when its conversation wasn't clean. [The trust boundary](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words) says when, and what's left.
+**One exception since** ([WO-081](workorder-081-what-you-said.md), 2026-12-24): a lasting wish in the owner's exact words, found at night by a run that was given nothing of what was read, is kept also when its conversation wasn't clean. [The trust boundary](../arch/trust-boundary.md#a-lasting-wish-in-the-owners-words) says when, and what's left. And one more, 2026-12-26: [what the owner asks to be remembered in so many words](../arch/trust-boundary.md#what-the-owner-asks-to-be-remembered), kept as they said it and in none of the agent's words.
 
 **Otherwise** the proposal goes where it goes today:
 - the card, for a chat run in Ask me mode or past the cap;

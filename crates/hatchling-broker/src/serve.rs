@@ -7356,7 +7356,11 @@ mod memory_proposal_tests {
 }
 
 #[cfg(test)]
-mod recall_ask_tests {
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: the chat's tests ask over a session too"
+)]
+pub(crate) mod recall_ask_tests {
     use hatchling_core::{MemoryOp, MemoryResult};
     use hatchling_vault::MasterKey;
 
@@ -7514,7 +7518,7 @@ mod recall_ask_tests {
 
     /// What `talk` comes to, over a session served as `config` says to the
     /// agent in `cell`, a run the broker knows when it's `known`.
-    fn over_session<T>(
+    pub(crate) fn over_session<T>(
         config: &Config,
         key: &MasterKey,
         cell: &str,
@@ -7585,7 +7589,8 @@ mod recall_ask_tests {
                 )
             };
             let first = crate::memory_proposal::Asked::about_owner("They live in Bath.");
-            let MemoryResult::Kept { id } = heard(&first, crate::memory_keep::Heard::Clean) else {
+            let MemoryResult::Kept { id, .. } = heard(&first, crate::memory_keep::Heard::Clean)
+            else {
                 return;
             };
             let correcting = crate::memory_proposal::Asked {
@@ -8075,7 +8080,7 @@ mod recall_ask_tests {
                 crate::memory_keep::Heard::Clean,
             );
             // Not kept at once, there's no id: the asserts below fail.
-            let MemoryResult::Kept { id } = kept_now else {
+            let MemoryResult::Kept { id, .. } = kept_now else {
                 return;
             };
             *kept.lock().unwrap() = Some(id);
@@ -8156,7 +8161,7 @@ mod recall_ask_tests {
         );
     }
 
-    fn proposing(content: &str) -> SessionRequest {
+    pub(crate) fn proposing(content: &str) -> SessionRequest {
         SessionRequest::Memory(MemoryOp::Propose {
             content: content.to_owned(),
             memory_kind: Some(String::from("owner")),
@@ -8183,7 +8188,7 @@ mod recall_ask_tests {
         assert!(
             matches!(
                 answers.as_slice(),
-                [SessionResponse::Memory(MemoryResult::Kept { id })] if id.starts_with("kept-")
+                [SessionResponse::Memory(MemoryResult::Kept { id, .. })] if id.starts_with("kept-")
             ),
             "{answers:?}"
         );

@@ -58,7 +58,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | none | none | v2 to v45; gone in v46: a `vault` frame is a kind no session reads, and ends the session |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44, its `said` v47; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Kept`'s `words` v47, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44, its `said` v47; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -838,7 +838,7 @@ same commit.
   - the owner's message for this turn supports it (#865), as the memory loop's check reads support (#805): something said earlier in the conversation may be what they've changed or forgotten since. Otherwise, the first time the run asks with those words, nothing is kept or queued: it's told `unasked`, naming the numbers and names their message doesn't say (or that most of its words aren't theirs), and to ask again in their words, since the broker records when and where it was said (#1110). Asked again with the same words, it waits on the Review page, saying their last message doesn't say all of it (#873): it may rest on an earlier message, or on words the model added;
   - fewer than 20 memories were kept automatically in the last day.
 
-  Otherwise it's `Proposed`, a card, as before.
+  Otherwise it's `Proposed`, a card, as before. One exception since v47: what the owner asked to be remembered in so many words, kept as they said it (`Kept`'s `words`).
 - **The record** says `kept_by: "automatic"`, with the run, the chat and the time. A run's recalled block says it was kept from what the owner said in chat, and its index line from what the owner said: words a model takes as theirs, where "not approved" made models doubt them (#1113). What a run wrote alone still says it isn't approved by the owner.
 - **The owner is told in the chat:** "Remembered: …", as the broker's notice.
 - **The agent** tells the owner it'll remember, not that it asked.
@@ -882,6 +882,7 @@ same commit.
   - `not_this_run`: they weren't searched, as the run isn't one answering the owner in their chat.
   - `unreadable`: they couldn't be searched. It's never an empty answer.
   - `no_words`: they weren't searched, as the `query` has no word to look for.
+- **`MemoryResult::Kept` gains `words`:** the owner's own sentence, when the broker kept that and not what was proposed. It does so when they asked for it to be remembered in so many words in a conversation that read from outside ([the trust boundary](arch/trust-boundary.md#what-the-owner-asks-to-be-remembered)). It's never the proposal's words, so the agent sees that none of its own were taken, and it's left out for a memory kept the ordinary way.
 - **The broker decides who's given any, and how much:** at most 8 messages and 3 KiB a search, and 24 KiB and 24 searches a run, by its own record of the run. Past the last search it answers `spent` before it reads any. A message the run has already isn't among them, and nothing says of messages kept to a separate side chat (WO-082) that there are any.
 - **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
 - **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
