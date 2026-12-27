@@ -969,6 +969,22 @@ mod tests {
         assert!(runs.clean(&format!("run-{MAX_RUNS}")));
     }
 
+    /// #1517: over runs of its own, as the broker's one counts every owner's.
+    #[test]
+    fn asked_for_only_a_forget_since_the_run_began_counts() {
+        let mut runs = Runs::new();
+        let owner = std::path::Path::new("/owner");
+        runs.began("run-first", false, false);
+        assert!(!runs.forgot_since("run-first", owner));
+        runs.forgot(owner.to_owned());
+        assert!(runs.forgot_since("run-first", owner));
+        runs.began("run-next", false, false);
+        assert!(!runs.forgot_since("run-next", owner), "it was before");
+        runs.forgot(std::path::PathBuf::from("/another"));
+        assert!(!runs.forgot_since("run-next", owner), "another's");
+        assert!(runs.forgot_since("run-never", owner), "nobody knows");
+    }
+
     #[test]
     fn a_run_started_again_is_registered_afresh() {
         let mut runs = Runs::new();

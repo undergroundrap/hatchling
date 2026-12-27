@@ -895,3 +895,53 @@ fn what_may_not_hold_for_good_waits() {
     .map(stand);
     assert_eq!(lasting, [false; 12]);
 }
+
+/// At the edge of each rule: "this" goes on after a colon alone, "first" and the
+/// like point elsewhere before "one" alone, a wish for something else is one that
+/// asks "you", and what's asked for may have "translate" in it.
+#[test]
+fn what_is_at_the_edge_of_a_rule_is_on_its_side() {
+    let cases = [
+        ("Please remember this: my bay is blue.", true),
+        ("Please remember this my bay is blue.", false),
+        ("My last name is Vale, please remember that.", true),
+        ("The last one is my bay, please remember that.", false),
+        ("Please remember that I translate novels.", true),
+        (
+            "My bay is F12, please remember that. Could you book a table for us in the garden.",
+            true,
+        ),
+        (
+            "My bay is F12, please remember that. Could Tom book a table for us in the garden.",
+            false,
+        ),
+    ];
+    let others = wrong(&cases, is_kept);
+    assert_eq!(others, [0_usize; 0]);
+}
+
+/// A part of three words may be in any language, one of four has to be English,
+/// and one small word that English shares with others doesn't make it so.
+#[test]
+fn a_part_of_four_words_has_to_be_english() {
+    let cases = [
+        ("Our dish is Kartoffelsalat; Bohnen und Speck", true),
+        ("Our dish is Kartoffelsalat; Bohnen und Speck dazu", false),
+        ("mein Bruder in Wexley heißt Karl Heinz Vale", false),
+        ("our baker in Wexley heißt Karl Heinz Vale", true),
+    ];
+    let others = wrong(&cases, is_english);
+    assert_eq!(others, [0_usize; 0]);
+}
+
+/// Asked twice with nothing between, it's the whole that's left, and never an
+/// empty one. None of it is printed.
+#[test]
+fn asked_twice_for_nothing_is_no_empty_one() {
+    let said = asks("Please remember that, please remember that.");
+    let whole = "please remember that.";
+    let left = matches!(said, Some(Asks::Itself(what, How::Ahead)) if what == whole);
+    assert!(left, "it isn't what's left");
+    let one = askings(BAY);
+    assert_eq!(format!("{one:?}"), "[Asking { .. }]");
+}

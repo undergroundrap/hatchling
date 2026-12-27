@@ -484,6 +484,12 @@ fn asked_for_beside_a_secret_or_an_idea_it_waits() {
         .unwrap();
     let beside = format!("It's hunter2-hunter2. {SUPPLIER}.");
     assert_eq!(chat.asks("secret", &beside, its), Became::Waits);
+    // Also where any other word may stand, so that nothing else has it wait.
+    let table = |word: &str| {
+        format!("{SUPPLIER}. Book a table for all of us in the garden with {word}, please.")
+    };
+    let secret = table("hunter2-hunter2");
+    assert_eq!(chat.asks("later", &secret, its), Became::Waits);
     let page = chat.config.scheduler.ideas_log();
     std::fs::create_dir_all(page.parent().unwrap()).unwrap();
     std::fs::write(&page, b"{").unwrap();
@@ -495,6 +501,9 @@ fn asked_for_beside_a_secret_or_an_idea_it_waits() {
     std::fs::remove_file(&aside).unwrap();
     assert!(chat.words().is_empty());
     assert_eq!(chat.asks("now", SUPPLIER, its), Became::theirs(SUPPLIER));
+    let whole = format!("{SUPPLIER}.");
+    let became = Chat::new("table").asks("table", &table("Ines"), its);
+    assert_eq!(became, Became::theirs(&whole));
 }
 
 /// Any message since may take it back, whatever it says: one that still waits
@@ -701,4 +710,45 @@ fn asked_for_in_a_side_chat_it_is_kept_where_that_chat_keeps() {
     assert!(chat.words().is_empty(), "no other chat has it");
     assert_eq!(chat.asks("shared", SUPPLIER, its), Became::theirs(SUPPLIER));
     assert_eq!(chat.words(), [SUPPLIER]);
+}
+
+/// A name in quote marks has it wait, as whose words those are nothing says; and
+/// so does an idea of the agent's anywhere in the message, or in what's asked.
+#[test]
+fn asked_for_with_an_idea_beside_or_in_it_or_a_quote_it_waits() {
+    let quoted = Chat::new("quoted");
+    let boat = "The owner's boat is called Gull.";
+    let marked = "My boat is called \"Gull\", please remember that.";
+    assert_eq!(quoted.asks("marked", marked, boat), Became::Waits);
+    let bare = "My boat is called Gull, please remember that.";
+    assert_eq!(quoted.asks("bare", bare, boat), Became::theirs(bare));
+    let chat = Chat::new("ideas");
+    let its = "The owner's flour supplier is called Miller & Sons.";
+    let table = format!("{SUPPLIER}. Book a table for all of us in the garden with Ines, please.");
+    let page = chat.config.scheduler.ideas_log();
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    let ideas = |summary: &str| {
+        let card = hatchling_core::ui::Suggestion {
+            suggestion_id: String::from("idea-1"),
+            title: String::from("Something new"),
+            summary: summary.to_owned(),
+            why: String::from("It helps."),
+            area: hatchling_core::SuggestionArea::Health,
+            suggested_at: String::from("2026-12-20T09:00:00Z"),
+            state: hatchling_core::ui::SuggestionState::Started,
+            needs: Vec::new(),
+            source: None,
+            run: String::new(),
+            run_said: None,
+            answered_in: None,
+        };
+        std::fs::write(&page, serde_json::to_vec(&[card]).unwrap()).unwrap();
+    };
+    ideas("A table for all of us in the garden");
+    assert_eq!(chat.asks("beside", &table, its), Became::Waits);
+    ideas("Ask whether the flour supplier is called Miller & Sons at all");
+    assert_eq!(chat.asks("within", &table, its), Became::Waits);
+    ideas("Sharpen the knives before the summer");
+    let whole = format!("{SUPPLIER}.");
+    assert_eq!(chat.asks("other", &table, its), Became::theirs(&whole));
 }
