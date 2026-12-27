@@ -43,6 +43,7 @@ use crate::Config;
 use crate::config::SchedulerConfig;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, New, Said};
+use crate::conversation_store::unseen::ToldIn;
 use crate::held_check::CheckFor;
 use crate::review_queue::LetGo;
 use crate::said_finds::Finds;
@@ -756,8 +757,12 @@ impl<'a> Looked<'a> {
 /// press there would have it kept again. That page is of what every chat
 /// shares, so a separate chat's forget neither reaches it nor tells of it,
 /// nor does the owner's own of what such a chat has for itself
-/// ([`forget_messages`]). So it is with what a schedule told them in the main
-/// chat, which is kept there for a restart to show again (#1505).
+/// ([`forget_of_chat`]).
+///
+/// What a schedule told them, which is kept in the chat it was said in for a
+/// restart to show again and its runs to be given (#1505, #1494), goes where
+/// that memory is: a separate chat's own from that chat alone, and what's
+/// shared from the main chat and each that shares, and from no separate one.
 ///
 /// It's the owner's own forget that reaches here, done at their word or once
 /// they approved it. One that only waits deletes nothing.
@@ -769,15 +774,15 @@ pub fn forget_with(
     asking: &[u64],
     finds: &Finds,
 ) -> Went {
-    let its_own = matches!(finds, Finds::Of { apart: true, .. });
-    let (asks, answers_went) = if its_own {
-        (LetGo::default(), true)
+    let (asks, of) = if let Finds::Of {
+        here, apart: true, ..
+    } = finds
+    {
+        (LetGo::default(), ToldIn::Chat(here))
     } else {
-        (
-            asks_that_say(config, keys, words),
-            answers_that_say(config, keys, words),
-        )
+        (asks_that_say(config, keys, words), ToldIn::Sharing)
     };
+    let answers_went = answers_that_say(config, keys, words, of);
     let went = forget_messages(config, keys, words, asking, finds);
     Went {
         asks,
@@ -850,19 +855,42 @@ pub fn forget_messages(
     }
 }
 
+/// [`forget_messages`], at the owner's own word of what the side chat `chat`,
+/// kept separate, has for itself (WO-082), and with what a schedule told them
+/// there.
+#[must_use]
+pub fn forget_of_chat(
+    config: &Config,
+    keys: &dyn OpensStores,
+    chat: &str,
+    words: &[String],
+) -> Went {
+    let answers_went = answers_that_say(config, keys, words, ToldIn::Chat(chat));
+    let went = forget_messages(config, keys, words, &[], &Finds::All);
+    Went {
+        unread: went.unread || !answers_went,
+        ..went
+    }
+}
+
 /// Whether `text` says one of `looked`, all of it.
 fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
     let folded = folded(text);
     looked.iter().any(|looked| looked.all_in(text, &folded))
 }
 
-/// Takes what schedules told the owner that says `words`, which they forgot,
-/// out of what a restart shows again. Whether all of it went.
-fn answers_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> bool {
+/// Takes what schedules told the owner in the chats `of` that says `words`,
+/// which they forgot, out of what a restart shows again. Whether all of it went.
+fn answers_that_say(
+    config: &Config,
+    keys: &dyn OpensStores,
+    words: &[String],
+    of: ToldIn<'_>,
+) -> bool {
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let store = ConversationStore::of_main(config, keys);
     let went = store.map_or(Ok(()), |store| {
-        store.forget_told(|text| says_one(&looked, text))
+        store.forget_told(of, |text| says_one(&looked, text))
     });
     went.inspect_err(|error| {
         tracing::error!(%error, "what a schedule told the owner of what they forgot may be shown again");

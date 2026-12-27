@@ -43,6 +43,35 @@ fn reaches(config: &Config, keys: &StoreKeys, side: Option<&str>) -> [Reach; 2] 
     [true, false].map(|chat| Given::now(config, keys, &asked(side, chat)).reach())
 }
 
+/// What was asked for before it was noted whether its chat was separate counts
+/// as a separate chat's once that chat is gone (#1494), for it may have been
+/// one: what its run asks for later is noted so. There, the chat says.
+#[test]
+fn what_an_unknown_chats_run_asks_for_is_a_separate_ones() {
+    let (config, _scratch, keys) = kept("reach-unknown");
+    let sides = chats(&config, &keys);
+    let [shares, apart] = ["a", "b"].map(|title| sides.open(title).unwrap().id);
+    sides.set_memory(&apart, SEPARATE).unwrap();
+    let asks = |side: &str, past| {
+        let request = RunRequest {
+            past,
+            ..asked(Some(side), false)
+        };
+        let given = Given::now(&config, &keys, &request);
+        (given.reach(), given.asks_apart())
+    };
+    let gone = format!("chat-{}", "ab".repeat(32));
+    for (side, past, expected) in [
+        (&*shares, Past::Unknown, (Reach::Shared, false)),
+        (&*apart, Past::Unknown, (Reach::Separate, true)),
+        (&*gone, Past::Unknown, (Reach::Shared, true)),
+        (&*gone, Past::Shared, (Reach::Shared, false)),
+        (&*gone, Past::Apart, (Reach::Separate, true)),
+    ] {
+        assert_eq!(asks(side, past), expected, "{side} {past:?}");
+    }
+}
+
 /// In a log, what a run was given is told by what it reaches, and no more.
 #[test]
 fn what_a_run_was_given_is_shown_by_its_reach() {

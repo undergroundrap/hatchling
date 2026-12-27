@@ -227,7 +227,7 @@ fn a_forget_reaches_what_schedules_told() {
     let words = [String::from(PARKING)];
     for (apart, left) in [(true, 2), (false, 1)] {
         let finds = Finds::Of {
-            here: String::from("a chat"),
+            here: format!("chat-{:064x}", 14),
             apart,
             others: BTreeSet::new(),
         };
@@ -316,9 +316,25 @@ fn a_forget_on_the_page_tells_of_what_waited() {
     board(&owner.config).chat_opened(&chat);
     let own = with_own(&owner.config, &chat);
     asks();
+    // What a schedule said in that chat goes, as it says it (#1494).
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, key).unwrap();
+    let there = store.in_chat(Some(chat.clone()));
+    let said = crate::conversation_store::unseen::Said {
+        at: Timestamp::now().to_string(),
+        notice: false,
+        run: None,
+        text: PARKING.to_owned(),
+        asked: None,
+        from_outside: false,
+        aside: false,
+    };
+    there.hold_unseen(&said).unwrap();
+    let given = || there.schedules_said().unwrap().len();
+    assert_eq!(given(), 1);
     let before = owner.told().len();
     forgets(&format!("{chat}/{}", keeps(&own, PARKING)));
     assert_eq!((waits(), owner.told().len()), (1, before));
+    assert_eq!(given(), 0);
     forgets(&format!("user/{}", remembers(&owner, PARKING)));
     assert_eq!(waits(), 0);
     let told = owner.told().pop().unwrap();

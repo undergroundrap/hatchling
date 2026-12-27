@@ -30,7 +30,7 @@ This is the first slice. It lets the owner open a second chat, talk in it, switc
 - **What the owner had left in it is theirs.** Deleted on another device, the app gives them what they hadn't sent, and apart from that what may have arrived, to copy or discard.
 - **The stream keeps each chat's newest 64 messages** when it makes room, so a busy chat doesn't push a quiet one out of the app.
 - **Opening, renaming and deleting count as the owner being here.** Listing does not.
-- **What the main chat keeps:** files and calls are there alone, and a side chat says so. A schedule asked for in a side chat answers in the main chat, and its card says so. Hatchling looks back over the main chat only to learn. "Remember this" works in every chat, and what the owner says about themselves may be remembered at once.
+- **What the main chat keeps:** files and calls are there alone, and a side chat says so. A schedule asked for in a side chat answers in the main chat, and its card says so (since [#1494](https://github.com/undergroundrap/hatchling/issues/1494): in the chat it was asked for in). Hatchling looks back over the main chat only to learn. "Remember this" works in every chat, and what the owner says about themselves may be remembered at once.
 - **A file that may hold a secret holds back every chat.** Runs of all chats use the same computer, so while such a file waits for the owner's word, a message in a side chat waits too. The question is asked in the main chat.
 - **A choice of a model holds back every chat.** What's sent while a choice is on its way waits for it. When the choice isn't taken, each message is back in the box of the chat it was written in.
 - **The app's search looks through the messages of every chat it holds,** and leads to the one found.

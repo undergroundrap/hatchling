@@ -145,6 +145,7 @@ fn a_change_leaves_everything_else_as_it_was() {
     stored.asked_in = Some(AskedIn {
         chat_id: String::from("chat-1"),
         deleted: Some(String::from("Taxes")),
+        apart: Some(true),
     });
     let (words, owed) = changed(&stored, NOW, |to| to.task = String::from("Read the mail"));
     let mut expected = stored.clone();

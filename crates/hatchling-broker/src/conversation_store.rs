@@ -315,6 +315,9 @@ pub struct AtStart {
     /// How much of the conversation a run that shares is given (WO-082): none
     /// when all of it is, as in the main chat, and in one kept separate.
     fresh: Option<given::Fresh>,
+    /// What schedules said in it that no app was sent, and what one was
+    /// (#1494): a side chat's, as the main one's is [`unseen`]'s to hold.
+    unseen: unseen::Unseen,
 }
 
 impl Default for AtStart {
@@ -330,6 +333,7 @@ impl Default for AtStart {
             waited: None,
             left: Vec::new(),
             fresh: None,
+            unseen: unseen::Unseen::default(),
         }
     }
 }
@@ -2088,6 +2092,7 @@ impl AtStart {
             waited,
             left,
             fresh: None,
+            unseen: unseen::Unseen::default(),
         }
     }
 
@@ -2096,6 +2101,7 @@ impl AtStart {
     pub fn of_side(self, store: &ConversationStore<'_>, shares: bool) -> Self {
         Self {
             fresh: shares.then(|| store.given()),
+            unseen: unseen::read(store),
             ..self
         }
     }
@@ -2157,6 +2163,7 @@ pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
     show_with(on, &at.resumed, &at.runs, &at.left, at.fresh);
     show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
     show_waited(on, at.waited.as_ref());
+    unseen::show(on, &at.unseen);
 }
 
 /// Where what was kept is shown: a chat, on the stream. The main one, unless
@@ -2576,9 +2583,8 @@ impl Keeps for SealedConversation<'_> {
     }
 
     fn schedules_said(&self, sent_in: u64) -> Vec<unseen::Said> {
-        // Schedules speak in the main chat alone, and only what was said in
-        // the conversation that's open is kept.
-        if self.store.side.is_some() || self.hub.conversation() != sent_in {
+        // Only what was said in the conversation that's open is kept.
+        if self.hub.conversation() != sent_in {
             return Vec::new();
         }
         self.store
@@ -5140,9 +5146,10 @@ pub(crate) mod tests {
         assert_eq!(all(kinds), [false; 4]);
     }
 
-    /// #1506: what schedules said is the open conversation's of the main chat.
+    /// #1506, #1494: what schedules said is the open conversation's, of the
+    /// chat they said it in.
     #[test]
-    fn only_the_main_chats_run_is_told_what_schedules_said() {
+    fn only_its_own_chats_run_is_told_what_schedules_said() {
         let (config, _scratch, key) = kept("schedules-said");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let store = ConversationStore::of(&config, &key).unwrap();

@@ -21,6 +21,7 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::approval_board::{ScheduleCreate, board};
 use crate::approvals::{Refusal, Requested};
+use crate::schedule_ops::SideAsk;
 
 /// The channel a proposed schedule delivers to: the owner's chat.
 pub const CHANNEL: &str = "local";
@@ -61,7 +62,7 @@ fn propose_at(
     }
     // From a separate chat (WO-082) it's asked for without that chat's memory:
     // what's approved and kept has no more, whatever becomes of the chat.
-    let apart = config.memory.own.is_some();
+    let apart = config.is_apart();
     let held = crate::held_grants(config).into_iter().collect();
     let grants = if apart {
         crate::chat_reach::Reach::Separate.later(held)
@@ -241,7 +242,7 @@ pub(crate) fn unasked(reason: &str) -> ScheduleResult {
 /// Creates what the owner approved, `asked`, as theirs, at `now`: a script's
 /// schedule for a script (WO-079), and an agent's for anything else. What
 /// they're told. `asked_in` is the side chat it was asked in, when it was in
-/// one (WO-078).
+/// one (WO-078), and where it's answered.
 ///
 /// # Errors
 ///
@@ -249,7 +250,7 @@ pub(crate) fn unasked(reason: &str) -> ScheduleResult {
 pub(crate) fn create_asked(
     (config, key): (&Config, &dyn OpensStores),
     asked: &ScheduleCreate,
-    asked_in: Option<&str>,
+    asked_in: Option<SideAsk<'_>>,
     now: Timestamp,
 ) -> Result<String, String> {
     let ScheduleCreate {
@@ -270,7 +271,7 @@ pub(crate) fn create_asked(
 
 /// Creates the schedule the owner approved, as theirs, at `now`: what
 /// they're told. One asked for in the side chat `asked_in` keeps which
-/// (WO-078): it answers in the main chat all the same.
+/// (WO-078), and is answered there (#1494).
 ///
 /// # Errors
 ///
@@ -280,7 +281,7 @@ pub fn create(
     when: &ScheduleSpec,
     task: &str,
     grants: &[ScheduleGrant],
-    asked_in: Option<&str>,
+    asked_in: Option<SideAsk<'_>>,
     now: Timestamp,
 ) -> Result<String, String> {
     let op = ScheduleOp::Create {
@@ -290,7 +291,8 @@ pub fn create(
         channel: String::from(CHANNEL),
     };
     let mut asked = config.clone();
-    asked.scheduler.asked_in = asked_in.map(str::to_owned);
+    asked.scheduler.asked_in = asked_in.map(|asked| asked.chat.to_owned());
+    asked.scheduler.asked_apart = asked_in.is_some_and(|asked| asked.apart);
     let created = crate::schedule_ops::handle_schedule_op(&asked, key, &op, now, Creator::Owner);
     made(&created, when, task)
 }

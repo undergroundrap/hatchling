@@ -11,6 +11,7 @@ use hatchling_vault::OpensStores;
 
 use crate::Config;
 use crate::conversation_store::said::{Message, Said};
+use crate::conversation_store::unseen::ToldIn;
 use crate::memory_keep::{PAGE_BYTES, sent_bytes};
 use crate::said_search::{ID, number};
 
@@ -42,7 +43,7 @@ fn forget_all(
     store: &Said<'_>,
 ) -> Result<SaidResult, String> {
     let told = crate::conversation_store::ConversationStore::of_main(config, keys)
-        .map_or(Ok(()), |chat| chat.forget_told(|_| true));
+        .map_or(Ok(()), |chat| chat.forget_told(ToldIn::Every, |_| true));
     store.clear().and(told).map(|()| SaidResult::Forgotten)
 }
 

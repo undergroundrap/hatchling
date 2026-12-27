@@ -350,6 +350,17 @@ pub fn configure_routed(
     Ok(BROWSERS.set(browsers).is_ok())
 }
 
+/// Where a session's browsers are shown the owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShownIn {
+    /// The side chat its run answers (WO-078), or was asked for in (#1494):
+    /// with none, the main one.
+    pub side: Option<String>,
+    /// Whether they go on without that chat, as the run does that it had done
+    /// later: once it's deleted they're the main chat's.
+    pub goes_on: bool,
+}
+
 /// One session's browser: the sites it holds, and the browser once it's
 /// started. Dropped, its browser is closed.
 pub struct BrowserSession {
@@ -365,6 +376,8 @@ pub struct BrowserSession {
     board: Option<Arc<BrowserBoard>>,
     /// The chat they're shown in.
     chat: String,
+    /// Whether they go on without it ([`ShownIn::goes_on`]).
+    goes_on: bool,
     /// The browser as the owner sees it, while one runs.
     shown: Option<Shown>,
     /// The owner stopped the session's browser: it stays stopped.
@@ -521,6 +534,7 @@ impl BrowserSession {
             once: BTreeSet::new(),
             board: None,
             chat: String::from(crate::api_ops::LOCAL_CHAT),
+            goes_on: false,
             shown: None,
             stopped: false,
             profile: None,
@@ -644,11 +658,12 @@ impl BrowserSession {
         self
     }
 
-    /// This session, its browsers shown in the side chat `side` it answers
-    /// (WO-078), or, with none, in the main one.
+    /// This session, its browsers shown where `shown` says.
     #[must_use]
-    pub fn in_chat(mut self, side: Option<String>) -> Self {
-        self.chat = side.unwrap_or_else(|| String::from(crate::api_ops::LOCAL_CHAT));
+    pub fn in_chat(mut self, shown: ShownIn) -> Self {
+        let main = || String::from(crate::api_ops::LOCAL_CHAT);
+        self.chat = shown.side.unwrap_or_else(main);
+        self.goes_on = shown.goes_on;
         self
     }
 
@@ -803,7 +818,7 @@ impl BrowserSession {
         let stopped = self.board.as_ref().map_or_else(
             || Arc::new(AtomicBool::new(false)),
             |board| {
-                board.shown_in(&id, &self.chat);
+                board.shown_in(&id, &self.chat, self.goes_on);
                 board.begin(
                     &id,
                     self.sites.clone(),
@@ -6969,7 +6984,11 @@ mod tests {
         let config = web_config("browser-side-chat");
         let fake = Fake::default();
         let ((web, browser), board, bus) = watched(&fake);
-        let sessions = (web, browser.in_chat(Some(String::from("chat-1"))));
+        let there = ShownIn {
+            side: Some(String::from("chat-1")),
+            goes_on: false,
+        };
+        let sessions = (web, browser.in_chat(there));
         let (sessions, _) = ask(&config, sessions, &open("https://a.example/x"));
         owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
         let (sessions, _) = ask(&config, sessions, &open("https://a.example/x"));
@@ -6991,6 +7010,70 @@ mod tests {
         assert!(!chats.is_empty() && chats.iter().all(|chat| *chat == "chat-1"));
     }
 
+    /// A side chat's browser goes with that chat, but not that of a run it had
+    /// done later (#1494): from the deletion on that's the main chat's, as the
+    /// run's cards are, and shown there at once as it is. So is one the run
+    /// opens after. The owner who had it before them has it still.
+    #[test]
+    fn a_later_runs_browser_is_the_main_chats_once_its_own_is_deleted() {
+        use hatchling_core::ui::UiEventBody;
+        let config = web_config("browser-side-gone");
+        let shown = |bus: &crate::api_stream::Bus, after: Option<u64>| -> Vec<_> {
+            let told = bus.wait_told(after, Duration::ZERO).into_iter();
+            told.map(|told| {
+                let chat = if let UiEventBody::BrowserSession(session) = told.event.body {
+                    session.chat_id
+                } else {
+                    None
+                };
+                (told.side, chat)
+            })
+            .collect()
+        };
+        for goes_on in [true, false] {
+            let fake = Fake::default();
+            let ((web, browser), board, bus) = watched(&fake);
+            let there = ShownIn {
+                side: Some(String::from("chat-1")),
+                goes_on,
+            };
+            let goes = open("https://a.example/x");
+            let (sessions, _) = ask(&config, (web, browser.in_chat(there)), &goes);
+            owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+            let (sessions, answer) = ask(&config, sessions, &goes);
+            assert!(shows_a_page(&answer), "{answer:?}");
+            let before = bus.newest(|_| true);
+            bus.forget_chat("chat-1");
+            let main = (false, Some(String::from("local")));
+            // Its session, and the page it's on.
+            let now = [main.clone(), (false, None)];
+            let now = if goes_on { &now[..] } else { &[] };
+            assert_eq!(shown(&bus, before), now, "an open app is told at once");
+            // One opened after gets it whole, in the main chat.
+            let all = shown(&bus, None);
+            assert_eq!(all.contains(&main), goes_on, "{all:?}");
+            assert!(all.iter().all(|(side, _)| !side), "{all:?}");
+            let id = shown_id(&sessions);
+            assert_eq!(board.stop(&id), Ok(()), "the owner may stop it");
+            let (sessions, _) = ask(&config, sessions, &BrowserOp::Close {});
+            let (web, first) = sessions;
+            drop(first);
+            let (_, browser) = session("t", &fake);
+            let there = ShownIn {
+                side: Some(String::from("chat-1")),
+                goes_on,
+            };
+            let browser = browser.with_board(Arc::clone(&board)).in_chat(there);
+            let before = bus.newest(|_| true);
+            let (sessions, answer) = ask(&config, (web, browser), &goes);
+            assert!(shows_a_page(&answer), "{answer:?}");
+            let next = shown(&bus, before);
+            assert_eq!(next.contains(&main), goes_on, "{next:?}");
+            assert!(next.iter().all(|(side, _)| !side), "{next:?}");
+            drop(sessions);
+        }
+    }
+
     /// A block closes the browser of a side chat's run as any other's
     /// (WO-077), and all that's said of its end is that chat's: the last the
     /// owner sees of it is that it's over, there.
@@ -7004,9 +7087,10 @@ mod tests {
         let fake = Fake::default();
         let (_, board, bus) = watched(&fake);
         let (web, browser) = session_under(&config, "t", &fake);
-        let browser = browser
-            .with_board(Arc::clone(&board))
-            .in_chat(Some(String::from("chat-1")));
+        let browser = browser.with_board(Arc::clone(&board)).in_chat(ShownIn {
+            side: Some(String::from("chat-1")),
+            goes_on: false,
+        });
         let goes = open("https://a.example/x");
         let (sessions, _) = ask_keyed(&config, &keys, (web, browser), &goes);
         owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);

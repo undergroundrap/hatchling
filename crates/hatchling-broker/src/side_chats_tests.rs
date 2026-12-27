@@ -282,8 +282,8 @@ fn a_side_chats_entries_are_its_own() {
 }
 
 /// What the install keeps beside the conversation is one for all chats: the
-/// skill descriptions held, and what no app was sent yet, which a side
-/// chat's new conversation leaves.
+/// skill descriptions held. What no app was sent yet is each chat's own, and a
+/// new conversation there leaves the others' (#1494).
 #[test]
 fn what_is_the_installs_is_the_same_from_every_chat() {
     let (config, _scratch, key) = kept("side-install");
@@ -305,9 +305,12 @@ fn what_is_the_installs_is_the_same_from_every_chat() {
         from_outside: false,
         aside: false,
     };
-    side.hold_unseen(&said).unwrap();
+    for store in [&main, &side] {
+        store.hold_unseen(&said).unwrap();
+    }
     side.start_new(|| {}).unwrap();
-    assert_eq!(main.unseen().unwrap().said.len(), 1);
+    let left = [&main, &side].map(|store| store.unseen().unwrap().said.len());
+    assert_eq!(left, [1, 0]);
 }
 
 /// A chat that's removed is marked first and goes last from the list, and

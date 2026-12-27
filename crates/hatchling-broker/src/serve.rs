@@ -540,8 +540,9 @@ fn serve_agents(
                     crate::chat_run::chat_forever(scope, config, key, (hub, sides), runs, &grants)
                 });
             }
+            let chats = crate::Chats { main: hub, sides };
             scope.spawn(move || {
-                crate::run_launcher::dispatch_forever(scope, config, key, hub, runs)
+                crate::run_launcher::dispatch_forever(scope, config, key, chats, runs)
             });
         }
         let listener = match agents {
@@ -929,6 +930,34 @@ fn chat_of(config: &Config, chat_run: bool) -> Option<String> {
     Some(side.unwrap_or(&scope.channel).clone())
 }
 
+/// Has what the session of `task` asks its owner asked where its run is
+/// answered, until what this returns is dropped, with where its browsers are
+/// shown: the chat a chat's run answers (WO-078), or the one that a scheduled
+/// run was asked in (#1494), or the main one when that isn't there: what the
+/// run asks for is noted as that chat's all the same.
+pub(crate) fn asks_from(
+    config: &Config,
+    task: &str,
+) -> (
+    Option<crate::approval_board::AsksIn>,
+    crate::browser_ops::ShownIn,
+) {
+    let board = crate::approval_board::board(config);
+    let (asks, chat) = match (&config.scheduler.side_chat, &config.scheduler.asked_in) {
+        (Some(chat), _) => (board.of_chat(task, chat), Some(chat)),
+        (None, Some(chat)) => {
+            let (asks, is_there) = board.of_later(task, chat);
+            (asks, is_there.then_some(chat))
+        }
+        (None, None) => return Default::default(),
+    };
+    let shown = crate::browser_ops::ShownIn {
+        side: chat.cloned(),
+        goes_on: config.scheduler.side_chat.is_none(),
+    };
+    (Some(asks.apart(config.is_apart())), shown)
+}
+
 /// Runs the post-handshake session: one op per frame until EOF.
 ///
 /// The peer was authorized before the handshake; every op is additionally
@@ -1014,11 +1043,7 @@ fn serve_session(
         scope: &gate_scope,
     });
     // What a side chat's run asks its owner is asked there (WO-078).
-    let side_chat = config.scheduler.side_chat.as_deref();
-    let _asks_in = side_chat.map(|chat| {
-        let asks = crate::approval_board::board(config).of_chat(&gate_scope, chat);
-        asks.apart(config.memory.own.is_some())
-    });
+    let (_asks_in, shown_in) = asks_from(config, &gate_scope);
     // The channel registry: one endpoint per configured channel, owned
     // by this session, with the channel accounts' secrets loaded from
     // the sealed vault into it. Unknown ids, or accounts that
@@ -1057,7 +1082,7 @@ fn serve_session(
     let mut browser =
         crate::browser_ops::BrowserSession::new(config, crate::browser_ops::configured())
             .with_board(crate::browser_board::board(config))
-            .in_chat(config.scheduler.side_chat.clone());
+            .in_chat(shown_in);
     // The session's commands in the Room: named here, and stopped when
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by

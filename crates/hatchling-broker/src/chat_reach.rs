@@ -96,6 +96,8 @@ pub(crate) struct Given<'k> {
     /// What it does: nothing, when it's given what was said in its chat while
     /// that was separate, though the list says by now that it shares.
     reach: Reach,
+    /// [`Self::asks_apart`].
+    asks_apart: bool,
 }
 
 impl std::fmt::Debug for Given<'_> {
@@ -112,9 +114,11 @@ impl<'k> Given<'k> {
         let (side, chat) = (request.side.clone(), request.chat);
         let listed = reach_of(config, keys, side.as_deref(), chat);
         let reach = match request.past {
-            Past::Shared => listed,
+            Past::Shared | Past::Unknown => listed,
             Past::Apart => Reach::Separate,
         };
+        let may_be_apart =
+            request.past == Past::Unknown && is_separate(config, keys, side.as_deref());
         Self {
             config,
             keys,
@@ -122,7 +126,14 @@ impl<'k> Given<'k> {
             chat,
             listed,
             reach,
+            asks_apart: may_be_apart || reach == Reach::Separate,
         }
+    }
+
+    /// Whether what it asks to be done later is noted as a separate chat's:
+    /// also when its chat is gone, and may have been one.
+    pub(crate) const fn asks_apart(&self) -> bool {
+        self.asks_apart
     }
 
     /// What it reaches.

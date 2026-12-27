@@ -60,6 +60,7 @@ use hatchling_vault::{OpensStores, SealedVault, Secret};
 
 use crate::config::FollowupScope;
 use crate::conversation_store::ConversationStore;
+use crate::conversation_store::side::{Answers, SideChats};
 use crate::conversation_store::unseen::Said;
 use crate::{Config, Error};
 
@@ -67,6 +68,16 @@ mod change;
 pub mod script;
 
 pub use change::change_schedule;
+
+/// The side chat that what's to be done later is asked in, where it's answered
+/// (#1494).
+#[derive(Debug, Clone, Copy)]
+pub struct SideAsk<'a> {
+    /// The chat.
+    pub chat: &'a str,
+    /// Whether it's kept separate as this is asked (WO-082).
+    pub apart: bool,
+}
 
 /// Most schedules the store keeps.
 pub const MAX_SCHEDULES: usize = 64;
@@ -598,29 +609,30 @@ impl<'k> SealedScheduleStore<'k> {
     /// The side chat `chat`, for a schedule asked in it now (WO-078): by its
     /// name when it was deleted, which another schedule asked in it says, as
     /// the one whose run asks for a follow-up does.
-    fn asked_in(&self, chat: &str) -> AskedIn {
-        let named = || -> Result<Option<AskedIn>, Error> {
+    fn asked_in(&self, SideAsk { chat, apart }: SideAsk<'_>) -> AskedIn {
+        let named = || -> Result<Option<String>, Error> {
             let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
             let vault = self.vault()?;
             let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
             for id in &index {
                 let asked = whole(&vault, id)?.and_then(|stored| stored.asked_in);
                 if let Some(asked) = asked.filter(|asked| asked.chat_id == chat) {
-                    return Ok(Some(asked));
+                    return Ok(asked.deleted);
                 }
             }
             Ok(None)
         };
-        named()
+        let deleted = named()
             .inspect_err(|error| {
                 tracing::warn!(%error, "the schedules can't be read: one asked in a deleted chat won't say which");
             })
             .ok()
-            .flatten()
-            .unwrap_or_else(|| AskedIn {
-                chat_id: chat.to_owned(),
-                deleted: None,
-            })
+            .flatten();
+        AskedIn {
+            chat_id: chat.to_owned(),
+            deleted,
+            apart: Some(apart),
+        }
     }
 
     /// Keeps that the schedule `id` was asked in the side chat `chat`
@@ -631,7 +643,7 @@ impl<'k> SealedScheduleStore<'k> {
     /// Returns [`Error`] on a backend failure.
     #[cfg(test)]
     pub(crate) fn keep_asked_in(&self, id: &str, chat: &str) -> Result<(), Error> {
-        let asked = self.asked_in(chat);
+        let asked = self.asked_in(SideAsk { chat, apart: false });
         self.change_each(|stored| {
             let it = stored.id == id;
             if it {
@@ -1384,7 +1396,7 @@ pub fn handle_schedule_op(
             .followup
             .as_ref()
             .map_or(ScheduleResult::Denied, |scope| {
-                let asked_in = config.scheduler.asked_in.as_deref();
+                let asked_in = config.scheduler.side_ask();
                 request_followup((scope, asked_in), key, task, *delay_secs, grants, now)
             }),
         ScheduleOp::List { after } => list_schedules(
@@ -1782,8 +1794,8 @@ fn create_schedule(
     schedule.task_shown = creator == Creator::Owner;
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
     // With it, in the one write: the chat may be deleted right after.
-    let asked_in = config.scheduler.asked_in.as_deref();
-    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
+    let asked_in = config.scheduler.side_ask();
+    schedule.asked_in = asked_in.map(|asked| store.asked_in(asked));
     match store.insert(&schedule) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {
@@ -1853,7 +1865,7 @@ fn create_feed(
 /// one-shot schedule that the dispatcher fires like any other. `asked_in` is
 /// the side chat the run was asked in, if it was in one (WO-078).
 pub(crate) fn request_followup(
-    (scope, asked_in): (&FollowupScope, Option<&str>),
+    (scope, asked_in): (&FollowupScope, Option<SideAsk<'_>>),
     key: &dyn OpensStores,
     task: &str,
     delay_secs: u64,
@@ -1886,7 +1898,7 @@ pub(crate) fn request_followup(
     // Held with the run that asked for it, if that run is stopped.
     schedule.asked_by = Some(scope.run.clone());
     let store = SealedScheduleStore::new(&scope.root, key);
-    schedule.asked_in = asked_in.map(|chat| store.asked_in(chat));
+    schedule.asked_in = asked_in.map(|asked| store.asked_in(asked));
     if !claim_followup(&scope.run) {
         return ScheduleResult::Refused {
             reason: ScheduleRefusal::FollowupTaken,
@@ -1999,9 +2011,14 @@ pub struct HubDelivery<'a> {
     pausing: Option<&'a Path>,
     /// Where what's said in the chat is held until an app was sent it.
     unseen: Option<&'a ConversationStore<'a>>,
-    /// Whether what it says was asked for in a side chat, as far as is known:
-    /// only a schedule's answer says that it wasn't.
+    /// Whether what it says is given to no run of the chat it's said in: only
+    /// a schedule's answer, in the chat it was asked for in, is.
     aside: bool,
+    /// In a side chat, whether that was kept separate as this was asked for,
+    /// if that's known ([`ConversationStore::hold_unseen_in`]).
+    asked_apart: Option<bool>,
+    /// The side chats, where what was asked for in one is answered (#1494).
+    sides: Option<&'a SideChats<'a>>,
 }
 
 impl<'a> HubDelivery<'a> {
@@ -2017,6 +2034,59 @@ impl<'a> HubDelivery<'a> {
             pausing: None,
             unseen: None,
             aside: true,
+            asked_apart: None,
+            sides: None,
+        }
+    }
+
+    /// The delivery, answering what was asked for in one of `sides` there.
+    #[must_use]
+    pub const fn beside(self, sides: Option<&'a SideChats<'a>>) -> Self {
+        Self { sides, ..self }
+    }
+
+    /// Has `say` deliver `text` where what was `asked_in` a side chat is
+    /// answered: there, or in the main chat with none. So is what's asked for
+    /// in one that was deleted, or that can't be found as the list of them
+    /// can't be read, and then `text` says which, and no run is given it.
+    fn answering<T>(
+        &self,
+        asked_in: Option<&AskedIn>,
+        text: &str,
+        say: impl FnOnce(&HubDelivery<'_>, &str) -> T,
+    ) -> T {
+        let Some(asked) = asked_in else {
+            let main = Self {
+                aside: false,
+                ..*self
+            };
+            return say(&main, text);
+        };
+        let main = Self {
+            aside: true,
+            ..*self
+        };
+        match self.sides.map(|sides| sides.answers(asked)) {
+            Some(Answers::There(side)) => {
+                let store = self.unseen.map(|store| store.beside(Some(side.id.clone())));
+                let there = HubDelivery {
+                    hub: Some(&side.hub),
+                    unseen: store.as_ref(),
+                    asked_apart: asked.apart,
+                    ..main
+                };
+                say(&there, text)
+            }
+            Some(Answers::Unread) => say(&main, &format!("{CHATS_UNREAD}\n\n{text}")),
+            Some(Answers::Deleted(Some(title))) => {
+                let deleted = AskedIn {
+                    deleted: Some(title),
+                    ..asked.clone()
+                };
+                say(&main, &deleted.told(text))
+            }
+            Some(Answers::Deleted(None)) => say(&main, &format!("{CHAT_DELETED}\n\n{text}")),
+            Some(Answers::Named) | None => say(&main, text),
         }
     }
 
@@ -2031,23 +2101,24 @@ impl<'a> HubDelivery<'a> {
     /// Holds `cleared`, as the person is to be shown it: its number, or
     /// none when there's nowhere to, or it can't be. It's delivered all the
     /// same then.
-    fn hold(&self, cleared: &hatchling_channel::Cleared) -> Option<u64> {
+    fn hold(&self, hub: &LocalHub, cleared: &hatchling_channel::Cleared) -> Option<u64> {
         let origin = cleared.origin();
         // A script isn't known there, nor is any run after a restart.
         let (from_outside, asked) = origin
             .run
             .as_deref()
             .map_or((true, None), crate::outside_reads::what);
+        let said = Said {
+            at: Timestamp::now().to_string(),
+            notice: origin.notice,
+            run: origin.run.clone(),
+            text: cleared.message().text.clone(),
+            asked,
+            from_outside,
+            aside: self.aside,
+        };
         self.unseen?
-            .hold_unseen(&Said {
-                at: Timestamp::now().to_string(),
-                notice: origin.notice,
-                run: origin.run.clone(),
-                text: cleared.message().text.clone(),
-                asked,
-                from_outside,
-                aside: self.aside,
-            })
+            .hold_unseen_in(hub, said, self.asked_apart)
             .inspect_err(|error| {
                 tracing::error!(%error, "what's said in the chat can't be held until an app is open: a restart may lose it");
             })
@@ -2250,15 +2321,20 @@ impl Delivery for HubDelivery<'_> {
     }
 
     fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
-        self.deliver_notice(channel, &wait_notice(waited))
+        let asked = waited.asked_in.as_ref();
+        let notice = wait_notice(waited);
+        let notice = asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice));
+        self.answering(asked, &notice, |there, notice| {
+            there.deliver_notice(channel, notice)
+        })
     }
 
     fn notify_failure(&self, channel: &str, failure: &FailureNotice) -> Result<(), String> {
         let reached = self.usage.and_then(|usage| {
             crate::usage::reached(usage, Timestamp::now().as_second(), self.paid)
         });
-        // A run stopped for a secret is told in the chat, wherever its
-        // answer was going.
+        // A run stopped for a secret is told in a chat, whatever page its
+        // answer was going to.
         let channel = if matches!(failure.ending, Some(Ending::Stopped(_))) {
             "local"
         } else {
@@ -2266,10 +2342,10 @@ impl Delivery for HubDelivery<'_> {
         };
         let notice = failure_notice(failure, self.model, reached.as_ref());
         let asked = failure.asked_in.as_ref();
-        self.deliver_notice(
-            channel,
-            &asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice)),
-        )
+        let notice = asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice));
+        self.answering(asked, &notice, |there, notice| {
+            there.deliver_notice(channel, notice)
+        })
     }
 
     fn deliver_verbatim(&self, channel: &str, text: &str) -> Result<bool, String> {
@@ -2296,9 +2372,11 @@ impl Delivery for HubDelivery<'_> {
         channel: &str,
         text: &str,
         run: Option<&str>,
-        aside: bool,
+        asked_in: Option<&AskedIn>,
     ) -> Result<bool, String> {
-        Self { aside, ..*self }.deliver_answer(channel, text, run, false)
+        self.answering(asked_in, text, |there, text| {
+            there.deliver_answer(channel, text, run, false)
+        })
     }
 
     fn deliver_kept(
@@ -2375,7 +2453,7 @@ impl HubDelivery<'_> {
             origin,
             keep,
             &mut |cleared| {
-                held = self.hold(cleared);
+                held = self.hold(hub, cleared);
                 held
             },
         );
@@ -2394,7 +2472,7 @@ impl HubDelivery<'_> {
                 tracing::warn!(?error, "scheduled output couldn't be delivered");
                 // It's tried again, or kept for review: held once, not twice.
                 if let (Some(store), Some(number)) = (self.unseen, held) {
-                    if let Err(error) = store.unsaid(&[number]) {
+                    if let Err(error) = store.unsaid(hub, number) {
                         tracing::warn!(%error, "what couldn't be delivered is still held: a restart shows it");
                     }
                 }
@@ -2408,13 +2486,21 @@ impl HubDelivery<'_> {
     }
 }
 
-/// Lets go of what `store` holds under `numbers`. What it can't is shown
-/// again after a restart.
-pub(crate) fn let_go(store: &ConversationStore<'_>, numbers: &[u64]) {
-    if let Err(error) = store.seen(numbers) {
+/// Lets go of what `store` holds of the chat of `hub` that a client was sent.
+/// What it can't is shown again after a restart.
+pub(crate) fn let_go(store: &ConversationStore<'_>, hub: &LocalHub) {
+    if let Err(error) = store.seen_in(hub) {
         tracing::warn!(%error, "what an app was sent can't be let go: it's shown again after a restart");
     }
 }
+
+/// What's said above what was asked for in a side chat, in the main chat, as
+/// the list of side chats can't be read (#1494).
+pub(crate) const CHATS_UNREAD: &str = "Asked in a side chat. Your list of side chats can't be read, so it's answered here. `sudo hatchling-broker doctor` says what to do.";
+
+/// What's said above what was asked for in a side chat that was deleted, when
+/// what the owner called it isn't known.
+const CHAT_DELETED: &str = "Asked in a chat you deleted.";
 
 /// Why scheduled output wasn't delivered, as a parked result says it:
 /// the client took it and failed.
@@ -2424,17 +2510,27 @@ const UNDELIVERED: &str = "the local client couldn't take it; the broker's log s
 /// client was there to take it.
 const NO_CLIENT: &str = "no local ingress client to deliver to";
 
-/// One dispatcher tick at `now` against the broker's real store,
-/// grants, and delivery path, with `launcher` starting the runs.
-///
-/// The tick's outside events come from `hub` alone: one
-/// `channel-message` on the local channel if any message arrived since
-/// the last tick. Only the ingress queues into the hub, after its kernel
-/// peer gate, so an arrival is an authenticated one.
+/// The chats scheduled work is answered in: the main one's hub, when the broker
+/// has one, and the side chats beside it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Chats<'a> {
+    /// The main chat's.
+    pub main: Option<&'a LocalHub>,
+    /// The side chats.
+    pub sides: Option<&'a SideChats<'a>>,
+}
+
+impl<'a> From<Option<&'a LocalHub>> for Chats<'a> {
+    fn from(main: Option<&'a LocalHub>) -> Self {
+        Self { main, sides: None }
+    }
+}
+
+/// [`dispatch_in`], with no side chats beside the chat of `hub`.
 ///
 /// # Errors
 ///
-/// Returns [`Error`] if the store cannot be loaded.
+/// As [`dispatch_in`].
 pub fn dispatch_once<L: Launcher>(
     dispatcher: &mut Dispatcher<L::Run>,
     config: &Config,
@@ -2443,10 +2539,32 @@ pub fn dispatch_once<L: Launcher>(
     launcher: &L,
     now: Timestamp,
 ) -> Result<TickReport, Error> {
+    dispatch_in(dispatcher, config, key, hub.into(), launcher, now)
+}
+
+/// One dispatcher tick at `now` against the broker's real store,
+/// grants, and delivery path, with `launcher` starting the runs.
+///
+/// The tick's outside events come from the main chat's hub alone: one
+/// `channel-message` on the local channel if any message arrived since
+/// the last tick. Only the ingress queues into the hub, after its kernel
+/// peer gate, so an arrival is an authenticated one.
+///
+/// # Errors
+///
+/// Returns [`Error`] if the store cannot be loaded.
+pub fn dispatch_in<L: Launcher>(
+    dispatcher: &mut Dispatcher<L::Run>,
+    config: &Config,
+    key: &dyn OpensStores,
+    chats: Chats<'_>,
+    launcher: &L,
+    now: Timestamp,
+) -> Result<TickReport, Error> {
     if !config.scheduler.enabled() {
         return Ok(TickReport::default());
     }
-    let events = if hub.is_some_and(|hub| hub.take_arrivals() > 0) {
+    let events = if chats.main.is_some_and(|hub| hub.take_arrivals() > 0) {
         vec![HookSource::ChannelMessage {
             channel: ChannelId::local().0,
         }]
@@ -2454,7 +2572,7 @@ pub fn dispatch_once<L: Launcher>(
         Vec::new()
     };
     dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
-    with_services(config, key, hub, launcher, &events, now, |services| {
+    with_services(config, key, chats, launcher, &events, now, |services| {
         dispatcher.tick(now, services)
     })
     .inspect(|report| tried(config, report, now))
@@ -2474,12 +2592,35 @@ fn tried(config: &Config, report: &TickReport, now: Timestamp) {
 
 /// Between ticks: stores and delivers what ended since the last look, if a
 /// run did, and starts the hooks on its finishing
-/// ([`Dispatcher::gather`]). What arrived on `hub` is left for the next
+/// ([`Dispatcher::gather`]). What arrived in a chat is left for the next
 /// tick.
 ///
 /// # Errors
 ///
 /// Returns [`Error`] if the store cannot be loaded.
+pub fn gather_in<L: Launcher>(
+    dispatcher: &mut Dispatcher<L::Run>,
+    config: &Config,
+    key: &dyn OpensStores,
+    chats: Chats<'_>,
+    launcher: &L,
+    now: Timestamp,
+) -> Result<TickReport, Error> {
+    if !config.scheduler.enabled() || !dispatcher.poll() {
+        return Ok(TickReport::default());
+    }
+    dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
+    with_services(config, key, chats, launcher, &[], now, |services| {
+        dispatcher.gather(now, services)
+    })
+    .inspect(|report| tried(config, report, now))
+}
+
+/// [`gather_in`], with no side chats beside the chat of `hub`.
+///
+/// # Errors
+///
+/// As [`gather_in`].
 pub fn gather_once<L: Launcher>(
     dispatcher: &mut Dispatcher<L::Run>,
     config: &Config,
@@ -2488,21 +2629,14 @@ pub fn gather_once<L: Launcher>(
     launcher: &L,
     now: Timestamp,
 ) -> Result<TickReport, Error> {
-    if !config.scheduler.enabled() || !dispatcher.poll() {
-        return Ok(TickReport::default());
-    }
-    dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
-    with_services(config, key, hub, launcher, &[], now, |services| {
-        dispatcher.gather(now, services)
-    })
-    .inspect(|report| tried(config, report, now))
+    gather_in(dispatcher, config, key, hub.into(), launcher, now)
 }
 
 /// Calls `with` with the broker's real services at `now`, and `events`.
 fn with_services<L: Launcher, T>(
     config: &Config,
     key: &dyn OpensStores,
-    hub: Option<&LocalHub>,
+    Chats { main: hub, sides }: Chats<'_>,
     launcher: &L,
     events: &[HookSource],
     now: Timestamp,
@@ -2516,9 +2650,13 @@ fn with_services<L: Launcher, T>(
     let server = crate::model_choice::server(&config.scheduler);
     let unseen = ConversationStore::of(config, key);
     if let (Some(store), Some(hub)) = (unseen.as_ref(), hub) {
-        let_go(store, &hub.take_reached());
+        let_go(store, hub);
+        for side in sides.map(SideChats::all).unwrap_or_default() {
+            let_go(&store.beside(Some(side.id)), &side.hub);
+        }
     }
     let delivery = HubDelivery::new(hub)
+        .beside(sides)
         .held_until_seen(unseen.as_ref())
         .on_server(&server)
         .with_feed_page(&feed)
@@ -2907,6 +3045,7 @@ mod tests {
                 task: task.map(String::from),
                 minutes: 25,
                 still_low,
+                asked_in: None,
             };
             HubDelivery::new(Some(&hub))
                 .notify_waited(channel, &waited)
@@ -3080,6 +3219,7 @@ mod tests {
                 asked_in: Some(AskedIn {
                     chat_id: String::from("chat-1"),
                     deleted: deleted.map(str::to_owned),
+                    apart: None,
                 }),
                 ..stopped.clone()
             };
@@ -5128,7 +5268,7 @@ mod tests {
         with_services(
             &config,
             &key,
-            Some(&hub),
+            Some(&hub).into(),
             &Nothing,
             &[],
             Timestamp::now(),
@@ -5145,7 +5285,7 @@ mod tests {
         with_services(
             &config,
             &key,
-            Some(&hub),
+            Some(&hub).into(),
             &Nothing,
             &[],
             Timestamp::now(),
@@ -5158,7 +5298,7 @@ mod tests {
         with_services(
             &config,
             &key,
-            Some(&hub),
+            Some(&hub).into(),
             &Nothing,
             &[],
             Timestamp::now(),
@@ -5178,7 +5318,7 @@ mod tests {
         with_services(
             &config,
             &key,
-            Some(&hub),
+            Some(&hub).into(),
             &Nothing,
             &[],
             Timestamp::now(),
@@ -5803,7 +5943,7 @@ mod tests {
         let send = vec![ScheduleGrant::ChannelSend {
             channel: String::from("local"),
         }];
-        let asked = |run: &str, asked_in: Option<&str>| {
+        let asked = |run: &str, asked_in: Option<(&str, bool)>| {
             let scope = FollowupScope {
                 root: config.scheduler.root.clone(),
                 run: format!("{run}-{}", std::process::id()),
@@ -5813,7 +5953,10 @@ mod tests {
                 ask: String::new(),
             };
             let created = request_followup(
-                (&scope, asked_in),
+                (
+                    &scope,
+                    asked_in.map(|(chat, apart)| SideAsk { chat, apart }),
+                ),
                 &master,
                 "check again",
                 600,
@@ -5831,14 +5974,18 @@ mod tests {
         let mut expected = AskedIn {
             chat_id: String::from("chat-1"),
             deleted: None,
+            apart: Some(true),
         };
-        assert_eq!(asked("run-of-side", Some("chat-1")), Some(expected.clone()));
+        let side = |apart| Some(("chat-1", apart));
+        assert_eq!(asked("run-of-side", side(true)), Some(expected.clone()));
         store.chat_deleted("chat-1", "Taxes").unwrap();
         // Told once: a name it had after that isn't it.
         store.chat_deleted("chat-1", "Other").unwrap();
         expected.deleted = Some(String::from("Taxes"));
-        assert_eq!(asked("run-after", Some("chat-1")), Some(expected));
-        let other = asked("run-of-another", Some("chat-2")).unwrap();
+        // Each says how that chat was kept as it was asked itself (#1494).
+        expected.apart = Some(false);
+        assert_eq!(asked("run-after", side(false)), Some(expected));
+        let other = asked("run-of-another", Some(("chat-2", false))).unwrap();
         assert_eq!(other.deleted, None);
     }
 

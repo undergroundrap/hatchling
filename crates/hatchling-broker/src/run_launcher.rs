@@ -78,7 +78,7 @@ use crate::chat_reach::{Given, Reach};
 use crate::held_check::HeldHit;
 use crate::{
     AgentCell, ArtifactConfig, CellConfig, Config, Error, FollowupScope, GoalsAction, MemoryAction,
-    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, dispatch_once, gather_once, spawn_cell,
+    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, dispatch_in, gather_in, spawn_cell,
 };
 
 /// The broker subcommand the run helper runs as.
@@ -491,6 +491,7 @@ pub(crate) fn scoped_config_with(
         // In that of the chat whose message it answers (WO-078).
         side_chat: request.side.clone().filter(|_| request.chat),
         asked_in: request.side.clone(),
+        asked_apart: request.side.is_some() && reach == Reach::Separate,
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -929,6 +930,7 @@ impl<'scope> CellLauncher<'scope, '_> {
     ) -> Result<CellRun<'scope>, String> {
         let given = Given::now(self.config, self.key, request);
         let (run, scoped) = launch_parts(self.config, request, given.reach());
+        let asks_apart = request.side.is_some() && given.asks_apart();
         // Known before its session is there, so nothing it reads is missed
         // (#1506). The chat keeps count of its own.
         let known = (!request.chat).then(|| request.clone());
@@ -936,7 +938,9 @@ impl<'scope> CellLauncher<'scope, '_> {
             if let Some(request) = &known {
                 crate::outside_reads::began(token, request);
             }
-            scoped(token, socket)
+            let mut config = scoped(token, socket);
+            config.scheduler.asked_apart |= asks_apart;
+            config
         };
         // Its cell runs before the chat can note what it was given.
         if request.chat {
@@ -1941,7 +1945,7 @@ pub fn dispatch_forever<'scope, 'env>(
     scope: &'scope Scope<'scope, 'env>,
     config: &'env Config,
     key: &'env dyn OpensStores,
-    hub: Option<&'env LocalHub>,
+    chats: crate::Chats<'env>,
     env: RunEnv,
 ) -> ! {
     let memory = crate::memory_seat::MemoryLauncher::new(
@@ -1949,7 +1953,7 @@ pub fn dispatch_forever<'scope, 'env>(
         config,
         key,
     );
-    let launcher = dispatchers(scope, config, key, hub, env);
+    let launcher = dispatchers(scope, config, key, chats.main, env);
     let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart
@@ -1957,11 +1961,11 @@ pub fn dispatch_forever<'scope, 'env>(
         between_ticks(
             until_next_tick(Timestamp::now()),
             GATHER_EVERY,
-            || match gather_once(
+            || match gather_in(
                 &mut minutes.dispatcher,
                 config,
                 key,
-                hub,
+                chats,
                 &launcher,
                 Timestamp::now(),
             ) {
@@ -1973,7 +1977,7 @@ pub fn dispatch_forever<'scope, 'env>(
                 }
             },
         );
-        minutes.each(config, key, hub, &launcher, &memory, Timestamp::now());
+        minutes.each(config, key, chats, &launcher, &memory, Timestamp::now());
     }
 }
 
@@ -2012,7 +2016,7 @@ impl<R: Run, B: hatchling_scheduler::background::Run> Minutes<R, B> {
         &mut self,
         config: &Config,
         key: &dyn OpensStores,
-        hub: Option<&LocalHub>,
+        chats: crate::Chats<'_>,
         launcher: &L,
         memory: &M,
         now: Timestamp,
@@ -2029,7 +2033,7 @@ impl<R: Run, B: hatchling_scheduler::background::Run> Minutes<R, B> {
         *left = left_held(left.take(), config, key, |id| dispatcher.runs(id));
         let ticked = left
             .is_some()
-            .then(|| dispatch_once(dispatcher, config, key, hub, launcher, now));
+            .then(|| dispatch_in(dispatcher, config, key, chats, launcher, now));
         match ticked.transpose() {
             Ok(None) => {}
             Ok(Some(report)) => {
@@ -2050,7 +2054,7 @@ impl<R: Run, B: hatchling_scheduler::background::Run> Minutes<R, B> {
             &mut self.background,
             &config.scheduler,
             key,
-            hub,
+            chats.main,
             memory,
             now,
         ) {
@@ -2947,6 +2951,18 @@ pub(crate) mod tests {
         let scheduled = of(false, Some("chat-1"));
         assert_eq!(scheduled.scheduler.side_chat, None);
         assert_eq!(scheduled.scheduler.asked_in.as_deref(), Some("chat-1"));
+        // And as separate as the run is (#1494).
+        let asked = RunRequest {
+            side: Some(String::from("chat-1")),
+            ..request(Vec::new())
+        };
+        for reach in [Reach::Shared, Reach::Separate] {
+            let (_, scoped) = launch_parts(&broker, &asked, reach);
+            let scoped = scoped("run-1", run_socket());
+            assert_eq!(scoped.scheduler.asked_apart, reach == Reach::Separate);
+            assert_eq!(scoped.is_apart(), reach == Reach::Separate);
+        }
+        assert!(!main.scheduler.asked_apart);
     }
 
     /// A separate chat's run has that chat's own memory and none of the goals,
@@ -3070,6 +3086,43 @@ pub(crate) mod tests {
                 assert!(given.is_some(), "it looks again at what it was given");
                 drop(run);
                 let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
+    /// What a schedule's run asks for later is noted as a separate chat's when
+    /// its own is gone and may have been one (#1494).
+    #[test]
+    fn a_launch_notes_what_may_be_a_separate_chats() {
+        use crate::conversation_store::tests::kept_running;
+        let (config, _scratch, keys) = kept_running("run-launch-unknown");
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/sh"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+            chat_timeout: Duration::from_secs(5),
+        };
+        let gone = format!("chat-{}", "ab".repeat(32));
+        std::thread::scope(|scope| {
+            let launcher = CellLauncher::new(scope, &config, &keys, env);
+            for (side, past, apart) in [
+                (Some(&gone), Past::Unknown, true),
+                (Some(&gone), Past::Shared, false),
+                (None, Past::Shared, false),
+            ] {
+                let asked = RunRequest {
+                    side: side.cloned(),
+                    past,
+                    ..request(Vec::new())
+                };
+                let mut noted = None;
+                let run = launcher.launch_by(&asked, &HeldHit::default(), |_, _, scoped| {
+                    noted = Some(scoped("run-1", run_socket()).scheduler.asked_apart);
+                    Err(String::from("not started"))
+                });
+                assert!(run.is_err());
+                assert_eq!(noted, Some(apart), "{side:?} {past:?}");
             }
         });
     }
@@ -4317,7 +4370,7 @@ pub(crate) mod tests {
         let mut minutes = Minutes::starting(&config, &key);
         let mut each = |second| {
             let loops = crate::background_ops::NoLoops;
-            minutes.each(&config, &key, None, &starts, &loops, at(second));
+            minutes.each(&config, &key, None.into(), &starts, &loops, at(second));
             (starts.0.get(), told())
         };
         let (started, said) = each(due + 60);
@@ -4422,10 +4475,10 @@ pub(crate) mod tests {
         // The minute, and a look ten seconds on: what's started, what's told
         // in the chat by then, and whether the fire is over.
         let mut each = |second| {
-            minutes.each(&config, &key, None, &starts, &loops, at(second));
+            minutes.each(&config, &key, None.into(), &starts, &loops, at(second));
             let now = at(second + 10);
             let dispatcher = &mut minutes.dispatcher;
-            let _ = gather_once(dispatcher, &config, &key, None, &starts, now).unwrap();
+            let _ = gather_in(dispatcher, &config, &key, None.into(), &starts, now).unwrap();
             let told = bus.after(None).into_iter().filter(|event| {
                 matches!(&event.body, hatchling_core::ui::UiEventBody::ChatMessage(message)
                     if message.text.contains("minute.used.test"))

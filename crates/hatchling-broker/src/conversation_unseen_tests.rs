@@ -276,7 +276,11 @@ fn a_held_message_isnt_pushed_off_the_stream() {
     }
     assert_eq!(bus.after(None).len(), most);
     assert_eq!(bus.after(None).first().map(|event| event.seq), Some(1));
-    assert!(!bus.holds(0) && bus.holds(1), "what it stood for goes too");
+    let main = crate::api_ops::LOCAL_CHAT;
+    assert!(
+        !bus.holds(main, 0) && bus.holds(main, 1),
+        "what it stood for goes too"
+    );
 }
 
 /// A schedule's answer with no app open is there after a restart (#1354),
@@ -292,7 +296,7 @@ fn an_answer_no_app_was_sent_is_there_after_a_restart() {
         let hub = LocalHub::new(OutputGate::disabled());
         let bus = Arc::new(Bus::starting_at(1));
         crate::api_ops::keep_for_the_app(&hub, &bus);
-        show(&bus, &store.unseen().unwrap());
+        show(&*bus, &store.unseen().unwrap());
         (hub, bus)
     };
     let (hub, bus) = started();
@@ -322,7 +326,7 @@ fn an_answer_no_app_was_sent_is_there_after_a_restart() {
         bus.sent(event.seq);
     }
     assert_eq!(held(&store).len(), 2, "until the scheduler next looks");
-    crate::schedule_ops::let_go(&store, &hub.take_reached());
+    crate::schedule_ops::let_go(&store, &hub);
     let (hub, bus) = started();
     let again: Vec<String> = shown(&bus).into_iter().map(|(_, _, text)| text).collect();
     assert_eq!(again, [TOLD, "It rained."], "#1505: but not the notice");
@@ -374,7 +378,8 @@ fn an_answer_an_app_was_sent_is_told_again() {
     });
     let failed = hold(&answer("not delivered", 1));
     hold(&answer("not seen", 1));
-    store.unsaid(&[failed]).unwrap();
+    let hub = LocalHub::new(OutputGate::disabled());
+    store.unsaid(&hub, failed).unwrap();
     store.seen(&[old, bread, notice]).unwrap();
     store.seen(&[bread]).unwrap();
     assert_eq!(told(&store), ["the bread"]);
@@ -465,13 +470,17 @@ fn whats_forgotten_isnt_told_again() {
     // Sent to an app, but the scheduler hasn't looked since.
     let late = store.hold_unseen(&answer("the dentist, moved", 1)).unwrap();
     let rain = store.hold_unseen(&answer("rain", 1)).unwrap();
-    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("dentist"))
+        .unwrap();
     assert_eq!(told(&store), ["the bread"]);
-    store.forget_told(|text| text.contains("snow")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("snow"))
+        .unwrap();
     assert_eq!(held(&store).len(), 2, "still shown until one is sent them");
     store.seen(&[late, rain]).unwrap();
     assert_eq!(told(&store), ["the bread", "rain"]);
-    store.forget_told(|_| true).unwrap();
+    store.forget_told(ToldIn::Every, |_| true).unwrap();
     assert_eq!(told(&store), [""; 0]);
 }
 
@@ -487,7 +496,9 @@ fn a_forget_of_either_kind_is_listed() {
     };
     tells("the bread");
     tells("the dentist at three");
-    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("dentist"))
+        .unwrap();
     let more: Vec<String> = (1..MOST_TOLD).map(|at| format!("loaf {at}")).collect();
     for text in &more {
         tells(text);
@@ -495,7 +506,9 @@ fn a_forget_of_either_kind_is_listed() {
     assert_eq!(told(&store).len(), MOST_TOLD);
     assert_eq!(told(&store).first().unwrap(), "the bread");
     let late = store.hold_unseen(&answer("the dentist, moved", 1)).unwrap();
-    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("dentist"))
+        .unwrap();
     store.seen(&[late]).unwrap();
     assert_eq!(told(&store).last(), more.last());
 }
@@ -548,7 +561,9 @@ fn no_run_is_told_what_was_asked_aside_or_forgotten() {
     };
     assert_eq!(texts(), ["It's time.", "Rain.", "Time again."]);
     assert_eq!(told(&store), ["It's time.", "The rent.", "Rain."]);
-    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("dentist"))
+        .unwrap();
     assert_eq!(texts(), ["Rain."]);
     assert_eq!(told(&store), ["The rent.", "Rain."]);
 }
@@ -576,7 +591,9 @@ fn what_schedules_said_is_told_to_the_chat() {
     hold(&answer("the dentist at three", 8));
     let rain = hold(&answer("rain", 7));
     assert_eq!(texts(), ["the bread", "the dentist at three", "rain"]);
-    store.forget_told(|text| text.contains("dentist")).unwrap();
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("dentist"))
+        .unwrap();
     assert_eq!(texts(), ["the bread", "rain"]);
     // A stop part way leaves one in both lists.
     fail_nth(Step::TempWrite, 2);
@@ -625,12 +642,18 @@ fn what_a_schedule_says_is_kept_with_what_its_run_read() {
     crate::outside_reads::read(read);
     for run in [Some(read), Some(clean), Some("run-1506f"), None] {
         delivery
-            .deliver_scheduled("local", "It rained.", run, false)
+            .deliver_scheduled("local", "It rained.", run, None)
             .unwrap();
     }
-    // Asked for in a side chat, or nobody said where: no run is given it.
+    // Asked for in a side chat that isn't there, or nobody said where: no run
+    // is given it.
+    let gone = hatchling_scheduler::AskedIn {
+        chat_id: format!("chat-{:064x}", 7),
+        deleted: None,
+        apart: Some(false),
+    };
     delivery
-        .deliver_scheduled("local", "The rent is due.", Some(clean), true)
+        .deliver_scheduled("local", "The rent is due.", Some(clean), Some(&gone))
         .unwrap();
     delivery
         .deliver_answer("local", "The rent is due.", Some(clean), false)

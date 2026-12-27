@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{IngressEvent, OutputGate, SenderId};
+use hatchling_scheduler::Store as _;
 use hatchling_vault::OpensStores;
 
 use super::*;
@@ -195,6 +196,14 @@ impl<'k> Broker<'k> {
 
     fn shown(&self) -> Vec<(String, String)> {
         std::mem::take(&mut *self.shown.lock().unwrap())
+    }
+
+    /// Where what was scheduled is answered.
+    const fn answered_in(&self) -> crate::Chats<'_> {
+        crate::Chats {
+            main: Some(&self.main),
+            sides: Some(&self.sides),
+        }
     }
 
     fn store(&self, side: Option<&str>) -> ConversationStore<'k> {
@@ -652,8 +661,8 @@ fn a_chat_that_shares_again_starts_afresh() {
 /// One word, written, answered, kept, asked for on a schedule and told of in
 /// one chat, is looked for in all that every other kind of run is started with,
 /// and in all that's shown in the other chats (WO-082). From a separate chat
-/// it's found nowhere but there, and in the answer its schedule gives the
-/// owner. From the others nothing's found in the separate one.
+/// it's found nowhere but there, its schedule's answer too (#1494). From the
+/// others nothing's found in the separate one.
 #[test]
 fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
     use hatchling_core::ui::ChatMemory::Separate;
@@ -686,17 +695,18 @@ fn a_word_of_a_separate_chat_is_given_to_nothing_outside_it() {
             &format!("My word is {word}."),
         );
         broker.settle(&echoes);
-        fires_once(&broker, &echoes, &format!("Look up {word}."), id.as_deref());
+        let asked = id.as_deref().map(|id| (id, id == apart.id));
+        fires_once(&broker, &echoes, &format!("Look up {word}."), asked);
     }
     echoes.asked();
     let shown = broker.shown();
-    let answer = String::from("you said Look up sorrel.");
-    let sorrel = shown
+    let mut sorrel = shown
         .iter()
         .filter(|(chat, text)| *chat != apart.id && text.contains("sorrel"));
-    assert_eq!(sorrel.collect::<Vec<_>>(), [&(String::new(), answer)]);
+    assert_eq!(sorrel.next(), None);
     let theirs = shown.iter().filter(|(chat, _)| *chat == apart.id);
-    assert!(theirs.clone().count() > 0);
+    let answer = "you said Look up sorrel.";
+    assert!(theirs.clone().any(|(_, text)| text == answer), "it's there");
     assert!(
         !theirs
             .into_iter()
@@ -756,17 +766,16 @@ fn started_with(config: &crate::Config, key: &dyn OpensStores, request: &RunRequ
     format!("{cell} {:?}", scoped("run-1", socket))
 }
 
-/// Has a schedule for `task`, asked in `side`, fire once and answer.
-fn fires_once(broker: &Broker<'_>, echoes: &Echoes, task: &str, side: Option<&str>) {
-    use hatchling_scheduler::Dispatcher;
-    let (config, key) = (broker.config, broker.key);
-    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, key);
+/// Keeps a daily schedule `id` for `task`, asked for in the chat `asked` says,
+/// with whether that was kept separate then, if that was noted.
+fn schedules(broker: &Broker<'_>, id: &str, task: &str, asked: Option<(&str, Option<bool>)>) {
+    let store =
+        crate::schedule_ops::SealedScheduleStore::new(&broker.config.scheduler.root, broker.key);
     let posts = ScheduleGrant::ChannelSend {
         channel: String::from("local"),
     };
-    let id = format!("sch-{}", side.unwrap_or("main"));
-    let once = hatchling_scheduler::validate(
-        id.clone(),
+    let mut daily = hatchling_scheduler::validate(
+        id.to_owned(),
         hatchling_core::ScheduleSpec::Cron {
             expr: String::from("0 9 * * *"),
             tz: String::from("UTC"),
@@ -778,22 +787,43 @@ fn fires_once(broker: &Broker<'_>, echoes: &Echoes, task: &str, side: Option<&st
         Timestamp::now(),
     )
     .unwrap();
-    assert!(store.insert(&once).unwrap());
-    if let Some(side) = side {
-        store.keep_asked_in(&id, side).unwrap();
-    }
-    let due = Timestamp::from_second(once.next_due).unwrap();
-    let mut dispatcher = Dispatcher::default();
-    let main = Some(&broker.main);
+    daily.asked_in = asked.map(|(chat, apart)| hatchling_scheduler::AskedIn {
+        chat_id: chat.to_owned(),
+        deleted: None,
+        apart,
+    });
+    assert!(store.insert(&daily).unwrap());
+}
+
+/// Has the schedule `id` fire when it's next due, and answer.
+fn fires(broker: &Broker<'_>, echoes: &Echoes, id: &str) {
+    let (config, key) = (broker.config, broker.key);
+    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, key);
+    let stored = store.load().unwrap();
+    let it = stored.iter().find(|it| it.id == id).unwrap();
+    let due = Timestamp::from_second(it.next_due).unwrap();
+    let mut dispatcher = hatchling_scheduler::Dispatcher::default();
     for _ in 0..2 {
-        crate::schedule_ops::dispatch_once(&mut dispatcher, config, key, main, echoes, due)
-            .unwrap();
+        let chats = broker.answered_in();
+        crate::schedule_ops::dispatch_in(&mut dispatcher, config, key, chats, echoes, due).unwrap();
     }
-    assert!(
-        store
-            .cancel(&id, hatchling_scheduler::Creator::Owner)
-            .unwrap()
+}
+
+/// Has a schedule for `task`, asked in `side` and whether that's kept separate,
+/// fire once and answer.
+fn fires_once(broker: &Broker<'_>, echoes: &Echoes, task: &str, side: Option<(&str, bool)>) {
+    let id = format!("sch-{}", side.map_or("main", |(side, _)| side));
+    schedules(
+        broker,
+        &id,
+        task,
+        side.map(|(side, apart)| (side, Some(apart))),
     );
+    fires(broker, echoes, &id);
+    let (config, key) = (broker.config, broker.key);
+    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, key);
+    let owner = hatchling_scheduler::Creator::Owner;
+    assert!(store.cancel(&id, owner).unwrap());
 }
 
 /// What's said in the chat on `bus`, in order.
@@ -820,50 +850,19 @@ fn said_where(bus: &crate::api_stream::Bus) -> Vec<(String, String)> {
 /// next run answers, also after a restart.
 #[test]
 fn a_side_chats_title_is_given_to_no_run() {
-    use hatchling_scheduler::{Dispatcher, Store as _};
     let (config, _scratch, key) = kept("sides-title");
     let echoes = Echoes::from(0x0078_8000);
     let mut broker = Broker::started(&config, &key);
     let side = broker.open("Zanzibar");
-    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, &key);
-    let posts = ScheduleGrant::ChannelSend {
-        channel: String::from("local"),
-    };
-    let daily = hatchling_scheduler::validate(
-        String::from("sch-title"),
-        hatchling_core::ScheduleSpec::Cron {
-            expr: String::from("0 9 * * *"),
-            tz: String::from("UTC"),
-        },
-        String::from("Look at the news."),
-        vec![posts.clone()],
-        String::from("local"),
-        &std::iter::once(posts).collect(),
-        Timestamp::now(),
-    )
-    .unwrap();
-    assert!(store.insert(&daily).unwrap());
-    store.keep_asked_in("sch-title", &side.id).unwrap();
-    let mut dispatcher = Dispatcher::default();
-    // Has the schedule fire when it's next due, and answer.
-    let mut fires = |main: &LocalHub| {
-        let [stored]: [_; 1] = store.load().unwrap().try_into().unwrap();
-        let due = Timestamp::from_second(stored.next_due).unwrap();
-        for _ in 0..2 {
-            crate::schedule_ops::dispatch_once(
-                &mut dispatcher,
-                &config,
-                &key,
-                Some(main),
-                &echoes,
-                due,
-            )
-            .unwrap();
-        }
-    };
+    schedules(
+        &broker,
+        "sch-title",
+        "Look at the news.",
+        Some((&side.id, Some(false))),
+    );
     sends(&side.hub, "in it");
     broker.settle(&echoes);
-    fires(&broker.main);
+    fires(&broker, &echoes, "sch-title");
     broker.sides.rename(&side.id, "Zanzibar trip").unwrap();
     sends(&side.hub, "in it again");
     sends(&broker.main, "in main");
@@ -871,7 +870,7 @@ fn a_side_chats_title_is_given_to_no_run() {
     broker.shown();
     broker.sides.remove(&side.id).unwrap();
     broker.settle(&echoes);
-    fires(&broker.main);
+    fires(&broker, &echoes, "sch-title");
     let answer =
         "Asked in a chat you deleted, \u{201c}Zanzibar trip\u{201d}.\n\nyou said Look at the news.";
     assert_eq!(broker.shown(), [(String::new(), String::from(answer))]);
@@ -1033,3 +1032,6 @@ fn a_start_on_an_older_versions_entries_finds_the_main_chat_whole() {
         assert_eq!(records, both.get(..if cut { 2 } else { 1 }).unwrap());
     }
 }
+
+#[path = "where_asked_tests.rs"]
+mod where_asked;

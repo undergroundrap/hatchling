@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hatchling_channel::{LocalHub, Now as Answered};
 use hatchling_core::subagent::ActivityEvent;
-use hatchling_core::ui::{UiEvent, UiEventBody, activity_state};
+use hatchling_core::ui::{BrowserState, UiEvent, UiEventBody, activity_state};
 use hatchling_scheduler::Timestamp;
 
 use crate::chat_status::Statuses;
@@ -56,8 +56,9 @@ pub const ACTIVITY_LEAST: usize = 1024;
 /// drop (WO-078): 33 chats' are a little more than half of all that's held.
 pub const MESSAGES_LEAST: usize = 64;
 
-/// The most cards and browsers of side chats known by the chat they're of:
-/// past it the oldest is known no more, long after anything is said of it.
+/// The most cards and browsers of side chats known by the chat they're of,
+/// and the most browsers known to go on without theirs: past it the oldest is
+/// known no more, long after anything is said of it.
 const MOST_THINGS: usize = 1024;
 
 /// How often the follower looks for new activity.
@@ -85,6 +86,9 @@ struct Retained {
     things: VecDeque<(String, String)>,
     /// The side chats deleted: nothing of one is taken in any more.
     gone: BTreeSet<String>,
+    /// The browsers that go on without their side chat (#1494), the oldest
+    /// first: from its deletion on they're the main chat's.
+    go_on: VecDeque<String>,
 }
 
 /// An event held.
@@ -125,8 +129,9 @@ pub(crate) struct Told {
 /// What an event stands for until a client was sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum For {
-    /// A message held under this number (#1354).
-    Message(u64),
+    /// A message held under this number (#1354) in the store of its side
+    /// chat, or, with none, of the main one: each numbers its own (#1494).
+    Message(Option<String>, u64),
     /// That the owner has yet to be told of the memory listed as this
     /// (WO-081).
     Memory(String),
@@ -232,6 +237,79 @@ impl Retained {
             .iter()
             .find(|(known, _)| known == thing)
             .map(|(_, chat)| chat.clone())
+    }
+
+    /// Has `body` name the main chat when it's of a browser that goes on
+    /// without its own, and that's gone (#1494).
+    fn move_out(&self, body: &mut UiEventBody) {
+        if let UiEventBody::BrowserSession(session) = body {
+            let is_gone = |chat: &String| self.gone.contains(chat);
+            if session.chat_id.as_ref().is_some_and(is_gone)
+                && self.go_on.contains(&session.session_id)
+            {
+                session.chat_id = Some(String::from(crate::api_ops::LOCAL_CHAT));
+            }
+        }
+    }
+
+    /// Has the browsers of the side chat `id`, which is gone, that go on
+    /// without it and haven't ended be the main chat's, with all that's held
+    /// of them. What says how each is now, to be said again: an app that's
+    /// open has had it as the side chat's, or not at all if it knows none.
+    fn browsers_out(&mut self, id: &str) -> Vec<UiEventBody> {
+        let mut again = Vec::new();
+        let (its, others) = std::mem::take(&mut self.things)
+            .into_iter()
+            .partition(|(thing, chat)| chat == id && self.go_on.contains(thing));
+        self.things = others;
+        let its: VecDeque<(String, String)> = its;
+        for (browser, _) in its {
+            let mut last: [Option<UiEventBody>; 4] = [None, None, None, None];
+            for kept in &self.events {
+                if names(&kept.event.body).1 != Some(browser.as_str()) {
+                    continue;
+                }
+                let at = if matches!(kept.event.body, UiEventBody::BrowserSession(_)) {
+                    0
+                } else if matches!(kept.event.body, UiEventBody::BrowserFrame(_)) {
+                    1
+                } else if matches!(kept.event.body, UiEventBody::BrowserControl { .. }) {
+                    2
+                } else if matches!(kept.event.body, UiEventBody::BrowserCode { .. }) {
+                    3
+                } else {
+                    continue;
+                };
+                if let Some(last) = last.get_mut(at) {
+                    *last = Some(kept.event.body.clone());
+                }
+            }
+            let has_ended = matches!(
+                &last[0],
+                Some(UiEventBody::BrowserSession(session)) if matches!(
+                    session.state,
+                    BrowserState::Completed | BrowserState::Failed | BrowserState::Cancelled
+                )
+            );
+            if has_ended {
+                self.things.push_back((browser, id.to_owned()));
+                continue;
+            }
+            for at in 0..self.events.len() {
+                let of = |kept: &Kept| names(&kept.event.body).1 == Some(browser.as_str());
+                if !self.events.get(at).is_some_and(of) {
+                    continue;
+                }
+                if let Some(kept) = self.events.get_mut(at) {
+                    kept.side = None;
+                    if let UiEventBody::BrowserSession(session) = &mut kept.event.body {
+                        session.chat_id = Some(String::from(crate::api_ops::LOCAL_CHAT));
+                    }
+                }
+            }
+            again.extend(last.into_iter().flatten());
+        }
+        again
     }
 
     /// Whether `body`, of the chat `side`, is taken in: nothing of a chat
@@ -364,8 +442,9 @@ fn names(body: &UiEventBody) -> (Option<&str>, Option<&str>) {
 pub struct Bus {
     state: Mutex<Retained>,
     arrived: Condvar,
-    /// What's told that a held message was sent to a client.
-    hub: OnceLock<LocalHub>,
+    /// What's told that a held message was sent to a client: of each chat, a
+    /// side one by its id. Never taken while `state` is held.
+    hubs: Mutex<BTreeMap<Option<String>, LocalHub>>,
     /// What's told that the owner was told of a memory.
     told: OnceLock<MemoryTold>,
     /// What each chat was said to be doing. Taken before `state`, never
@@ -388,9 +467,10 @@ impl Bus {
                 messages: BTreeMap::new(),
                 things: VecDeque::new(),
                 gone: BTreeSet::new(),
+                go_on: VecDeque::new(),
             }),
             arrived: Condvar::new(),
-            hub: OnceLock::new(),
+            hubs: Mutex::new(BTreeMap::new()),
             told: OnceLock::new(),
             statuses: Statuses::new(),
         }
@@ -419,9 +499,20 @@ impl Bus {
         self.push_kept(ts, body, None)
     }
 
-    /// Tells `hub` each held message a client is sent from now on.
+    /// Tells `hub`, the main chat's, each held message of that chat a client
+    /// is sent from now on.
     pub fn tells(&self, hub: &LocalHub) {
-        let _ = self.hub.set(hub.clone());
+        self.tells_in(crate::api_ops::LOCAL_CHAT, hub);
+    }
+
+    /// [`Self::tells`], of the chat `chat_id`, whose `hub` is.
+    pub(crate) fn tells_in(&self, chat_id: &str, hub: &LocalHub) {
+        self.hubs()
+            .insert(side(chat_id).map(str::to_owned), hub.clone());
+    }
+
+    fn hubs(&self) -> MutexGuard<'_, BTreeMap<Option<String>, LocalHub>> {
+        self.hubs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Has `told` be given the id of each memory a client is told of from now
@@ -436,8 +527,9 @@ impl Bus {
     pub fn sent(&self, seq: u64) {
         let held = self.state().held.remove(&seq);
         match held {
-            Some(For::Message(number)) => {
-                if let Some(hub) = self.hub.get() {
+            Some(For::Message(chat, number)) => {
+                let hub = self.hubs().get(&chat).cloned();
+                if let Some(hub) = hub {
                     hub.reached(number);
                 }
             }
@@ -450,14 +542,12 @@ impl Bus {
         }
     }
 
-    /// Whether an event here stands for the message held as `number`, and no
-    /// client was sent it yet.
+    /// Whether an event here stands for the message the chat `chat_id` holds
+    /// as `number`, and no client was sent it yet.
     #[must_use]
-    pub fn holds(&self, number: u64) -> bool {
-        self.state()
-            .held
-            .values()
-            .any(|held| *held == For::Message(number))
+    pub fn holds(&self, chat_id: &str, number: u64) -> bool {
+        let of = For::Message(side(chat_id).map(str::to_owned), number);
+        self.state().held.values().any(|held| *held == of)
     }
 
     /// [`Self::push`], the event standing for the message held as `held`, if
@@ -467,7 +557,11 @@ impl Bus {
     /// What's said of a side chat that was deleted isn't held or sent
     /// (WO-078): its number is that of the event before it.
     pub fn push_kept(&self, ts: String, body: UiEventBody, held: Option<u64>) -> u64 {
-        self.push_for(ts, body, held.map(For::Message))
+        let held = held.map(|number| {
+            let chat = names(&body).0;
+            For::Message(chat.map(str::to_owned), number)
+        });
+        self.push_for(ts, body, held)
     }
 
     /// [`Self::push`], the event telling the owner of the memory listed as
@@ -479,8 +573,9 @@ impl Bus {
 
     /// [`Self::push`], the event standing for `held` until a client was sent
     /// it.
-    fn push_for(&self, ts: String, body: UiEventBody, held: Option<For>) -> u64 {
+    fn push_for(&self, ts: String, mut body: UiEventBody, held: Option<For>) -> u64 {
         let mut state = self.state();
+        state.move_out(&mut body);
         let side = state.side_of(&body);
         if !state.takes(&body, side.as_ref()) {
             return state.next.saturating_sub(1);
@@ -509,10 +604,21 @@ impl Bus {
     }
 
     /// The browser `session_id` begins in the chat `chat_id`: what's said of
-    /// it is of that chat from the first, which names none (WO-078).
-    pub(crate) fn browser_in(&self, session_id: &str, chat_id: &str) {
-        if let Some(chat) = side(chat_id) {
-            self.state().know(session_id, chat);
+    /// it is of that chat from the first, which names none (WO-078). One that
+    /// `goes_on` without that chat is the main one's once it's deleted (#1494).
+    pub(crate) fn browser_in(&self, session_id: &str, chat_id: &str, goes_on: bool) {
+        let Some(chat) = side(chat_id) else {
+            return;
+        };
+        let mut state = self.state();
+        if goes_on {
+            if state.go_on.len() >= MOST_THINGS {
+                state.go_on.pop_front();
+            }
+            state.go_on.push_back(session_id.to_owned());
+        }
+        if !goes_on || !state.gone.contains(chat) {
+            state.know(session_id, chat);
         }
     }
 
@@ -531,10 +637,12 @@ impl Bus {
     }
 
     /// The side chat `id` was deleted (WO-078): what's held of it goes, and
-    /// nothing more of it is held or sent.
+    /// nothing more of it is held or sent. The browsers that work it had
+    /// scheduled has open go on in the main chat (#1494), told there at once.
     pub(crate) fn forget_chat(&self, id: &str) {
         let mut state = self.state();
         state.gone.insert(id.to_owned());
+        let go_on = state.browsers_out(id);
         for at in (0..state.events.len()).rev() {
             let its = |kept: &Kept| kept.side.as_deref() == Some(id);
             if state.events.get(at).is_some_and(its) {
@@ -543,6 +651,10 @@ impl Bus {
         }
         state.messages.remove(&Some(id.to_owned()));
         drop(state);
+        self.hubs().remove(&Some(id.to_owned()));
+        for body in go_on {
+            self.push(Timestamp::now().to_string(), body);
+        }
         self.statuses.forget(id, |body| {
             self.push(Timestamp::now().to_string(), body);
         });
@@ -1287,6 +1399,70 @@ mod tests {
         many(&bus, MAX_RETAINED, || chat_in("chat-2", "said"));
         assert_eq!(bus.after(None).len(), MAX_RETAINED);
         assert_eq!(said_in(&bus, "local"), ["said"]);
+    }
+
+    /// The browsers of what a chat had done later go on in the main chat once
+    /// it's deleted (#1494): all that's held of each is the main chat's, and
+    /// how it is now is said again there, the code it waits for too, for an app
+    /// that's open. One that ended goes with the chat, as its own run's does.
+    #[test]
+    fn a_later_runs_browsers_go_on_in_the_main_chat() {
+        let bus = Bus::starting_at(1);
+        let shown = |id: &str, state| {
+            let [UiEventBody::BrowserSession(mut session), rest @ ..] = browser(id, Some("chat-1"))
+            else {
+                unreachable!("its session is first")
+            };
+            session.state = state;
+            bus.push(String::new(), UiEventBody::BrowserSession(session));
+            for body in rest {
+                bus.push(String::new(), body);
+            }
+        };
+        for (id, goes_on, state) in [
+            ("web-its", false, BrowserState::Running),
+            ("web-ended", true, BrowserState::Completed),
+            ("web-on", true, BrowserState::Running),
+        ] {
+            bus.browser_in(id, "chat-1", goes_on);
+            shown(id, state);
+        }
+        let code = UiEventBody::BrowserCode {
+            session_id: String::from("web-on"),
+            request_id: String::from("code-1"),
+            origin: String::from("https://a.example"),
+            state: hatchling_core::ui::CodeState::Asked,
+        };
+        bus.push(String::new(), code.clone());
+        assert!(
+            bus.wait_told(None, Duration::ZERO)
+                .iter()
+                .all(|told| told.side)
+        );
+        bus.forget_chat("chat-1");
+        let [session, frame, action] = browser("web-on", Some("local"));
+        let again = [session.clone(), frame.clone(), code.clone()];
+        let all: Vec<UiEventBody> = [session, frame, action, code]
+            .into_iter()
+            .chain(again)
+            .collect();
+        let held = |bus: &Bus| -> Vec<UiEventBody> {
+            let told = bus.wait_told(None, Duration::ZERO).into_iter();
+            told.map(|told| {
+                assert!(!told.side);
+                told.event.body
+            })
+            .collect()
+        };
+        assert_eq!(held(&bus), all);
+        // What's said after is there or nowhere, as the browser is.
+        shown("web-its", BrowserState::Running);
+        assert_eq!(held(&bus), all);
+        shown("web-on", BrowserState::Running);
+        assert_eq!(
+            held(&bus).split_at(all.len()).1,
+            browser("web-on", Some("local"))
+        );
     }
 
     /// An estimate takes the place of one of the same chat's run alone.

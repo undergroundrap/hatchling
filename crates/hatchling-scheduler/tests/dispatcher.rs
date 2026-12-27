@@ -17,8 +17,8 @@ use hatchling_scheduler::dispatcher::PAUSED_BEFORE_START;
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence, OccurrenceState,
-    Parked, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo, Services,
-    Store, TaskBy, TickReport, Timestamp, WaitNotice, validate, validate_followup,
+    Parked, Past, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo,
+    Services, Store, TaskBy, TickReport, Timestamp, WaitNotice, validate, validate_followup,
     validate_space_task,
 };
 
@@ -377,8 +377,8 @@ impl FakeLauncher {
 #[derive(Default)]
 struct FakeDelivery {
     delivered: RefCell<Vec<(String, String)>>,
-    /// Whether each answer it was given was asked for in a side chat.
-    asides: RefCell<Vec<bool>>,
+    /// Where each answer it was given was asked for.
+    asked_in: RefCell<Vec<Option<hatchling_scheduler::AskedIn>>>,
     attempts: RefCell<usize>,
     fail: usize,
     /// Each wait for memory it told of.
@@ -395,9 +395,9 @@ impl Delivery for FakeDelivery {
         channel: &str,
         text: &str,
         run: Option<&str>,
-        aside: bool,
+        asked_in: Option<&hatchling_scheduler::AskedIn>,
     ) -> Result<bool, String> {
-        self.asides.borrow_mut().push(aside);
+        self.asked_in.borrow_mut().push(asked_in.cloned());
         self.deliver_answer(channel, text, run, false)
     }
 
@@ -1234,6 +1234,7 @@ fn a_fire_due_waits_for_memory_and_says_so() {
         task: Some(String::from("summarize the inbox")),
         minutes: 25,
         still_low: false,
+        asked_in: None,
     };
     assert_eq!(
         *world.delivery.waits.borrow(),
@@ -1253,12 +1254,22 @@ fn after_an_hour_short_of_memory_fires_start_all_the_same() {
     let mut world = World::new();
     let twice = cron("0 9,11 * * *", "UTC");
     schedule(&world.store, "sch-1", twice, "2026-09-05T00:00:00Z");
+    // It's told where it was asked (#1494).
+    let aside = hatchling_scheduler::AskedIn {
+        chat_id: String::from("chat-1"),
+        deleted: None,
+        apart: None,
+    };
+    if let Some(schedule) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        schedule.asked_in = Some(aside.clone());
+    }
     world.memory_low = true;
     assert_eq!(world.ticks(60, 121), [(120, String::from("sch-1"))]);
     let told = WaitNotice {
         task: None,
         minutes: 60,
         still_low: true,
+        asked_in: Some(aside),
     };
     assert_eq!(
         *world.delivery.waits.borrow(),
@@ -1678,7 +1689,7 @@ fn a_hook_fires_on_its_event_and_delivers_to_its_channel() {
             records: Vec::new(),
             schedules_said: Vec::new(),
             by: TaskBy::Another,
-            past: hatchling_scheduler::Past::Shared,
+            past: Past::Shared,
         }
     );
     world.launcher.run(0).finish(Ok("triaged 2 messages"));
@@ -1975,8 +1986,12 @@ fn an_output_that_cannot_be_delivered_or_parked_is_kept_for_later() {
 #[test]
 fn an_answer_names_the_deleted_chat_it_was_asked_in() {
     let named = "Asked in a chat you deleted, “Taxes”.\n\nthe summary";
-    let expected = [(None, "the summary"), (Some("Taxes"), named)];
-    for (deleted, expected) in expected {
+    // Whether its chat was separate goes with it, also when that isn't known.
+    let expected = [
+        (None, "the summary", None, Past::Unknown),
+        (Some("Taxes"), named, Some(false), Past::Shared),
+    ];
+    for (deleted, expected, apart, past) in expected {
         for fails in [0, 100] {
             let mut world = World::new();
             world.delivery.fail = fails;
@@ -1985,13 +2000,16 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
             asked.asked_in = Some(hatchling_scheduler::AskedIn {
                 chat_id: String::from("chat-1"),
                 deleted: deleted.map(str::to_owned),
+                apart,
             });
+            let expected_in = asked.asked_in.clone();
             let mut stored = world.store.schedules.borrow_mut();
             stored.insert(String::from("s"), asked);
             drop(stored);
             world.tick("2026-09-21T13:00:00Z");
             let [run]: [RunRequest; 1] = world.requests().try_into().unwrap();
             assert_eq!(run.side.as_deref(), Some("chat-1"));
+            assert_eq!(run.past, past);
             assert!(!run.chat, "it's the schedule's run still");
             world.launcher.run(0).finish(Ok("the summary"));
             world.tick("2026-09-21T13:01:00Z");
@@ -2003,8 +2021,8 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
                 parked.iter().map(|parked| parked.text.clone()).collect()
             };
             assert_eq!(said, [expected]);
-            let asides = world.delivery.asides.borrow();
-            assert!(!asides.is_empty() && asides.iter().all(|aside| *aside));
+            let asked_in = world.delivery.asked_in.borrow();
+            assert!(!asked_in.is_empty() && asked_in.iter().all(|asked| *asked == expected_in));
         }
     }
 }
@@ -2033,7 +2051,7 @@ fn an_answer_says_where_it_was_asked_and_its_run_by_whom() {
         }
         world.launcher.run(0).finish(Ok("the summary"));
         world.tick("2026-09-21T13:01:00Z");
-        assert_eq!(*world.delivery.asides.borrow(), [false]);
+        assert_eq!(*world.delivery.asked_in.borrow(), [None]);
     }
 }
 
@@ -2056,6 +2074,7 @@ fn a_cancelled_schedules_last_answer_names_its_deleted_chat() {
         let mut aside = hatchling_scheduler::AskedIn {
             chat_id: String::from("chat-1"),
             deleted: (!as_it_went).then(|| String::from("Taxes")),
+            apart: None,
         };
         asked.asked_in = Some(aside.clone());
         let mut stored = world.store.schedules.borrow_mut();
@@ -2103,6 +2122,7 @@ fn a_failure_says_which_chat_it_was_asked_in() {
         asked.asked_in = Some(hatchling_scheduler::AskedIn {
             chat_id: String::from("chat-1"),
             deleted: deleted.map(str::to_owned),
+            apart: None,
         });
         let expected = asked.asked_in.clone();
         let mut stored = world.store.schedules.borrow_mut();
@@ -3264,6 +3284,7 @@ fn one_put_back_stays_its_chats_and_names_it_once_deleted() {
         let mut aside = hatchling_scheduler::AskedIn {
             chat_id: String::from("chat-1"),
             deleted: None,
+            apart: None,
         };
         asked.asked_in = Some(aside.clone());
         let _ = world.store.schedules.borrow_mut().insert("s".into(), asked);
