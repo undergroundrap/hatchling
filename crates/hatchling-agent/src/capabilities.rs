@@ -103,6 +103,11 @@ pub fn note(run_tools: Option<&BTreeSet<ToolGroup>>) -> String {
 /// run the broker gives nothing from outside it.
 pub const APART: &str = "This chat is kept separate from the owner's others. You're given what was kept in this chat, and nothing the owner told you elsewhere, nor their goals. What you remember here stays here, and other chats aren't given it. If they ask about something said in another chat, say that you can't see it from this one. Work you ask to schedule runs without this chat's memory, so its task has to say all it needs.";
 
+/// The same, in one that may read others its owner picked (#1494): never
+/// which, as a search's hits say that. It can't write there, so it's told not
+/// to say that it did.
+pub const APART_USES: &str = "This chat is kept separate from the owner's others, but they let you read some of those from here, which they picked. memory_search and your recalled memory give what those have too, each marked with the chat it's from: say which when you use one. You can only read there. What you remember, correct or forget here is this chat's alone, and no other chat is given it. What you aren't given may be in a chat the owner didn't pick, so say that you can't see it from this one, never that it isn't so. You aren't given their goals. Work you ask to schedule runs without any chat's memory, so its task has to say all it needs.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

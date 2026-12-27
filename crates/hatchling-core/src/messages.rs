@@ -263,6 +263,10 @@ pub enum MemoryResult {
         /// aren't kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<SaidFound>,
+        /// Those of them that aren't the run's own chat's, but were found in
+        /// one its owner lets it read (v47, #1494): none when all are.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<FoundIn>,
     },
     /// No item is stored under the id.
     #[serde(rename = "not-found")]
@@ -311,6 +315,13 @@ pub enum MemoryResult {
     /// They're told in the chat, and may restore it for 30 days.
     #[serde(rename = "forgotten")]
     Forgotten,
+    /// The same, in a chat that may read others its owner picked (v47,
+    /// #1494), of what one of those still has: nothing is forgotten there.
+    #[serde(rename = "forgotten-here")]
+    ForgottenHere {
+        /// Where it still is, each as the owner is told of it.
+        also_in: Vec<String>,
+    },
     /// A proposal wasn't put to the owner (v18): they said no to the same
     /// one already, or their requests are paused or full. `reason` says
     /// which, for the agent to tell them.
@@ -319,6 +330,18 @@ pub enum MemoryResult {
         /// Why.
         reason: String,
     },
+}
+
+/// Where a recalled memory was found, when that's in a chat the owner lets
+/// the run's read (#1494).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FoundIn {
+    /// The memory.
+    pub id: String,
+    /// The chat, as the owner is told of it.
+    pub chat: String,
 }
 
 /// What a search found of the owner's own earlier messages (WO-081): a
@@ -382,6 +405,10 @@ pub struct SaidHit {
     /// Whether it was in another chat than the run's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub elsewhere: bool,
+    /// The chat it's in, as the owner is told of it, when the run's is a
+    /// separate one that they let read it (v47, #1494).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// The passage found and what's around it: data.
     pub text: String,
 }
@@ -6147,6 +6174,7 @@ mod room_tests {
             waiting_json: vec![String::from(r#"{"id":"kept-0a1b"}"#)],
             subjects_json: Vec::new(),
             said: None,
+            from: Vec::new(),
         };
         let json = serde_json::to_string(&recalled).unwrap();
         assert_eq!(
@@ -6164,6 +6192,53 @@ mod room_tests {
             .is_err()
         );
         assert_eq!(crate::PROTOCOL_VERSION, 47);
+    }
+
+    /// v47 (#1494): what's of another chat says which, and so does a forget.
+    /// Nothing is said of it where all is the run's own chat's.
+    #[test]
+    fn what_another_chat_has_names_it() {
+        let hit = |from: Option<&str>| SaidHit {
+            id: String::from("said/7"),
+            day: String::from("today"),
+            elsewhere: true,
+            from: from.map(str::to_owned),
+            text: String::from("Tea."),
+        };
+        let own = r#"{"id":"said/7","day":"today","elsewhere":true,"text":"Tea."}"#;
+        let named = r#"{"id":"said/7","day":"today","elsewhere":true,"from":"the chat “Trip”","text":"Tea."}"#;
+        for (hit, json) in [(hit(None), own), (hit(Some("the chat “Trip”")), named)] {
+            assert_eq!(serde_json::to_string(&hit).unwrap(), json);
+            assert_eq!(serde_json::from_str::<SaidHit>(json).unwrap(), hit);
+        }
+        let recalled = MemoryResult::Recalled {
+            index_json: Vec::new(),
+            items_json: Vec::new(),
+            left_out: 0,
+            waiting_json: Vec::new(),
+            subjects_json: Vec::new(),
+            said: None,
+            from: vec![FoundIn {
+                id: String::from("kept-1"),
+                chat: String::from("the chat “Trip”"),
+            }],
+        };
+        let here = MemoryResult::ForgottenHere {
+            also_in: vec![String::from("the chat “Trip”")],
+        };
+        for (result, json) in [
+            (
+                recalled,
+                r#"{"result":"recalled","index_json":[],"items_json":[],"left_out":0,"waiting_json":[],"subjects_json":[],"from":[{"id":"kept-1","chat":"the chat “Trip”"}]}"#,
+            ),
+            (
+                here,
+                r#"{"result":"forgotten-here","also_in":["the chat “Trip”"]}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&result).unwrap(), json);
+            assert_eq!(serde_json::from_str::<MemoryResult>(json).unwrap(), result);
+        }
     }
 
     /// v47 (WO-079): a chat may name a script with the work it proposes. One

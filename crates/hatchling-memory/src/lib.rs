@@ -74,14 +74,14 @@ pub use item::{
 };
 pub use paging::{PAGE_BUDGET_BYTES, Page, page};
 pub use prompt::{render_recalled, render_recalled_block};
-pub use recall_index::{RecallAsk, RecallEntry, Recalled, Subject, WaitingCorrection};
+pub use recall_index::{FoundIn, RecallAsk, RecallEntry, Recalled, Subject, WaitingCorrection};
 pub use record::{KeptBy, KeptRecord, MemoryKind, Words, utc_day};
 pub use said::{SAID_ID, SaidLine, render_said};
 pub use session::{
     ConfirmationRecord, SessionRecord, SessionStatus, SessionStore, TaskRecord, ToolCallOutcome,
     ToolCallRecord,
 };
-pub use store::{MemoryStore, Rewrite};
+pub use store::{Beside, Look, MemoryStore, Rewrite};
 
 #[cfg(test)]
 mod frame_bound_tests {

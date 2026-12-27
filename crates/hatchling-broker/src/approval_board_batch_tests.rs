@@ -395,6 +395,7 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         },
         "t2",
         104,

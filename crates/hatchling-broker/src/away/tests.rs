@@ -243,6 +243,7 @@ fn what_the_owner_does_with_chats_counts_as_being_there() {
             SideChatOp::SetMemory {
                 chat_id: chat_id(),
                 memory: ChatMemory::Separate,
+                uses: Vec::new(),
             },
             true,
         ),

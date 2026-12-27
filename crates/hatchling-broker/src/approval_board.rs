@@ -109,6 +109,8 @@ pub struct ScriptAsk<'a> {
     /// What the run had read from outside before it asked: `None` when
     /// nothing. It's on the card, and the owner's decision is bound to it.
     pub before: Option<&'a str>,
+    /// What the run can read of the owner's other chats ([`SiteAsk::reads`]).
+    pub reads: Option<&'a str>,
     /// The scripts of the same file that are on the schedule already: a yes
     /// replaces them, and it's on the card.
     pub replaced: &'a [hatchling_scheduler::Schedule],
@@ -205,6 +207,9 @@ pub struct SignedAsk {
     pub sites: Vec<String>,
 }
 
+/// What a card's field that names the other chats a run can read is called.
+pub(crate) const ALSO_READS: &str = "What it can also read";
+
 /// A site the agent asks to read, as the owner is asked about it (WO-028).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SiteAsk<'a> {
@@ -230,6 +235,11 @@ pub struct SiteAsk<'a> {
     /// served it (WO-065): `None` when nothing. It's on the card, and the
     /// owner's decision is bound to it.
     pub before: Option<&'a str>,
+    /// What the run can read of the owner's other chats, which they picked for
+    /// its own (#1494): `None` when nothing. It's on the card, as what it read
+    /// from outside is: the two together are what they should know. Their
+    /// decision is bound to it too.
+    pub reads: Option<&'a str>,
 }
 
 /// A site the agent asked to read (WO-028).
@@ -859,6 +869,7 @@ impl Board {
             standing,
             warning,
             before,
+            reads,
             ..
         } = *ask;
         // The key is the broker's, from the site it resolved: a site with
@@ -882,7 +893,7 @@ impl Board {
                 site: site.to_owned(),
                 page: url.to_owned(),
             }),
-            action: site_action(site, url, before),
+            action: site_action(site, url, (before, reads)),
             fingerprint: json!({ "op": "web.visit", "site": site }),
             task: task.to_owned(),
             decide_secs: DECIDE_SECS,
@@ -1728,9 +1739,7 @@ fn script_action(
         "grants": grants,
         "replaces": ask.replaced.iter().map(|old| old.id.as_str()).collect::<Vec<_>>(),
     });
-    if let (Some(before), Some(fields)) = (ask.before, action.as_object_mut()) {
-        fields.insert(String::from("before"), json!(before));
-    }
+    had_by(&mut action, ask.before, ask.reads);
     action
 }
 
@@ -1748,19 +1757,35 @@ fn schedule_wait(when: &hatchling_core::ScheduleSpec, now: i64) -> i64 {
 }
 
 /// The record a site's approval binds: the site, and the page the owner
-/// is shown (WO-028).
+/// is shown (WO-028), with what the run had: what it read from outside, and
+/// what it can read of their other chats.
 ///
 /// Approved once, it's that page the agent may read, not another on the
 /// site: a page's address is how a site can be told what the agent read,
 /// so a once is for the address the owner saw. A denial is the site's:
 /// its fingerprint names the site alone.
 #[must_use]
-pub fn site_action(site: &str, page: &str, before: Option<&str>) -> serde_json::Value {
+pub fn site_action(
+    site: &str,
+    page: &str,
+    (before, reads): (Option<&str>, Option<&str>),
+) -> serde_json::Value {
     let mut action = json!({ "format": 2, "op": "web.visit", "site": site, "page": page });
-    if let (Some(before), Some(fields)) = (before, action.as_object_mut()) {
-        fields.insert(String::from("before"), json!(before));
-    }
+    had_by(&mut action, before, reads);
     action
+}
+
+/// Binds `action` to what the run had read from outside `before` it asked, and
+/// to what it `reads` of the owner's other chats, where there's any.
+pub(crate) fn had_by(action: &mut serde_json::Value, before: Option<&str>, reads: Option<&str>) {
+    let Some(fields) = action.as_object_mut() else {
+        return;
+    };
+    for (name, value) in [("before", before), ("reads", reads)] {
+        if let Some(value) = value {
+            fields.insert(String::from(name), json!(value));
+        }
+    }
 }
 
 /// The confirmation the owner is shown for reading `site`: the broker's
@@ -1774,6 +1799,7 @@ fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRe
         visit,
         warning,
         before,
+        reads,
         standing: _,
     } = *ask;
     let offers = |scope| requested.scopes.contains(&scope);
@@ -1802,6 +1828,9 @@ fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRe
             }
             if let Some(before) = before {
                 fields.push(field("Before it asked", before, FieldSource::Broker));
+            }
+            if let Some(reads) = reads {
+                fields.push(field(ALSO_READS, reads, FieldSource::Broker));
             }
             fields.extend([
                 field(
@@ -2786,20 +2815,7 @@ mod tests {
         let bus = Arc::new(Bus::starting_at(1));
         board.attach(Arc::clone(&bus));
         let site = board
-            .propose_site(
-                &SiteAsk {
-                    site: "https://a.example",
-                    url: "https://a.example/x",
-                    reason: "to read it",
-                    led: None,
-                    standing: false,
-                    visit: false,
-                    warning: None,
-                    before: None,
-                },
-                "t1",
-                100,
-            )
+            .propose_site(&asking_after("https://a.example/x", None), "t1", 100)
             .unwrap();
         let memory = board
             .propose_memory(
@@ -3161,7 +3177,48 @@ mod tests {
             visit: false,
             warning: None,
             before,
+            reads: None,
         }
+    }
+
+    /// A site card says what the run can read of the owner's other chats
+    /// (#1494) beside what it read from outside, each a field of the broker's.
+    /// The owner's yes is to both as they were: with more to read since, the
+    /// same page asked again is a request revised.
+    #[test]
+    fn a_site_card_says_what_the_run_can_also_read() {
+        let board = empty();
+        let bus = Arc::new(Bus::starting_at(1));
+        board.attach(Arc::clone(&bus));
+        let asks = |reads| {
+            let ask = SiteAsk {
+                reads,
+                ..asking_after("https://a.example/x", Some(READ_A_PAGE))
+            };
+            board.propose_site(&ask, "t1494", 100).unwrap()
+        };
+        let [none, one, same] =
+            [None, Some("the chat “Taxes”."), Some("the chat “Taxes”.")].map(asks);
+        assert_eq!([none.revision, one.revision, same.revision], [1, 2, 2]);
+        assert_ne!(none.digest, one.digest);
+        let cards = bus.after(None).into_iter().filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        let told: Vec<Vec<(String, FieldSource)>> = cards
+            .map(|card| {
+                let fields = card.fields.into_iter();
+                let of =
+                    fields.filter(|field| ["Before it asked", ALSO_READS].contains(&&*field.label));
+                of.map(|field| (field.value, field.source)).collect()
+            })
+            .collect();
+        let before = (READ_A_PAGE.to_owned(), FieldSource::Broker);
+        let reads = (String::from("the chat “Taxes”."), FieldSource::Broker);
+        assert_eq!(told, [vec![before.clone()], vec![before, reads]]);
     }
 
     /// WO-065: a site card says what the run had read from outside before
@@ -3272,7 +3329,7 @@ mod tests {
         let found = |before| {
             board.approvals().find(
                 "t65b",
-                &site_action("https://a.example", "https://a.example/x", before),
+                &site_action("https://a.example", "https://a.example/x", (before, None)),
                 State::Approved,
             )
         };
@@ -3302,6 +3359,7 @@ mod tests {
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         };
         let site = board
             .propose_site(&ask("https://a.example/x", "to read it"), "t1", 100)
@@ -3371,14 +3429,14 @@ mod tests {
             Err(DecisionRejection::NotOffered)
         );
         assert_eq!(
-            site_action("https://a.example", "https://a.example/x", None),
+            site_action("https://a.example", "https://a.example/x", (None, None)),
             json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x" })
         );
         assert_eq!(
             site_action(
                 "https://a.example",
                 "https://a.example/x",
-                Some("it had read")
+                (Some("it had read"), None)
             ),
             json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x", "before": "it had read" })
         );
@@ -3408,6 +3466,7 @@ mod tests {
                 visit: false,
                 warning: None,
                 before: None,
+                reads: None,
             },
             &requested,
         );
@@ -3472,6 +3531,7 @@ mod tests {
                     visit,
                     warning: None,
                     before: None,
+                    reads: None,
                 },
                 &requested,
             )
@@ -3515,6 +3575,7 @@ mod tests {
                 visit: false,
                 warning: None,
                 before: None,
+                reads: None,
             },
             &standing,
         );

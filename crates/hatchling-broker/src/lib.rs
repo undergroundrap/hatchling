@@ -67,6 +67,11 @@ mod chat_ops;
     clippy::redundant_pub_crate,
     reason = "a private module's own; `pub` would trip `unreachable_pub`"
 )]
+mod chat_picks;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
 mod chat_reach;
 pub mod chat_run;
 #[allow(

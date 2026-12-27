@@ -105,8 +105,8 @@ fn given(config: &Config) -> BTreeSet<String> {
         &config.memory,
         &principal,
         &op,
-        None,
-        &[],
+        (None, &[]),
+        &mut Reads::default(),
         &mut given,
     )
     .unwrap();

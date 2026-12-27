@@ -431,6 +431,12 @@ pub enum SubagentEvent {
         /// (v50, WO-081), as the broker counted them: never what they say.
         #[serde(default, skip_serializing_if = "is_zero")]
         said: u32,
+        /// The chats besides its own that it was given something from (v50,
+        /// #1494), which its owner lets it read: each once, `shared` for
+        /// what the shared ones remember, and otherwise a chat's id. Never a
+        /// name, or what it was.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        looked_in: Vec<String>,
         /// What it did outside itself, counted from the broker's record of
         /// it (v49, WO-053), its subagents' part with it: never which file
         /// or command. Left out when it did none of it.
@@ -779,6 +785,7 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            looked_in: Vec::new(),
         };
         let did = Did {
             files: 29,
@@ -836,6 +843,7 @@ mod tests {
                 memory: 10,
                 conversation: 40,
             }),
+            looked_in: Vec::new(),
         };
         let wire = serde_json::json!({
             "event": "run_summary", "cell_id": "run-1", "chat": true, "tools": [],
@@ -893,6 +901,7 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            looked_in: Vec::new(),
         };
         let wire = serde_json::to_value(summary(2)).unwrap();
         assert_eq!(wire.get("thinking_off"), Some(&serde_json::json!(2)));
@@ -940,6 +949,7 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            looked_in: Vec::new(),
         };
         let wire = serde_json::json!({
             "event": "run_summary", "cell_id": "run-1", "chat": true,
@@ -1135,6 +1145,7 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            looked_in: Vec::new(),
         });
         assert_eq!(
             wire(&summary),
@@ -1233,6 +1244,7 @@ mod tests {
                     model: None,
                     chat_id: None,
                     context_parts: None,
+                    looked_in: Vec::new(),
                 }),
                 json!({"event": "run_summary", "event_id": "ev-1", "ts": "2026-10-03T12:00:00Z",
                        "run_id": "parent", "cell_id": "run-1", "chat": true,

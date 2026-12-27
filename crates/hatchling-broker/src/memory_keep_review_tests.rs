@@ -1263,7 +1263,7 @@ fn given_whole(
         &principal,
         &op,
         None,
-        &super::waiting_corrections(&config, key),
+        &super::waiting_corrections(&config, key, &crate::chat_picks::Reads::default()),
     )
     .unwrap()
 }
@@ -1439,7 +1439,10 @@ fn a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only(
             conversation: dir.join("conversation"),
             chat: format!("chat-{:064x}", 1),
         });
-        assert!(super::waiting_corrections(&apart, &key).is_empty());
+        assert!(
+            super::waiting_corrections(&apart, &key, &crate::chat_picks::Reads::default())
+                .is_empty()
+        );
         // Words from anywhere but the owner's own chat reach no run.
         let sent = serde_json::to_string(&recall).unwrap();
         assert_eq!(sent.contains("Bristol"), words, "{name}: {sent}");

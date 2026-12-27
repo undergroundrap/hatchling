@@ -36,7 +36,7 @@ use crate::item::{
     MAX_CONTENT_BYTES, MAX_ENCODED_ITEM_BYTES, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope,
     Tag, reply_encoded_len,
 };
-use crate::recall_index::{RecallAsk, RecallEntry, Recalled};
+use crate::recall_index::{FoundIn, RecallAsk, RecallEntry, Recalled};
 use crate::{Error, KeptRecord, RetentionPolicy, is_expired, owner_dir};
 
 /// Whether `item` has a TTL and `now_secs` is past it: [`is_expired`]'s
@@ -128,6 +128,89 @@ pub struct MemoryStore {
     owner: u32,
     /// Where the items are kept.
     backing: Box<dyn Backing>,
+}
+
+/// Another chat's memories, for a run of one that may read them (#1494).
+///
+/// It gives what it's asked for, and has nothing that writes: not even what
+/// reading a store of one's own does, which keeps an index it had to build
+/// and lets go of what's past its time.
+#[derive(Debug)]
+pub struct Look {
+    store: MemoryStore,
+    /// The chat, as the owner is told of it.
+    chat: String,
+}
+
+/// The other chats' memories a recall reads beside its own store's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Beside<'a> {
+    /// Them.
+    pub looks: &'a [Look],
+    /// Whether its own come first, given just what they'd be without these.
+    pub own_first: bool,
+    /// Of the index's room, the bytes that these don't take.
+    pub kept_back: usize,
+}
+
+impl Look {
+    /// `store`, only to be read, which is `chat`'s.
+    #[must_use]
+    pub const fn new(store: MemoryStore, chat: String) -> Self {
+        Self { store, chat }
+    }
+
+    /// The chat, as the owner is told of it.
+    #[must_use]
+    pub fn chat(&self) -> &str {
+        &self.chat
+    }
+
+    /// What it has in `spaces`, with the space of each.
+    fn entries(
+        &self,
+        spaces: impl Iterator<Item = Space>,
+    ) -> Result<Vec<(Space, RecallEntry)>, Error> {
+        let mut found = Vec::new();
+        for space in spaces {
+            let entries = self.store.index_unkept(&space)?.into_iter();
+            found.extend(entries.map(|entry| (space.clone(), entry)));
+        }
+        Ok(found)
+    }
+
+    /// The item `id` in `space`: none when it can't be read.
+    fn item(&self, space: &Space, id: &MemoryId) -> Option<MemoryItem> {
+        self.store.read_item(space, id).unwrap_or_else(|error| {
+            tracing::error!(%error, memory_id = %id, "a memory of a chat this one may read can't be read: it isn't given");
+            None
+        })
+    }
+
+    /// The items in `scopes` bound to `principal` that carry `tag` and
+    /// haven't expired at `now_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Corrupt`] for one that can't be read, or
+    /// [`Error::Io`].
+    pub fn items(
+        &self,
+        (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
+        tag: &Tag,
+        now_secs: u64,
+    ) -> Result<Vec<MemoryItem>, Error> {
+        let mut items = Vec::new();
+        for scope in scopes {
+            let space = MemoryStore::space(principal, scope);
+            for id in self.store.backing.ids(&space)? {
+                items.extend(self.store.read_item(&space, &id)?.filter(|item| {
+                    !is_expired(item, now_secs) && item.tags.iter().any(|kept| kept == tag)
+                }));
+            }
+        }
+        Ok(items)
+    }
 }
 
 impl MemoryStore {
@@ -558,46 +641,120 @@ impl MemoryStore {
         now_secs: u64,
         ask: &RecallAsk<'_>,
     ) -> Result<Recalled, Error> {
+        self.recall_beside(&Beside::default(), (principal, scopes), tag, now_secs, ask)
+    }
+
+    /// [`recall_budgeted`](Self::recall_budgeted), with what `beside` has
+    /// (#1494) under the same budgets, ranked together: nothing is written
+    /// there. One that can't be read is left out, and said in the log. A
+    /// memory under an id that this store's has, or another's before it, is
+    /// left out too, so an id names one alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`recall_budgeted`](Self::recall_budgeted), of this store's own.
+    pub fn recall_beside(
+        &self,
+        beside: &Beside<'_>,
+        (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
+        tag: &Tag,
+        now_secs: u64,
+        ask: &RecallAsk<'_>,
+    ) -> Result<Recalled, Error> {
         let mut entries = Vec::new();
-        let mut spaces = Vec::new();
+        // Whose each is, and the space it's in there.
+        let mut places: Vec<(Option<&Look>, Space)> = Vec::new();
+        let asked = |entry: &RecallEntry| {
+            entry.recalled_by(tag, now_secs) && ask.only.is_none_or(|id| entry.id == *id)
+        };
         for scope in scopes {
             let space = Self::space(principal, scope);
-            for entry in self.index_of(&space)? {
-                if entry.recalled_by(tag, now_secs) && ask.only.is_none_or(|id| entry.id == *id) {
+            for entry in self.index_of(&space)?.into_iter().filter(asked) {
+                entries.push(entry);
+                places.push((None, space.clone()));
+            }
+        }
+        for look in beside.looks {
+            let spaces = scopes.iter().map(|scope| Self::space(principal, scope));
+            let taken: std::collections::HashSet<MemoryId> =
+                entries.iter().map(|entry| entry.id.clone()).collect();
+            let found = look.entries(spaces).unwrap_or_else(|error| {
+                tracing::error!(%error, "the memories of a chat this one may read can't be read: none of them is given");
+                Vec::new()
+            });
+            let found = found.into_iter();
+            for (space, entry) in found.filter(|(_, entry)| asked(entry)) {
+                if !taken.contains(&entry.id) {
                     entries.push(entry);
-                    spaces.push(space.clone());
+                    places.push((Some(look), space));
                 }
             }
         }
-        let chosen =
-            crate::recall_index::choose(&entries, ask.query, ask.index_bytes, ask.full_bytes);
+        let elsewhere = crate::recall_index::Elsewhere {
+            chats: places
+                .iter()
+                .map(|(look, _)| look.map(|look| look.chat.as_str()))
+                .collect(),
+            own_first: beside.own_first,
+            kept_back: beside.kept_back,
+        };
+        let room = (ask.index_bytes, ask.full_bytes);
+        let chosen = crate::recall_index::choose_beside(&entries, &elsewhere, ask.query, room);
         let mut items = Vec::new();
         for &position in &chosen.whole {
-            let (Some(entry), Some(space)) = (entries.get(position), spaces.get(position)) else {
+            let (Some(entry), Some((look, space))) = (entries.get(position), places.get(position))
+            else {
                 continue;
+            };
+            let read = match look {
+                None => self.read_item(space, &entry.id)?,
+                Some(look) => look.item(space, &entry.id),
             };
             // An entry whose item is gone, or changed to no longer be
             // recalled, is skipped.
-            if let Some(item) = self.read_item(space, &entry.id)? {
-                if crate::recall_index::still_given(&item, now_secs)
+            items.extend(read.filter(|item| {
+                crate::recall_index::still_given(item, now_secs)
                     && item.tags.iter().any(|kept| kept == tag)
-                {
-                    items.push(item);
-                }
-            }
+            }));
         }
-        let index = chosen
+        let index: Vec<RecallEntry> = chosen
             .index
             .iter()
             .filter_map(|&position| entries.get(position).cloned())
             .collect();
+        let given = |id: &MemoryId| {
+            index.iter().any(|entry| entry.id == *id) || items.iter().any(|item| item.id == *id)
+        };
+        let from = entries
+            .iter()
+            .zip(&places)
+            .filter_map(|(entry, (look, _))| {
+                look.filter(|_| given(&entry.id)).map(|look| FoundIn {
+                    id: entry.id.clone(),
+                    chat: look.chat.clone(),
+                })
+            });
         Ok(Recalled {
             waiting: Vec::new(),
+            from: from.collect(),
             index,
             items,
             left_out: chosen.left_out,
             subjects: chosen.subjects,
         })
+    }
+
+    /// The recall index `space` keeps, or what it would be, which is kept
+    /// nowhere.
+    fn index_unkept(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
+        if let Some(entries) = self.kept_index(space)? {
+            return Ok(entries);
+        }
+        let mut entries = Vec::new();
+        for id in self.backing.ids(space)? {
+            entries.extend(self.read_item(space, &id)?.as_ref().map(RecallEntry::of));
+        }
+        Ok(entries)
     }
 
     /// Rewrites the record of `as_read`, in the principal-bound scope, to
@@ -821,6 +978,10 @@ impl MemoryStore {
         Ok(purged)
     }
 }
+
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod look_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2551,6 +2712,10 @@ mod tests {
         // point operations. A new one of any name fails here until it's
         // added by hand, which asks whether it hands over memory in bulk.
         const ALLOWED: &[&str] = &[
+            // What another chat's memories give, which has no write (#1494).
+            "new",
+            "chat",
+            "items",
             "open",
             "with_backing",
             "write",
@@ -2558,6 +2723,7 @@ mod tests {
             "recall",
             "recall_by_tag",
             "recall_budgeted",
+            "recall_beside",
             "rerecord",
             "retag",
             "restore",

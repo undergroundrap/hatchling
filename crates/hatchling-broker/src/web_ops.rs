@@ -179,6 +179,9 @@ pub struct WebSession {
     /// shown on a site card it asks for (WO-065). Until the broker says,
     /// taken to have.
     before: Before,
+    /// What the owner picked for its chat to read of others (#1494), as a site
+    /// card says it: as the list was when the site was last asked for.
+    reads: Option<String>,
 }
 
 impl Drop for WebSession {
@@ -269,6 +272,7 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            reads: None,
         }
     }
 
@@ -290,6 +294,7 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            reads: None,
         }
     }
 
@@ -708,10 +713,13 @@ pub(crate) fn allow(
     }
     let board = board(config);
     // The owner's yes is to the card as it was: one given while the run
-    // had read less from outside doesn't let this call through (WO-065).
+    // had read less from outside, or could read less of their other chats,
+    // doesn't let this call through (WO-065, #1494).
+    web.reads = crate::chat_picks::shown(config, keys);
+    let had = (web.before.shown(), web.reads.as_deref());
     let found = board.approvals().find(
         &web.task,
-        &site_action(&site, &url.to_string(), web.before.shown().as_deref()),
+        &site_action(&site, &url.to_string(), (had.0.as_deref(), had.1)),
         State::Approved,
     );
     let standing = grants.is_some();
@@ -801,6 +809,7 @@ fn ask_owner(
         visit,
         warning: crate::warnings::site_warning(url),
         before: before.as_deref(),
+        reads: web.reads.as_deref(),
     };
     let requested = crate::site_blocks::asking(config, url.origin().host(), || {
         board.propose_site(&ask, &web.task, now)
@@ -1490,6 +1499,7 @@ pub(crate) mod tests {
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         }
     }
 
@@ -2626,7 +2636,7 @@ pub(crate) mod tests {
         let action = site_action(
             "https://a.example",
             "https://a.example/one",
-            continuation.before.shown().as_deref(),
+            (continuation.before.shown().as_deref(), None),
         );
         let approved = |task: &str| {
             board(&config)

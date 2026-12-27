@@ -310,6 +310,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "run_summary",
                         "type": "string"
                     },
+                    "looked_in": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
                     "memory_low": {
                         "type": "boolean"
                     },
@@ -7332,6 +7338,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op": {
                         "const": "set_memory",
                         "type": "string"
+                    },
+                    "uses": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
                     }
                 },
                 "required": [
@@ -7389,6 +7401,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "off",
+                "type": "string"
+            },
+            {
+                "const": "pick_uses_others",
+                "type": "string"
+            },
+            {
+                "const": "is_picked",
+                "type": "string"
+            },
+            {
+                "const": "no_such_pick",
+                "type": "string"
+            },
+            {
+                "const": "not_separate",
                 "type": "string"
             },
             {
@@ -7454,6 +7482,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "properties": {
                     "chat": {
                         "$ref": "#/$defs/SideChatView"
+                    },
+                    "left": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
                     },
                     "result": {
                         "const": "memory_set",
@@ -7527,6 +7561,15 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "title": {
                 "type": "string"
+            },
+            "used_others": {
+                "type": "boolean"
+            },
+            "uses": {
+                "items": {
+                    "type": "string"
+                },
+                "type": "array"
             }
         },
         "required": [

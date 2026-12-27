@@ -228,6 +228,7 @@ impl World<'_> {
             words: "every day at 9:00",
             name,
             before: None,
+            reads: None,
             replaced: &[],
         };
         let asked = board(self.config).propose_script(&ask, task, now());
@@ -357,6 +358,7 @@ fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
                 SideChatOp::SetMemory {
                     chat_id: chat_id(),
                     memory: ChatMemory::Separate,
+                    uses: Vec::new(),
                 },
                 SideChatOp::Delete {
                     chat_id: chat_id(),
@@ -415,6 +417,7 @@ fn what_cant_be_done_is_said_in_plain_words() {
         let separate = |chat_id: &str| SideChatOp::SetMemory {
             chat_id: chat_id.to_owned(),
             memory: ChatMemory::Separate,
+            uses: Vec::new(),
         };
         for op in [
             rename(LOCAL_CHAT, "x"),
@@ -1124,7 +1127,7 @@ fn what_was_asked_in_a_separate_chat_goes_with_it() {
         }
         world
             .sides
-            .set_memory(&is_apart, ChatMemory::Separate)
+            .set_memory(&is_apart, ChatMemory::Separate, &[])
             .unwrap();
         for id in [&was_apart, &is_apart, &shares] {
             world.delete(id);
@@ -1191,6 +1194,7 @@ fn a_block_answers_each_chats_card_in_its_chat() {
                 visit: false,
                 warning: None,
                 before: None,
+                reads: None,
             };
             let asked = board(world.config).propose_site(&ask, task, now());
             asked.unwrap().id
@@ -1331,7 +1335,7 @@ fn what_was_asked_in_a_side_chat_is_kept_for_later() {
         assert_eq!(keeps("run-gone"), SuggestionResult::NotFound);
         // The Ideas page is every chat's: nothing goes there from one that's
         // separate (WO-082).
-        let set = |memory| world.sides.set_memory(&stays, memory).unwrap();
+        let set = |memory| world.sides.set_memory(&stays, memory, &[]).unwrap();
         set(ChatMemory::Separate);
         assert_eq!(keeps("run-stays"), SuggestionResult::NotFound);
         set(ChatMemory::Shared);
@@ -1781,8 +1785,9 @@ fn what_a_side_chat_shares_is_set_and_stops_its_run_alone() {
             let set = world.chats(SideChatOp::SetMemory {
                 chat_id: one.clone(),
                 memory,
+                uses: Vec::new(),
             });
-            let SideChatResult::MemorySet { chat } = set else {
+            let SideChatResult::MemorySet { chat, .. } = set else {
                 unreachable!("not set")
             };
             assert_eq!((&chat.chat_id, chat.memory), (&one, memory));
@@ -1835,10 +1840,10 @@ fn what_was_written_apart_is_refused_once_the_chat_shares() {
         assert!(hub.waiting().is_empty() && world.hub.waiting().is_empty());
         assert_eq!(world.said(), []);
         assert_eq!([None, Some(Shared)].map(goes), [true; 2]);
-        world.sides.set_memory(&id, Separate).unwrap();
+        world.sides.set_memory(&id, Separate, &[]).unwrap();
         assert_eq!([None, Some(Shared), Some(Separate)].map(goes), [true; 3]);
         assert_eq!(hub.waiting().len(), 5);
-        world.sides.set_memory(&id, Shared).unwrap();
+        world.sides.set_memory(&id, Shared, &[]).unwrap();
         assert!(!goes(Some(Separate)));
         world.delete(&id);
         assert_eq!(
@@ -2106,6 +2111,7 @@ fn a_script_keeps_the_chat_it_was_asked_in() {
                 words: "every day at 9:00",
                 name: "Rain check",
                 before: None,
+                reads: None,
                 replaced: &[],
             };
             let asked = board(world.config).propose_script(&ask, task, now());
@@ -2445,7 +2451,9 @@ impl World<'_> {
         let taxes = self.open("Taxes");
         let store = self.keeps("sch-a");
         store.keep_asked_in("sch-a", &taxes).unwrap();
-        self.sides.set_memory(&taxes, ChatMemory::Separate).unwrap();
+        self.sides
+            .set_memory(&taxes, ChatMemory::Separate, &[])
+            .unwrap();
         let cancel = cancelled.then(|| String::from("sch-a"));
         let cancel: Vec<String> = cancel.into_iter().collect();
         self.sides.remove(&taxes, &cancel).unwrap();
@@ -2621,3 +2629,64 @@ fn a_card_says_no_more_than_is_sure_until_the_chat_is_all_removed() {
 
 #[path = "said_sides_tests.rs"]
 mod said_sides;
+
+/// The owner picks what a separate chat may read (#1494), in the app: the
+/// answer has the picks, and which chats lost this one. A pick that would make
+/// a chain is refused with the name of the chat that's in the way.
+#[test]
+fn the_owner_picks_what_a_separate_chat_may_read() {
+    world("ops-uses", |world| {
+        let [taxes, shop] = ["Taxes", "Shop"].map(|title| world.open(title));
+        let set = |chat_id: &str, uses: &[&str]| {
+            world.chats(SideChatOp::SetMemory {
+                chat_id: chat_id.to_owned(),
+                memory: ChatMemory::Separate,
+                uses: uses.iter().map(|word| (*word).to_owned()).collect(),
+            })
+        };
+        let picked = |result: SideChatResult| {
+            let SideChatResult::MemorySet { chat, left } = result else {
+                unreachable!("not set")
+            };
+            (chat.uses, chat.used_others, left)
+        };
+        let refused = |result: SideChatResult| {
+            let SideChatResult::Refused { reason, said: why } = result else {
+                unreachable!("not refused")
+            };
+            (reason, why)
+        };
+        let its = vec![taxes.clone()];
+        assert_eq!(
+            picked(set(&shop, &[&taxes])),
+            (its.clone(), true, Vec::new())
+        );
+        // It shared until now: made separate, it leaves the one that used it.
+        assert_eq!(
+            picked(set(&taxes, &[])),
+            (Vec::new(), false, vec![shop.clone()])
+        );
+        assert_eq!(picked(set(&shop, &[&taxes])).0, its);
+        let (reason, why) = refused(set(&taxes, &["shared"]));
+        assert_eq!(reason, SideChatRefusal::IsPicked);
+        assert!(why.contains("“Shop” uses this chat"));
+        let trip = world.open("Trip");
+        let (reason, why) = refused(set(&trip, &[&shop]));
+        assert_eq!(reason, SideChatRefusal::PickUsesOthers);
+        assert!(why.contains("“Shop” uses other chats itself"));
+        assert_eq!(refused(set(&trip, &["all"])).0, SideChatRefusal::NoSuchPick);
+        let shares = world.chats(SideChatOp::SetMemory {
+            chat_id: trip,
+            memory: ChatMemory::Shared,
+            uses: vec![String::from("shared")],
+        });
+        assert_eq!(refused(shares).0, SideChatRefusal::NotSeparate);
+        let main = refused(set(LOCAL_CHAT, &["shared"])).0;
+        assert_eq!(main, SideChatRefusal::MainChat);
+        let SideChatResult::Listed { chats } = world.chats(SideChatOp::List) else {
+            unreachable!("not listed")
+        };
+        let of = chats.into_iter().find(|chat| chat.chat_id == shop).unwrap();
+        assert_eq!((of.uses, of.used_others), (its, true));
+    });
+}

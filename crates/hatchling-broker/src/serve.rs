@@ -1280,16 +1280,19 @@ fn serve_session(
                 // received it (WO-048), and says which memories have a
                 // correction waiting for the owner (WO-068).
                 SessionRequest::Memory(op @ MemoryOp::RecallBudgeted { .. }) => {
+                    // With it comes what's in the chats that the owner picked
+                    // for its own to read (#1494), by the list as it is now.
+                    let mut reads = crate::chat_picks::Reads::now(config, key);
+                    let ask = config.scheduler.followup.as_ref();
                     let recalled = crate::memory_ops::recall_budgeted_noting(
                         &config.memory,
                         &principal,
                         &op,
-                        config
-                            .scheduler
-                            .followup
-                            .as_ref()
-                            .map(|scope| scope.ask.as_str()),
-                        &crate::memory_keep::waiting_corrections(config, key),
+                        (
+                            ask.map(|scope| scope.ask.as_str()),
+                            &crate::memory_keep::waiting_corrections(config, key, &reads),
+                        ),
+                        &mut reads,
                         &mut memories_given,
                     )?;
                     // A search finds the owner's earlier messages too
@@ -1298,9 +1301,10 @@ fn serve_session(
                         cell: cell_id.as_str(),
                         own: chat_run && run_cell.is_some(),
                     };
-                    SessionResponse::Memory(crate::said_search::with_said(
-                        config, key, asks, &op, recalled,
-                    ))
+                    let found =
+                        crate::said_search::with_said(config, key, asks, &op, &mut reads, recalled);
+                    trail.looked_in(reads.found());
+                    SessionResponse::Memory(found)
                 }
                 // A forget, of a memory this session was given: at the
                 // owner's word, or waiting for their approval (WO-068).
@@ -4056,6 +4060,7 @@ mod gate_scope_tests {
                     output_tokens: 3,
                     thinking_off: 0,
                     said: 0,
+                    looked_in: Vec::new(),
                     did: hatchling_core::run_record::Did::default(),
                     context_window: None,
                     model_on_cpu: None,
@@ -5879,6 +5884,7 @@ mod run_record_tests {
     /// that it was a separate chat's.
     #[test]
     fn a_separate_chat_is_answered_as_its_kind_of_request_says() {
+        use crate::chat_picks::Picks;
         use crate::chat_reach::Reach;
         let dir = crate::api_auth::tests::scratch("serve-apart");
         let mut config = chat_run_config(&dir.0);
@@ -5937,7 +5943,7 @@ mod run_record_tests {
             let mut scoped = crate::run_launcher::scoped_config_with(
                 &config,
                 &request,
-                (&model, reach),
+                (&model, &reach),
                 run,
                 socket,
             );
@@ -5968,7 +5974,11 @@ mod run_record_tests {
             said
         };
         let main = answers(None, Reach::Shared, "Water the plants.");
-        let apart = answers(Some(side), Reach::Separate, "Feed the cat.");
+        let apart = answers(
+            Some(side),
+            Reach::Separate(Picks::default()),
+            "Feed the cat.",
+        );
         let both = main.into_iter().zip(apart);
         let as_its_kind: Vec<bool> = both
             .map(|((request, main), (_, apart))| is_as_its_kind(&request, &main, &apart))
@@ -5980,6 +5990,158 @@ mod run_record_tests {
             .map(|one| (one.chat_id.is_some(), one.apart))
             .collect();
         assert_eq!(asked, [(true, true), (false, false)], "the newest first");
+    }
+
+    /// The first card put to the owner on `bus`, once there's one.
+    fn first_card(bus: &crate::api_stream::Bus) -> Option<hatchling_core::ui::ConfirmationRequest> {
+        bus.after(None).into_iter().find_map(|event| {
+            if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Three separate chats, of which the last uses the first, with a message
+    /// of the owner's in each of the other two: their ids.
+    fn three_of_which_the_last_uses_the_first(
+        config: &Config,
+        key: &dyn OpensStores,
+        hub: &LocalHub,
+    ) -> [String; 3] {
+        use crate::conversation_store::side::SideChats;
+        use hatchling_core::ui::ChatMemory;
+        let sides = SideChats::at_start(config, key, hub);
+        let open = |title| sides.open_listed(title, ChatMemory::Separate).unwrap().0.id;
+        let ids = ["Taxes", "Diary", "Shop"].map(open);
+        let [taxes, diary, shop] = &ids;
+        let uses = [taxes.clone()];
+        sides.set_memory(shop, ChatMemory::Separate, &uses).unwrap();
+        for (chat, text) in [(taxes, "My rent is 900."), (diary, "My rent is a lot.")] {
+            let new = crate::conversation_store::said::New {
+                chat,
+                apart: true,
+                at: 5,
+                to: Some("api.example:443"),
+                marked: false,
+                cut: None,
+                text,
+            };
+            let store = crate::conversation_store::said::Said::of(config, key).unwrap();
+            store.keep(&new, || true, || 0).unwrap();
+        }
+        ids
+    }
+
+    /// The one real price of a chat that reads others (#1494), end to end: a
+    /// page has the agent look in a picked chat, and then ask for a site. It's
+    /// given what's there, named, and the card says both that the run read from
+    /// outside and what it can read. No request of the cell's names a chat or
+    /// adds one, and what's written of the run says where it looked by its id
+    /// alone.
+    #[test]
+    fn a_page_that_has_a_picked_chat_searched_is_on_the_next_card() {
+        let (mut config, _scratch, _) = crate::conversation_store::tests::kept("serve-uses");
+        let key = crate::held_keys::published().unwrap();
+        config.memory.root = config.vault.root.with_file_name("memory");
+        config.web.enabled = true;
+        config.web.search = false;
+        config.scheduler.model_endpoint = Some(String::from(crate::said::tests::HOSTED));
+        let hub = LocalHub::new(OutputGate::disabled());
+        let [taxes, diary, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
+        let request = hatchling_scheduler::RunRequest {
+            chat: true,
+            side: Some(shop),
+            grants: vec![hatchling_core::ScheduleGrant::Memory {
+                scope: String::from("user"),
+                action: String::from("recall"),
+            }],
+            ..crate::run_launcher::seat_request(
+                &config,
+                "tidy",
+                false,
+                &crate::model_choice::server(&config.scheduler),
+            )
+        };
+        let given = crate::chat_reach::Given::now(&config, key, &request);
+        let run = "run-0000000000000000000014940001";
+        let mut scoped = crate::run_launcher::scoped_config_with(
+            &config,
+            &request,
+            (
+                &crate::model_choice::server(&config.scheduler),
+                given.reach(),
+            ),
+            run,
+            "/run/hatchling/sock/run.sock".parse().unwrap(),
+        );
+        scoped.web.attended = true;
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        let board = crate::approval_board::board(&scoped);
+        board.attach(std::sync::Arc::clone(&bus));
+        crate::conversation_taint::began(run, false, false);
+        // What a page did, before this.
+        crate::conversation_taint::read(run, ToolUse::WebPage);
+        crate::conversation_taint::served(run, ToolUse::WebPage);
+        let search = serde_json::json!({
+            "kind": "memory", "op": "recall-budgeted", "tag": "recall",
+            "index_bytes": 4096, "full_bytes": 0, "query": "rent"
+        });
+        // One that names chats is no request at all: it would end the session.
+        for name in ["uses", "chats", "chat", "side_chat"] {
+            let mut widens = search.clone();
+            let fields = widens.as_object_mut().unwrap();
+            fields.insert(name.to_owned(), serde_json::json!([diary, "shared"]));
+            assert!(serde_json::from_value::<SessionRequest>(widens).is_err());
+        }
+        with_session((&scoped, key, &hub), run, &HeldHit::default(), |agent| {
+            // A search waits its turn at the memory's lock, behind every test.
+            let turn = Some(Duration::from_secs(90));
+            agent.set_read_timeout(turn).unwrap();
+            write_frame(agent, &serde_json::to_vec(&search).unwrap()).unwrap();
+            let frame = read_frame(agent).unwrap();
+            let got: SessionResponse = serde_json::from_slice(&frame).unwrap();
+            let SessionResponse::Memory(MemoryResult::Recalled {
+                said: Some(found), ..
+            }) = got
+            else {
+                unreachable!("nothing was searched");
+            };
+            let from: Vec<_> = found.own.iter().map(|hit| hit.from.as_deref()).collect();
+            assert_eq!(from, [Some("the chat “Taxes”")]);
+            let page = SessionRequest::Web(hatchling_core::WebOp::Fetch {
+                url: String::from("https://a.example/x"),
+                reason: String::from("to read it"),
+            });
+            let site = serde_json::to_vec(&page).unwrap();
+            write_frame(agent, &site).unwrap();
+            let asked = (0..500).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                first_card(&bus)
+            });
+            let asked = asked.unwrap();
+            let no = hatchling_core::ui::Decision::Deny;
+            let decided =
+                board.decide(&asked.confirmation_id, asked.revision, &asked.digest, no, 1);
+            assert!(decided.is_ok(), "{decided:?}");
+            read_frame(agent).unwrap();
+        });
+        let _ = crate::conversation_taint::ended(run);
+        let fields = first_card(&bus).unwrap().fields;
+        let field = |label: &str| {
+            let mut of = fields.iter().filter(|field| field.label == label);
+            of.next()
+                .map(|field| field.value.clone())
+                .unwrap_or_default()
+        };
+        assert!(field("Before it asked").contains("a web page"));
+        assert_eq!(field("What it can also read"), "the chat “Taxes”.");
+        let log = crate::run_trail::activity_log(&scoped).unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        let looked = format!(r#""looked_in":["{taxes}"]"#);
+        assert!(log.contains(&looked));
+        assert!(!log.contains("Taxes"));
     }
 
     /// A background run that asks for what's from outside is one that read,
@@ -6081,7 +6243,7 @@ mod run_record_tests {
         let hub = LocalHub::new(OutputGate::disabled());
         let sides = SideChats::at_start(&config, key, &hub);
         let [other, apart] = ["Taxes", "Trip"].map(|title| sides.open(title).unwrap().id);
-        sides.set_memory(&apart, ChatMemory::Separate).unwrap();
+        sides.set_memory(&apart, ChatMemory::Separate, &[]).unwrap();
         let model = crate::model_choice::server(&config.scheduler);
         let scoped = |side: Option<&String>, chat: bool, run: &str| {
             let request = hatchling_scheduler::RunRequest {
@@ -6090,7 +6252,8 @@ mod run_record_tests {
                 side: side.cloned(),
                 ..crate::run_launcher::seat_request(&config, "tidy", false, &model)
             };
-            let reach = Given::now(&config, key, &request).reach();
+            let given = Given::now(&config, key, &request);
+            let reach = given.reach();
             let socket = "/run/hatchling/sock/run.sock".parse().unwrap();
             let of = (&model, reach);
             let request = reach.cut(request);

@@ -1917,7 +1917,9 @@ fn profile_not_allowed(
     }
     loop {
         let sites = named_sites(config, keys, profile, &destination);
-        let ask = profile_ask(profile, &sites, url, reason, web.read_before().as_deref());
+        let had = (web.read_before(), crate::chat_picks::shown(config, keys));
+        let had = (had.0.as_deref(), had.1.as_deref());
+        let ask = profile_ask(profile, &sites, url, reason, had);
         let Some(answer) = owner_approves(config, keys, web, ask) else {
             let allowed = sites.into_iter().map(|site| (profile.id.clone(), site));
             browser.allowed_signed.extend(allowed);
@@ -2359,7 +2361,7 @@ fn profile_ask(
     sites: &[String],
     url: &WebUrl,
     reason: &str,
-    before: Option<&str>,
+    (before, reads): (Option<&str>, Option<&str>),
 ) -> SignedAsk {
     let record = serde_json::json!({ "op": "browser.profile", "profile": profile.id });
     let mut action = versioned(&record);
@@ -2370,11 +2372,12 @@ fn profile_ask(
         broker_field("Operation", "Browse signed in as you"),
         broker_field("Signed-in sites", &sites.join(", ")),
     ];
+    crate::approval_board::had_by(&mut action, before, reads);
     if let Some(before) = before {
-        if let Some(object) = action.as_object_mut() {
-            object.insert(String::from("before"), serde_json::json!(before));
-        }
         fields.push(broker_field("Before it asked", before));
+    }
+    if let Some(reads) = reads {
+        fields.push(broker_field(crate::approval_board::ALSO_READS, reads));
     }
     fields.extend([
         broker_field(
@@ -5550,7 +5553,7 @@ mod tests {
             &profile.sites,
             &WebUrl::parse("https://a.example/").unwrap(),
             "r",
-            None,
+            (None, None),
         );
         assert_eq!(ask.scopes, [hatchling_core::ui::GrantScope::Task]);
         assert!(
@@ -5558,6 +5561,32 @@ mod tests {
                 .iter()
                 .any(|field| field.value.starts_with("For this task:"))
         );
+    }
+
+    /// The card for browsing signed in says what the run can read of the
+    /// owner's other chats (#1494), and their yes is to that.
+    #[test]
+    fn a_profiles_card_says_what_the_run_can_also_read() {
+        let profile = crate::browser_profiles::Profile {
+            id: String::from("profile-1"),
+            sites: vec![String::from("a.example:443")],
+            created_at: 0,
+            last_used: 0,
+            signed_out: 0,
+        };
+        let url = WebUrl::parse("https://a.example/").unwrap();
+        let ask = |reads| profile_ask(&profile, &profile.sites, &url, "r", (None, reads));
+        let has = |ask: &SignedAsk| {
+            let mut fields = ask.fields.iter();
+            fields.any(|field| {
+                field.label == crate::approval_board::ALSO_READS
+                    && field.value == "the chat “Taxes”."
+                    && field.source == FieldSource::Broker
+            })
+        };
+        let (none, one) = (ask(None), ask(Some("the chat “Taxes”.")));
+        assert_eq!([has(&none), has(&one)], [false, true]);
+        assert_ne!(none.action, one.action);
     }
 
     /// A site a day grant opened is held to the grant's end (WO-036): the

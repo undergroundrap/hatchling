@@ -886,6 +886,13 @@ pub fn forget_of_chat(config: &Config, keys: &dyn OpensStores, words: &[String])
     forget_said(config, keys, words, &[], &Finds::All)
 }
 
+/// Whether a text says one of `words`, all of it, as what goes with a memory
+/// that's forgotten does ([`forget_with`]).
+pub(crate) fn says_any(words: &[String]) -> impl Fn(&str) -> bool + '_ {
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    move |text| says_one(&looked, text)
+}
+
 /// Whether `text` says one of `looked`, all of it.
 fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
     let folded = folded(text);

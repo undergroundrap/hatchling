@@ -469,7 +469,7 @@ fn propose_from(
             .ok()
             .and_then(|(principal, store)| recalled_kept(&store, &principal, raw, now))
         else {
-            return corrects_none(raw);
+            return corrects_elsewhere(config, key, raw).unwrap_or_else(|| corrects_none(raw));
         };
         if owners_own(&old) {
             // All of it waits then, with why the whole does.
@@ -560,6 +560,24 @@ fn corrects_none(raw: &str) -> MemoryResult {
     }
 }
 
+/// What the agent is told when the memory its correction names, `raw`, is of
+/// another chat, one that this one only reads (#1494): none when it isn't.
+fn corrects_elsewhere(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    raw: &str,
+) -> Option<MemoryResult> {
+    let reads = crate::chat_picks::Reads::now(config, key?);
+    let chat = reads.holds(config, raw)?;
+    tracing::info!(
+        reason = crate::chat_picks::ELSEWHERE_LOGGED,
+        "a memory proposal wasn't kept or put to the owner"
+    );
+    Some(MemoryResult::Unasked {
+        reason: crate::chat_picks::only_read(&chat),
+    })
+}
+
 /// What the agent is told when its memory couldn't be put on a card.
 fn card_refused(refusal: &CardRefusal) -> &'static str {
     match refusal {
@@ -618,12 +636,18 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
         MemoryResult::Denied => NOT_GRANTED,
         MemoryResult::MemoryError => COULDNT,
         MemoryResult::Unasked { reason } if reason.starts_with(UNSAID_NAMED) => UNSAID_LOGGED,
+        MemoryResult::Unasked { reason }
+            if reason.starts_with(crate::chat_picks::ELSEWHERE_TOLD) =>
+        {
+            crate::chat_picks::ELSEWHERE_LOGGED
+        }
         MemoryResult::Unasked { reason } if reason.contains('“') => crate::memory_proposal::DATED,
         MemoryResult::Unasked { reason } if reason.starts_with(CORRECTS_NONE_TOLD) => CORRECTS_NONE,
         MemoryResult::Unasked { reason } => reason,
         MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Stored
         | MemoryResult::Item { .. }
         | MemoryResult::Items { .. }
@@ -888,12 +912,14 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
 /// ([`Waiting::owners_words`]): of a memory with several waiting, the
 /// newest of those, so words from outside can't hide them. None when the
 /// page can't be read, which the log says, and none for a separate chat's
-/// run (WO-082), which isn't given what they'd correct.
+/// run (WO-082), which isn't given what they'd correct: unless that's among
+/// what it `reads` (#1494).
 pub(crate) fn waiting_corrections(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
+    reads: &crate::chat_picks::Reads,
 ) -> Vec<hatchling_memory::WaitingCorrection> {
-    if config.memory.own.is_some() {
+    if config.memory.own.is_some() && !reads.reads_shared() {
         return Vec::new();
     }
     let scheduler = &config.scheduler.owners();
@@ -2323,14 +2349,18 @@ pub(crate) fn is_gone(config: &Config, id: &str) -> bool {
 pub(crate) fn open(
     config: &Config,
 ) -> Result<(MemoryPrincipal, MemoryStore), hatchling_memory::Error> {
-    let principal = MemoryPrincipal {
-        peer_uid: config.agent_uid.as_u32(),
-        session_id: SessionId::generate()?,
-    };
     Ok((
-        principal,
+        principal(config)?,
         crate::memory_sealed::open_published(config.memory.place())?,
     ))
+}
+
+/// The owner's principal, as their agent presents it.
+pub(crate) fn principal(config: &Config) -> Result<MemoryPrincipal, hatchling_memory::Error> {
+    Ok(MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: SessionId::generate()?,
+    })
 }
 
 /// What a memory the memory loop keeps, or proposes, records as its run:

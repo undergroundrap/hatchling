@@ -89,7 +89,7 @@ fn propose_at(
     let apart = config.is_apart();
     let held = crate::held_grants(config).into_iter().collect();
     let grants = if apart {
-        crate::chat_reach::Reach::Separate.later(held)
+        crate::chat_reach::Reach::Separate(crate::chat_picks::Picks::default()).later(held)
     } else {
         held
     };
@@ -964,6 +964,7 @@ mod tests {
             words: "every day at 9:00",
             name: "Rain check",
             before: None,
+            reads: None,
             replaced: &[],
         };
         let runs = |at: &str, chat: &String| {

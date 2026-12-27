@@ -97,12 +97,14 @@ fn propose_at(
             tracing::error!(%error, "a script already on the schedule couldn't be looked for");
             Vec::new()
         });
+    let reads = crate::chat_picks::shown(config, key);
     let ask = ScriptAsk {
         script: &script,
         when: &when,
         words: &words,
         name,
         before,
+        reads: reads.as_deref(),
         replaced: &replaced,
     };
     told(
@@ -224,6 +226,9 @@ pub(crate) fn fields(ask: &ScriptAsk<'_>) -> Vec<ConfirmationField> {
     }
     if let Some(before) = ask.before {
         fields.push(broker("Before it asked", before));
+    }
+    if let Some(reads) = ask.reads {
+        fields.push(broker(crate::approval_board::ALSO_READS, reads));
     }
     if let Some(letters) = other_letters(&ask.script.look_alikes()) {
         fields.push(broker("Letters to look at", &letters));

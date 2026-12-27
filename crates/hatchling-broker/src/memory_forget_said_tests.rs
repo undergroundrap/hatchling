@@ -81,7 +81,14 @@ fn forgets(owner: &Owner, cell: &str, ask: &str, id: &str) -> MemoryResult {
 /// The run in `cell` searches for `query`: the ids it's given.
 fn finds(owner: &Owner, cell: &str, query: &str) -> Vec<String> {
     let asks = Asks { cell, own: true };
-    let found = search(&owner.config, &owner.key, asks, query, Timestamp::now()).unwrap();
+    let found = search(
+        &owner.config,
+        &owner.key,
+        asks,
+        (query, Timestamp::now()),
+        &mut Reads::now(&owner.config, &owner.key),
+    )
+    .unwrap();
     let hits = found.own.into_iter().chain(found.pasted);
     hits.map(|hit| hit.id).collect()
 }
@@ -848,7 +855,8 @@ fn a_correction_that_waits_beside_a_paste_waits_whole() {
     let why = waiting(&owner).remove(0).why;
     assert!(why.starts_with("Your last message doesn't say all of this"));
     assert!(why.ends_with("The agent's reason: The owner said so."));
-    let waits = crate::memory_keep::waiting_corrections(&owner.config, &owner.key);
+    let waits =
+        crate::memory_keep::waiting_corrections(&owner.config, &owner.key, &Reads::default());
     assert!(waits.iter().all(|waits| waits.words.is_none()));
     assert_eq!(waits.len(), 1);
     // Nor is it another way when the owner is asked before anything is kept.

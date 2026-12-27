@@ -6,6 +6,7 @@ use hatchling_scheduler::{FailureNotice, WaitNotice};
 use super::*;
 use crate::api_ops::LOCAL_CHAT;
 use crate::api_stream::Bus;
+use crate::chat_picks::Picks;
 use crate::chat_reach::{Given, Reach};
 use crate::conversation_store::unseen::{Said, ToldIn, UNSEEN};
 use crate::schedule_ops::{CHATS_UNREAD, HubDelivery, SealedScheduleStore, let_go};
@@ -50,7 +51,7 @@ fn an_answer_is_said_and_given_where_it_was_asked() {
     let echoes = Echoes::from(0x1494_1000);
     let mut broker = Broker::started(&config, &key);
     let (taxes, trip) = (broker.open("Taxes"), broker.open("Trip"));
-    broker.sides.set_memory(&trip.id, Separate).unwrap();
+    broker.sides.set_memory(&trip.id, Separate, &[]).unwrap();
     broker.shown();
     for (id, task, asked) in [
         ("sch-1", "sorrel", None),
@@ -78,18 +79,18 @@ fn an_answer_is_said_and_given_where_it_was_asked() {
         action: String::from("list"),
     };
     for memory in [Separate, Shared] {
-        broker.sides.set_memory(&trip.id, memory).unwrap();
+        broker.sides.set_memory(&trip.id, memory, &[]).unwrap();
         let reaches = later.iter().map(|run| {
             let mut run = run.clone();
             run.grants.extend(about.iter().cloned());
             run.grants.push(goals.clone());
-            let reach = Given::now(&config, &key, &run).reach();
-            (reach, reach.cut(run).grants.len())
+            let reach = Given::now(&config, &key, &run).reach().clone();
+            (reach.clone(), reach.cut(run).grants.len())
         });
-        let shared = (Reach::Shared, 4);
+        let shared = || (Reach::Shared, 4);
         assert_eq!(
             reaches.collect::<Vec<_>>(),
-            [shared, shared, (Reach::Separate, 1)],
+            [shared(), shared(), (Reach::Separate(Picks::default()), 1)],
             "with the chat {memory:?}"
         );
     }
@@ -326,7 +327,7 @@ fn what_was_said_while_a_chat_shared_stays_given_once_its_separate() {
     }
     sends(&side.hub, "hello");
     broker.settle(&echoes);
-    broker.sides.set_memory(&side.id, Separate).unwrap();
+    broker.sides.set_memory(&side.id, Separate, &[]).unwrap();
     schedules(&broker, "sch-3", "late", Some((&side.id, Some(false))));
     fires(&broker, &echoes, "sch-3");
     let both = ["seen", "unseen"].map(|task| format!("you said {task}"));
@@ -347,7 +348,7 @@ fn an_answer_is_given_only_to_runs_of_its_own_time() {
     let mut broker = Broker::started(&config, &key);
     let sides = [Shared, Separate].map(|memory| {
         let side = broker.open("Taxes");
-        broker.sides.set_memory(&side.id, memory).unwrap();
+        broker.sides.set_memory(&side.id, memory, &[]).unwrap();
         side
     });
     broker.shown();
@@ -388,7 +389,7 @@ fn what_schedules_said_apart_stays_apart_once_the_chat_shares() {
     let echoes = Echoes::from(0x1494_8000);
     let mut broker = Broker::started(&config, &key);
     let side = broker.open("Trip");
-    broker.sides.set_memory(&side.id, Separate).unwrap();
+    broker.sides.set_memory(&side.id, Separate, &[]).unwrap();
     for (id, task) in [("sch-1", "seen"), ("sch-2", "unseen")] {
         schedules(&broker, id, task, Some((&side.id, Some(true))));
         fires(&broker, &echoes, id);
@@ -407,7 +408,7 @@ fn what_schedules_said_apart_stays_apart_once_the_chat_shares() {
     let both = ["seen", "unseen"].map(|task| format!("you said {task}"));
     let next = told_next(&mut broker, &echoes, &[&side]);
     assert_eq!(next, [vec![], both.to_vec()]);
-    broker.sides.set_memory(&side.id, Shared).unwrap();
+    broker.sides.set_memory(&side.id, Shared, &[]).unwrap();
     assert_eq!(told_next(&mut broker, &echoes, &[&side]), [[""; 0]; 2]);
     assert_eq!(kept(&broker), (1, 1), "the owner's to read");
 }
@@ -533,7 +534,7 @@ fn what_is_forgotten_goes_from_what_the_chats_that_share_it_were_told() {
     let sides = ["Shares", "Trip", "Other"].map(|title| broker.open(title));
     let [shares, trip, other] = &sides;
     for side in [trip, other] {
-        broker.sides.set_memory(&side.id, Separate).unwrap();
+        broker.sides.set_memory(&side.id, Separate, &[]).unwrap();
     }
     let chats = [None, Some(shares), Some(trip), Some(other)];
     let say = |round: &str| {

@@ -13,7 +13,7 @@ Your Memory page opens with a map of your memory ([WO-062](workorders/workorder-
 
 A memory is used when Hatchling gives it to a run: in the short index every run gets, whole, or because the agent searched for it or read it.
 
-Hatchling itself records each time. It's kept sealed beside your memory, and the agent is never shown it. The count only grows when Hatchling actually gave the memory to a run, never because the agent said it used it.
+Hatchling itself records each time. It's kept sealed beside your memory, and the agent is never shown it. The count only grows when Hatchling actually gave the memory to a run, never because the agent said it used it. A search from a separate chat that you let read what the shared chats remember isn't counted: that chat only reads.
 
 ## What to do with it
 

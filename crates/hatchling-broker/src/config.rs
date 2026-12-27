@@ -225,6 +225,12 @@ pub struct SchedulerConfig {
     /// this was asked for (#1494). Only for what the owner approved, by
     /// [`crate::schedule_proposals::create`]: a run's session never has it.
     pub asked_back: Option<hatchling_scheduler::AskedIn>,
+    /// For a separate chat's own run only: what else the owner picked for it to
+    /// read (#1494), as it started. Each look asks the list again
+    /// ([`crate::chat_picks::Reads`]). A subagent's has its parent's, for what
+    /// a card says of it, and reads none. Never parsed from the environment:
+    /// only `scoped_config` sets it.
+    pub uses: crate::chat_picks::Picks,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -343,6 +349,7 @@ impl SchedulerConfig {
             asked_in: None,
             asked_apart: false,
             asked_back: None,
+            uses: crate::chat_picks::Picks::default(),
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -1665,6 +1672,7 @@ fn parse_scheduler(
         asked_in: None,
         asked_apart: false,
         asked_back: None,
+        uses: crate::chat_picks::Picks::default(),
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,
