@@ -666,6 +666,192 @@ fn a_message_found_never_makes_a_memory() {
     assert!(matches!(kept, MemoryResult::Kept { .. }), "their word now");
 }
 
+/// What the owner says now, of a tandem the agent knows of.
+const GONE: &str = "The tandem's gone, we don't hire it out any more, it always came back broken.";
+
+/// What the agent asks to keep of [`GONE`], with what it says beside it.
+const NO_TANDEM: crate::memory_proposal::Asked<'static> = crate::memory_proposal::Asked {
+    kind: Some("work"),
+    why: Some("The owner said so."),
+    how_to_apply: Some("When somebody wants the tandem."),
+    description: Some("Bookings and prices"),
+    ..crate::memory_proposal::Asked::about_owner("The tandem: they don't hire it out any more.")
+};
+
+/// An owner who said what the tandem costs, and pasted a leaflet.
+fn hires_out(name: &str) -> Owner {
+    let owner = Owner::new(name);
+    owner.sends("a", "We hire out a tandem too, 22 euros a day.");
+    let leaflet = "Anna wrote: bikes are for hire by the day, the deposit is 55 euros.";
+    owner.sends("b", leaflet);
+    owner
+}
+
+/// The run that answers [`GONE`] in a new conversation, whose search found
+/// the leaflet.
+fn looked_up(owner: &Owner, name: &str) -> String {
+    owner.new_conversation();
+    let cell = owner.sends(name, GONE);
+    let found = finds(owner, &cell, "hire euros day");
+    assert_eq!(found, ["said/0", "said/1"]);
+    cell
+}
+
+/// The run in `cell`, answering `ask`, asks to keep `asked_for`.
+fn proposes(
+    owner: &Owner,
+    cell: &str,
+    ask: &str,
+    asked_for: &crate::memory_proposal::Asked<'_>,
+) -> MemoryResult {
+    crate::memory_keep::propose_asked(
+        &asked(owner, ask),
+        Some(&owner.key),
+        "task",
+        cell,
+        true,
+        asked_for,
+        in_chat(),
+    )
+}
+
+/// The record of what `kept` says was kept at once.
+fn record_of(owner: &Owner, kept: &MemoryResult) -> hatchling_memory::KeptRecord {
+    let MemoryResult::Kept { id } = kept else {
+        unreachable!("it wasn't kept at once");
+    };
+    let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
+    let item = crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000);
+    item.unwrap().record.unwrap()
+}
+
+/// The agent looks up what it corrects first, and the search may find a
+/// paste. What the owner says now is kept all the same, without what the agent
+/// says beside it that they didn't.
+#[test]
+fn a_correction_is_kept_beside_a_paste_its_search_found() {
+    let owner = hires_out("mf-beside");
+    let cell = looked_up(&owner, "c");
+    let partly = crate::memory_proposal::Asked {
+        how_to_apply: Some("We don't hire it out any more."),
+        ..NO_TANDEM
+    };
+    let kept = record_of(&owner, &proposes(&owner, &cell, GONE, &partly));
+    assert_eq!((kept.why, kept.description), (None, None));
+    assert_eq!(
+        kept.how_to_apply.as_deref(),
+        Some("We don't hire it out any more."),
+        "what the owner says of it stays"
+    );
+}
+
+/// So it is in the messages after, and with a paste of the conversation's own
+/// or a skill the agent was told of: none of them says what the owner didn't.
+#[test]
+fn a_correction_is_kept_beside_any_words_that_arent_the_owners() {
+    let owner = hires_out("mf-beside-any");
+    let _ = looked_up(&owner, "c");
+    let later = owner.sends("d", GONE);
+    // As the chat gives each run what's held in its conversation.
+    for held in owner.hub.held_words(owner.hub.conversation()) {
+        crate::conversation_taint::held(&later, &held);
+    }
+    assert!(crate::conversation_taint::given_others_words(&later));
+    let guidance = crate::memory_proposal::Asked {
+        kind: Some("guidance"),
+        ..NO_TANDEM
+    };
+    let kept = record_of(&owner, &proposes(&owner, &later, GONE, &guidance));
+    let reasons = (kept.why, kept.how_to_apply, kept.description);
+    assert_eq!(reasons, (None, None, None));
+    owner.new_conversation();
+    let told = owner.sends("e", GONE);
+    crate::conversation_taint::told_earlier(&told);
+    // A reason of nothing but space is none, and what stays has none around it.
+    let again = crate::memory_proposal::Asked {
+        content: "The tandem's gone: they don't hire it out.",
+        kind: Some("pointer"),
+        why: Some(" "),
+        how_to_apply: Some("\nWe don't hire it out. "),
+        ..NO_TANDEM
+    };
+    let kept = record_of(&owner, &proposes(&owner, &told, GONE, &again));
+    assert_eq!((kept.why, kept.description), (None, None));
+    assert_eq!(kept.how_to_apply.as_deref(), Some("We don't hire it out."));
+}
+
+/// It waits, all of it, when the owner didn't say it, when it says something
+/// isn't so, when any of it is the paste's, and when it was read outside.
+#[test]
+fn a_correction_with_more_than_the_owner_said_waits_beside_a_paste() {
+    let owner = hires_out("mf-beside-waits");
+    let theirs = "Bikes are for hire by the day, the deposit is 55 euros.";
+    let waits = [
+        crate::memory_proposal::Asked {
+            content: "The owner's sister Ilse rides on Sundays.",
+            ..NO_TANDEM
+        },
+        crate::memory_proposal::Asked {
+            absence: true,
+            ..NO_TANDEM
+        },
+        crate::memory_proposal::Asked {
+            why: Some(theirs),
+            ..NO_TANDEM
+        },
+    ];
+    for (name, asked_for) in ["c", "d", "e"].into_iter().zip(&waits) {
+        let cell = looked_up(&owner, name);
+        let mut answer = proposes(&owner, &cell, GONE, asked_for);
+        if matches!(answer, MemoryResult::Unasked { .. }) {
+            answer = proposes(&owner, &cell, GONE, asked_for);
+        }
+        assert!(matches!(answer, MemoryResult::Proposed), "{name}");
+    }
+    let cell = looked_up(&owner, "f");
+    crate::conversation_taint::read(&cell, hatchling_core::ToolUse::WebPage);
+    let answer = proposes(&owner, &cell, GONE, &NO_TANDEM);
+    assert!(matches!(answer, MemoryResult::Proposed));
+}
+
+/// What isn't kept at once waits whole, and says why the whole waits: the
+/// owner reads the agent's reasons, and is told that they didn't say it all.
+/// Its words aren't given to later runs as theirs.
+#[test]
+fn a_correction_that_waits_beside_a_paste_waits_whole() {
+    let owner = hires_out("mf-beside-whole");
+    let old = remembers(&owner, "The tandem: they hire it out for 22 euros a day.");
+    let cell = looked_up(&owner, "c");
+    let replacing = crate::memory_proposal::Asked {
+        supersedes: Some(old.as_str()),
+        ..NO_TANDEM
+    };
+    let answer = proposes(&owner, &cell, GONE, &replacing);
+    assert!(matches!(answer, MemoryResult::Proposed));
+    let why = waiting(&owner).remove(0).why;
+    assert!(why.starts_with("Your last message doesn't say all of this"));
+    assert!(why.ends_with("The agent's reason: The owner said so."));
+    let waits = crate::memory_keep::waiting_corrections(&owner.config, &owner.key);
+    assert!(waits.iter().all(|waits| waits.words.is_none()));
+    assert_eq!(waits.len(), 1);
+    // Nor is it another way when the owner is asked before anything is kept.
+    let mode = crate::memory_mode::Mode::Ask;
+    crate::memory_mode::set(&owner.config.scheduler, mode).unwrap();
+    let cell = looked_up(&owner, "d");
+    let answer = proposes(&owner, &cell, GONE, &NO_TANDEM);
+    assert!(matches!(answer, MemoryResult::Proposed));
+}
+
+/// With no search, what the agent says beside it is kept with it, as before.
+#[test]
+fn a_reason_is_kept_where_nothing_was_found() {
+    let owner = hires_out("mf-no-search");
+    owner.new_conversation();
+    let cell = owner.sends("c", GONE);
+    let kept = record_of(&owner, &proposes(&owner, &cell, GONE, &NO_TANDEM));
+    assert_eq!(kept.why.as_deref(), Some("The owner said so."));
+}
+
 /// A message that says yes approves nothing, whether the agent brings it up
 /// or not: a card in the chat and what's on the Memory page both still wait
 /// for the owner after a search gave it.

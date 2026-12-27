@@ -17,9 +17,24 @@ use crate::Error;
 #[derive(Debug)]
 pub struct HeldLock(std::fs::File);
 
+impl HeldLock {
+    /// Holds `file` with other readers, as [`flock_shared`] does. Dropped,
+    /// it's let go at once, also while a child just forked still has a copy
+    /// of the file open.
+    ///
+    /// # Errors
+    ///
+    /// The error `flock` gives.
+    pub fn shared(file: std::fs::File) -> io::Result<Self> {
+        flock_shared(&file)?;
+        Ok(Self(file))
+    }
+}
+
 impl Drop for HeldLock {
     fn drop(&mut self) {
-        // Closing the file lets the lock go too; this says so first.
+        // Closing the file lets the lock go too, but only once a child
+        // that was forked meanwhile has closed its copy.
         let _ = rustix::fs::flock(&self.0, FlockOperation::Unlock);
     }
 }
@@ -246,6 +261,28 @@ mod tests {
             soon(|| free(FlockOperation::NonBlockingLockExclusive)),
             "let go"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A child holds a copy of every file its parent has open until it runs
+    /// its program: a lock that's dropped is let go all the same.
+    #[test]
+    fn a_dropped_lock_is_let_go_while_a_copy_is_open() {
+        let dir = std::env::temp_dir().join(format!("hatchling-copied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for plain in [true, false] {
+            let held = if plain {
+                HeldLock::shared(std::fs::File::open(&dir).unwrap()).unwrap()
+            } else {
+                hold_dir(&dir).unwrap()
+            };
+            let copy = held.0.try_clone().unwrap();
+            assert!(in_use(&dir), "held");
+            drop(held);
+            assert!(!in_use(&dir), "let go");
+            drop(copy);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

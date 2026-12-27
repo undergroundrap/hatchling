@@ -302,3 +302,24 @@ test('what the agent does is the run that’s on, not the message that waits for
     assert.equal(agentStatus(state, { kind: 'ready', detail: '' }, [], null, id => id === 'main').threadId, 'works');
     assert.equal(agentStatus(state, { kind: 'ready', detail: '' }).threadId, 'waits');
 });
+test('back after a break, the status doesn’t say that nothing runs while a run may', () => {
+    const thread = { id: 'was', chatId: 'main', state: 'interrupted', name: 'was', statusTitle: 'Not known now', subtitle: 'Nothing heard of it since the connection was lost.' };
+    const state = { ...app().state, chats: [{ id: 'main' }, { id: 'chat-taxes' }], threads: [thread], browserTasks: [], turn: 'idle' };
+    const at = isUnheard => agentStatus(state, { kind: 'ready', detail: '' }, [], null, () => false, isUnheard);
+    const { label, kind, threadId } = at(id => id === 'main');
+    assert.deepEqual([label, kind, threadId], ['Not known now', 'waiting', 'was']);
+    assert.equal(at(() => false).label, 'Connected');
+    // What's done in that chat already isn't what isn't known.
+    const endedAt = '2026-12-26T10:00:00Z';
+    const done = { ...thread, id: 'done', state: 'completed', statusTitle: 'Answered' }, over = { ...thread, id: 'over', statusTitle: 'Over', endedAt };
+    assert.equal(agentStatus({ ...state, threads: [done, over, thread] }, { kind: 'ready', detail: '' }, [], null, () => false, () => true).threadId, 'was');
+    // What was asked there may be too old to be among the threads.
+    const none = agentStatus({ ...state, threads: [done] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'chat-taxes');
+    assert.deepEqual([none.label, none.kind, none.threadId], ['Not known now', 'waiting', null]);
+    // Nor is it said who drives a browser that nothing is heard of, while one that is comes first.
+    const drives = (id, was) => agentStatus({ ...state, threads: [thread, { id, state: was, statusTitle: '', subtitle: '' }], browserTasks: [{ id: 'web', chatId: 'main', state: 'running', controller: 'user', statusTitle: 'You have control', step: '' }] }, { kind: 'ready', detail: '' }, [], null, () => false, () => true).label;
+    assert.deepEqual([drives('browser:web', 'interrupted'), drives('browser:web', 'completed'), drives('browser:other', 'interrupted')], ['Not known now', 'Waiting for you', 'Waiting for you']);
+    // Work that's seen comes first.
+    const works = { ...thread, id: 'works', chatId: 'chat-taxes', state: 'running', statusTitle: 'Thinking' };
+    assert.equal(agentStatus({ ...state, threads: [thread, works] }, { kind: 'ready', detail: '' }, [], null, () => false, id => id === 'main').threadId, 'works');
+});

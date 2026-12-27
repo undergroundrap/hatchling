@@ -1143,28 +1143,34 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
         MemoryResult::Proposed
     );
     let _ = crate::conversation_taint::ended(cell);
-    // Given a paste, a description the owner didn't say waits with the
-    // memory, as a reason does: the words they didn't say aren't named to
-    // drop, as they are above without one (#1107).
+    // Given a paste too, and asked for with no more than they said, it's
+    // kept without the description that they didn't (#1107, #1514).
     let pasted = "run-asked-pasted";
     crate::conversation_taint::began(pasted, false, false);
     crate::conversation_taint::given(pasted, "An article.\n\nLots are numbered.\n\nThe end.");
-    let described = Asked {
-        description: Some("Where they leave the car"),
-        ..padded
-    };
-    assert_eq!(
+    let ask_for = |asked: &Asked<'_>| {
         super::propose_asked(
             &config,
             Some(&key),
             "task-a",
             pasted,
             true,
-            &described,
-            in_chat()
-        ),
-        MemoryResult::Proposed
-    );
+            asked,
+            in_chat(),
+        )
+    };
+    let described = Asked {
+        description: Some("Where they leave the car"),
+        ..padded
+    };
+    let first = ask_for(&described);
+    assert!(matches!(first, MemoryResult::Unasked { .. }));
+    assert_eq!(ask_for(&described), MemoryResult::Proposed);
+    let theirs = Asked {
+        content: "Their parking spot is F11, they said.",
+        ..described
+    };
+    assert!(matches!(ask_for(&theirs), MemoryResult::Kept { .. }));
     let _ = crate::conversation_taint::ended(pasted);
     let _ = std::fs::remove_dir_all(dir);
 }

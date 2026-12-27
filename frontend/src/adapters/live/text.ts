@@ -30,3 +30,5 @@ export function between(start: string | null, end: string): number | null {
     const elapsed = Date.parse(end) - Date.parse(start);
     return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
 }
+/** What is said of work that went on as the connection was lost, and that nothing was heard of since: it may be going on, or not. */
+export const UNHEARD = { title: 'Not known now', summary: 'Nothing heard of it since the connection was lost.' } as const;

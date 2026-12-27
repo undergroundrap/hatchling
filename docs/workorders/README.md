@@ -122,7 +122,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [078](workorder-078-side-chats.md) | Side chats: more than one conversation, each of its own | yes | CLOSED |
 | [079](workorder-079-scripts-on-a-schedule.md) | A schedule runs a script its owner approved | yes | CLOSED |
 | [080](workorder-080-a-computer-to-build-in.md) | A computer to build in: a cell made for one run, and thrown away after it | yes | QUEUED |
-| [081](workorder-081-what-you-said.md) | What you said can be found again | yes | IN-PROGRESS |
+| [081](workorder-081-what-you-said.md) | What you said can be found again | yes | CLOSED |
 | [082](workorder-082-a-chat-kept-separate.md) | A chat kept separate: a memory of its own, and nothing in or out | yes | CLOSED |
 
 ## Candidates

@@ -428,6 +428,18 @@ test('a task that’s over with nothing known of how isn’t called complete, no
     assert.deepEqual(shown('t1', {}), [true, false, 'success', 'true']);
     assert.deepEqual(shown('t2', { state: 'interrupted' }), [false, true, 'interrupted', 'true']);
 });
+test('a record opened while nothing was heard of its run can be reached by the keyboard once it goes on', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const thread = { id: 'task-1', chatId: 'main', name: 'Sort the notes', subtitle: '', summary: '', finishMessage: '', statusTitle: 'Not known now', state: 'interrupted', verdict: null, time: '09:00', startedAt: null, endedAt: null, evidenceArtifactId: null, lanes: [{ id: 'l', name: 'Main agent', parentId: null, rows: [] }], pendingSteps: [] };
+    const reached = state => {
+        Object.defineProperty(ctx, 'state', { configurable: true, get: () => ({ ...adapter.getSnapshot(), threads: [{ ...thread, state }] }) });
+        openActivity(ctx, 'task-1');
+        return elements(ctx.opened.at(-1)[1]).filter(element => /^timeline-/u.test(element.id ?? element.getAttribute('id') ?? '') && String(element.getAttribute('tabindex')) === '0').map(element => element.id || element.getAttribute('id'));
+    };
+    assert.deepEqual(reached('interrupted'), ['timeline-summary']);
+    assert.deepEqual(reached('running'), ['timeline-started']);
+});
 test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
     const { adapter } = await live();
     const ctx = contextOf(adapter);

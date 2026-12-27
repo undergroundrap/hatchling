@@ -3,8 +3,7 @@ import { approvalActivitySummary } from '../approvals/surfaces.js';
 import { profileMounted } from './profile-motion.js';
 import { avatarMenu } from './avatar.js';
 import { setContextOpen, avatarSource } from './presence.js';
-import { agentStatus } from './agent-status.js';
-import { pauseOf } from '../../app/pause-note.js';
+import { agentStatusNow } from './agent-status.js';
 import type { AppContext, ContextTab } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
@@ -61,7 +60,7 @@ export function renderHistory(ctx: AppContext): HTMLElement {
 }
 /** Context tab selection is view state. It never navigates, grants permission, or starts a job. */
 export function renderContextPanel(ctx: AppContext): HTMLElement {
-    const status = agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending(), pauseOf(ctx), chatId => (ctx.sideChats?.waitsFor(chatId) ?? null) !== null);
+    const status = agentStatusNow(ctx);
     const close = iconButton('close', 'Hide agent status', () => setContextOpen(ctx, false));
     close.removeAttribute('data-tooltip');
     const aside = h('aside', { class: 'context-panel', 'aria-label': 'Agent status and activity' }, h('div', { class: 'context-close' }, close), h('header', { class: 'agent-profile' }, h('div', { class: 'agent-portrait' }, h('img', { src: avatarSource(ctx), alt: `${ctx.state.settings.name} avatar`, width: 94, height: 94 }), ctx.state.mode === 'live' ? null : avatarMenu(ctx)), h('h2', { class: 'agent-name', title: ctx.state.settings.name }, ctx.state.settings.name), h('p', { class: `agent-status ${status.kind}`, role: 'status', title: plainCommands(status.detail), 'aria-live': 'polite' }, icon(status.icon, 16), h('span', { class: 'agent-status-label' }, status.label))));
