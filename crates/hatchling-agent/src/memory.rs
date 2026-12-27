@@ -461,9 +461,13 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
 pub enum Forgetting {
     /// Forgotten at once, at the owner's word.
     Forgotten,
-    /// The same, in this chat alone: those it may read that are told have it
-    /// still (#1494).
-    ForgottenHere(Vec<String>),
+    /// The same, in this chat alone, which may read others (#1494).
+    ForgottenHere {
+        /// Those that still have it, or something near it.
+        also_in: Vec<String>,
+        /// Those that couldn't all be looked through.
+        unread: Vec<String>,
+    },
     /// Put to the owner: forgotten only if they approve.
     Asked,
     /// Refused, and why.
@@ -483,7 +487,9 @@ pub fn forget(stream: &UnixStream, id: &str) -> Result<Forgetting, Error> {
     let op = MemoryOp::Forget { id: id.to_owned() };
     match request(stream, &op)? {
         MemoryResult::Forgotten => Ok(Forgetting::Forgotten),
-        MemoryResult::ForgottenHere { also_in } => Ok(Forgetting::ForgottenHere(also_in)),
+        MemoryResult::ForgottenHere { also_in, unread } => {
+            Ok(Forgetting::ForgottenHere { also_in, unread })
+        }
         MemoryResult::Proposed => Ok(Forgetting::Asked),
         MemoryResult::Unasked { reason } => Ok(Forgetting::Refused(reason)),
         MemoryResult::Denied => Err(denied(&op)),

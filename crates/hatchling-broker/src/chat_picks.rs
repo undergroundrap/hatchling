@@ -19,11 +19,13 @@
 //!   too, but only once the list says it.
 //!
 //! **The threat is a page that tells the agent to look in a picked chat, and
-//! to send what it finds to a site.** That site still needs the owner's yes,
-//! and its card says that the run read from outside and what it can read here
-//! ([`shown`]).
+//! to send what it finds to a site.** That site needs the owner's yes in that
+//! run, though they allowed it before ([`asks_anew`]), and its card says that
+//! the run read from outside and what it can read here ([`shown`]). So does
+//! one of a chat that read others before: it may know things from them still.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use hatchling_core::ui::{ChatMemory, USES_SHARED};
 use hatchling_memory::{Look, MemoryItem, MemoryScope, Tag};
@@ -34,6 +36,7 @@ use crate::config::{Config, MemoryConfig};
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, Said};
 use crate::conversation_store::side::{Listed, Refused, Titled};
+use crate::conversation_taint::Before;
 use crate::memory_sealed::{Place, open_published};
 
 /// What one pick of the owner's gives a separate chat's run.
@@ -244,7 +247,21 @@ impl Reads {
     /// Why the list can't be read.
     fn of_chat(config: &Config, keys: &dyn OpensStores) -> Result<Self, String> {
         let started = &config.scheduler.uses;
-        let Some(own) = config.memory.own.as_ref().filter(|_| !started.is_empty()) else {
+        if started.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut reads = Self::listed(config, keys)?;
+        reads.places.retain(|(pick, _)| started.0.contains(pick));
+        Ok(reads)
+    }
+
+    /// What the chat whose memory `config` has may read, as the list says now.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    fn listed(config: &Config, keys: &dyn OpensStores) -> Result<Self, String> {
+        let Some(own) = config.memory.own.as_ref() else {
             return Ok(Self::default());
         };
         let listed = ConversationStore::at(&own.conversation, keys).side_chats()?;
@@ -257,7 +274,7 @@ impl Reads {
         let mut sharing: BTreeSet<String> = shares.map(|chat| chat.id.clone()).collect();
         sharing.insert(String::from(MAIN));
         let now = picks_in(&listed, &own.chat);
-        let places = started.0.intersection(&now.0).map(|pick| {
+        let places = now.0.iter().map(|pick| {
             let name = match pick {
                 Pick::Shared => Some(String::from(SHARED_CALLED)),
                 Pick::Messages(chat) | Pick::All(chat) => chats.get(chat).cloned(),
@@ -322,109 +339,221 @@ impl Reads {
         self.places.iter().any(|(pick, _)| *pick == Pick::Shared)
     }
 
-    /// The memories it may read, only to be read. One that can't be opened is
-    /// left out, and said in the log.
-    #[must_use]
-    pub fn looks(&self, memory: &MemoryConfig) -> Vec<Look> {
+    /// The memories it may read, only to be read, by what each is called: none
+    /// for one that can't be opened, which the log says.
+    fn stores(&self, memory: &MemoryConfig) -> Vec<(&str, Option<Look>)> {
         let own = memory.own.as_ref();
-        let look = |(pick, name): &(Pick, String)| {
-            let place = match pick {
-                Pick::Shared => Place::shared(&memory.root),
-                Pick::All(chat) => Place::of_chat(&memory.root, &own?.conversation, chat),
-                Pick::Messages(_) => return None,
-            };
+        let store = |(pick, name): &'_ (Pick, String)| {
+            match pick {
+            Pick::Shared => Some(Place::shared(&memory.root)),
+            Pick::All(chat) => Some(Place::of_chat(&memory.root, &own?.conversation, chat)),
+            Pick::Messages(_) => None,
+        }
+        .map(|place| {
             open_published(place)
                 .map(|store| Look::new(store, name.clone()))
                 .inspect_err(|error| {
                     tracing::error!(%error, "the memory of a chat this one may read can't be opened: nothing of it is given");
                 })
                 .ok()
+        })
         };
-        self.places.iter().filter_map(look).collect()
+        let of = |place| Some((place, store(place)?));
+        let stores = self.places.iter().filter_map(of);
+        stores
+            .map(|((_, name), look)| (name.as_str(), look))
+            .collect()
+    }
+
+    /// The memories it may read, only to be read. One that can't be opened is
+    /// left out.
+    #[must_use]
+    pub fn looks(&self, memory: &MemoryConfig) -> Vec<Look> {
+        let stores = self.stores(memory).into_iter();
+        stores.filter_map(|(_, look)| look).collect()
     }
 
     /// The memories the owner approved that a run is given of each place this
-    /// may read, with what that's called.
-    fn memories(&self, config: &Config) -> Vec<(String, Vec<MemoryItem>)> {
-        let looks = self.looks(&config.memory);
-        let (Ok(tag), Ok(principal)) = (
-            crate::memory_keep::RECALL_TAG.parse::<Tag>(),
-            crate::memory_keep::principal(config),
-        ) else {
-            return Vec::new();
-        };
+    /// may read, with what that's called, and whether they're all there are:
+    /// what can't be read is left out.
+    fn memories(&self, config: &Config) -> Vec<(&str, Vec<MemoryItem>, bool)> {
+        let tag = crate::memory_keep::RECALL_TAG.parse::<Tag>();
+        let principal = crate::memory_keep::principal(config);
         let now = crate::memory_forget::now_secs();
-        let of = |look: &Look| {
-            let mut items = look
-                .items((&principal, &[MemoryScope::User]), &tag, now)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "what's remembered in a chat this one may read can't be looked through");
-                    Vec::new()
-                });
+        let of = |(name, look): (_, Option<Look>)| {
+            let (Some(look), Ok(tag), Ok(principal)) = (look, &tag, &principal) else {
+                return (name, Vec::new(), false);
+            };
+            let (mut items, is_all) = look.items((principal, &[MemoryScope::User]), tag, now);
             items.retain(MemoryItem::kept);
-            (look.chat().to_owned(), items)
+            (name, items, is_all)
         };
-        looks.iter().map(of).collect()
+        self.stores(&config.memory).into_iter().map(of).collect()
     }
 
     /// Where the memory `id` is kept, if that's a place this may read.
     #[must_use]
     pub fn holds(&self, config: &Config, id: &str) -> Option<String> {
         let mut places = self.memories(config).into_iter();
-        let has = |(_, items): &(String, Vec<MemoryItem>)| {
+        let has = |(_, items, _): &(&str, Vec<MemoryItem>, bool)| {
             items.iter().any(|item| item.id.as_str() == id)
         };
-        places.find(has).map(|(name, _)| name)
+        places.find(has).map(|(name, ..)| name.to_owned())
     }
 
-    /// Where one of `words`, which were forgotten in this chat, is said still
-    /// among what it may read: nothing there goes with them. Each by what it's
-    /// called, once.
-    #[must_use]
-    pub fn still_say(
-        &self,
-        config: &Config,
-        keys: &dyn OpensStores,
-        words: &[String],
-    ) -> Vec<String> {
+    /// Where one of `words`, which were forgotten in this chat, may still be
+    /// among what it reads: nothing there goes with them.
+    fn still(&self, config: &Config, keys: &dyn OpensStores, words: &[String]) -> Still {
+        let mut still = Still::default();
         if self.places.is_empty() {
-            return Vec::new();
+            return still;
         }
-        let says = crate::said::says_any(words);
-        let mut names: Vec<String> = Vec::new();
-        for (name, items) in self.memories(config) {
+        let says = crate::said::says_or_nearly(words);
+        for (name, items, is_all) in self.memories(config) {
             if items.iter().any(|item| says(&item.content)) {
-                names.push(name);
+                still.also_in.push(name.to_owned());
+            }
+            if !is_all {
+                still.unread.push(name.to_owned());
             }
         }
-        let read = Said::of(config, keys).map(|store| store.read());
-        let messages = match read {
-            Some(Ok(read)) => read.messages,
+        let (messages, is_all) = match Said::of(config, keys).map(|store| store.read()) {
+            None => (Vec::new(), true),
+            Some(Ok(read)) => (read.messages, !read.unread),
             Some(Err(error)) => {
                 tracing::warn!(%error, "what the owner wrote in a chat this one may read can't be looked through");
-                Vec::new()
+                (Vec::new(), false)
             }
-            None => Vec::new(),
         };
         for message in &messages {
             let chat = self.chat_of(message);
-            let Some(chat) = chat.filter(|chat| !names.iter().any(|name| name == chat)) else {
+            let Some(chat) = chat.filter(|chat| !still.also_in.iter().any(|name| name == chat))
+            else {
                 continue;
             };
             if says(&message.text) {
-                names.push(chat.to_owned());
+                still.also_in.push(chat.to_owned());
             }
         }
-        names
+        if !is_all {
+            still.unread.push(String::from(MESSAGES_CALLED));
+        }
+        still
     }
 }
+
+/// What `give` gives of what may be read, by the list as `now` reads it, with
+/// that: the list is read again after, and when it has changed, by one taken
+/// away as it was looked through, it's all given anew. Of a list that goes on
+/// changing nothing of another chat is given.
+pub(crate) fn as_listed<T>(
+    now: impl Fn() -> Reads,
+    mut give: impl FnMut(&mut Reads) -> T,
+) -> (Reads, T) {
+    let mut reads = now();
+    for _ in 0..MOST_LOOKS {
+        let given = give(&mut reads);
+        if reads.places.is_empty() {
+            return (reads, given);
+        }
+        let then = now();
+        if then.places == reads.places {
+            return (reads, given);
+        }
+        reads = then;
+    }
+    let mut none = Reads::default();
+    let given = give(&mut none);
+    (none, given)
+}
+
+/// How often what may be read is looked through again when it changed.
+const MOST_LOOKS: usize = 3;
+
+/// Where what was forgotten in a chat may still be, of the chats it reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Still {
+    /// What says it, or something near it: each by what it's called, once.
+    pub(crate) also_in: Vec<String>,
+    /// What couldn't be looked through, or not all of it, which may.
+    pub(crate) unread: Vec<String>,
+}
+
+impl Still {
+    /// Which of the chats that the run `config` is of reads may still have
+    /// `words`, which it forgot: none when it reads no others.
+    pub(crate) fn of_run(
+        config: &Config,
+        keys: &dyn OpensStores,
+        words: &[String],
+    ) -> Option<Self> {
+        (!config.scheduler.uses.is_empty())
+            .then(|| Self::of(Reads::of_chat(config, keys), config, keys, words))
+    }
+
+    /// The same, of a chat whose memory `config` has, for the owner, who
+    /// forgot it by themselves.
+    pub(crate) fn of_owner(config: &Config, keys: &dyn OpensStores, words: &[String]) -> Self {
+        Self::of(Reads::listed(config, keys), config, keys, words)
+    }
+
+    fn of(
+        reads: Result<Reads, String>,
+        config: &Config,
+        keys: &dyn OpensStores,
+        words: &[String],
+    ) -> Self {
+        match reads {
+            Ok(reads) => reads.still(config, keys, words),
+            Err(error) => {
+                tracing::error!(%error, "what a separate chat may read can't be read: it isn't known whether one still has what was forgotten");
+                Self {
+                    also_in: Vec::new(),
+                    unread: vec![String::from(PICKED_CALLED)],
+                }
+            }
+        }
+    }
+
+    /// What the owner is told of it, after what they're told of the forget:
+    /// nothing when it's nowhere that could be told.
+    pub(crate) fn told(&self) -> String {
+        let mut told = String::new();
+        if !self.also_in.is_empty() {
+            let _ = write!(
+                told,
+                " It, or something near it, is still in {}: this chat only reads there, so nothing there was deleted.",
+                self.also_in.join(", ")
+            );
+        }
+        if !self.unread.is_empty() {
+            let _ = write!(
+                told,
+                " Not all could be looked through of {}: it may still be there.",
+                self.unread.join(", ")
+            );
+        }
+        told
+    }
+}
+
+/// What the owner wrote in the chats this one reads, when it can't be said of
+/// which chat it couldn't be read.
+const MESSAGES_CALLED: &str = "the messages in the chats this one reads";
+
+/// The chats this one reads, when the list of them can't be read.
+const PICKED_CALLED: &str = "the chats this one reads";
 
 /// What a card says of what the run it's for can read beside its own chat, for
 /// the owner: nothing when they picked nothing. A subagent's says what the
 /// chat's own run can, which tells it things.
+///
+/// Of a chat that ever read others it says that too: what it knows may be from
+/// them. Which they were isn't kept.
 pub(crate) fn shown(config: &Config, keys: &dyn OpensStores) -> Option<String> {
+    let before = config.scheduler.used_others;
     if config.scheduler.uses.is_empty() {
-        return None;
+        return before.then(|| format!("{NONE_NOW} {USED_BEFORE}"));
     }
     let reads = Reads::of_chat(config, keys).unwrap_or_else(|error| {
         tracing::error!(%error, "what a separate chat may read can't be named on a card");
@@ -436,11 +565,33 @@ pub(crate) fn shown(config: &Config, keys: &dyn OpensStores) -> Option<String> {
         Pick::All(_) => name.clone(),
     };
     let told: Vec<String> = reads.places.iter().map(told).collect();
-    if told.is_empty() {
-        return Some(String::from(UNNAMED));
+    let mut told = if told.is_empty() {
+        String::from(UNNAMED)
+    } else {
+        format!("{}.", told.join("; "))
+    };
+    if before {
+        let _ = write!(told, " {USED_BEFORE}");
     }
-    Some(format!("{}.", told.join("; ")))
+    Some(told)
 }
+
+/// Whether the run `config` is of asks for a site that the owner allowed
+/// before, for a day or always, as if they hadn't: its chat reads others or
+/// once did, and it had read from outside `before` it asked. What was read
+/// could have it send what it knows from them.
+pub(crate) fn asks_anew(config: &Config, before: &Before) -> bool {
+    config.scheduler.used_others && *before != Before::Clean
+}
+
+/// What a card says then, of why it asks for a site that's allowed.
+pub(crate) const WHY_IT_ASKS: &str = "You already allow this site, but this run has read from outside and may know things from your other chats, so it needs your OK once more.";
+
+/// What a card says of a chat that reads no others now.
+const NONE_NOW: &str = "No other chats now.";
+
+/// What a card says of a chat that ever read others.
+pub(crate) const USED_BEFORE: &str = "It may also know things from chats it used before.";
 
 /// What a card says when it can't name them: it read them until now, or could.
 const UNNAMED: &str = "Other chats that you picked, which can't be named now.";

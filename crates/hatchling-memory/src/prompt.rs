@@ -313,15 +313,17 @@ pub(crate) fn index_line(entry: &crate::RecallEntry, chat: Option<&str>) -> Stri
 /// What marks a memory read from `chat`, another chat than the run's (#1494):
 /// on one line and inert, as an index line has nothing else of the owner's.
 fn found_in(chat: Option<&str>) -> String {
-    chat.map_or_else(String::new, |chat| {
-        let chat = crate::recall_index::one_line(chat);
-        let chat = neutralize_markers(&chat, RECALLED_OPEN, RECALLED_CLOSE);
-        format!("FROM {chat}; ")
-    })
+    chat.map_or_else(String::new, |chat| format!("FROM {}; ", inert_name(chat)))
+}
+
+/// What the owner calls `chat`, on one line and with no marker of the block's.
+fn inert_name(chat: &str) -> String {
+    let chat = crate::recall_index::one_line(chat);
+    neutralize_markers(&chat, RECALLED_OPEN, RECALLED_CLOSE)
 }
 
 /// What a run is told once when it's given what another chat has (#1494).
-pub(crate) const FOUND_IN_TOLD: &str = "An item marked FROM is kept there, not in this chat: the owner lets you read it from here. Say where it's from when you use it. You can't change or forget it from this chat.\n";
+pub(crate) const FOUND_IN_TOLD: &str = "An item or a topic marked FROM is kept there, not in this chat: the owner lets you read it from here. Say where it's from when you use it. You can't change or forget it from this chat.\n";
 
 /// What tells a run what the memories its index can't list are about
 /// (#1108), before them.
@@ -336,12 +338,15 @@ pub(crate) const SUBJECTS_TOLD_BYTES: usize =
 
 /// A subject as its line gives it: its words' letters and digits alone,
 /// without hidden characters, so nothing in them is read as more than words.
+/// One of another chat's names it, as an item does (#1494).
 fn subject_text(subject: &crate::Subject) -> String {
     let words: String = crate::recall_index::unhidden(&subject.words)
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
-    format!(" \"{words}\" {},", subject.count)
+    let from = subject.chat.as_deref().map(inert_name);
+    let from = from.map_or_else(String::new, |chat| format!(" FROM {chat}"));
+    format!(" \"{words}\" {}{from},", subject.count)
 }
 
 /// The room `subject` takes in its line.
@@ -501,7 +506,7 @@ pub fn render_recalled(recalled: &crate::Recalled) -> String {
         from.find(|from| from.id == *id)
             .map(|from| from.chat.as_str())
     };
-    if !recalled.from.is_empty() {
+    if !recalled.from.is_empty() || recalled.subjects.iter().any(|about| about.chat.is_some()) {
         block.push_str(FOUND_IN_TOLD);
     }
     if !recalled.waiting.is_empty() {
@@ -779,6 +784,7 @@ auto
         let subject = crate::Subject {
             words: String::from("gym locker"),
             count: 1,
+            chat: None,
         };
         let recalled = crate::Recalled {
             left_out: usize::MAX,
@@ -802,6 +808,7 @@ auto
         let subject = |words: &str, count: usize| crate::Subject {
             words: words.to_owned(),
             count,
+            chat: None,
         };
         let recalled = crate::Recalled {
             index: vec![crate::RecallEntry::of(&kept)],

@@ -427,6 +427,9 @@ pub struct BrowserSession {
     /// Each site a day grant gave the browser, with the grant's end: it's
     /// let go then (WO-036).
     ends: BTreeMap<String, crate::browser_proxy::End>,
+    /// Each site it has by a grant the owner gave before, for a day or always,
+    /// and not by a yes in this run (#1494).
+    by_grant: BTreeSet<String>,
     /// Why the browser was closed as an op of the agent's ended, for what the
     /// owner took back while it ran: told at its next op, and gone once
     /// another browser starts.
@@ -551,6 +554,7 @@ impl BrowserSession {
             kept: BTreeSet::new(),
             withdrawn: BTreeMap::new(),
             ends: BTreeMap::new(),
+            by_grant: BTreeSet::new(),
             closed_for: None,
         }
     }
@@ -1063,6 +1067,7 @@ impl BrowserSession {
             let closed = self.sites.revoke(&site);
             self.seen.remove(&site);
             self.ends.remove(&site);
+            self.by_grant.remove(&site);
             tracing::debug!(%site, closed, "a site held once is left");
         }
         self.visit = None;
@@ -1173,6 +1178,33 @@ impl BrowserSession {
         closed
     }
 
+    /// Lets go of every site a grant gave the browser, once the run of `web`
+    /// asks for those anew ([`WebSession::asks_anew`]): it had them while it
+    /// had read nothing. A browser on such a site's page is closed: what the
+    /// agent is told then, to open it and have the owner asked.
+    fn asks_anew(
+        &mut self,
+        config: &Config,
+        keys: &dyn OpensStores,
+        web: &WebSession,
+    ) -> Option<String> {
+        if self.by_grant.is_empty() || !web.asks_anew(config) {
+            return None;
+        }
+        let mut closed = None;
+        for destination in std::mem::take(&mut self.by_grant) {
+            let why = format!(
+                "the owner has to OK {} again, now that this run has read from outside",
+                site_of(&destination)
+            );
+            if self.let_go(config, keys, &destination) {
+                closed = Some(closed_as(&why));
+            }
+            self.withdrawn.insert(destination, why);
+        }
+        closed
+    }
+
     /// Holds the sites of `profile` the owner let this session browse signed
     /// in, if the next page runs one, and no other's. What the owner takes
     /// back reaches the browser's proxy at once from before any is held.
@@ -1188,6 +1220,7 @@ impl BrowserSession {
         for site in &self.kept {
             self.sites.grant(site);
             self.ends.remove(site);
+            self.by_grant.remove(site);
             self.withdrawn.remove(site);
         }
     }
@@ -1198,6 +1231,7 @@ impl BrowserSession {
         self.seen.remove(destination);
         self.once.remove(destination);
         self.ends.remove(destination);
+        self.by_grant.remove(destination);
         let _ = self.sites.revoke(destination);
         // Followed there by a link, the page isn't the visit's.
         let on = self.page_on().map(|url| url.origin().destination());
@@ -1240,6 +1274,11 @@ impl BrowserSession {
         } else {
             self.sites.grant(destination);
             self.ends.remove(destination);
+        }
+        if yes.by_grant {
+            self.by_grant.insert(destination.to_owned());
+        } else {
+            self.by_grant.remove(destination);
         }
         self.seen.insert(destination.to_owned(), yes.seen);
         self.withdrawn.remove(destination);
@@ -1636,6 +1675,13 @@ pub fn handle_browser_op(
             return result;
         }
         Turn::Act => {}
+    }
+    if !matches!(op, BrowserOp::Close {}) {
+        let closed = browser.asks_anew(config, keys, web);
+        if let Some(why) = closed.filter(|_| !matches!(op, BrowserOp::Open { .. })) {
+            browser.done();
+            return refused(&why);
+        }
     }
     let narration = browser.narrate(op);
     let result = answer(config, keys, web, browser, op);
@@ -5535,6 +5581,62 @@ mod tests {
             matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example");
         assert!(asked, "the same visit, asked: {answer:?}");
         drop(sessions);
+    }
+
+    /// A site a grant opened while the run had read nothing isn't gone on with
+    /// once it has, in a chat that reads others or did (#1494): the browser on
+    /// its page is closed, and opening it asks the owner. After their yes it
+    /// isn't asked for again. In a chat that never did nothing changes.
+    #[test]
+    fn a_granted_page_is_asked_for_again_once_the_run_has_read() {
+        use crate::conversation_taint::Before;
+        let scratch = crate::api_auth::tests::scratch("browser-anew");
+        let mut config = web_config("browser-anew");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        for site in ["https://a.example", "https://b.example"] {
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            let grants = crate::site_grants::SiteGrants::of(&config, keys.as_ref()).unwrap();
+            grants.allow(site, now).unwrap();
+        }
+        let read = || Before::Read {
+            earlier: false,
+            files: false,
+            kinds: vec![hatchling_core::subagent::ToolUse::Browser],
+        };
+        let url = "https://a.example/";
+        for used_others in [false, true] {
+            config.scheduler.used_others = used_others;
+            let task = if used_others { "t-used" } else { "t-never" };
+            let fake = Fake::default();
+            let mut sessions = session(task, &fake);
+            sessions.0.before(Before::Clean);
+            let (mut sessions, answer) = ask_keyed(&config, &keys, sessions, &open(url));
+            assert_eq!(answer, page(url), "covered, not asked");
+            sessions.0.before(read());
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            if !used_others {
+                assert!(shows_a_page(&answer), "{answer:?}");
+                continue;
+            }
+            let closed = matches!(&answer, BrowserResult::Refused { reason } if reason.contains("the owner has to OK https://a.example again"));
+            assert!(closed && !sessions.1.is_open(), "{answer:?}");
+            assert!(!sessions.1.sites().holds("a.example:443"));
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &open(url));
+            let asked = |answer: &BrowserResult, at: &str| matches!(answer, BrowserResult::Waiting { site, .. } if site == at);
+            assert!(asked(&answer, "https://a.example"), "{answer:?}");
+            let yes = Decision::ApproveSession;
+            owner_decides(&config, task, "https://a.example", yes);
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &open(url));
+            assert_eq!(answer, page(url));
+            let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+            assert!(shows_a_page(&answer), "asked for twice: {answer:?}");
+            // Another it goes to is asked for by itself.
+            let (sessions, answer) =
+                ask_keyed(&config, &keys, sessions, &open("https://b.example/"));
+            assert!(asked(&answer, "https://b.example"), "{answer:?}");
+            drop(sessions);
+        }
     }
 
     /// A signed-in profile's card offers for the task alone: its yes lasts

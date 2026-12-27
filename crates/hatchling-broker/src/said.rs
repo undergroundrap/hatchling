@@ -671,6 +671,10 @@ pub const MAY_WAIT: &str = " Not all of what waits on your Memory page could be 
 /// isn't: it's in those chats alone.
 pub const NOT_LOOKED_AT: &str = " Chats kept apart from this one weren't looked at. Your Memory page has all your messages: search it for this. What schedules said in those chats isn't on that page and stays there.";
 
+/// The same, of a chat that reads some of those (#1494): they were looked at,
+/// and what's still there is told by name.
+pub const NOT_ALL_LOOKED_AT: &str = " Of the chats kept apart from this one, only those it can read were looked at. Your Memory page has all your messages: search it for this. What schedules said in those chats isn't on that page and stays there.";
+
 /// What the owner is told of what went of their Memory page's asks: nothing
 /// when none waited.
 #[must_use]
@@ -690,6 +694,12 @@ impl Went {
     /// nothing when none went and none is like it.
     #[must_use]
     pub fn told(&self) -> String {
+        self.told_where(false)
+    }
+
+    /// [`Self::told`], of a forget in a chat that `reads` some of the others.
+    #[must_use]
+    pub fn told_where(&self, reads: bool) -> String {
         let mut told = String::new();
         match self.messages {
             0 => {}
@@ -710,7 +720,11 @@ impl Went {
             told.push_str(MAY_STAY);
         }
         if self.beyond {
-            told.push_str(NOT_LOOKED_AT);
+            told.push_str(if reads {
+                NOT_ALL_LOOKED_AT
+            } else {
+                NOT_LOOKED_AT
+            });
         }
         told
     }
@@ -849,10 +863,6 @@ pub fn forget_messages(
     let mut alike = 0_u32;
     let mut beyond = false;
     let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
-    let near = |text: &str| {
-        let folded = folded(text);
-        looked.iter().any(|looked| looked.near(text, &folded))
-    };
     let goes = |message: &Message| {
         if !finds.has(message) {
             beyond = true;
@@ -861,7 +871,7 @@ pub fn forget_messages(
         if asking.contains(&message.id) || says(&message.text) {
             return true;
         }
-        if near(&message.text) {
+        if says_near(&looked, &message.text) {
             alike = alike.saturating_add(1);
             stayed.push_front(message.clone());
             stayed.truncate(hatchling_core::ui::MOST_STAYED);
@@ -905,10 +915,17 @@ pub fn forget_of_chat(config: &Config, keys: &dyn OpensStores, words: &[String])
 }
 
 /// Whether a text says one of `words`, all of it, as what goes with a memory
-/// that's forgotten does ([`forget_with`]).
-pub(crate) fn says_any(words: &[String]) -> impl Fn(&str) -> bool + '_ {
+/// that's forgotten does ([`forget_with`]), or something near it, as what's
+/// counted then and stays does.
+pub(crate) fn says_or_nearly(words: &[String]) -> impl Fn(&str) -> bool + '_ {
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
-    move |text| says_one(&looked, text)
+    move |text| says_one(&looked, text) || says_near(&looked, text)
+}
+
+/// Whether `text` says something near one of `looked`, or a part of it.
+fn says_near(looked: &[Looked<'_>], text: &str) -> bool {
+    let folded = folded(text);
+    looked.iter().any(|looked| looked.near(text, &folded))
 }
 
 /// Whether `text` says one of `looked`, all of it.

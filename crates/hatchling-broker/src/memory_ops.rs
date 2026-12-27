@@ -289,8 +289,11 @@ pub fn recall_budgeted_noting(
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
     noted.extend(given);
-    for found in &recalled.from {
-        reads.gave_of(&found.chat);
+    // Where each is from, and each topic of those there was no room for.
+    let topics = recalled.subjects.iter();
+    let topics = topics.filter_map(|subject| subject.chat.as_ref());
+    for chat in recalled.from.iter().map(|found| &found.chat).chain(topics) {
+        reads.gave_of(chat);
     }
     log_marked(&marked);
     reply_of(recalled, &marked)

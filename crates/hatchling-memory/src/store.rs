@@ -188,28 +188,32 @@ impl Look {
     }
 
     /// The items in `scopes` bound to `principal` that carry `tag` and
-    /// haven't expired at `now_secs`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Corrupt`] for one that can't be read, or
-    /// [`Error::Io`].
+    /// haven't expired at `now_secs`, and whether that's all of them: one that
+    /// can't be read is left out of them, and so is a scope whose can't be
+    /// listed.
+    #[must_use]
     pub fn items(
         &self,
         (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
         tag: &Tag,
         now_secs: u64,
-    ) -> Result<Vec<MemoryItem>, Error> {
-        let mut items = Vec::new();
+    ) -> (Vec<MemoryItem>, bool) {
+        let (mut items, mut is_all) = (Vec::new(), true);
+        let mut unread = |error: Error| {
+            tracing::warn!(%error, "some of what's remembered in a chat this one may read can't be looked through");
+            is_all = false;
+        };
         for scope in scopes {
             let space = MemoryStore::space(principal, scope);
-            for id in self.store.backing.ids(&space)? {
-                items.extend(self.store.read_item(&space, &id)?.filter(|item| {
+            let ids = self.store.backing.ids(&space);
+            for id in ids.map_err(&mut unread).unwrap_or_default() {
+                let read = self.store.read_item(&space, &id).map_err(&mut unread);
+                items.extend(read.ok().flatten().filter(|item| {
                     !is_expired(item, now_secs) && item.tags.iter().any(|kept| kept == tag)
                 }));
             }
         }
-        Ok(items)
+        (items, is_all)
     }
 }
 

@@ -3362,7 +3362,8 @@ export type MemoryResult = {
      * What the memories the index had no room for are about (v44,
      * #1108), each JSON-encoded `{"words", "count"}`: the words their
      * lines begin with, and how many begin with them, the most first,
-     * as many as fit the index's room.
+     * as many as fit the index's room. One of a chat that the owner lets
+     * this one read names it as `"chat"` (v47, #1494).
      */
     readonly subjects_json: readonly (string)[];
     /**
@@ -3415,10 +3416,16 @@ export type MemoryResult = {
     readonly result: 'forgotten';
 } | {
     /**
-     * Where it still is, each as the owner is told of it.
+     * Where it still is, or something near it, each as the owner is told
+     * of it: none when it was found in none of them.
      */
     readonly also_in: readonly (string)[];
     readonly result: 'forgotten-here';
+    /**
+     * Which of them couldn't be looked through, or not all of it, so it
+     * may still be there. Left out when that's none.
+     */
+    readonly unread?: readonly (string)[];
 } | {
     /**
      * Why.

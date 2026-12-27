@@ -492,6 +492,7 @@ pub(crate) fn scoped_config_with(
         asked_in: request.side.clone(),
         asked_apart: request.side.is_some() && reach.is_separate(),
         uses: reach.uses(request),
+        used_others: !reach.uses(request).is_empty(),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -934,6 +935,7 @@ impl<'scope> CellLauncher<'scope, '_> {
         let given = Given::now(self.config, self.key, request);
         let (run, scoped) = launch_parts(self.config, request, given.reach());
         let asks_apart = request.side.is_some() && given.asks_apart();
+        let used_others = given.used_others();
         // Known before its session is there, so nothing it reads is missed
         // (#1506). The chat keeps count of its own.
         let known = (!request.chat).then(|| request.clone());
@@ -943,6 +945,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             }
             let mut config = scoped(token, socket);
             config.scheduler.asked_apart |= asks_apart;
+            config.scheduler.used_others |= used_others;
             config
         };
         // Its cell runs before the chat can note what it was given.
@@ -3051,7 +3054,12 @@ pub(crate) mod tests {
         let main = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let sides = SideChats::at_start(&config, &keys, &main);
         let [shares, apart] = ["a", "b"].map(|title| sides.open(title).unwrap().id);
-        sides.set_memory(&apart, ChatMemory::Separate, &[]).unwrap();
+        // One that read others once, and doesn't now (#1494).
+        for uses in [&[String::from("shared")][..], &[]] {
+            sides
+                .set_memory(&apart, ChatMemory::Separate, uses)
+                .unwrap();
+        }
         let env = RunEnv {
             spawner: PathBuf::from("/bin/sh"),
             agent_bin: PathBuf::from("/bin/true"),
@@ -3077,7 +3085,10 @@ pub(crate) mod tests {
                 let run = launcher.launch_by(&asked, &HeldHit::default(), |cell, _, scoped| {
                     let told = separate.then_some(ChatMemory::Separate);
                     assert_eq!(cell.chat_memory, told);
-                    let own = scoped("run-1", run_socket()).memory.own;
+                    let scoped = scoped("run-1", run_socket());
+                    assert_eq!(scoped.scheduler.used_others, side == Some(&apart));
+                    assert!(scoped.scheduler.uses.is_empty());
+                    let own = scoped.memory.own;
                     assert_eq!(own.map(|own| own.chat).as_ref(), side.filter(|_| separate));
                     Ok(helper_run(
                         Path::new("/bin/sh"),

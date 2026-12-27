@@ -478,14 +478,22 @@ pub struct WaitingCorrection {
 
 /// What some of the memories an index had no room for are about (#1108):
 /// the words their lines begin with, and how many begin with them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Subject {
     /// The first words of their lines, lowercase.
     pub words: String,
     /// How many of them begin with those words.
     pub count: usize,
+    /// The chat they're all in, as the owner is told of it, when that's
+    /// another than the run's (#1494).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
+
+/// What a memory is about, and the chat it's in when that's another than the
+/// run's: those of two chats are never one subject.
+type About<'a> = (Option<&'a str>, String);
 
 /// What `entry` is about, lowercase: the first [`SUBJECT_WORDS`] words of
 /// its line that say something.
@@ -518,47 +526,57 @@ pub fn subject_of(entry: &RecallEntry) -> Option<String> {
 /// does. Of each, those with a memory of the owner's (approved, or kept from
 /// what they said) come before a run's alone, then by their best-ranked
 /// memory. How many memories a subject has doesn't order it, so a run can't
-/// put one first by keeping many. Each of `left` says whether it comes after
-/// all that don't.
+/// put one first by keeping many. Each of `left` comes with the chat it's in,
+/// when that's another than the run's, and whether it comes after all that
+/// don't.
 fn subjects_of<'e>(
-    left: impl Iterator<Item = (bool, &'e RecallEntry)>,
-    shown: &std::collections::HashSet<String>,
+    left: impl Iterator<Item = (Option<&'e str>, bool, &'e RecallEntry)>,
+    shown: &std::collections::HashSet<About<'e>>,
 ) -> Vec<Subject> {
-    // Each subject, whether it comes after, and whether it has a memory of
-    // the owner's.
-    let mut subjects: Vec<(Subject, bool, bool)> = Vec::new();
-    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (after, entry) in left {
+    // Each subject and how many it has, whether it comes after, and whether it
+    // has a memory of the owner's.
+    let mut subjects: Vec<(About<'e>, usize, bool, bool)> = Vec::new();
+    let mut at: std::collections::HashMap<About<'e>, usize> = std::collections::HashMap::new();
+    for (chat, after, entry) in left {
         let Some(words) = subject_of(entry) else {
             continue;
         };
+        let about = (chat, words);
         let owners = entry.approved || entry.automatic;
-        if let Some(&position) = at.get(&words) {
-            if let Some((subject, all_after, of_owner)) = subjects.get_mut(position) {
-                subject.count += 1;
-                *all_after &= after;
+        if let Some(&position) = at.get(&about) {
+            if let Some((_, count, _, of_owner)) = subjects.get_mut(position) {
+                *count += 1;
                 *of_owner |= owners;
             }
         } else {
-            at.insert(words.clone(), subjects.len());
-            subjects.push((Subject { words, count: 1 }, after, owners));
+            at.insert(about.clone(), subjects.len());
+            subjects.push((about, 1, after, owners));
         }
     }
-    subjects.sort_by_key(|(subject, after, of_owner)| {
-        (*after, shown.contains(&subject.words), !of_owner)
-    });
-    subjects.into_iter().map(|(subject, ..)| subject).collect()
+    subjects.sort_by_key(|(about, _, after, of_owner)| (*after, shown.contains(about), !of_owner));
+    let subject = |((chat, words), count, ..): (About<'e>, usize, bool, bool)| Subject {
+        words,
+        count,
+        chat: chat.map(str::to_owned),
+    };
+    subjects.into_iter().map(subject).collect()
 }
 
 /// Of `subjects`, in order, each that fits what's left of `room`: one that
-/// doesn't is skipped for those after it.
-fn fitting(subjects: Vec<Subject>, mut room: usize) -> Vec<Subject> {
+/// doesn't is skipped for those after it. The first of another chat brings
+/// what a run is told of those, unless `told_from` already.
+fn fitting(subjects: Vec<Subject>, mut room: usize, mut told_from: bool) -> Vec<Subject> {
     subjects
         .into_iter()
         .filter(|subject| {
-            room.checked_sub(crate::prompt::subject_bytes(subject))
-                .map(|after| room = after)
-                .is_some()
+            let is_from = subject.chat.is_some();
+            let mut takes = crate::prompt::subject_bytes(subject);
+            if is_from && !told_from {
+                takes += crate::prompt::FOUND_IN_TOLD.len();
+            }
+            let fits = room.checked_sub(takes).map(|after| room = after).is_some();
+            told_from |= fits && is_from;
+            fits
         })
         .collect()
 }
@@ -724,9 +742,9 @@ pub fn choose_beside(
             (listed, used) = elsewhere.listed(&ordered, keeps, index_bytes);
         }
         let (listed_now, left) = ordered.split_at(listed.min(ordered.len()));
-        let shown: std::collections::HashSet<String> = listed_now
+        let shown: std::collections::HashSet<About<'_>> = listed_now
             .iter()
-            .filter_map(|&(_, entry)| subject_of(entry))
+            .filter_map(|&(position, entry)| Some((elsewhere.chat(position), subject_of(entry)?)))
             .collect();
         let has_others = listed_now
             .iter()
@@ -737,8 +755,8 @@ pub fn choose_beside(
         {
             let left = left
                 .iter()
-                .map(|&(position, entry)| (elsewhere.after(position), entry));
-            subjects = fitting(subjects_of(left, &shown), room);
+                .map(|&(at, entry)| (elsewhere.chat(at), elsewhere.after(at), entry));
+            subjects = fitting(subjects_of(left, &shown), room, has_others);
         }
     }
     let index: Vec<usize> = ordered

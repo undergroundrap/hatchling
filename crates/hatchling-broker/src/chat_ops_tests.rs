@@ -209,7 +209,7 @@ impl World<'_> {
             what,
             &[posts()],
             task,
-            apart,
+            (apart, None),
             now(),
         );
         asked.unwrap().id
@@ -1191,6 +1191,7 @@ fn a_block_answers_each_chats_card_in_its_chat() {
                 reason: "to read it",
                 led: None,
                 standing: false,
+                granted: false,
                 visit: false,
                 warning: None,
                 before: None,

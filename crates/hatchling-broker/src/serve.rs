@@ -1281,20 +1281,26 @@ fn serve_session(
                 // correction waiting for the owner (WO-068).
                 SessionRequest::Memory(op @ MemoryOp::RecallBudgeted { .. }) => {
                     // With it comes what's in the chats that the owner picked
-                    // for its own to read (#1494), by the list as it is now.
-                    let mut reads = crate::chat_picks::Reads::now(config, key);
+                    // for its own to read (#1494), by the list as it is now,
+                    // and as it still is once they were looked through.
                     let ask = config.scheduler.followup.as_ref();
-                    let recalled = crate::memory_ops::recall_budgeted_noting(
-                        &config.memory,
-                        &principal,
-                        &op,
-                        (
-                            ask.map(|scope| scope.ask.as_str()),
-                            &crate::memory_keep::waiting_corrections(config, key, &reads),
-                        ),
-                        &mut reads,
-                        &mut memories_given,
-                    )?;
+                    let (mut reads, recalled) = crate::chat_picks::as_listed(
+                        || crate::chat_picks::Reads::now(config, key),
+                        |reads| {
+                            crate::memory_ops::recall_budgeted_noting(
+                                &config.memory,
+                                &principal,
+                                &op,
+                                (
+                                    ask.map(|scope| scope.ask.as_str()),
+                                    &crate::memory_keep::waiting_corrections(config, key, reads),
+                                ),
+                                reads,
+                                &mut memories_given,
+                            )
+                        },
+                    );
+                    let recalled = recalled?;
                     // A search finds the owner's earlier messages too
                     // (WO-081), for the chat's own run alone.
                     let asks = crate::said_search::Asks {
@@ -6003,6 +6009,22 @@ mod run_record_tests {
         })
     }
 
+    /// The first card put to the owner on `bus`, waited for.
+    fn card_to_come(bus: &crate::api_stream::Bus) -> hatchling_core::ui::ConfirmationRequest {
+        let asked = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            first_card(bus)
+        });
+        asked.unwrap()
+    }
+
+    /// Has the owner always allow `site`, with grants kept beside the vault.
+    fn always_allows(config: &mut Config, key: &dyn OpensStores, site: &str) {
+        config.web.grants = config.vault.root.with_file_name("sites");
+        let grants = crate::site_grants::SiteGrants::of(config, key).unwrap();
+        grants.allow(site, 1).unwrap();
+    }
+
     /// Three separate chats, of which the last uses the first, with a message
     /// of the owner's in each of the other two: their ids.
     fn three_of_which_the_last_uses_the_first(
@@ -6037,9 +6059,9 @@ mod run_record_tests {
     /// The one real price of a chat that reads others (#1494), end to end: a
     /// page has the agent look in a picked chat, and then ask for a site. It's
     /// given what's there, named, and the card says both that the run read from
-    /// outside and what it can read. No request of the cell's names a chat or
-    /// adds one, and what's written of the run says where it looked by its id
-    /// alone.
+    /// outside and what it can read, though the owner always allows that site.
+    /// No request of the cell's names a chat or adds one, and what's written of
+    /// the run says where it looked by its id alone.
     #[test]
     fn a_page_that_has_a_picked_chat_searched_is_on_the_next_card() {
         let (mut config, _scratch, _) = crate::conversation_store::tests::kept("serve-uses");
@@ -6048,6 +6070,8 @@ mod run_record_tests {
         config.web.enabled = true;
         config.web.search = false;
         config.scheduler.model_endpoint = Some(String::from(crate::said::tests::HOSTED));
+        // Allowed before, in any chat: it's asked for here all the same.
+        always_allows(&mut config, key, "https://a.example");
         let hub = LocalHub::new(OutputGate::disabled());
         let [taxes, diary, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
         let request = hatchling_scheduler::RunRequest {
@@ -6116,11 +6140,7 @@ mod run_record_tests {
             });
             let site = serde_json::to_vec(&page).unwrap();
             write_frame(agent, &site).unwrap();
-            let asked = (0..500).find_map(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                first_card(&bus)
-            });
-            let asked = asked.unwrap();
+            let asked = card_to_come(&bus);
             let no = hatchling_core::ui::Decision::Deny;
             let decided =
                 board.decide(&asked.confirmation_id, asked.revision, &asked.digest, no, 1);
@@ -6136,7 +6156,9 @@ mod run_record_tests {
                 .unwrap_or_default()
         };
         assert!(field("Before it asked").contains("a web page"));
-        assert_eq!(field("What it can also read"), "the chat “Taxes”.");
+        assert!(field("What it can also read").starts_with("the chat “Taxes”. "));
+        // Though the owner always allows it (#1494).
+        assert!(field("Why it asks").starts_with("You already allow this site"));
         let log = crate::run_trail::activity_log(&scoped).unwrap();
         let log = std::fs::read_to_string(log).unwrap();
         let looked = format!(r#""looked_in":["{taxes}"]"#);

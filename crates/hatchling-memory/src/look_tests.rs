@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::item::SessionId;
-use crate::prompt::{FOUND_IN_TOLD, index_line, render_recalled};
+use crate::prompt::{
+    FOUND_IN_TOLD, SUBJECTS_TOLD_BYTES, index_line, render_recalled, subject_bytes,
+};
 use crate::record::MemoryKind;
 
 /// What a backing for these tests has: shared with the test, which counts
@@ -251,7 +253,11 @@ fn looking_at_another_chat_writes_nothing_there() {
         let items = looks
             .iter()
             .map(|look| look.items(asked, &recall_tag(), 50));
-        assert!(items.map(Result::unwrap).all(|items| items.len() == 1));
+        assert!(
+            items
+                .into_iter()
+                .all(|(items, all)| all && items.len() == 1)
+        );
         assert_eq!(shelf.writes.load(Ordering::SeqCst), 0);
     }
     assert_eq!(shelf.items.lock().unwrap().len(), 2);
@@ -301,6 +307,95 @@ fn an_id_both_have_is_the_runs_own() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What another chat has that has no line in the index is named by topic with
+/// its chat, and never added to a topic of the run's own; the run is told what
+/// that means though nothing else of it is given, and all of it stays in the
+/// one room.
+#[test]
+fn a_topic_of_another_chat_names_it() {
+    let root = root("topics");
+    let mine = many("own");
+    let (own, _) = holding(&root, &borrowed(mine.get(..60).unwrap()), false);
+    let theirs = many("trip");
+    let mut theirs = borrowed(theirs.get(..3).unwrap());
+    theirs.push(("kept-tax", "Tax debt is paid in March."));
+    let (trip, _) = look(&root, "the chat “Trip”", &theirs, false);
+    let looks = [trip];
+    let beside = Beside {
+        looks: &looks,
+        own_first: true,
+        kept_back: 0,
+    };
+    for room in [900, 1000, 1200, 2048, 3072, 4096] {
+        let found = recalled(&own, &beside, &ask(&[], None, room));
+        let own = found.index.len();
+        assert!(own < 60 && found.from.is_empty(), "{room}");
+        let is_from = |about: &&crate::Subject| about.chat.is_some();
+        let told = found.subjects.iter().any(|about| is_from(&about));
+        let lines = found.index.iter().map(|entry| index_line(entry, None));
+        let lines: usize = lines.map(|line| line.len() + 1).sum();
+        let mut topics: usize = found.subjects.iter().map(subject_bytes).sum();
+        if topics > 0 {
+            topics += SUBJECTS_TOLD_BYTES;
+        }
+        let told_bytes = if told { FOUND_IN_TOLD.len() } else { 0 };
+        assert!(lines + topics + told_bytes <= room);
+        let block = render_recalled(&found);
+        assert_eq!(block.matches(FOUND_IN_TOLD).count(), usize::from(told));
+        // The room an index has: 3,072.
+        if room < 3072 {
+            continue;
+        }
+        let about: Vec<(&str, usize, Option<&str>)> = found
+            .subjects
+            .iter()
+            .map(|about| (about.words.as_str(), about.count, about.chat.as_deref()))
+            .collect();
+        let trip = Some("the chat “Trip”");
+        let rules = about.first().map(|(words, ..)| *words).unwrap();
+        assert!(about.contains(&(rules, 60 - own, None)), "{about:?}");
+        assert!(about.contains(&("tax debt", 1, trip)), "{about:?}");
+        if room > 3072 {
+            assert_eq!(about.len(), 3, "{about:?}");
+            assert!(about.contains(&(rules, 3, trip)), "{about:?}");
+            let named = format!(" \"{rules}\" 3 FROM the chat “Trip”");
+            assert!(block.contains(&named));
+        }
+        assert!(block.contains(" 1 FROM the chat “Trip”"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One that can't be read costs the look none of the others, and it's said
+/// that they aren't all.
+#[test]
+fn one_that_cant_be_read_is_said_and_the_rest_given() {
+    let root = root("one-unread");
+    let kept = [("kept-1", "Tea."), ("kept-2", "Rent."), ("kept-3", "Milk.")];
+    let (trip, shelf) = look(&root, "the chat “Trip”", &kept, false);
+    let asked = (&principal(), [MemoryScope::User].as_slice());
+    let words = |look: &Look| {
+        let (items, all) = look.items(asked, &recall_tag(), 50);
+        let words = items.into_iter().map(|item| item.content);
+        (words.collect::<Vec<_>>(), all)
+    };
+    assert!(words(&trip).1 && words(&trip).0.len() == 3);
+    let bad = shelf
+        .items
+        .lock()
+        .unwrap()
+        .insert(String::from("kept-2"), b"{".to_vec());
+    assert!(bad.is_some());
+    let left = vec![String::from("Tea."), String::from("Milk.")];
+    assert_eq!(words(&trip), (left, false));
+    shelf.broken.store(true, Ordering::SeqCst);
+    assert_eq!(words(&trip), (Vec::new(), false));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What the shared chats remember, as the owner is told of it.
+const CHAT: &str = "what the shared chats remember";
+
 /// As many rules of `chat`'s as fill any index several times over.
 fn many(chat: &str) -> Vec<(String, String)> {
     (0..200)
@@ -327,12 +422,7 @@ fn borrowed(kept: &[(String, String)]) -> Vec<(&str, &str)> {
 fn a_full_memory_elsewhere_pushes_out_nothing_of_the_runs_own() {
     let root = root("own-first");
     let full = many("shared");
-    let (full, _) = look(
-        &root,
-        "what the shared chats remember",
-        &borrowed(&full),
-        true,
-    );
+    let (full, _) = look(&root, CHAT, &borrowed(&full), true);
     let looks = [full];
     let words = [
         String::from("rule"),
@@ -362,12 +452,13 @@ fn a_full_memory_elsewhere_pushes_out_nothing_of_the_runs_own() {
             );
             let whole = both.items.get(..alone.items.len());
             assert_eq!(whole, Some(alone.items.as_slice()), "{most}");
-            // One that's of what's elsewhere too counts that as well.
-            let about = |found: &Recalled| -> Vec<String> {
-                let of = found.subjects.iter();
-                of.map(|subject| subject.words.clone()).collect()
-            };
-            assert!(about(&both).starts_with(&about(&alone)), "{most}");
+            // Its topics too, each with its own number: what's elsewhere is
+            // never added to them.
+            let (its, others): (Vec<_>, Vec<_>) =
+                (both.subjects.iter()).partition(|about| about.chat.is_none());
+            assert_eq!(its, alone.subjects.iter().collect::<Vec<_>>(), "{most}");
+            let named = |about: &&crate::Subject| about.chat.as_deref() == Some(CHAT);
+            assert!(others.iter().all(named), "{most}");
         }
     }
     let _ = std::fs::remove_dir_all(&root);

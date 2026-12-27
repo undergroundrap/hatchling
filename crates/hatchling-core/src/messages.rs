@@ -256,7 +256,8 @@ pub enum MemoryResult {
         /// What the memories the index had no room for are about (v44,
         /// #1108), each JSON-encoded `{"words", "count"}`: the words their
         /// lines begin with, and how many begin with them, the most first,
-        /// as many as fit the index's room.
+        /// as many as fit the index's room. One of a chat that the owner lets
+        /// this one read names it as `"chat"` (v47, #1494).
         subjects_json: Vec<String>,
         /// What a search found of what the owner sent in earlier
         /// conversations (v47, WO-081): none when it was no search, or they
@@ -321,11 +322,17 @@ pub enum MemoryResult {
     #[serde(rename = "forgotten")]
     Forgotten,
     /// The same, in a chat that may read others its owner picked (v47,
-    /// #1494), of what one of those still has: nothing is forgotten there.
+    /// #1494): nothing is forgotten there, so a run there may still be given
+    /// it.
     #[serde(rename = "forgotten-here")]
     ForgottenHere {
-        /// Where it still is, each as the owner is told of it.
+        /// Where it still is, or something near it, each as the owner is told
+        /// of it: none when it was found in none of them.
         also_in: Vec<String>,
+        /// Which of them couldn't be looked through, or not all of it, so it
+        /// may still be there. Left out when that's none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<String>,
     },
     /// A proposal wasn't put to the owner (v18): they said no to the same
     /// one already, or their requests are paused or full. `reason` says
@@ -6240,8 +6247,9 @@ mod room_tests {
                 chat: String::from("the chat “Trip”"),
             }],
         };
-        let here = MemoryResult::ForgottenHere {
+        let here = |unread: &[&str]| MemoryResult::ForgottenHere {
             also_in: vec![String::from("the chat “Trip”")],
+            unread: unread.iter().map(|one| (*one).to_owned()).collect(),
         };
         for (result, json) in [
             (
@@ -6249,8 +6257,12 @@ mod room_tests {
                 r#"{"result":"recalled","index_json":[],"items_json":[],"left_out":0,"waiting_json":[],"subjects_json":[],"from":[{"id":"kept-1","chat":"the chat “Trip”"}]}"#,
             ),
             (
-                here,
+                here(&[]),
                 r#"{"result":"forgotten-here","also_in":["the chat “Trip”"]}"#,
+            ),
+            (
+                here(&["the chat “Taxes”"]),
+                r#"{"result":"forgotten-here","also_in":["the chat “Trip”"],"unread":["the chat “Taxes”"]}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&result).unwrap(), json);

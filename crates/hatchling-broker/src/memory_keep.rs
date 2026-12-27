@@ -2019,6 +2019,12 @@ fn of_its_chat(config: &Config, listed: &str) -> Option<(Config, String)> {
     Some((of_chat(config, chat)?, format!("user/{memory}")))
 }
 
+/// `config` with the memory of the side chat that has `listed`, a memory as
+/// it's listed, of its own ([`of_its_chat`]).
+pub(crate) fn config_of_its_chat(config: &Config, listed: &str) -> Option<Config> {
+    of_its_chat(config, listed).map(|(config, _)| config)
+}
+
 /// `config` with the memory the side chat `chat` has of its own (WO-082) in
 /// place of the shared one. `None` when it's no side chat of this broker's,
 /// and for a run's config, whose place is already set.

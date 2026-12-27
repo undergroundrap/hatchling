@@ -798,11 +798,13 @@ fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
         [
             Subject {
                 words: String::from("lost property"),
-                count: 1
+                count: 1,
+                chat: None,
             },
             Subject {
                 words: String::from("warehouse bay"),
-                count: chosen.left_out - 1
+                count: chosen.left_out - 1,
+                chat: None,
             },
         ]
     );
@@ -884,6 +886,7 @@ fn the_subjects_named_are_the_most_first_and_as_many_as_fit() {
     let subject = |words: &str, count: usize| Subject {
         words: String::from(words),
         count,
+        chat: None,
     };
     // The listed lines show parking notes: those come last. The rest by
     // their best-ranked memory, not by how many they have.
@@ -981,17 +984,24 @@ fn a_subject_that_doesnt_fit_is_skipped_for_those_after_it() {
     let subject = |words: &str| Subject {
         words: words.to_owned(),
         count: 1,
+        chat: None,
     };
     let long = subject(&"x".repeat(60));
     let short = subject("gym locker");
     let room = crate::prompt::subject_bytes(&short);
     let only_short = vec![short.clone()];
-    assert_eq!(fitting(vec![long.clone(), short.clone()], room), only_short);
-    assert_eq!(fitting(vec![short.clone(), long.clone()], room), only_short);
-    assert!(fitting(vec![short.clone()], room - 1).is_empty());
+    assert_eq!(
+        fitting(vec![long.clone(), short.clone()], room, false),
+        only_short
+    );
+    assert_eq!(
+        fitting(vec![short.clone(), long.clone()], room, false),
+        only_short
+    );
+    assert!(fitting(vec![short.clone()], room - 1, false).is_empty());
     let both = room + crate::prompt::subject_bytes(&long);
     assert_eq!(
-        fitting(vec![long.clone(), short.clone()], both),
+        fitting(vec![long.clone(), short.clone()], both, false),
         [long, short]
     );
     let of = |content: &str| subject_of(&RecallEntry::of(&item("kept-a", content, 1)));

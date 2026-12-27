@@ -24,7 +24,6 @@
 //! without asking, and a forget at the owner's word is theirs either way.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,7 +33,7 @@ use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Re
 
 use crate::Config;
 use crate::approval_board::board;
-use crate::chat_picks::Reads;
+use crate::chat_picks::{Reads, Still};
 use crate::config::MemoryAction;
 use crate::memory_keep::ProposedIn;
 use crate::memory_sealed::Place;
@@ -418,8 +417,12 @@ pub fn forget_asked(
                     "a memory was forgotten at the owner's word"
                 );
                 let forgot = forgot(config.memory.place(), &item.content);
-                let told = format!("{forgot}{}", went.told());
-                forgotten_here(config, key, from, told, &[item.content])
+                let reads = !config.scheduler.uses.is_empty();
+                let told = format!("{forgot}{}", went.told_where(reads));
+                // Without the asking, where that's what was kept (#1519).
+                let words = crate::memory_asked::what_of(&item.content)
+                    .map_or_else(|| item.content.clone(), str::to_owned);
+                forgotten_here(config, key, from, told, &[words])
             }
             Ok((Forgot::Gone, _)) => unasked(NONE_KEPT),
             Ok((Forgot::Changed | Forgot::Turned, _)) => unasked(CHANGED),
@@ -463,8 +466,11 @@ fn elsewhere(chat: &str) -> MemoryResult {
 }
 
 /// Tells the owner `told`, where `from` says, now that `words` were forgotten,
-/// and the run that they were. Both are told too of each chat this one reads
-/// that still says them (#1494): nothing was deleted there.
+/// and the run that they were. In a chat that reads others (#1494), both are
+/// told of each that still says them, or something near them, and of each that
+/// couldn't be looked through: nothing was deleted there. The run is told so
+/// even when that's none, since it isn't promised there that it's given them no
+/// more.
 fn forgotten_here(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
@@ -472,21 +478,17 @@ fn forgotten_here(
     mut told: String,
     words: &[String],
 ) -> MemoryResult {
-    let also_in = key
-        .map(|key| Reads::now(config, key).still_say(config, key, words))
-        .unwrap_or_default();
-    if !also_in.is_empty() {
-        let _ = write!(
-            told,
-            " It's still in {}: this chat only reads there, so nothing there was deleted.",
-            also_in.join(", ")
-        );
+    let still = key.and_then(|key| Still::of_run(config, key, words));
+    if let Some(still) = &still {
+        told.push_str(&still.told());
     }
     board(config).tell_from_run(from.chat.as_deref(), &told, None);
-    if also_in.is_empty() {
-        return MemoryResult::Forgotten;
-    }
-    MemoryResult::ForgottenHere { also_in }
+    still.map_or(MemoryResult::Forgotten, |still| {
+        MemoryResult::ForgottenHere {
+            also_in: still.also_in,
+            unread: still.unread,
+        }
+    })
 }
 
 /// [`forget_now_since`], and then, with the store `key` opens, the owner's

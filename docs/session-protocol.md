@@ -887,7 +887,8 @@ same commit.
 - **A message is forgotten by its id,** with `MemoryOp::Forget`, under a memory's rules (v42): only one a search gave this run, at once only at the owner's word, and otherwise waiting on their Memory page. The whole message goes, for good.
 - **The agent shows them** after the memories, in two fences of their own, each message's lines quoted, with what they are: a record and not a request, the later of two counting, and a pasted one never overruling the owner's own.
 - **What's found in another chat names it** (#1494): in a separate chat that may read others its owner picked, `Recalled` gains `from`, the `id` and the `chat` of each memory that's of one of those, and a message of `said` its own `from`. Each is called what the owner calls it ("the chat “Trip”"), for the agent to say. The broker decides which are read: no request names a chat, and what's from another can't be corrected or forgotten here.
-- **`ForgottenHere`** answers a `Forget` that was done, when one of those chats still has what went: `also_in` names each. Nothing there was deleted.
+- **A subject names its chat** (#1494): one of `subjects_json` that's of what another chat has gains `chat`, what that's called, and is never added up with this chat's own of the same words.
+- **`ForgottenHere`** answers each `Forget` that was done in such a chat, as nothing was deleted in those it reads: `also_in` names each that still has what went, or something near it, and `unread`, left out when empty, each that couldn't be looked through whole. With neither, nothing near it was found there. The agent never says there that it isn't given it any more.
 
 ## v46 — A cell asks the vault for nothing
 

@@ -231,6 +231,11 @@ pub struct SchedulerConfig {
     /// a card says of it, and reads none. Never parsed from the environment:
     /// only `scoped_config` sets it.
     pub uses: crate::chat_picks::Picks,
+    /// Beside it, for a side chat's own run and its subagents: whether that
+    /// chat reads others, or did before, by what the list says as it starts.
+    /// What it knows may be from them then ([`crate::chat_picks::asks_anew`]).
+    /// Never parsed from the environment: only a launch sets it.
+    pub used_others: bool,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -350,6 +355,7 @@ impl SchedulerConfig {
             asked_apart: false,
             asked_back: None,
             uses: crate::chat_picks::Picks::default(),
+            used_others: false,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -1669,6 +1675,7 @@ fn parse_scheduler(
         followup: None,
         subagent_depth: 0,
         side_chat: None,
+        used_others: false,
         asked_in: None,
         asked_apart: false,
         asked_back: None,

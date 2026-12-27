@@ -8010,7 +8010,7 @@
               "description": "What a search found of what the owner sent in earlier\nconversations (v47, WO-081): none when it was no search, or they\naren't kept."
             },
             "subjects_json": {
-              "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room.",
+              "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room. One of a chat that the owner lets\nthis one read names it as `\"chat\"` (v47, #1494).",
               "items": {
                 "type": "string"
               },
@@ -8184,10 +8184,10 @@
           "type": "object"
         },
         {
-          "description": "The same, in a chat that may read others its owner picked (v47,\n#1494), of what one of those still has: nothing is forgotten there.",
+          "description": "The same, in a chat that may read others its owner picked (v47,\n#1494): nothing is forgotten there, so a run there may still be given\nit.",
           "properties": {
             "also_in": {
-              "description": "Where it still is, each as the owner is told of it.",
+              "description": "Where it still is, or something near it, each as the owner is told\nof it: none when it was found in none of them.",
               "items": {
                 "type": "string"
               },
@@ -8196,6 +8196,13 @@
             "result": {
               "const": "forgotten-here",
               "type": "string"
+            },
+            "unread": {
+              "description": "Which of them couldn't be looked through, or not all of it, so it\nmay still be there. Left out when that's none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [

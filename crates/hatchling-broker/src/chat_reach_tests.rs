@@ -216,6 +216,31 @@ fn a_pick_changed_as_a_run_starts_stops_it_at_the_second_look() {
     }));
 }
 
+/// Whether a chat reads others or ever did goes with its own run (#1494),
+/// whatever it is now, and when the list can't say: never with what it asked to
+/// be done later, nor with a chat that never has.
+#[test]
+fn a_run_knows_that_its_chat_once_read_others() {
+    let (config, _scratch, keys) = kept("reach-once-used");
+    let sides = chats(&config, &keys);
+    let open = |title| sides.open_listed(title, SEPARATE).unwrap().0.id;
+    let (side, other) = (open("a"), open("b"));
+    let used =
+        |side: Option<&str>, chat| Given::now(&config, &keys, &asked(side, chat)).used_others();
+    assert!(!used(Some(&side), true) && !used(None, true));
+    sides
+        .set_memory(&side, SEPARATE, &[String::from("shared")])
+        .unwrap();
+    assert!(used(Some(&side), true));
+    for memory in [SEPARATE, SHARED] {
+        sides.set_memory(&side, memory, &[]).unwrap();
+        assert!(used(Some(&side), true), "it once did");
+        assert!(!used(Some(&side), false) && !used(Some(&other), true));
+    }
+    std::fs::write(config.scheduler.conversation.join("chats"), b"unread").unwrap();
+    assert!(used(Some(&other), true) && !used(None, true));
+}
+
 /// What a run stopped by the second look had asked to do later waits for the
 /// owner, as when the change itself finds the run (WO-082).
 #[test]

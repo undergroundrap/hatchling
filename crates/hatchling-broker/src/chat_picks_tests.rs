@@ -98,13 +98,15 @@ impl Owner {
         let given = crate::chat_reach::Given::now(&self.config, keys(), request);
         let model = crate::model_choice::server(&self.config.scheduler);
         let request = given.reach().cut(request.clone());
-        crate::run_launcher::scoped_config_with(
+        let mut config = crate::run_launcher::scoped_config_with(
             &self.config,
             &request,
             (&model, given.reach()),
             "run-0123456789abcdef01234567",
             "/run/hatchling/sock/run.sock".parse().unwrap(),
-        )
+        );
+        config.scheduler.used_others |= given.used_others();
+        config
     }
 
     /// The run of the chat `side`, the main one when none, that answers `ask`.
@@ -187,7 +189,7 @@ struct Got {
 fn recall_op(query: Option<&str>, id: Option<&str>) -> MemoryOp {
     MemoryOp::RecallBudgeted {
         tag: String::from(crate::memory_keep::RECALL_TAG),
-        index_bytes: 4096,
+        index_bytes: 3072,
         full_bytes: 0,
         query: query.map(str::to_owned),
         id: id.map(str::to_owned),
@@ -764,7 +766,7 @@ fn a_run_changes_nothing_in_the_chats_it_reads() {
     let run = owner.runs(Some(&shop), "My lamp is green.");
     run.writes("My lamp is green.", false);
     let kept = run.proposes("The owner's lamp is green.", None);
-    let MemoryResult::Kept { id } = kept else {
+    let MemoryResult::Kept { id, .. } = kept else {
         unreachable!("it isn't kept");
     };
     let got = run.searches(WORD);
@@ -778,7 +780,10 @@ fn a_run_changes_nothing_in_the_chats_it_reads() {
     assert!(!got.may_forget.contains(&got.id_of("taxes")));
     assert!(!got.may_forget.contains(&got.id_of("main")));
     let done = run.forgets(&mine, &got.may_forget);
-    assert!(matches!(done, MemoryResult::Forgotten));
+    let MemoryResult::ForgottenHere { unread, .. } = done else {
+        unreachable!("it isn't forgotten");
+    };
+    assert!(unread.is_empty());
     let after = [None, Some(taxes.as_str())].map(|id| owner.all_of(id));
     for ((files, written), (now, still)) in before.iter().zip(&after) {
         assert!(files.keys().eq(now.keys()), "not the files there were");
@@ -859,8 +864,8 @@ fn a_forget_says_which_chats_it_reads_still_say_it() {
             let told: BTreeSet<&str> = told.iter().map(String::as_str).collect();
             told == names.iter().copied().collect()
         };
-        let is_so = if let MemoryResult::ForgottenHere { also_in } = &done {
-            told(also_in)
+        let is_so = if let MemoryResult::ForgottenHere { also_in, unread } = &done {
+            told(also_in) && unread.is_empty()
         } else {
             names.is_empty() && done == MemoryResult::Forgotten
         };
@@ -877,7 +882,253 @@ fn a_forget_says_which_chats_it_reads_still_say_it() {
             !names.is_empty()
         );
         assert!(!last.contains("Diary"));
+        // That those it reads weren't looked at would be untrue.
+        assert_eq!(
+            last.contains("weren't looked at"),
+            names.is_empty(),
+            "{at}: the notice says otherwise"
+        );
     }
+}
+
+impl Owner {
+    /// Has the chat `side` keep `kept` and forget it again: what the run is
+    /// told, and the notice the owner has of it on `bus`.
+    fn forgets_in(&self, side: &str, kept: &str, bus: &crate::api_stream::Bus) -> (Still, String) {
+        let mine = self.runs(Some(side), "Hello.").keeps(kept);
+        let ask = format!("Please forget this: {kept}");
+        let run = self.runs(Some(side), &ask);
+        let may = run.gets(&recall_op(None, None)).may_forget;
+        let done = run.forgets(&mine, &may);
+        let MemoryResult::ForgottenHere { also_in, unread } = done else {
+            unreachable!("the run isn't told that others may have it");
+        };
+        let notices = bus.after(None).into_iter().rev().find_map(|event| {
+            let text = serde_json::to_string(&event.body).unwrap();
+            text.contains("Forgot: ").then_some(text)
+        });
+        (Still { also_in, unread }, notices.unwrap())
+    }
+}
+
+/// What's kept in other words there is named all the same (#1494), a short one
+/// too: a search of this chat gives it still. Where nothing is near it, the run
+/// is told that it forgot in this chat alone, and the owner of no other.
+#[test]
+fn a_forget_names_a_chat_that_says_something_near_it() {
+    let owner = owner("near");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&owner.config).attach(std::sync::Arc::clone(&bus));
+    let [taxes, diary, trip, shop] =
+        ["Taxes", "Diary", "Trip", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    owner.has(Some(&taxes), "My rent is 900.", "");
+    owner.has(Some(&diary), "Hello.", "The owner pays 900 of rent.");
+    let short = "Book a vegetarian place for Ana and me.";
+    owner.has(Some(&trip), short, "");
+    let [rent, food] = [
+        "The owner's rent is 900 euros a month.",
+        "The owner is vegetarian.",
+    ];
+    owner.uses(&shop, &[&taxes, &diary, &trip]);
+    for (kept, names) in [
+        (rent, vec!["the chat “Diary”", TAXES]),
+        (food, vec![TRIP]),
+        ("The owner's cat is called Pepper.", Vec::new()),
+    ] {
+        let (still, notice) = owner.forgets_in(&shop, kept, &bus);
+        let of: BTreeSet<&str> = still.also_in.iter().map(String::as_str).collect();
+        assert_eq!(of, names.iter().copied().collect());
+        assert!(still.unread.is_empty());
+        assert!(names.iter().all(|name| notice.contains(name)));
+        assert_eq!(notice.contains("or something near it"), !names.is_empty());
+        assert!(!notice.contains("may still be there"));
+    }
+}
+
+/// What can't be looked through is said to be so, by name where it has one, and
+/// costs none of the rest: neither what else that chat has, nor what's found by
+/// its id there.
+#[test]
+fn a_forget_says_what_it_couldnt_look_through() {
+    let owner = owner("unread");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&owner.config).attach(std::sync::Arc::clone(&bus));
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    let rent = "The owner's rent is 900 euros a month.";
+    let theirs = owner.runs(Some(&taxes), "Hello.").keeps(rent);
+    let boat = owner.runs(Some(&taxes), "Hello.");
+    let boat = boat.keeps("The owner has a boat.");
+    owner.uses(&shop, &[&taxes]);
+    let may_be = |notice: &str| notice.contains("may still be there");
+    let (still, notice) = owner.forgets_in(&shop, rent, &bus);
+    assert!(still.unread.is_empty() && !may_be(&notice));
+    let (root, chats) = (
+        &owner.config.memory.root,
+        &owner.config.scheduler.conversation,
+    );
+    let place = Place::of_chat(root, chats, &taxes);
+    crate::memory_sealed::damage(place, &boat.parse().unwrap()).unwrap();
+    let (still, notice) = owner.forgets_in(&shop, rent, &bus);
+    assert_eq!((still.also_in, still.unread), (named(TAXES), named(TAXES)));
+    assert!(may_be(&notice) && notice.contains("or something near it"));
+    let run = owner.runs(Some(&shop), "Hello.");
+    let reads = Reads::now(&run.config, keys());
+    assert_eq!(reads.holds(&run.config, &theirs).as_deref(), Some(TAXES));
+
+    // A chat that has nothing near it is named too, when it can't tell.
+    let (still, notice) = owner.forgets_in(&shop, "The owner's cat is Pepper.", &bus);
+    assert_eq!((still.also_in, still.unread), (named(""), named(TAXES)));
+    assert!(may_be(&notice) && notice.contains(TAXES));
+    // A page of what the owner wrote that can't be read may be of any of them.
+    let page = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
+    let store = hatchling_vault::Store::CONVERSATION;
+    let at = &owner.config.scheduler.conversation;
+    hatchling_vault::SealedVault::open_in(at, crate::held_keys::published().unwrap(), store)
+        .unwrap()
+        .store(&"said-1".parse().unwrap(), &page)
+        .unwrap();
+    let (still, _) = owner.forgets_in(&shop, "The owner's cat is Pepper.", &bus);
+    assert_eq!(still.unread, [TAXES, MESSAGES_CALLED]);
+    // Nor is it kept back when the list of the chats can't be read.
+    let run = owner.runs(Some(&shop), "Hello.");
+    let list = owner.config.scheduler.conversation.join("chats");
+    std::fs::write(list, b"unread").unwrap();
+    let words = [String::from(rent)];
+    let still = Still::of_run(&run.config, keys(), &words).unwrap();
+    assert_eq!(
+        (still.also_in, still.unread),
+        (named(""), named(PICKED_CALLED))
+    );
+}
+
+/// The owner's own forget, of what a chat remembers for itself, says in that
+/// chat which of those it reads still have it: nothing when none has, or it
+/// reads none.
+#[test]
+fn the_owners_own_forget_says_it_too() {
+    use hatchling_core::ui::{KeptOp, KeptResult};
+    let owner = owner("by-owner");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&owner.config).attach(std::sync::Arc::clone(&bus));
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    owner.has(Some(&taxes), "Hello.", "The owner pays 900 of rent.");
+    for (picks, kept, is_told) in [
+        (&[][..], "The owner's rent is 900 euros a month.", false),
+        (&[&*taxes], "The owner's cat is called Pepper.", false),
+        (&[&*taxes], "The owner's rent is 900 euros a month.", true),
+    ] {
+        owner.uses(&shop, picks);
+        let id = owner.runs(Some(&shop), "Hello.").keeps(kept);
+        let id = format!("{shop}/{id}");
+        let op = KeptOp::Forget { id };
+        let forgot = crate::memory_loop_report::handle(&owner.config, keys(), &op);
+        assert!(matches!(forgot, KeptResult::Forgotten { .. }));
+        let notices = bus.after(None).into_iter().filter_map(|event| {
+            let text = serde_json::to_string(&event.body).unwrap();
+            text.contains("You had something forgotten in this chat.")
+                .then_some(text)
+        });
+        let notices: Vec<String> = notices.collect();
+        assert_eq!(notices.len(), usize::from(is_told));
+        let is_its = |text: &String| text.contains(TAXES) && text.contains(&shop);
+        assert!(notices.iter().all(is_its));
+    }
+}
+
+/// `name` alone, or none when it's empty.
+fn named(name: &str) -> Vec<String> {
+    let name = (!name.is_empty()).then(|| name.to_owned());
+    name.into_iter().collect()
+}
+
+/// What an index has no room for is told by topic with the chat it's in, and
+/// that counts as something found there (#1494): in what the run did too.
+#[test]
+fn a_topic_of_a_picked_chat_names_it_and_is_noted() {
+    let owner = owner("topics");
+    let [taxes, shop] = ["Taxes", "Shop"].map(|title| owner.opens(title, SEPARATE));
+    owner.has(Some(&taxes), "Hello.", "Tax debt is paid in March.");
+    let run = owner.runs(Some(&shop), "Hello.");
+    for n in 0..60 {
+        run.keeps(&format!("Always answer rule number {n} of the owner's."));
+    }
+    let gets = |run: &Run| {
+        run.gets(&MemoryOp::RecallBudgeted {
+            tag: String::from(crate::memory_keep::RECALL_TAG),
+            index_bytes: 3072,
+            full_bytes: 0,
+            query: None,
+            id: None,
+        })
+    };
+    for picks in [&[][..], &[taxes.as_str()]] {
+        owner.uses(&shop, picks);
+        let got = gets(&owner.runs(Some(&shop), "Hello."));
+        let MemoryResult::Recalled {
+            from,
+            subjects_json,
+            ..
+        } = &got.result
+        else {
+            unreachable!("nothing recalled");
+        };
+        assert!(from.is_empty(), "one has a line: this shows nothing");
+        let topics = subjects_json.iter().map(|json| {
+            let topic: hatchling_memory::Subject = serde_json::from_str(json).unwrap();
+            topic
+        });
+        let theirs: Vec<_> = topics.filter(|topic| topic.chat.is_some()).collect();
+        let is_theirs = |topic: &hatchling_memory::Subject| {
+            topic.chat.as_deref() == Some(TAXES) && topic.count == 1
+        };
+        assert_eq!(theirs.len(), picks.len());
+        assert!(theirs.iter().all(is_theirs));
+        let looked: BTreeSet<String> = picks.iter().map(|id| (*id).to_owned()).collect();
+        assert_eq!(got.looked_in, looked);
+    }
+}
+
+/// A list that changes as what may be read is looked through has it looked
+/// through again, by what it says then; of one that goes on changing, nothing
+/// of another chat is given.
+#[test]
+fn what_was_taken_away_as_it_was_looked_at_isnt_given() {
+    let reads = |names: &[&str]| Reads {
+        places: names
+            .iter()
+            .map(|name| (Pick::All((*name).to_owned()), (*name).to_owned()))
+            .collect(),
+        ..Reads::default()
+    };
+    // What the list says each time it's read, and what's given in the end.
+    for (lists, given, times) in [
+        (vec![&["a", "b"][..], &["a", "b"]], &["a", "b"][..], 1),
+        (vec![&["a", "b"], &["a"], &["a"]], &["a"], 2),
+        (vec![&["a"], &[]], &[], 2),
+        (vec![&[]], &[], 1),
+        (vec![&["a"], &["b"], &["a"], &["b"]], &[], 4),
+    ] {
+        let read = std::cell::Cell::new(0);
+        let now = || {
+            let at = read.replace(read.get() + 1);
+            reads(lists.get(at).unwrap())
+        };
+        let mut looked = 0;
+        let (of, names) = as_listed(now, |reads: &mut Reads| {
+            looked += 1;
+            let names = reads.places.iter().map(|(_, name)| name.clone());
+            names.collect::<Vec<_>>()
+        });
+        assert_eq!(
+            (names.as_slice(), looked),
+            (named_all(given).as_slice(), times)
+        );
+        assert_eq!(of.places, reads(given).places);
+    }
+}
+
+fn named_all(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 /// What a pick gives keeps the standing it had: words that were pasted there
@@ -952,7 +1203,11 @@ fn a_card_names_what_a_run_can_also_read() {
         shown(&owner.runs(Some(&shop), "Hello.").config, keys())
     };
     assert_eq!(card(&[]), None);
-    assert_eq!(card(&[&taxes]).as_deref(), Some("the chat “Taxes”."));
+    let of_taxes = format!("the chat “Taxes”. {USED_BEFORE}");
+    assert_eq!(card(&[&taxes]).as_deref(), Some(of_taxes.as_str()));
+    // Taken away, what it knows from there may still be with it.
+    let none = format!("{NONE_NOW} {USED_BEFORE}");
+    assert_eq!(card(&[]).as_deref(), Some(none.as_str()));
     assert_eq!(
         card(&[USES_SHARED, &trip, LOCAL_CHAT]).map(|told| told.matches(';').count()),
         Some(2)
@@ -960,7 +1215,8 @@ fn a_card_names_what_a_run_can_also_read() {
     let run = owner.runs(Some(&shop), "Hello.");
     let list = owner.config.scheduler.conversation.join("chats");
     std::fs::write(list, b"unread").unwrap();
-    assert_eq!(shown(&run.config, keys()).as_deref(), Some(UNNAMED));
+    let unnamed = format!("{UNNAMED} {USED_BEFORE}");
+    assert_eq!(shown(&run.config, keys()).as_deref(), Some(&*unnamed));
 }
 
 /// Neither a chat's name nor how many it reads is told where what a run may

@@ -122,6 +122,8 @@ pub(crate) struct Given<'k> {
     reach: Reach,
     /// [`Self::asks_apart`].
     asks_apart: bool,
+    /// [`Self::used_others`].
+    used_others: bool,
 }
 
 impl std::fmt::Debug for Given<'_> {
@@ -136,7 +138,7 @@ impl<'k> Given<'k> {
     /// What a run for `request` is given if it starts now.
     pub(crate) fn now(config: &'k Config, keys: &'k dyn OpensStores, request: &RunRequest) -> Self {
         let (side, chat) = (request.side.clone(), request.chat);
-        let listed = reach_of(config, keys, side.as_deref(), chat);
+        let (listed, used_others) = listed(config, keys, side.as_deref(), chat);
         let reach = match request.past {
             Past::Shared | Past::Unknown => listed.clone(),
             // What it's given was said while its chat was separate, so it's
@@ -151,6 +153,7 @@ impl<'k> Given<'k> {
             chat,
             listed,
             asks_apart: request.past == Past::Unknown || reach.is_separate(),
+            used_others,
             reach,
         }
     }
@@ -159,6 +162,12 @@ impl<'k> Given<'k> {
     /// also when that isn't known, whatever its chat is now (#1494).
     pub(crate) const fn asks_apart(&self) -> bool {
         self.asks_apart
+    }
+
+    /// Whether it's the own run of a chat that reads others, or did before
+    /// (#1494): what it knows may be from them, whatever that chat is now.
+    pub(crate) const fn used_others(&self) -> bool {
+        self.used_others
     }
 
     /// What it reaches.
@@ -203,8 +212,19 @@ pub(crate) fn is_separate(config: &Config, keys: &dyn OpensStores, side: Option<
 /// says that it was deleted: it has no run of its own to come, and what it
 /// asked for goes on as it was approved.
 fn reach_of(config: &Config, keys: &dyn OpensStores, side: Option<&str>, chat: bool) -> Reach {
+    listed(config, keys, side, chat).0
+}
+
+/// [`reach_of`], and whether it's the own run of a chat that the list says
+/// reads others, or did before: of one it can't say, it may have.
+fn listed(
+    config: &Config,
+    keys: &dyn OpensStores,
+    side: Option<&str>,
+    chat: bool,
+) -> (Reach, bool) {
     let Some(side) = side else {
-        return Reach::Shared;
+        return (Reach::Shared, false);
     };
     let listed = ConversationStore::of(config, keys)
         .ok_or_else(|| String::from("no conversation is kept"))
@@ -213,10 +233,12 @@ fn reach_of(config: &Config, keys: &dyn OpensStores, side: Option<&str>, chat: b
         Ok(chats) => chats,
         Err(error) => {
             tracing::error!(%error, "what a side chat shares can't be read: its run is given nothing from outside it");
-            return Reach::Separate(Picks::default());
+            return (Reach::Separate(Picks::default()), chat);
         }
     };
-    reach_in(&chats, side, chat)
+    let mut its = chats.iter().filter(|listed| listed.id == side);
+    let used_others = its.all(|listed| listed.used_others || !listed.uses.is_empty());
+    (reach_in(&chats, side, chat), chat && used_others)
 }
 
 /// [`reach_of`], of the side chat `side`, as `chats`, the list, says.
