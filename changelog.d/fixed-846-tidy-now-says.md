@@ -1,0 +1,1 @@
+- **After "Tidy now", the Memory page says what the run did** ([#846](https://github.com/undergroundrap/hatchling/issues/846)). When the run had nothing to tell you in the chat, the open page went on showing the run before it until you opened it again.

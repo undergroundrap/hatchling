@@ -1,0 +1,1 @@
+- **When the Memory page says a memory couldn't be forgotten, it's still there to try again** ([#803](https://github.com/undergroundrap/hatchling/issues/803)). If the disk failed at one point of a forget, the memory was gone while the page said it wasn't, and its words weren't noted as ones not to learn again. Now nothing is removed when that happens.

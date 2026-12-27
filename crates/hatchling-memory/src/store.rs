@@ -706,7 +706,7 @@ impl MemoryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Io`] on failure.
+    /// Returns [`Error::Io`] on failure: nothing was removed then.
     pub fn remove(
         &self,
         principal: &MemoryPrincipal,
@@ -715,14 +715,26 @@ impl MemoryStore {
     ) -> Result<bool, Error> {
         let space = Self::space(principal, scope);
         let _changing = changing();
+        // Out of the index first, as in `remove_as_read`: an error says
+        // that nothing was removed. No index kept, there's nothing to take
+        // it out of: the next is built from what's there then, and so an
+        // item that can't be read is still removed.
+        let named = self
+            .kept_index(&space)?
+            .and_then(|entries| entries.into_iter().find(|entry| entry.id == *id));
+        if named.is_some() {
+            self.reindex(&space, id, None)?;
+        }
         let removed = match self.backing.remove(&space, id) {
             Ok(removed) => removed,
             Err(error) if gone_after(self.backing.as_ref(), &space, id, &error) => true,
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Some(Err(index)) = named.map(|entry| self.reindex(&space, id, Some(entry))) {
+                    tracing::error!(error = %index, memory_id = %id, "a memory not removed is out of the recall index");
+                }
+                return Err(error);
+            }
         };
-        if removed {
-            self.reindex(&space, id, None)?;
-        }
         if removed {
             tracing::info!(memory_id = %id, "removed memory item");
         }
@@ -948,6 +960,8 @@ mod tests {
         torn: std::sync::atomic::AtomicBool,
         /// Fails each remove before taking anything out.
         refusing: std::sync::atomic::AtomicBool,
+        /// Fails each write of an index.
+        full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Backing for Counted {
@@ -1015,6 +1029,11 @@ mod tests {
         }
 
         fn put_index(&self, space: &Space, bytes: &[u8]) -> Result<(), Error> {
+            if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("full"),
+                });
+            }
             self.index
                 .lock()
                 .unwrap()
@@ -1105,6 +1124,55 @@ mod tests {
             .unwrap();
         assert!(recalled.index.is_empty(), "{:?}", recalled.index);
         assert!(recalled.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An index that can't be written: the remove fails with the item still
+    /// there, so whoever is told so can ask again (#803). One that isn't
+    /// there keeps no item, readable or not, from being removed.
+    #[test]
+    fn an_item_stays_when_the_index_cant_be_written() {
+        let root = test_root("full");
+        let backing = Counted::default();
+        let full = std::sync::Arc::clone(&backing.full);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-full");
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let recall = Tag::from_str("recall").unwrap();
+        let [a, b, c] = ["kept-a", "kept-b", "kept-c"].map(|raw| MemoryId::from_str(raw).unwrap());
+        for id in [&a, &b] {
+            let from = KeptRecord::agent_words(None, None, None, 1);
+            let tags = std::slice::from_ref(&recall);
+            store
+                .keep(&p, &MemoryScope::User, id, "x", tags, from)
+                .unwrap();
+        }
+        let named = || {
+            let entries = store.index_of(&space).unwrap();
+            entries
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        full.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(store.remove(&p, &MemoryScope::User, &a).is_err());
+        assert!(
+            store
+                .recall(&p, &MemoryScope::User, &a, 5)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(named(), [a.clone(), b.clone()]);
+        // Nothing of it in the index, there's none to write.
+        assert!(!store.remove(&p, &MemoryScope::User, &c).unwrap());
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(store.remove(&p, &MemoryScope::User, &a).unwrap());
+        assert_eq!(named(), std::slice::from_ref(&b));
+        // An index of no known version, and an item that can't be read.
+        store.backing.put_index(&space, b"{}").unwrap();
+        store.backing.put(&space, &c, b"not an item").unwrap();
+        assert!(store.remove(&p, &MemoryScope::User, &c).unwrap());
+        assert_eq!(named(), [b]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

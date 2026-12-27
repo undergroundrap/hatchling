@@ -84,6 +84,8 @@ def main():
         sys.exit("it may read where a key is")
     if settings.get("disableAllHooks") is not True:
         sys.exit("hooks would run")
+    if any(settings.get(name) is not False for name in ("syncClaudeAiSkills", "syncClaudeAiPlugins")):
+        sys.exit("it would fetch what its account has at claude.ai")
     # Signed in, its configuration is the harness's: kept where it works.
     sessions = os.path.join(os.getcwd() if args.settings else config, ".sessions.json")
     known = json.load(open(sessions, encoding="utf-8")) if os.path.exists(sessions) else []
