@@ -449,7 +449,7 @@ pub trait Keeps {
     }
 
     /// What schedules said in the conversation `sent_in`, oldest first, when
-    /// it's the one open in the main chat (#1506).
+    /// it's the one open in the chat (#1506).
     fn schedules_said(&self, _sent_in: u64) -> Vec<Said> {
         Vec::new()
     }

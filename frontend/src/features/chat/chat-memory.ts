@@ -19,7 +19,7 @@ const CHOICES: readonly {
     readonly said: string;
 }[] = [
     { id: 'shared', label: 'Shared', said: 'Uses what Hatchling remembers. What you write here can be found from your other shared chats.' },
-    { id: 'separate', label: 'Separate', said: 'Knows nothing from outside this chat. What you write and what it remembers stay here. Schedules and follow-ups you ask for here answer in the main chat.' },
+    { id: 'separate', label: 'Separate', said: 'Knows nothing from outside this chat. What you write and what it remembers stay here. Schedules and follow-ups you ask for here answer here, without this chat’s memory.' },
 ];
 /** What the choice doesn't do, said wherever it's made. */
 const NOT_FILES = 'This keeps memory apart, not files or the sites you’re signed in to. All chats use the same computer and browser, so a file made in one can be opened in another.';

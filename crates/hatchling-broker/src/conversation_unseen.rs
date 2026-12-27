@@ -29,15 +29,17 @@
 //! - **A new conversation the owner starts** removes them with the rest. One
 //!   that starts because the conversation couldn't be read doesn't.
 //!
-//! The chat's own answers aren't here: the conversation keeps those.
+//! Each chat has its own (#1494), as a schedule is answered in the chat it was
+//! asked in. The chat's own answers aren't here: the conversation keeps those.
 
 use std::sync::{OnceLock, PoisonError};
 
+use hatchling_channel::LocalHub;
 use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
 use hatchling_scheduler::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Entries, STORE};
+use super::{ConversationStore, Entries, On, STORE};
 use crate::api_stream::Bus;
 
 /// The most kept.
@@ -73,7 +75,7 @@ pub const TOLD: &str =
 /// was lost has been said then.
 const NOTICE: u64 = u64::MAX;
 
-/// What was kept when the broker started.
+/// What was kept of the main chat's when the broker started.
 static AT_START: OnceLock<Unseen> = OnceLock::new();
 
 /// One thing said in the chat.
@@ -94,8 +96,9 @@ pub struct Said {
     /// ([`crate::outside_reads`]): one kept before that was noted may.
     #[serde(default = "may")]
     pub from_outside: bool,
-    /// Whether it was asked for in a side chat, or that isn't known: the main
-    /// chat's run is never given what was said in one.
+    /// Whether it's of another chat or another time than the runs of the one
+    /// it's said in, or that isn't known: then it's shown there, and given to
+    /// no run.
     #[serde(default = "may")]
     pub aside: bool,
 }
@@ -106,12 +109,23 @@ impl Said {
         says(&self.text) || self.asked.as_deref().is_some_and(says)
     }
 
-    /// Whether a run of the main chat may be told of it at `now`: not a notice
-    /// of Hatchling's own, nor one asked for in a side chat, nor one past its
-    /// week.
+    /// Whether a run of the chat it was said in may be told of it at `now`:
+    /// not a notice of Hatchling's own, nor one said there `aside`, nor one
+    /// past its week.
     fn is_for_a_run(&self, now: Timestamp) -> bool {
         !self.notice && !self.aside && !is_past(self, now)
     }
+}
+
+/// The chats whose schedules' words a forget reaches.
+#[derive(Debug, Clone, Copy)]
+pub enum ToldIn<'a> {
+    /// Every one: what the owner wrote in any goes.
+    Every,
+    /// The main one, and each that shares what's remembered.
+    Sharing,
+    /// This side chat alone: what's forgotten is its own (WO-082).
+    Chat(&'a str),
 }
 
 /// What isn't known may be.
@@ -283,48 +297,119 @@ impl ConversationStore<'_> {
         Ok(told)
     }
 
-    /// Lets go of those told that `says` the owner has forgotten: one that
-    /// can't be read goes too. One no app is known to have been sent yet is
-    /// still shown, but isn't kept after that.
+    /// Lets go of those told, in the chats `of`, that `says` the owner has
+    /// forgotten: one that can't be read goes too. One no app is known to have
+    /// been sent yet is still shown, but isn't kept after that. Whether some
+    /// were left, in the chats that aren't `of` those: not what they say.
     ///
     /// # Errors
     ///
-    /// Why they can't all be let go.
-    pub fn forget_told(&self, says: impl Fn(&str) -> bool) -> Result<(), String> {
+    /// Why they can't all be let go: each chat's was tried.
+    pub fn forget_told(&self, of: ToldIn<'_>, says: impl Fn(&str) -> bool) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.install()?;
-        let mut list = Self::told_list(&vault)?;
+        let has_any = |vault: &Entries<'_>| -> Result<bool, String> {
+            Ok(!Self::told_list(vault)?.kept.is_empty()
+                || !Self::unseen_list(vault)?.kept.is_empty())
+        };
+        let all = Self::side_ids(&vault);
+        let (mut went, sides, mut is_left) = match of {
+            // With the main chat's or the others' not read, some may be left.
+            ToldIn::Chat(id) => (
+                Ok(()),
+                vec![id.to_owned()],
+                all.is_err() || has_any(&vault).unwrap_or(true),
+            ),
+            ToldIn::Every => (Self::forget_told_in(&vault, &says), all.clone()?, false),
+            ToldIn::Sharing => (
+                Self::forget_told_in(&vault, &says),
+                Self::sharing_ids(&vault)?,
+                false,
+            ),
+        };
+        for id in all.iter().flatten().filter(|id| !sides.contains(id)) {
+            let theirs = Entries {
+                side: Some(id),
+                ..self.install()?
+            };
+            is_left |= has_any(&theirs).unwrap_or(true);
+        }
+        for id in &sides {
+            let theirs = Entries {
+                side: Some(id),
+                ..self.install()?
+            };
+            let gone = Self::forget_told_in(&theirs, &says);
+            went = went.and(gone);
+        }
+        went.map(|()| is_left)
+    }
+
+    /// [`Self::forget_told`], of the chat of `vault`.
+    fn forget_told_in(vault: &Entries<'_>, says: impl Fn(&str) -> bool) -> Result<(), String> {
+        let mut list = Self::told_list(vault)?;
         let before = list.kept.len();
         let mut gone = Vec::new();
         list.kept.retain(|(_, slot)| {
-            let is_kept = Self::read_whole::<Said>(&vault, &told_entry(*slot))
+            let is_kept = Self::read_whole::<Said>(vault, &told_entry(*slot))
                 .is_ok_and(|said| said.is_some_and(|said| !said.says(&says)));
             if !is_kept {
                 gone.push(*slot);
             }
             is_kept
         });
-        let unseen = Self::unseen_list(&vault)?.kept.into_iter();
+        let unseen = Self::unseen_list(vault)?.kept.into_iter();
         let forgotten: Vec<u64> = unseen
             .filter(|(number, slot)| {
                 list.forgotten.contains(number)
-                    || Self::read_whole::<Said>(&vault, &entry(*slot))
+                    || Self::read_whole::<Said>(vault, &entry(*slot))
                         .map_or(true, |said| said.is_some_and(|said| said.says(&says)))
             })
             .map(|(number, _)| number)
             .collect();
         if list.kept.len() != before || list.forgotten != forgotten {
             list.forgotten = forgotten;
-            Self::write_json(&vault, TOLD_LIST, &list)?;
+            Self::write_json(vault, TOLD_LIST, &list)?;
         }
         gone.into_iter()
-            .try_for_each(|slot| Self::remove_side(&vault, &told_entry(slot)))
+            .try_for_each(|slot| Self::remove_side(vault, &told_entry(slot)))
     }
 
-    /// What schedules said in the conversation open now, oldest first (#1506):
-    /// what no app was sent yet, and what one was, as long as it's kept.
-    /// Hatchling's own notices aren't among them, nor what was asked for in a
-    /// side chat, nor what the owner had forgotten since.
+    /// Has what schedules said in the chat of `vault` until now given to no
+    /// run (WO-082): it's shown all the same. Whether one could have been
+    /// given any of it.
+    pub(super) fn set_said_aside(vault: &Entries<'_>) -> Result<bool, String> {
+        let now = Timestamp::now();
+        let told = Self::told_list(vault)?.kept.into_iter();
+        let unseen = Self::unseen_list(vault)?.kept.into_iter();
+        let names = told
+            .map(|(_, slot)| told_entry(slot))
+            .chain(unseen.map(|(_, slot)| entry(slot)));
+        let mut any = false;
+        for name in names {
+            // One that never reads is given to none already.
+            let Some(Ok(mut said)) = Self::read_json::<Said>(vault, &name)? else {
+                continue;
+            };
+            any |= said.is_for_a_run(now);
+            if !said.aside {
+                said.aside = true;
+                Self::write_json(vault, &name, &said)?;
+            }
+        }
+        Ok(any)
+    }
+
+    /// [`Self::set_said_aside`], of this chat.
+    pub(super) fn sets_said_aside(&self) -> Result<bool, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::set_said_aside(&self.vault()?)
+    }
+
+    /// What schedules said in the chat's conversation open now, oldest first
+    /// (#1506): what no app was sent yet, and what one was, as long as it's
+    /// kept. Hatchling's own notices aren't among them, nor what was said there
+    /// aside ([`Said::aside`]), nor what the owner had forgotten since.
     ///
     /// # Errors
     ///
@@ -332,7 +417,7 @@ impl ConversationStore<'_> {
     /// none of it is given.
     pub fn schedules_said(&self) -> Result<Vec<Said>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.install()?;
+        let vault = self.vault()?;
         let forgotten = Self::read_whole::<Told>(&vault, TOLD_LIST)?
             .unwrap_or_default()
             .forgotten;
@@ -363,8 +448,38 @@ impl ConversationStore<'_> {
     /// Why it can't be kept.
     pub fn hold_unseen(&self, said: &Said) -> Result<u64, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.install()?;
-        let mut list = Self::unseen_list(&vault)?;
+        Self::hold_in(&self.vault()?, said)
+    }
+
+    /// [`Self::hold_unseen`], in the chat of `hub`: nothing is kept of one that
+    /// was deleted. In a side chat, its runs are given it only if that's known
+    /// to be kept as it was when this was asked for, separate or not, as
+    /// `asked_apart` says: a chat's words don't cross with its setting, either
+    /// way (WO-082).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::hold_unseen`], and when the chat is gone.
+    pub(crate) fn hold_unseen_in(
+        &self,
+        hub: &LocalHub,
+        mut said: Said,
+        asked_apart: Option<bool>,
+    ) -> Result<u64, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        if hub.is_closed() {
+            return Err(String::from("the chat was deleted"));
+        }
+        if let Some(id) = &self.side {
+            let is_apart = Self::is_apart(&self.install()?, id);
+            said.aside = is_apart.is_none() || is_apart != asked_apart;
+        }
+        Self::hold_in(&self.vault()?, &said)
+    }
+
+    /// [`Self::hold_unseen`], in the chat of `vault`, the store locked.
+    fn hold_in(vault: &Entries<'_>, said: &Said) -> Result<u64, String> {
+        let mut list = Self::unseen_list(vault)?;
         let slot = list
             .free()
             .ok_or_else(|| String::from("no slot is free for what's said in the chat"))?;
@@ -372,20 +487,20 @@ impl ConversationStore<'_> {
         list.next = number.saturating_add(1);
         // It before the list names it: a stop between the two leaves nothing
         // named that isn't there, and its sender sends it again.
-        Self::write_json(&vault, &entry(slot), said)?;
+        Self::write_json(vault, &entry(slot), said)?;
         list.kept.push((number, slot));
         let oldest = (list.kept.len() > MOST_UNSEEN).then(|| list.kept.remove(0));
         if oldest.is_some() {
             list.lost = list.lost.saturating_add(1);
         }
-        Self::write_json(&vault, LIST, &list)?;
+        Self::write_json(vault, LIST, &list)?;
         if let Some((number, slot)) = oldest {
             tracing::warn!(
                 number,
                 "the oldest message no app was sent is let go: {MOST_UNSEEN} are kept"
             );
             // Named no more: its slot is used again all the same.
-            if let Err(error) = Self::remove_side(&vault, &entry(slot)) {
+            if let Err(error) = Self::remove_side(vault, &entry(slot)) {
                 tracing::warn!(%error, "a message let go is still in its slot");
             }
         }
@@ -400,7 +515,7 @@ impl ConversationStore<'_> {
     /// Why the list can't be read.
     pub fn unseen(&self) -> Result<Unseen, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.install()?;
+        let vault = self.vault()?;
         let mut list = Self::unseen_list(&vault)?;
         let mut unseen = Unseen {
             said: Vec::new(),
@@ -444,27 +559,47 @@ impl ConversationStore<'_> {
     ///
     /// Why they can't be settled: they're kept as they were.
     pub fn seen(&self, numbers: &[u64]) -> Result<(), String> {
-        self.settle(numbers, true)
+        self.settle(|| true, numbers, true)
     }
 
-    /// Lets go of those numbered in `numbers`, which weren't said after all.
+    /// Settles those that `hub`, the chat's, was told a client was sent
+    /// ([`Self::seen`]). Nothing of a chat that was deleted.
     ///
     /// # Errors
     ///
-    /// Why they can't be let go: they're kept.
-    pub fn unsaid(&self, numbers: &[u64]) -> Result<(), String> {
-        self.settle(numbers, false)
+    /// As [`Self::seen`].
+    pub fn seen_in(&self, hub: &LocalHub) -> Result<(), String> {
+        self.settle(|| !hub.is_closed(), &hub.take_reached(), true)
+    }
+
+    /// Lets go of the one numbered `number` of the chat of `hub`, which wasn't
+    /// said after all.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be let go: it's kept.
+    pub fn unsaid(&self, hub: &LocalHub, number: u64) -> Result<(), String> {
+        self.settle(|| !hub.is_closed(), &[number], false)
     }
 
     /// Lets go of those numbered in `numbers`, the answers among them kept
-    /// as told when an app was `sent` them. One let go for a newer one isn't
-    /// lost after all; any other that's gone already is fine.
-    fn settle(&self, numbers: &[u64], sent: bool) -> Result<(), String> {
+    /// as told when an app was `sent` them, if the chat is `there` with the
+    /// store locked. One let go for a newer one isn't lost after all; any other
+    /// that's gone already is fine.
+    fn settle(
+        &self,
+        there: impl FnOnce() -> bool,
+        numbers: &[u64],
+        sent: bool,
+    ) -> Result<(), String> {
         if numbers.is_empty() {
             return Ok(());
         }
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.install()?;
+        if !there() {
+            return Ok(());
+        }
+        let vault = self.vault()?;
         let mut list = Self::unseen_list(&vault)?;
         let (gone, kept): (Vec<_>, Vec<_>) = list
             .kept
@@ -502,25 +637,31 @@ impl ConversationStore<'_> {
     }
 }
 
-/// Reads what `store` kept, once, as the broker starts.
-pub(super) fn read_at_start(store: &ConversationStore<'_>) {
-    let unseen = store
+/// What `store` has kept of what no app was sent, and of what one was: nothing
+/// when that can't be read.
+pub(super) fn read(store: &ConversationStore<'_>) -> Unseen {
+    store
         .unseen()
         .inspect_err(|error| tracing::warn!(%error, "what no app was sent can't be read"))
-        .unwrap_or_default();
-    let _ = AT_START.set(unseen);
+        .unwrap_or_default()
 }
 
-/// Shows the app what was kept at the start.
+/// Reads what the main chat's `store` kept, once, as the broker starts.
+pub(super) fn read_at_start(store: &ConversationStore<'_>) {
+    let _ = AT_START.set(read(store));
+}
+
+/// Shows the app what was kept of the main chat's at the start.
 pub(super) fn show_at_start(bus: &Bus) {
     if let Some(unseen) = AT_START.get() {
         show(bus, unseen);
     }
 }
 
-/// Shows the app `unseen` on the local chat, under a notice that says so,
-/// each as of when it was said, and let go once an app is sent it.
-pub fn show(bus: &Bus, unseen: &Unseen) {
+/// Shows the app `unseen` in the chat `on`, under a notice that says so, each
+/// as of when it was said, and let go once an app is sent it.
+pub(super) fn show<'a>(on: impl Into<On<'a>>, unseen: &Unseen) {
+    let on = on.into();
     if !unseen.told.is_empty() {
         let notice = Said {
             at: Timestamp::now().to_string(),
@@ -532,14 +673,14 @@ pub fn show(bus: &Bus, unseen: &Unseen) {
             aside: true,
         };
         for said in std::iter::once(&notice).chain(&unseen.told) {
-            show_one(bus, said, None);
+            show_one(on, said, None);
         }
     }
     // One delivered as the broker started is on the stream already.
     let left: Vec<(u64, &Said)> = unseen
         .said
         .iter()
-        .filter(|(number, _)| !bus.holds(*number))
+        .filter(|(number, _)| !on.bus.holds(on.chat, *number))
         .map(|(number, said)| (*number, said))
         .collect();
     if left.is_empty() && unseen.lost == 0 {
@@ -560,19 +701,19 @@ pub fn show(bus: &Bus, unseen: &Unseen) {
         aside: true,
     };
     for (number, said) in std::iter::once((NOTICE, &notice)).chain(left) {
-        show_one(bus, said, Some(number));
+        show_one(on, said, Some(number));
     }
 }
 
-/// Shows the app `said` on the local chat, let go as `number` once an app is
+/// Shows the app `said` in the chat `on`, let go as `number` once an app is
 /// sent it.
-fn show_one(bus: &Bus, said: &Said, number: Option<u64>) {
+fn show_one(on: On<'_>, said: &Said, number: Option<u64>) {
     match crate::approval::random_hex("msg-") {
         Ok(message_id) => {
-            bus.push_kept(
+            on.bus.push_kept(
                 said.at.clone(),
                 UiEventBody::ChatMessage(ChatMessage {
-                    chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+                    chat_id: on.chat.to_owned(),
                     message_id,
                     author: if said.notice {
                         ChatAuthor::System

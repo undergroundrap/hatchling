@@ -49,6 +49,7 @@ use crate::approvals::{
     Approvals, DECIDE_SECS, Proposal, Refusal, Requested, State, UNWAITED_DECIDE_SECS,
 };
 use crate::config::OwnMemory;
+use crate::schedule_ops::SideAsk;
 
 /// What an approved activation runs: the broker's own record of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,9 +260,19 @@ struct Chats {
     /// The one each request was asked in, for those of the ledger's that
     /// were asked in one.
     asked: BTreeMap<String, String>,
-    /// The tasks among [`Self::tasks`], and the requests among
-    /// [`Self::asked`], of one kept separate as it was asked (WO-082).
+    /// The tasks among [`Self::tasks`] and [`Self::later`], and the requests
+    /// among [`Self::asked`] and [`Self::from`], of one kept separate as it was
+    /// asked (WO-082).
     apart: BTreeSet<String>,
+    /// The one that each task of what a chat had done later is of (#1494): that
+    /// goes on without the chat, and asks in the main one then.
+    later: BTreeMap<String, String>,
+    /// The one that each request of such a task is of which was asked in the
+    /// main chat: what it asks for is that chat's all the same.
+    from: BTreeMap<String, String>,
+    /// Whether which there are couldn't be read: one that isn't among them may
+    /// be there.
+    unread: bool,
 }
 
 impl Chats {
@@ -271,14 +282,26 @@ impl Chats {
             tasks: BTreeMap::new(),
             asked: BTreeMap::new(),
             apart: BTreeSet::new(),
+            later: BTreeMap::new(),
+            from: BTreeMap::new(),
+            unread: false,
         }
     }
 
     /// Side chat `id` isn't there any more: what was asked in it.
     fn forget(&mut self, id: &str) -> Vec<String> {
         self.live.remove(id);
+        let later = &self.later;
+        self.tasks
+            .retain(|task, chat| chat != id || !later.contains_key(task));
         let asked = self.asked.iter().filter(|(_, chat)| *chat == id);
         asked.map(|(request, _)| request.clone()).collect()
+    }
+
+    /// The side chat that what `task` asks for is of, and that it's asked in,
+    /// unless that isn't there.
+    fn of(&self, task: &str) -> Option<&String> {
+        self.tasks.get(task).or_else(|| self.later.get(task))
     }
 }
 
@@ -294,6 +317,7 @@ impl Drop for AsksIn {
         let mut chats = self.board.chats();
         chats.tasks.remove(&self.task);
         chats.apart.remove(&self.task);
+        chats.later.remove(&self.task);
     }
 }
 
@@ -509,6 +533,30 @@ impl Board {
         }
     }
 
+    /// [`Self::of_chat`], for a run that `chat` had done later (#1494), and
+    /// whether it's asked there: when that chat isn't there, and once it's
+    /// deleted, it's asked in the main chat, and noted as `chat`'s all the same.
+    #[must_use]
+    pub fn of_later(self: &Arc<Self>, task: &str, chat: &str) -> (AsksIn, bool) {
+        let mut chats = self.chats();
+        let is_there = chats.live.contains(chat);
+        chats.later.insert(task.to_owned(), chat.to_owned());
+        if is_there {
+            chats.tasks.insert(task.to_owned(), chat.to_owned());
+        }
+        drop(chats);
+        let asks = AsksIn {
+            board: Arc::clone(self),
+            task: task.to_owned(),
+        };
+        (asks, is_there)
+    }
+
+    /// Whether which side chats there are is `unread`, as the broker starts.
+    pub(crate) fn chats_unread(&self, unread: bool) {
+        self.chats().unread = unread;
+    }
+
     /// Whether a card of the kind `tool` asks for waits for the owner at `now`
     /// (#1507), or of any kind with `None`: one asked in the side chat `chat`,
     /// or outside every side chat with none.
@@ -545,9 +593,13 @@ impl Board {
         self.chats().asked.get(id).cloned()
     }
 
-    /// The side chat the session of `task` asks from: none for the main one.
-    fn asks_from(&self, task: &str) -> Option<String> {
-        self.chats().tasks.get(task).cloned()
+    /// The side chat that what request `id` asks to have done later is of, and
+    /// whether that was kept separate: the one it was asked in, or that the
+    /// main chat asked it for (#1494). None for the main chat's own.
+    fn origin(&self, id: &str) -> Option<(String, bool)> {
+        let chats = self.chats();
+        let chat = chats.asked.get(id).or_else(|| chats.from.get(id))?;
+        Some((chat.clone(), chats.apart.contains(id)))
     }
 
     /// Notes which chat `card` was asked in, and says it on the card.
@@ -559,27 +611,38 @@ impl Board {
             .map(|request| request.task);
         let mut chats = self.chats();
         let Some((task, chat)) = task.and_then(|task| {
-            let chat = chats.tasks.get(&task)?.clone();
+            let chat = chats.of(&task)?.clone();
             Some((task, chat))
         }) else {
             return true;
         };
         let live = chats.live.contains(&chat);
-        // No more of these than the ledger has requests.
-        chats.asked.retain(|id, _| self.approvals.get(id).is_some());
         let Chats {
             tasks,
             asked,
             apart,
+            later,
+            from,
             ..
         } = &mut *chats;
-        apart.retain(|of| tasks.contains_key(of) || asked.contains_key(of));
-        if apart.contains(&task) {
-            apart.insert(card.confirmation_id.clone());
+        // No more of these than the ledger has requests.
+        for of in [&mut *asked, &mut *from] {
+            of.retain(|id, _| self.approvals.get(id).is_some());
         }
-        chats
-            .asked
-            .insert(card.confirmation_id.clone(), chat.clone());
+        apart.retain(|of| {
+            [&*tasks, &*later, &*asked, &*from]
+                .iter()
+                .any(|known| known.contains_key(of))
+        });
+        let id = card.confirmation_id.clone();
+        if apart.contains(&task) {
+            apart.insert(id.clone());
+        }
+        if !tasks.contains_key(&task) {
+            from.insert(id, chat);
+            return true;
+        }
+        asked.insert(id, chat.clone());
         drop(chats);
         card.chat_id = Some(chat);
         live
@@ -947,7 +1010,10 @@ impl Board {
                     grants: grants.to_vec(),
                     script: None,
                 }),
-                action: json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
+                action: self.answered_in(
+                    json!({ "format": 1, "op": "schedule.create", "when": when, "task": task, "grants": grants }),
+                    asking,
+                ),
                 fingerprint: self.in_separate(
                     json!({ "op": "schedule.create", "when": when, "task": task }),
                     asking,
@@ -987,7 +1053,7 @@ impl Board {
                 code: false,
             });
             let fields = fields.into_iter().chain(given);
-            let fields = fields.chain(self.elsewhere(asking)).collect();
+            let fields = fields.chain(self.answers_there(asking)).collect();
             self.publish(schedule_card(&requested, "Schedule this?", fields));
         }
         Ok(requested)
@@ -999,7 +1065,7 @@ impl Board {
     /// told that they refused it, nor is that one told of another's.
     fn in_separate(&self, mut effect: serde_json::Value, asking: &str) -> serde_json::Value {
         let chats = self.chats();
-        let chat = chats.tasks.get(asking);
+        let chat = chats.of(asking);
         let chat = chat.filter(|_| chats.apart.contains(asking)).cloned();
         drop(chats);
         if let (Some(chat), Some(fields)) = (chat, effect.as_object_mut()) {
@@ -1008,13 +1074,45 @@ impl Board {
         effect
     }
 
+    /// `action`, scheduled work that session task `asking` asks for, with the
+    /// side chat it's answered in, when it's one, or that it's of when that
+    /// isn't there: a yes is for that chat (#1494).
+    fn answered_in(&self, mut action: serde_json::Value, asking: &str) -> serde_json::Value {
+        let named = if self.is_from_elsewhere(asking) {
+            "asked_in"
+        } else {
+            "answers_in"
+        };
+        let chat = self.chats().of(asking).cloned();
+        if let (Some(chat), Some(fields)) = (chat, action.as_object_mut()) {
+            fields.insert(String::from(named), json!(chat));
+        }
+        action
+    }
+
+    /// Whether what session task `asking` asks for is of a side chat that isn't
+    /// there, and so is asked in the main one.
+    fn is_from_elsewhere(&self, asking: &str) -> bool {
+        let chats = self.chats();
+        chats.later.contains_key(asking) && !chats.tasks.contains_key(asking)
+    }
+
     /// What the card of scheduled work that session task `asking` asks for
     /// says of where it answers: nothing in the main chat, and in a side
-    /// chat (WO-078) that it isn't there.
-    fn elsewhere(&self, asking: &str) -> Option<ConfirmationField> {
-        self.asks_from(asking).map(|_| ConfirmationField {
-            label: String::from("Where it answers"),
-            value: String::from("In your main chat, not in this one."),
+    /// chat (#1494) that it's there. The card names that chat. Of one that
+    /// isn't there, the main chat's card says that it's from there.
+    fn answers_there(&self, asking: &str) -> Option<ConfirmationField> {
+        let (label, value) = if self.is_from_elsewhere(asking) {
+            let is_unread = self.chats().unread;
+            let from = if is_unread { FROM_UNREAD } else { FROM_DELETED };
+            ("Where it's from", from)
+        } else {
+            self.chats().of(asking)?;
+            ("Where it answers", "In the side chat that asks for it.")
+        };
+        Some(ConfirmationField {
+            label: String::from(label),
+            value: String::from(value),
             source: FieldSource::Broker,
             code: false,
         })
@@ -1045,7 +1143,7 @@ impl Board {
                     grants: grants.clone(),
                     script: Some(ask.script.clone()),
                 }),
-                action: script_action(ask, &grants),
+                action: self.answered_in(script_action(ask, &grants), asking),
                 fingerprint: self.in_separate(
                     json!({
                         "op": "schedule.script",
@@ -1064,7 +1162,7 @@ impl Board {
         if requested.new {
             let mut fields = crate::script_proposal::fields(ask);
             // Beside when it runs, above the script: that may be long.
-            fields.splice(1..1, self.elsewhere(asking));
+            fields.splice(1..1, self.answers_there(asking));
             self.publish(schedule_card(
                 &requested,
                 "Run this script on a schedule?",
@@ -1372,46 +1470,56 @@ impl Board {
             .approvals
             .get(id)
             .and_then(|request| request.kept().map(<[usize]>::to_vec));
-        let apart = self.chats().apart.contains(id);
+        let (apart, unread, from) = {
+            let chats = self.chats();
+            let apart = chats.apart.contains(id);
+            // The main chat asked it for a separate one: it's that one's.
+            let from = chats.from.get(id).filter(|_| apart).cloned();
+            (apart, chats.unread, from)
+        };
         if let (Some(card), Some(path)) = (card, path) {
             let decided_at = Timestamp::from_second(now)
                 .unwrap_or_else(|_| Timestamp::now())
                 .to_string();
-            crate::decisions::record(
-                &path,
-                &DecisionRecord {
-                    confirmation_id: card.confirmation_id,
-                    chat_id: card
-                        .chat_id
-                        .filter(|chat| chat != crate::api_ops::LOCAL_CHAT),
-                    summary: card.summary,
-                    // A batch's items are kept in its record as fields,
-                    // each named by its place (WO-055): what was decided,
-                    // whole.
-                    fields: card
-                        .fields
-                        .into_iter()
-                        .map(recorded)
-                        .chain(card.items.into_iter().zip(1_usize..).flat_map(|(item, n)| {
-                            // One the owner skipped says so (slice 3).
-                            let skipped =
-                                kept.as_ref().is_some_and(|kept| !kept.contains(&(n - 1)));
-                            let named = if skipped {
-                                format!("Memory {n}, skipped")
-                            } else {
-                                format!("Memory {n}")
-                            };
-                            item.fields.into_iter().map(move |field| ConfirmationField {
-                                label: format!("{named}: {}", field.label),
-                                ..field
-                            })
-                        }))
-                        .collect(),
-                    decision,
-                    decided_at,
-                    apart,
-                },
-            );
+            let is_gone = from.is_some() && !unread;
+            let decided = DecisionRecord {
+                confirmation_id: card.confirmation_id,
+                chat_id: from
+                    .or(card.chat_id)
+                    .filter(|chat| chat != crate::api_ops::LOCAL_CHAT),
+                summary: card.summary,
+                // A batch's items are kept in its record as fields,
+                // each named by its place (WO-055): what was decided,
+                // whole.
+                fields: card
+                    .fields
+                    .into_iter()
+                    .map(recorded)
+                    .chain(card.items.into_iter().zip(1_usize..).flat_map(|(item, n)| {
+                        // One the owner skipped says so (slice 3).
+                        let skipped = kept.as_ref().is_some_and(|kept| !kept.contains(&(n - 1)));
+                        let named = if skipped {
+                            format!("Memory {n}, skipped")
+                        } else {
+                            format!("Memory {n}")
+                        };
+                        item.fields.into_iter().map(move |field| ConfirmationField {
+                            label: format!("{named}: {}", field.label),
+                            ..field
+                        })
+                    }))
+                    .collect(),
+                decision,
+                decided_at,
+                apart,
+            };
+            // That chat's words went with it: none comes after.
+            let decided = if is_gone {
+                crate::decisions::without_words(&decided)
+            } else {
+                decided
+            };
+            crate::decisions::record(&path, &decided);
         }
     }
 
@@ -1450,8 +1558,18 @@ impl Board {
 }
 
 /// What the card of scheduled work that a separate chat asks for says of what
-/// it runs with (WO-082).
-const ONLY_WHATS_HERE: &str = "Only what's written here. This chat is kept separate, so nothing remembered in it is given to it.";
+/// it runs with (WO-082). Not that its chat is separate: by now it may share,
+/// or be gone.
+const ONLY_WHATS_HERE: &str =
+    "Only what's written here. Nothing remembered in any chat is given to it.";
+
+/// Where scheduled work is from that a deleted side chat's run asks for in the
+/// main chat (#1494).
+const FROM_DELETED: &str =
+    "From a side chat you deleted, by work you had scheduled there. It answers in the main chat.";
+
+/// The same, when whether the chat is there isn't known.
+const FROM_UNREAD: &str = "From a side chat, by work you had scheduled there. Your list of side chats can't be read, so it's asked here. It answers in that chat once that can be read, and in the main chat until then.";
 
 /// The card that puts scheduled work, `requested`, to the owner: what it
 /// asks, and its `fields`.
@@ -2156,14 +2274,14 @@ pub fn run_approved(
         }
         Approved::Schedule(asked) => {
             let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
+            let origin = board.origin(id);
+            let asked_in = origin.as_ref().map(|(chat, apart)| SideAsk {
+                chat,
+                apart: *apart,
+            });
             return settled(
                 claim,
-                crate::schedule_proposals::create_asked(
-                    (config, key),
-                    &asked,
-                    board.asked_in(id).as_deref(),
-                    at,
-                ),
+                crate::schedule_proposals::create_asked((config, key), &asked, asked_in, at),
             );
         }
         // Not the worker's: refused above, before the claim.

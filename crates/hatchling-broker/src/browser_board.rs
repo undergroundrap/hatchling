@@ -217,10 +217,12 @@ impl BrowserBoard {
 
     /// The browser `session_id`, which begins, is shown in the chat `chat_id`
     /// (WO-078): the first thing said of it names no chat.
-    pub(crate) fn shown_in(&self, session_id: &str, chat_id: &str) {
+    /// It `goes_on` without that chat when it's of a run the chat had done
+    /// later (#1494).
+    pub(crate) fn shown_in(&self, session_id: &str, chat_id: &str, goes_on: bool) {
         let bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(bus) = bus.as_ref() {
-            bus.browser_in(session_id, chat_id);
+            bus.browser_in(session_id, chat_id, goes_on);
         }
     }
 

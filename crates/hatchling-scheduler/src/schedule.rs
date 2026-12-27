@@ -240,8 +240,8 @@ impl Creator {
 
 /// The side chat a schedule was asked in (WO-078).
 ///
-/// Its answers go to the main chat, whichever it was asked in. Once that chat
-/// is deleted they say so, by its name: nothing else is left of it by then.
+/// It's answered there (#1494). Once that chat is deleted its answers go to the
+/// main chat and say so, by its name: nothing else is left of it by then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedIn {
     /// The chat's id.
@@ -249,6 +249,11 @@ pub struct AskedIn {
     /// What the owner called it, once it was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<String>,
+    /// Whether the chat was kept separate as this was asked (WO-082): what
+    /// that says of the chat is given to no run there once it shares. Not
+    /// known of a schedule stored before that was noted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<bool>,
 }
 
 impl AskedIn {
@@ -407,10 +412,10 @@ impl Schedule {
             .map_or(self.task.as_str(), |script| script.name.as_str())
     }
 
-    /// The channel its answers go to, and whether it was asked for in a side
-    /// chat.
-    pub(crate) fn answers_to(&self) -> (&str, bool) {
-        (&self.channel, self.asked_in.is_some())
+    /// The channel its answers go to, and the side chat it was asked in, if in
+    /// one.
+    pub(crate) fn answers_to(&self) -> (&str, Option<&AskedIn>) {
+        (&self.channel, self.asked_in.as_ref())
     }
 
     /// Makes `words` what its owner is shown it by.

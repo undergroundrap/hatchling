@@ -106,11 +106,11 @@ type Start = readonly [
     title: string,
     said: string
 ];
-const SEPARATE_START: Start = ['Kept to itself', 'Hatchling isn’t given anything from your other chats or its memory here. What you ask it to remember stays in this chat, and goes when you delete it. Files and calls are in the main chat, and what you schedule here answers there, without this chat’s memory. All chats use the same computer and browser.'];
+const SEPARATE_START: Start = ['Kept to itself', 'Hatchling isn’t given anything from your other chats or its memory here. What you ask it to remember stays in this chat, and goes when you delete it. What you schedule here answers here, without this chat’s memory. Files and calls are in the main chat. All chats use the same computer and browser.'];
 export function sideChatStart(ctx: AppContext): Start {
     return ctx.sideChats?.sharing(ctx.ui.chatId) === 'separate' ? SEPARATE_START : SHARED_START;
 }
-const SHARED_START: Start = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept, but for those kept separate. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
+const SHARED_START: Start = ['A conversation of its own', 'It starts with nothing said in your other chats. Hatchling has what it remembers here, and can look up what you wrote in the others while your messages are kept, but for those kept separate. What you tell it about yourself here may be remembered at once. It doesn’t look back over this chat later, so ask it to remember what matters. What you schedule here answers here. Files and calls are in the main chat.'];
 /** The list's own place in the panel, connected to Hatchling: what it says when it has no chat to show, or couldn't be read. */
 export function sideChatsNote(ctx: AppContext, hasChats: boolean): HTMLElement | null {
     const list = ctx.sideChats?.list();
