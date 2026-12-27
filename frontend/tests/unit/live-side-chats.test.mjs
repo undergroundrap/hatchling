@@ -138,6 +138,112 @@ test('what a chat shares is set as it’s opened and later, and a word the app d
     assert.deepEqual((await does(live.port.share('chat-taxes', 'separate'), { result: 'renamed', chat: TAXES })).did.ok, false);
     assert.equal(live.port.sharing('chat-taxes'), 'shared');
 });
+/** One kept separate that may use others (#1494). */
+const TRIP = { chat_id: 'chat-trip', title: 'Trip', opened_at: 1790000200, memory: 'separate' };
+const answers = live => async (doing, answered) => {
+    await flush();
+    const { op } = live.asked().at(-1).action;
+    await live.outcome(live.asked().at(-1), answered);
+    return { op, did: await doing };
+};
+test('a separate chat is let use others, and what’s said is what the broker made of it (#1494)', async () => {
+    const live = await stand(TAXES, GARDEN, TRIP);
+    const does = answers(live);
+    const set = (uses, chat, more = {}) => does(live.port.share('chat-trip', 'separate', uses), { result: 'memory_set', chat: { ...TRIP, ...chat }, ...more });
+    const some = await set(['shared', 'main', 'chat-garden'], { uses: ['shared', 'local', 'chat-garden'], used_others: true });
+    assert.deepEqual(some, { op: { op: 'set_memory', chat_id: 'chat-trip', memory: 'separate', uses: ['shared', 'local', 'chat-garden'] }, did: { ok: true, message: 'This chat is separate now, and may use your shared chats, the main chat and “Garden”, from your next message.', id: 'chat-trip' } });
+    assert.deepEqual(live.port.uses('chat-trip'), ['shared', 'main', 'chat-garden']);
+    assert.deepEqual(['main', 'chat-garden', 'shared', 'chat-taxes'].map(id => live.port.usedBy(id)), [['chat-trip'], ['chat-trip'], ['chat-trip'], []]);
+    assert.deepEqual(['chat-trip', 'chat-taxes', 'main'].map(id => live.port.usedOthers(id)), [true, false, false]);
+    assert.deepEqual(['shared', 'main', 'chat-taxes', 'chat-gone'].map(id => live.port.called(id)), ['your shared chats', 'the main chat', '“Taxes”', 'a chat that’s gone']);
+    // Asked for two, and it's one the broker has: that one is said.
+    assert.match((await set(['chat-taxes', 'chat-garden'], { uses: ['chat-taxes'], used_others: true })).did.message, /may use “Taxes”, from/u);
+    // With none, the ones it had go, and what it took over isn't said to.
+    const none = await set([], { used_others: true });
+    assert.deepEqual([none.op, none.did.message], [{ op: 'set_memory', chat_id: 'chat-trip', memory: 'separate' }, 'This chat is separate now, and uses no other, from your next message. What it remembered from another stays in it.']);
+    assert.deepEqual([live.port.uses('chat-trip'), live.port.uses('chat-gone'), live.port.usedOthers('chat-trip')], [[], [], true]);
+    // Shared, it uses none, whatever it did.
+    assert.equal((await set([], { memory: 'shared', used_others: true })).did.message, 'This chat is shared now, and the agent starts afresh in it. What was kept in it before stays in it.');
+    // Many are counted.
+    const many = Array.from({ length: 5 }, (_, at) => `chat-gone-${at}`);
+    assert.match((await set(many, { uses: many })).did.message, /may use a chat that’s gone, a chat that’s gone, a chat that’s gone and 2 more, from/u);
+});
+test('a chat made separate, or deleted, goes out of what the others use, and which is said (#1494)', async () => {
+    const uses = { ...TRIP, uses: ['chat-taxes', 'chat-garden'], used_others: true }, work = { ...TRIP, chat_id: 'chat-work', title: 'Work', uses: ['chat-garden'], used_others: true };
+    const live = await stand(TAXES, GARDEN, uses, work);
+    assert.deepEqual(live.port.usedBy('chat-garden'), ['chat-work', 'chat-trip']);
+    const { did } = await answers(live)(live.port.share('chat-garden', 'separate'), { result: 'memory_set', chat: { ...GARDEN, memory: 'separate' }, left: ['chat-trip', 'chat-work'] });
+    assert.equal(did.message, 'This chat is separate now, from your next message. “Trip” and “Work” can’t use it any more.');
+    // Known here at once, before the list is read again.
+    assert.deepEqual(['chat-trip', 'chat-work', 'chat-garden', 'chat-taxes'].map(id => live.port.uses(id)), [['chat-taxes'], [], [], []]);
+    await live.do({ type: 'chat.delete', id: 'chat-taxes' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-taxes' }));
+    assert.deepEqual([live.port.uses('chat-trip'), live.port.usedBy('chat-taxes')], [[], []]);
+});
+test('a pick that can’t be is said in the broker’s words, and the list is read again; a lost answer says nothing is known (#1494)', async () => {
+    for (const reason of ['no_such_pick', 'pick_uses_others', 'is_picked', 'unknown']) {
+        const live = await stand(TAXES, TRIP);
+        const { did } = await answers(live)(live.port.share('chat-trip', 'separate', ['chat-taxes']), { result: 'refused', reason, said: `No: ${reason}.` });
+        assert.deepEqual(did, { ok: false, message: `No: ${reason}.` });
+        assert.deepEqual([live.asked('list').length, live.port.uses('chat-trip')], [2, []]);
+    }
+    const live = await stand(TAXES, TRIP);
+    const { did } = await answers(live)(live.port.share('chat-trip', 'separate', ['chat-taxes']), { result: 'refused', reason: 'failed', said: 'Not kept.' });
+    assert.deepEqual([did.message, live.asked('list').length], ['Not kept.', 1]);
+    const lost = live.port.share('chat-trip', 'separate', ['chat-taxes']);
+    await flush();
+    live.transport.handlers.closed();
+    assert.deepEqual(await lost, { ok: false, message: 'The connection closed before Hatchling answered. It may still have been received.' });
+    assert.deepEqual([live.port.uses('chat-trip'), live.port.isUnsure('chat-trip'), live.port.isUnsure('chat-taxes')], [[], true, false]);
+    // Till the list, read again, says what came of it: one that can't be read doesn't.
+    live.adapter.chatSession.reconnect();
+    live.transport.open();
+    await live.outcome(live.asked('list').at(-1), { result: 'refused', reason: 'unreadable', said: 'No.' });
+    assert.equal(live.port.isUnsure('chat-trip'), true);
+    void live.port.refresh();
+    await live.list(TAXES, TRIP);
+    assert.equal(live.port.isUnsure('chat-trip'), false);
+    // Asked again and answered, it's known too.
+    const again = live.port.share('chat-trip', 'separate', []);
+    await flush();
+    live.transport.handlers.closed();
+    await again;
+    live.adapter.chatSession.reconnect();
+    live.transport.open();
+    await answers(live)(live.port.share('chat-trip', 'separate', []), { result: 'memory_set', chat: TRIP });
+    assert.equal(live.port.isUnsure('chat-trip'), false);
+});
+test('what a run was given from other chats is said by their names as they are now, and of one that’s gone, that (#1494)', async () => {
+    const live = await stand();
+    const answered = (run, more) => {
+        live.said('local', `m-${run}`, { run });
+        live.ran(run, more);
+    };
+    const line = run => live.state().messages.find(({ id }) => id === `m-${run}:trail`).text;
+    const rows = run => live.state().threads.find(({ id }) => id === `${run}:summary`).lanes[0].rows.filter(({ title }) => title === 'Was given something from other chats').map(({ subtitle }) => subtitle);
+    answered('some', { looked_in: ['chat-taxes', 'local', 'shared'], tools: [{ tool: 'memory_recall', done: 1, asked: 0, refused: 0, failed: 0 }], said: 1 });
+    // The list isn't read yet, so nothing is known to be gone.
+    assert.deepEqual(rows('some'), ['a side chat, the main chat and your shared chats']);
+    await live.list(TAXES, { ...GARDEN, title: 'Taxes' });
+    assert.deepEqual(rows('some'), ['“Taxes”, the main chat and your shared chats']);
+    assert.equal(line('some'), 'Used: Looked in your memory, given 1 earlier message of yours. Given something from “Taxes”, the main chat and your shared chats.');
+    // Two of one name are both named, and the line counts what it has no room for.
+    answered('many', { looked_in: ['chat-taxes', 'chat-garden', 'local', 'shared', 'chat-none'], thinking_off: 1 });
+    assert.deepEqual(rows('many'), ['“Taxes”, “Taxes”, the main chat, your shared chats and a chat that’s gone']);
+    assert.equal(line('many'), 'Used no tools. Written with thinking off. Given something from “Taxes”, “Taxes”, the main chat and 2 more.');
+    assert.equal(live.state().threads.find(({ id }) => id === 'many:summary').summary, 'Used no tools, and was given something from other chats.');
+    // Its name changes, and it goes: so does what's said.
+    live.changed();
+    await live.list({ ...TAXES, title: 'Money' });
+    assert.deepEqual([rows('some'), line('some')], [['“Money”, the main chat and your shared chats'], 'Used: Looked in your memory, given 1 earlier message of yours. Given something from “Money”, the main chat and your shared chats.']);
+    live.changed();
+    await live.list();
+    assert.deepEqual(rows('some'), ['a chat that’s gone, the main chat and your shared chats']);
+    // Of no other chat, nothing is said.
+    for (const [run, more] of [['none', {}], ['empty', { looked_in: [] }]]) {
+        answered(run, more);
+        assert.deepEqual([rows(run), line(run)], [[], 'Used no tools: this answer came from the model alone.']);
+    }
+});
 test('a list on its way from before the owner’s own change isn’t taken for another device’s', async () => {
     const live = await stand(TAXES);
     void live.port.refresh();

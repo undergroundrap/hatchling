@@ -34,6 +34,13 @@ export function calledChat(chats: readonly {
 }
 /** What a side chat shares: what Hatchling remembers for all chats, or nothing from outside it (WO-082). */
 export type ChatSharing = 'shared' | 'separate';
+/** What the chats that share have between them, as a separate chat may use it (#1494): what's remembered for all of them, and what the owner wrote in each. No chat has this id. */
+export const SHARED_CHATS = 'shared';
+/** `names` in a sentence, `most` of them by name and how many more there are. */
+export function inWords(names: readonly string[], most = 3): string {
+    const said = names.length > most ? [...names.slice(0, most), `${names.length - most} more`] : names;
+    return said.length < 2 ? said.join('') : `${said.slice(0, -1).join(', ')} and ${said.slice(-1).join('')}`;
+}
 /** A schedule that answers in a side chat (#1494): what it's called, and when it runs, in words. */
 export interface AnswersHere {
     readonly id: string;
@@ -52,8 +59,18 @@ export interface SideChatsPort {
     sharing(chatId: string): ChatSharing | null;
     /** Opens one, `memory` being what it shares from its first message on. */
     open(title: string, memory: ChatSharing): Promise<CommandResult>;
-    /** Sets what the side chat `chatId` shares: a run going in it is stopped. */
-    share(chatId: string, memory: ChatSharing): Promise<CommandResult>;
+    /** Sets what the side chat `chatId` shares, and what else one kept separate may use: a run going in it is stopped. */
+    share(chatId: string, memory: ChatSharing, uses?: readonly string[]): Promise<CommandResult>;
+    /** Whether the answer to the last `share` of the side chat `chatId` was lost, and the list wasn't read again since: it may have been done. */
+    isUnsure(chatId: string): boolean;
+    /** What else the side chat `chatId` may use (#1494): chats by their ids, and `SHARED_CHATS`. None of the main chat, and of one that shares. */
+    uses(chatId: string): readonly string[];
+    /** The side chats that may use `chatId`, a chat or `SHARED_CHATS`, by their ids. */
+    usedBy(chatId: string): readonly string[];
+    /** Whether the side chat `chatId` ever used another: what it remembers may be from there. */
+    usedOthers(chatId: string): boolean;
+    /** What a chat, or `SHARED_CHATS`, is called in a sentence: one that isn't there any more, as that. */
+    called(chatId: string): string;
     /** The schedules that answer in the side chat `chatId`, as the list was last read: null when that isn't known. */
     schedules(chatId: string): readonly AnswersHere[] | null;
     /** Deletes the side chat `chatId`, and cancels those of its schedules that `cancel` names. Any other stays, and brings the chat back as it next answers. */
