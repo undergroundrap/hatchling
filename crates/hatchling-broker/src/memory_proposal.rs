@@ -168,6 +168,26 @@ impl Unfit {
 ///
 /// [`Unfit`] when it isn't to be put to the owner.
 pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
+    let checked = check_as_kept(asked, now_secs)?;
+    if matches!(checked.kind, MemoryKind::Guidance | MemoryKind::Work)
+        && (checked.why.is_none() || checked.how_to_apply.is_none())
+    {
+        return Err(Unfit::Said(String::from(
+            "guidance and facts about work say why and how_to_apply, in the owner's terms",
+        )));
+    }
+    Ok(checked)
+}
+
+/// [`check`], but for the reasons that guidance and facts about work say.
+///
+/// One that's kept already may have none, the owner's own or one kept without
+/// what they didn't say (#1514), and is corrected as it is.
+///
+/// # Errors
+///
+/// As [`check`]'s.
+pub fn check_as_kept(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     let content = asked.content.trim();
     if let Some(unseen) = [
         Some(content),
@@ -197,13 +217,6 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     };
     let why = reason(asked.why, "why")?;
     let how_to_apply = reason(asked.how_to_apply, "how_to_apply")?;
-    if matches!(kind, MemoryKind::Guidance | MemoryKind::Work)
-        && (why.is_none() || how_to_apply.is_none())
-    {
-        return Err(said(
-            "guidance and facts about work say why and how_to_apply, in the owner's terms",
-        ));
-    }
     let description = described(asked.description)?;
     for text in [
         Some(content),

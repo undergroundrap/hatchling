@@ -976,15 +976,15 @@ fn memory<'a>(said: &str, facts: &Facts<'a>) -> Option<&'a (String, MemoryItem)>
     facts.given.memories.get(&said.parse::<Handle>().ok()?)
 }
 
-/// `asked`, through the proposal check and the owner's refusals.
+/// `checked`, what the proposal check made of a claim, through the owner's
+/// refusals.
 fn proposal_of(
-    asked: &Asked<'_>,
+    checked: Result<crate::memory_proposal::Checked, Unfit>,
     facts: &Facts<'_>,
 ) -> Result<crate::memory_proposal::Checked, Dropped> {
-    let proposal =
-        crate::memory_proposal::check(asked, facts.now).map_err(|unfit| match unfit {
-            Unfit::Words | Unfit::Said(_) | Unfit::Dated(_) => Dropped::Unfit,
-        })?;
+    let proposal = checked.map_err(|unfit| match unfit {
+        Unfit::Words | Unfit::Said(_) | Unfit::Dated(_) => Dropped::Unfit,
+    })?;
     if [&proposal.why, &proposal.how_to_apply]
         .into_iter()
         .flatten()
@@ -1071,7 +1071,8 @@ fn judge_correct(
         absence: record.is_some_and(|record| record.absence),
         supersedes: None,
     };
-    let mut proposal = match proposal_of(&asked, facts) {
+    let checked = crate::memory_proposal::check_as_kept(&asked, facts.now);
+    let mut proposal = match proposal_of(checked, facts) {
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
@@ -1126,7 +1127,8 @@ fn judge_keep(
     if !supports(&quoted, asked.content) {
         return (Verdict::Drop(Dropped::Unsupported), None);
     }
-    let proposal = match proposal_of(asked, facts) {
+    let checked = crate::memory_proposal::check(asked, facts.now);
+    let proposal = match proposal_of(checked, facts) {
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
