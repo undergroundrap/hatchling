@@ -327,6 +327,7 @@ pub mod vault_keyring;
 pub mod vault_ops;
 pub mod version;
 pub mod voice;
+pub mod waiting_files;
 pub mod web_ops;
 pub mod windows_seal;
 pub mod windows_setup;

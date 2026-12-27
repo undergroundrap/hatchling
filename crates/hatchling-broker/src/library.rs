@@ -521,7 +521,7 @@ fn is_removed(removed: &[Removed]) -> bool {
 }
 
 /// How many chunks `bytes` are kept in.
-fn chunks_of(bytes: u64) -> u64 {
+pub(crate) fn chunks_of(bytes: u64) -> u64 {
     bytes.div_ceil(u64::try_from(CHUNK_BYTES).unwrap_or(u64::MAX))
 }
 
@@ -536,7 +536,7 @@ fn list_chunk_name(id: &str, chunk: u64) -> String {
 }
 
 /// `bytes` as lowercase hex.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     crate::approval::hex_token("", bytes)
 }
 
@@ -547,7 +547,7 @@ fn is_kept_at(kept_at: &str) -> bool {
 }
 
 /// Whether `id` is one the broker gives: 64 lowercase hex digits.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     id.len() == 64
         && id
             .bytes()
@@ -625,7 +625,7 @@ fn held(index: &[KeptItem]) -> (u64, u64) {
 
 /// Writes `parts`, back to back, as the chunks of item `id`'s bytes,
 /// each named by `name`: every chunk whole but the last.
-fn put_run(
+pub(crate) fn put_run(
     vault: &SealedVault<'_>,
     id: &str,
     parts: &[&[u8]],
@@ -1424,7 +1424,7 @@ impl<'k> Library<'k> {
     /// chunk can't be read, or holds less than its place. A chunk holding
     /// more is read only to its place; the hashes say whether it was
     /// whole.
-    fn read_run(
+    pub(crate) fn read_run(
         vault: &SealedVault<'_>,
         id: &str,
         from: u64,
