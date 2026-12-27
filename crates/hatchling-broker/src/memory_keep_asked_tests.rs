@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use hatchling_channel::{ChannelId, LocalHub, Message, OutputGate, SenderId};
 use hatchling_core::MemoryResult;
 use hatchling_core::ui::{
     KeptFrom, KeptOp, KeptResult, ReviewItem, ReviewOp, ReviewResult, ReviewState,
@@ -31,6 +32,8 @@ struct Chat {
     dir: std::path::PathBuf,
     bus: Arc<crate::api_stream::Bus>,
     name: String,
+    /// Where the owner's messages wait for its runs.
+    hub: LocalHub,
 }
 
 impl Chat {
@@ -60,6 +63,7 @@ impl Chat {
             dir,
             bus,
             name: name.to_owned(),
+            hub: LocalHub::new(OutputGate::disabled()),
         }
     }
 
@@ -91,7 +95,25 @@ impl Chat {
                 held: &held,
             },
         );
+        crate::follow_ups::began(&cell, &self.hub, self.hub.conversation());
         cell
+    }
+
+    /// The owner sends `text` while a run works: it waits for that.
+    fn sends_more(&self, text: &str) {
+        let _ = self.hub.inject(Message {
+            sender: SenderId(String::from("owner")),
+            channel: ChannelId::local(),
+            text: text.to_owned(),
+        });
+    }
+
+    /// What becomes of `asked` when the run in `cell` proposes it, its last.
+    fn ends_with(&self, cell: &str, asked: &Asked<'_>) -> Became {
+        let became = Became::of(self.proposes(cell, asked));
+        let _ = crate::conversation_taint::ended(cell);
+        let _ = crate::follow_ups::ended(cell);
+        became
     }
 
     /// What the run in `cell` is told as it asks to keep `asked`.
@@ -115,9 +137,7 @@ impl Chat {
     /// became of it.
     fn asks(&self, run: &str, message: &str, proposal: &str) -> Became {
         let cell = self.sends(run, message);
-        let became = Became::of(self.proposes(&cell, &Asked::about_owner(proposal)));
-        let _ = crate::conversation_taint::ended(&cell);
-        became
+        self.ends_with(&cell, &Asked::about_owner(proposal))
     }
 
     fn kept(&self) -> Vec<MemoryItem> {
@@ -243,7 +263,7 @@ fn asked_for_in_so_many_words_the_owners_sentence_is_kept_and_none_of_the_runs()
     assert_eq!(told.len(), 1);
     let (text, named) = told.first().unwrap();
     let expected = format!(
-        "Remembered: “{SUPPLIER}” The agent is given it from now on. These are your own words. You asked for them to be remembered, so they're kept at once, though this conversation read something from outside. If it's wrong, forget it here or on the Memory page."
+        "Remembered: “{SUPPLIER}” The agent is given it from now on. This is from your message, word for word. You asked for it to be remembered, so it's kept at once, though this conversation read something from outside. If it's wrong, forget it here or on the Memory page."
     );
     assert_eq!(*text, expected);
     assert_eq!(*named, Some(format!("user/{}", item.id)));
@@ -415,20 +435,13 @@ fn asked_for_twice_it_is_kept_once() {
     assert_eq!(chat.waiting(), [POISONED]);
 }
 
-/// Each thing that has it wait: it isn't meant for good, was taken back since,
-/// may go against guidance the owner approved, or is in place of a memory.
+/// Each thing that has it wait: it isn't meant for good, may go against guidance the owner approved, or is in place of a memory.
 #[test]
 fn asked_for_it_waits_when_code_can_not_be_sure() {
     let chat = Chat::new("unsure");
     let its = "The owner's flour supplier is Miller & Sons.";
     let until = "My flour supplier is Miller & Sons until Friday, please remember that.";
     assert_eq!(chat.asks("until", until, its), Became::Waits);
-    // Taken back in a message the run was given since.
-    let cell = chat.sends("since", SUPPLIER);
-    crate::conversation_taint::given(&cell, "Scrap that.");
-    let became = Became::of(chat.proposes(&cell, &Asked::about_owner(its)));
-    let _ = crate::conversation_taint::ended(&cell);
-    assert_eq!(became, Became::Waits, "taken back");
     // Of a fact they approved nothing is said, of guidance it is.
     chat.approves(MemoryKind::Owner, "The owner's flour mill is Miller's.");
     let hall = "Please remember that the hall is called Miller Hall.";
@@ -484,28 +497,24 @@ fn asked_for_beside_a_secret_or_an_idea_it_waits() {
     assert_eq!(chat.asks("now", SUPPLIER, its), Became::theirs(SUPPLIER));
 }
 
-/// A message of theirs that the run wasn't given yet may take it back, so it
-/// waits; and not for one sent after that was given.
+/// Any message since may take it back, whatever it says: one that still waits
+/// for the run, and one it was given. So does a run nobody knows of.
 #[test]
-fn asked_for_with_a_message_still_to_come_it_waits() {
+fn asked_for_with_a_message_after_it_it_waits() {
     let chat = Chat::new("unheard");
     let its = Asked::about_owner("The owner's flour supplier is called Miller & Sons.");
     let cell = chat.sends("one", SUPPLIER);
-    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
-    crate::follow_ups::began(&cell, &hub, hub.conversation());
-    let _ = hub.inject(hatchling_channel::Message {
-        sender: hatchling_channel::SenderId(String::from("owner")),
-        channel: hatchling_channel::ChannelId::local(),
-        text: String::from("Now book a table."),
-    });
-    assert_eq!(Became::of(chat.proposes(&cell, &its)), Became::Waits);
-    for more in crate::follow_ups::more(&cell) {
-        crate::conversation_taint::given(&cell, &more);
-    }
+    chat.sends_more("Now book a table.");
     let became = Became::of(chat.proposes(&cell, &its));
+    assert_eq!(became, Became::Waits, "it waits still");
+    assert_eq!(crate::follow_ups::more(&cell).len(), 1);
+    assert_eq!(chat.hub.queued(), 0);
+    assert_eq!(chat.ends_with(&cell, &its), Became::Waits, "it was given");
+    let cell = chat.sends("two", SUPPLIER);
     let _ = crate::follow_ups::ended(&cell);
-    let _ = crate::conversation_taint::ended(&cell);
-    assert_eq!(became, Became::theirs(SUPPLIER));
+    assert_eq!(chat.ends_with(&cell, &its), Became::Waits, "not in flight");
+    let cell = chat.sends("three", SUPPLIER);
+    assert_eq!(chat.ends_with(&cell, &its), Became::theirs(SUPPLIER));
 }
 
 /// Kept, what asked for the same before is decided and leaves the Memory page.
@@ -545,8 +554,9 @@ fn asked_for_and_forgotten_nothing_that_says_it_is_left() {
     }
 }
 
-/// What the owner has forgotten while a run works may be what its message asks
-/// for: it keeps nothing of that message from then on. The next one's does.
+/// What the owner has forgotten or corrects while a run works may be what its
+/// message asks for: it keeps nothing of that message from then on. The next
+/// one's does. It's noted as it starts, so also when there's nothing to remove.
 #[test]
 fn asked_for_and_something_forgotten_meanwhile_it_waits() {
     let chat = Chat::new("meanwhile");
@@ -559,7 +569,29 @@ fn asked_for_and_something_forgotten_meanwhile_it_waits() {
         let _ = crate::said::forget_messages(&chat.config, chat.key, &[], &[], &all);
     };
     let refused = || crate::memory_refused::refuse_logged(&owners, place, "The oven is new.");
-    let forgets: [(&str, &dyn Fn()); 2] = [("messages", &messages), ("refused", &refused)];
+    let gone = || {
+        let id = format!("user/kept-{:064x}", 1517);
+        let forgot = super::handle_kept_op(&chat.config, &KeptOp::Forget { id });
+        assert_eq!(forgot, KeptResult::NotFound);
+    };
+    let corrected = || {
+        let of = |op: &KeptOp| crate::memory_loop_report::handle(&chat.config, chat.key, op);
+        let KeptResult::Document { text, version } = of(&KeptOp::Document) else {
+            unreachable!("no document");
+        };
+        let saved = of(&KeptOp::SaveDocument {
+            text,
+            version,
+            confirm: true,
+        });
+        assert!(matches!(saved, KeptResult::Saved { .. }));
+    };
+    let forgets: [(&str, &dyn Fn()); 4] = [
+        ("messages", &messages),
+        ("refused", &refused),
+        ("gone", &gone),
+        ("corrected", &corrected),
+    ];
     for (run, forget) in forgets {
         let cell = chat.sends(run, bay);
         forget();

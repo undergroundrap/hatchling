@@ -496,10 +496,10 @@ fn words(text: &str) -> HashSet<String> {
 pub struct InRun {
     /// The messages it was given to answer, and those before them.
     had: Vec<String>,
-    /// The message it answers, when that's the owner's own words beyond doubt,
-    /// and those it was given since: what they ask to be remembered is looked
-    /// for there ([`crate::memory_asked`]).
-    answering: Option<(String, Vec<String>)>,
+    /// The message it answers, when nothing says that it may not be all the
+    /// owner's own words: what they ask to be remembered is looked for there
+    /// ([`crate::memory_asked`]).
+    answering: Option<String>,
     /// The numbers its own messages are kept by, and whether each asks to
     /// forget something.
     pub(crate) sent: Vec<(u64, bool)>,
@@ -525,28 +525,19 @@ impl InRun {
         while self.had.iter().map(String::len).sum::<usize>() > MOST_HAD {
             self.had.remove(0);
         }
-        let Some((_, since)) = &mut self.answering else {
-            return;
-        };
-        since.push(text.to_owned());
-        // What isn't held may take the first back, so that one counts no more.
-        if since.iter().map(String::len).sum::<usize>() > MOST_HAD {
-            self.answering = None;
-        }
     }
 
     /// It answers `text`, a message of the owner's that nothing says may not be
     /// all theirs: not held when it looks so by itself ([`others_words`]).
     pub fn answers(&mut self, text: &str) {
-        self.answering = (!others_words(text)).then(|| (text.to_owned(), Vec::new()));
+        self.answering = (!others_words(text)).then(|| text.to_owned());
     }
 
-    /// The message it answers, when it's the owner's own words beyond doubt,
-    /// and those it was given since.
+    /// The message it answers, when nothing says that it may not be all the
+    /// owner's own words.
     #[must_use]
-    pub fn answering(&self) -> Option<(&str, &[String])> {
-        let (text, since) = self.answering.as_ref()?;
-        Some((text, since))
+    pub fn answering(&self) -> Option<&str> {
+        self.answering.as_deref()
     }
 
     /// Of each of `messages`, whether it was given what it says already, but

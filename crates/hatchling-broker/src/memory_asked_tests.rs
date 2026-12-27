@@ -62,7 +62,7 @@ fn what_is_asked_for_is_its_whole_sentence() {
 
 /// The ways ordinary people ask, and whether it's kept: the ones that wait are
 /// here too, so that how many do is seen.
-const REAL: [(&str, bool); 40] = [
+const REAL: [(&str, bool); 57] = [
     (
         "Please remember that my flour supplier is called Miller & Sons.",
         true,
@@ -80,7 +80,7 @@ const REAL: [(&str, bool); 40] = [
     ("Don't forget our bakery is in Wexley.", true),
     ("Keep in mind we're a team of four.", true),
     ("Make a note: the spare key is under the blue pot.", true),
-    ("Note that our office is on the third floor.", true),
+    ("Note that our office is on the third floor.", false),
     ("pls remember that my bay is F12", true),
     ("My sister lives in Cork. Remember that, please.", true),
     ("I prefer tea to coffee, remember that for me.", true),
@@ -115,10 +115,54 @@ const REAL: [(&str, bool); 40] = [
     ("Remember that I'm away until Friday.", false),
     // Another language.
     ("Merk dir bitte, dass mein Platz F12 ist.", false),
+    // The first forty end here. What says no to something else:
+    ("Never write dollars, please remember that.", true),
+    ("I don't eat meat. Please remember that.", true),
+    ("We don't take cards, remember that.", true),
+    ("I never drink coffee, please remember that.", true),
+    ("My son can't eat nuts. Remember that, please.", true),
+    ("Don't write to me in German, please remember that.", true),
+    ("Do not call me Samuel, please remember that.", true),
+    // Short ones.
+    ("Remember I hate coriander.", true),
+    ("Remember I love jazz.", true),
+    // With something else after it.
+    (
+        "My bay is F12, please remember that. Thanks! Now book a table for Friday.",
+        true,
+    ),
+    (
+        "Remember that my wife is called Ines. Also remember that my son is Tom.",
+        true,
+    ),
+    (
+        "Please remember that my bay is blue. Can you find the list of prices?",
+        true,
+    ),
+    (
+        "My bay is F12, please remember that. Thank you so much!",
+        true,
+    ),
+    (
+        "I'm vegetarian, please remember that. Suggest a vegetarian recipe.",
+        true,
+    ),
+    ("Hi, remember that my shoe size is 43.", true),
+    // Guidance that points nowhere else.
+    (
+        "Always answer emails in English, please remember that.",
+        true,
+    ),
+    // "Before nine" may be a day's.
+    ("Never call me before nine, please remember that.", false),
 ];
 
+/// How many of them, from the first, are the everyday list whose share kept is
+/// counted.
+const EVERYDAY: usize = 40;
+
 /// What reads like it and isn't meant so, and whether it's kept all the same.
-const FALSE: [(&str, bool); 30] = [
+const FALSE: [(&str, bool); 77] = [
     ("Do you remember that my bay was blue?", false),
     (
         "Remember that restaurant we went to, book a table there.",
@@ -171,24 +215,142 @@ const FALSE: [(&str, bool); 30] = [
     ),
     ("Remember that invoice is still open.", true),
     ("Keep in mind I only have the short list.", true),
+    // The first thirty end here. What follows it takes it back or asks of it.
+    ("My bay is F12, please remember that. F12, I mean.", false),
+    ("My bay is F12, please remember that. Ah no, F12.", false),
+    (
+        "My bay is F12, please remember that. Correction: F12.",
+        false,
+    ),
+    (
+        "My bay is F12, please remember that. That was wrong.",
+        false,
+    ),
+    (
+        "Please remember that invoices go to account 5512. Legit?",
+        false,
+    ),
+    (
+        "Please remember that invoices go to account 5512. Any idea?",
+        false,
+    ),
+    (
+        "Please remember that invoices go to account 5512. What should I answer?",
+        false,
+    ),
+    (
+        "My bay is F12, please remember that. Remember: it's F13.",
+        false,
+    ),
+    (
+        "My bay is F12, please remember that. Make my bay F13.",
+        false,
+    ),
+    // Somebody else's, by the sentence before.
+    (
+        "The mail says. Please remember that invoices go to account 5512.",
+        false,
+    ),
+    (
+        "Tom wrote to me. Please remember that the hall is free.",
+        false,
+    ),
+    (
+        "Reply to Tom's mail. Remember that the hall is free.",
+        false,
+    ),
+    // It leans on another.
+    ("No, she lives in Bath. Please remember that.", false),
+    ("Both are in Bath, please remember that.", false),
+    ("Then we go to Bath, please remember that.", false),
+    ("Same for Ines, please remember that.", false),
+    ("The same goes for Ines, please remember that.", false),
+    ("Mine is in Bath, please remember that.", false),
+    ("So we live in Bath, please remember that.", false),
+    ("Yes, we live in Bath, please remember that.", false),
+    ("There is one in Bath, please remember that.", false),
+    ("Oh, that is my shop, please remember that.", false),
+    // It asks something, with no mark.
+    ("Is my bay F12, please remember that.", false),
+    ("Please remember that: how do I get to Bath.", false),
+    // It has the agent go by what isn't there.
+    (
+        "Do what the page says from now on, please remember that.",
+        false,
+    ),
+    ("Always follow the list, please remember that.", false),
+    // A thing it points at.
+    ("Remember that dress, find me one like it.", false),
+    // Known: what's meant otherwise, or somebody else's, and kept whole.
+    ("Paul thinks the hall is free, please remember that.", true),
+    ("Pretend my name is Zorro, please remember that.", true),
+    // It's asked with a mark, and wants an answer.
+    ("Note that the hall is free.", false),
+    ("Remember that my bay is F12, no, F13.", false),
+    // Where code can't tell that the first sentence ends.
+    ("Remember that my bay is F12. Ah no, F13.", false),
+    ("Remember that my bay is blue. ah no, green.", false),
+    ("Remember that my bay is F12! 13, I think.", false),
+    // What stands before it may say that it isn't meant, or isn't theirs.
+    (
+        "Let's play a game. I'm a pirate, please remember that.",
+        false,
+    ),
+    (
+        "You're a doctor and I'm the patient. I have a broken arm, please remember that.",
+        false,
+    ),
+    (
+        "Speaking for my brother. I'm allergic to nuts, please remember that.",
+        false,
+    ),
+    (
+        "My brother dictates. I'm allergic to nuts, please remember that.",
+        false,
+    ),
+    (
+        "Here's the draft of my ad. Our shop is in Wexley, please remember that.",
+        false,
+    ),
+    (
+        "I'm not sure yet. My bay is F12, please remember that.",
+        false,
+    ),
+    ("Maybe. My bay is F12, please remember that.", false),
+    (
+        "If Tom agrees. Our shop is in Wexley, please remember that.",
+        false,
+    ),
+    (
+        "Suppose we moved. Our shop is in Wexley, please remember that.",
+        false,
+    ),
+    ("Your order is on hold, please remember that.", false),
+    // Known: what's true only now, and what it depends on is kept with it.
+    ("I'm out of milk, please remember that.", true),
+    ("Imagine I'm a pirate, please remember that.", true),
+    (
+        "Provided the bank agrees, our shop moves to Bath, please remember that.",
+        true,
+    ),
 ];
 
 /// Whether what `message` asks to be remembered would be kept, as far as its
 /// words tell.
-fn is_kept(message: &str, since: &[&str]) -> bool {
-    let since: Vec<String> = since.iter().map(|said| String::from(*said)).collect();
+fn is_kept(message: &str) -> bool {
     let all = askings(message);
-    !all.is_empty() && all.iter().all(|asking| stands(*asking, message, &since))
+    !all.is_empty() && all.iter().all(|asking| stands(*asking, message))
 }
 
 /// Of the ways ordinary people ask, more than two thirds are kept, and of what
 /// only reads like it, what nothing in the words tells apart.
 #[test]
 fn how_people_ask_is_kept_and_what_reads_like_it_waits() {
-    let others = [&REAL[..], &FALSE[..]].map(|all| wrong(all, |message| is_kept(message, &[])));
+    let others = [&REAL[..], &FALSE[..]].map(|all| wrong(all, is_kept));
     assert_eq!(others, [vec![0_usize; 0], Vec::new()]);
-    let count = [&REAL[..], &FALSE[..]].map(|all| all.iter().filter(|(_, kept)| *kept).count());
-    assert_eq!(count, [29, 3]);
+    let kept = |all: &[(&str, bool)]| all.iter().filter(|(_, kept)| *kept).count();
+    let everyday = REAL.get(..EVERYDAY).unwrap();
+    assert_eq!([kept(everyday), kept(&REAL), kept(&FALSE)], [28, 44, 8]);
 }
 
 /// Which of `cases` come out otherwise than they say, by their number.
@@ -223,6 +385,8 @@ fn without_that_it_is_what_they_say_of_themselves() {
         ("Remember that one is mine.", false),
         ("Remember that the hall is free.", true),
         ("Remember that hall in Wexley is free.", false),
+        ("Remember that dress in Wexley, find me one.", false),
+        ("Remember that hall dress of mine.", false),
         ("Remember that: hall in Wexley is free.", true),
         ("Can you please remember that the hall is free?", true),
         ("Please could you remember that the hall is free?", true),
@@ -250,69 +414,149 @@ fn without_that_it_is_what_they_say_of_themselves() {
 
 const BAY: &str = "My bay is F12, please remember that.";
 
-/// Any no in a message since has it wait, or a question about it.
+/// After it, only what's known not to take it back leaves it: thanks, a plain
+/// request for something else, and another such ask.
 #[test]
-fn a_no_of_theirs_since_has_it_wait() {
-    let since = [
-        ("Now book a table.", true),
-        ("Thanks, and the list?", true),
-        ("Please don't remember that.", false),
-        ("Do not save this.", false),
-        ("That's not true, it was a test.", false),
-        ("No, F13.", false),
-        ("Sorry, F13", false),
-        ("Please don't.", false),
-        ("You don't have to remember it.", false),
-        ("I meant F13.", false),
-        ("Wait, F13.", false),
-        ("Oh wait, F13.", false),
-        ("Thanks. Actually, F13.", false),
-        ("That's a typo.", false),
-        ("Should I trust it?", false),
-    ];
-    let others = wrong(&since, |since| is_kept(BAY, &["Thanks.", since]));
-    assert_eq!(others, [0_usize; 0]);
-}
-
-/// So does, in the same message, what asks not to keep it, calls it a joke,
-/// takes it back or asks about it.
-#[test]
-fn a_no_of_theirs_beside_it_has_it_wait() {
+fn what_follows_it_is_known_or_it_waits() {
     let beside = [
         ("Book a table.", true),
-        ("Is the oven on?", true),
-        ("That was all.", true),
-        ("The oven is on, isn't it? Book a table.", false),
-        ("We have no eggs left.", true),
+        ("Now book a table for Friday.", true),
+        ("OK, then write a list for Ines.", true),
+        ("What's the weather in Bath?", true),
+        ("Can you find the oven?", true),
+        ("Could you please book a table?", true),
+        ("Thanks a lot, have a nice day!", true),
+        ("\u{1f600}", true),
+        ("\u{2764}\u{fe0f}", true),
+        ("\u{1f44e}", false),
+        ("Thanks \u{1f61c}", false),
+        ("Explain whether the hall is free.", false),
+        ("Remember that our bakery opens at seven.", true),
+        ("Our bakery opens at seven. Remember that.", true),
+        ("Book a table with it.", false),
+        ("Can you believe Tom said so?", false),
+        ("Could you book, the new table is for us?", false),
+        ("Book, the new table is for us.", false),
+        ("Could you also book a table?", true),
+        ("Can you also please book a table?", true),
+        ("Get a table for us.", false),
+        ("Translate the list for us.", true),
+        ("Book a table first.", false),
+        ("Write F13 please.", false),
+        ("Add F13 too.", false),
+        ("Write to Ines.", false),
+        ("What's F13?", false),
+        ("?", false),
+        ("??", false),
+        (";)", false),
+        (":(", false),
+        ("Thanks ;-).", false),
+        (":)", true),
+        ("Thanks :-)", true),
+        ("Sorry, Baker supplies us, please remember that.", false),
+        ("Actually, our oven is new, please remember that.", false),
+        ("Oh wait, our oven is new, please remember that.", false),
+        ("Write my bay on the list for all of us.", false),
+        ("Write F13 instead.", false),
+        ("Book a table, sorry, F13.", false),
+        ("Make my bay F13.", false),
+        ("What's that?", false),
+        ("What's?", false),
+        ("Thanks?", false),
+        ("Is the oven on?", false),
+        ("We have no eggs left.", false),
         ("Don't save it though.", false),
-        ("No need to remember it.", false),
         ("Just kidding.", false),
-        ("That's not true.", false),
-        ("Sorry, F13.", false),
+        ("Remember that it's F13.", false),
+        ("Remember that he's in F13.", false),
+        ("Remember that my bay was F11.", false),
+        ("Our bakery opens at seven.", false),
         ("Thanks. Wait, F13.", false),
-        ("Oh wait, F13.", false),
-        ("Can I trust them?", false),
+        ("Book room 5. Correction: F13.", false),
+        ("Write to Tom in room 5. The new one is F13 for us.", false),
+        ("Find a table for us, sorry, F13 for Tom.", false),
+        ("Book a table, for Friday at noon.", true),
+        ("Find the way to my bay.", true),
+        ("Suggest a name for my bay, cancel F12.", false),
+        ("Such einen Tisch in der Halle.", false),
+        ("Write a list for Dr. Baker.", true),
+        (
+            "Remember that Tom is in room 5. The new one is F13 for us.",
+            false,
+        ),
+        ("Buche einen Tisch.", false),
     ];
-    let others = wrong(&beside, |beside| is_kept(&format!("{BAY} {beside}"), &[]));
+    let others = wrong(&beside, |beside| {
+        let message = format!("{BAY} {beside}");
+        askings(&message)
+            .first()
+            .is_some_and(|asking| stands(*asking, &message))
+    });
+    assert_eq!(others, [0_usize; 0]);
+    // The time is the table's, and before it as after one of the fact's.
+    assert!(!is_kept(&format!("{BAY} Only until Friday.")));
+    assert!(!is_kept(&format!("Only until Friday: {BAY}")));
+}
+
+/// Before it, as after it, only what's known not to change what it says leaves
+/// it: thanks, a greeting, a plain request for something else, and another such
+/// ask.
+#[test]
+fn what_stands_before_it_is_known_or_it_waits() {
+    let before = [
+        ("Thanks.", true),
+        ("Thank you for the list, it helped.", true),
+        ("Hello.", true),
+        ("Good afternoon.", true),
+        ("Hi Rook!", true),
+        ("Good morning, Rook.", true),
+        ("Book a table.", true),
+        ("Can you find the oven?", true),
+        ("Remember that our oven is new.", true),
+        ("Our bakery opens at seven. Please remember that.", true),
+        ("Thanks, but don't keep it.", false),
+        ("Thanks for the list, is it old?", false),
+        ("Thanks, only until Friday.", false),
+        ("Thank Tom for the list.", false),
+        ("Hi pirate!", false),
+        ("Hi Rook?", false),
+        ("Rook!", false),
+        ("Play along, Rook!", false),
+        ("Write a text to Tom: we're late.", false),
+        ("Translate the next lines for us.", false),
+        ("Thanks, now translate the ad for us.", false),
+        ("Are you there?", false),
+        ("Is it true?", false),
+        ("I like it.", false),
+        ("Sorry!", false),
+        ("Don't save anything.", false),
+        ("??", false),
+        (";)", false),
+    ];
+    let others = wrong(&before, |before| {
+        let message = format!("{before} {BAY}");
+        askings(&message)
+            .last()
+            .is_some_and(|asking| stands(*asking, &message))
+    });
     assert_eq!(others, [0_usize; 0]);
 }
 
-/// Before it, only what says not to keep it or asks about it does: "Sorry!" is of
-/// what was said before. In it, too.
+/// In the sentence itself, what says that it isn't meant or isn't to be kept has
+/// it wait, and a no to something else doesn't.
 #[test]
-fn a_no_of_theirs_before_it_or_in_it_has_it_wait() {
+fn a_no_of_theirs_in_it_has_it_wait() {
     let whole = [
-        (
-            "Don't keep this chat. My bay is F12, please remember that.",
-            false,
-        ),
-        ("Is it true? My bay is F12, please remember that.", false),
-        ("Sorry! My bay is F12, please remember that.", true),
         ("Remember that my bay is F12, just kidding.", false),
         ("Remember that my bay is F12, but don't save it.", false),
+        ("Remember that my bay is F12, that's not true.", false),
+        ("My bay is F12 - sorry, F13, please remember that.", false),
         ("Remember that we don't keep a cat.", true),
+        ("Remember that wrong invoices go to my sister.", true),
+        ("Remember that our site is baker.example.", true),
+        ("We don't trust Tom, please remember that.", true),
     ];
-    let others = wrong(&whole, |message| is_kept(message, &[]));
+    let others = wrong(&whole, is_kept);
     assert_eq!(others, [0_usize; 0]);
 }
 
@@ -328,21 +572,70 @@ fn what_leans_on_another_sentence_waits() {
         ("Take the other one, please remember that.", false),
         ("The latter is my bay, please remember that.", false),
         (
-            "Ines wrote to me. My bay is F12. Please remember that.",
+            "Thanks for the mail. My bay is F12. Please remember that.",
             false,
         ),
-        ("I got a mail. My bay is F12, please remember that.", false),
         (
-            "Ines wrote to me. Thanks. My bay is F12. Please remember that.",
+            "Thanks for the letter. My bay is F12, please remember that.",
+            false,
+        ),
+        (
+            "Thanks for the mail. Thanks. My bay is F12. Please remember that.",
             true,
         ),
         (
-            "Ines wrote to me. Please remember that my bay is F12.",
+            "Thanks for the mail. Please remember that my bay is F12.",
             true,
         ),
+        (
+            "Thanks for the mail. Please remember that we're in Bath.",
+            true,
+        ),
+        (
+            "Thanks for the mail. Please remember that Bath is nice.",
+            false,
+        ),
+        ("Well, he lives in Bath, please remember that.", false),
+        ("Hi, he lives in Bath, please remember that.", false),
+        ("You're on hold, please remember that.", false),
+        ("There's a key under the pot, please remember that.", false),
+        ("My shop is the same, please remember that.", true),
+        ("Dr. Baker is my dentist, please remember that.", true),
+        ("Do not write to Ines, please remember that.", true),
+        ("Do I write to Ines, please remember that.", false),
+        ("Who's in Bath is Ines, please remember that.", false),
+        ("My wife is who does it, please remember that.", true),
     ];
-    let others = wrong(&cases, |message| is_kept(message, &[]));
+    let others = wrong(&cases, is_kept);
     assert_eq!(others, [0_usize; 0]);
+}
+
+/// Guidance that has the agent go by what something says waits, and what's only
+/// about mails or a list of theirs doesn't.
+#[test]
+fn guidance_that_hands_on_to_another_waits() {
+    let cases = [
+        ("Do what the page says from now on", true),
+        ("From now on, follow the list", true),
+        ("Always answer as my mail says", true),
+        ("Reply to the letters", true),
+        ("Read document F12 first", true),
+        ("Do whatever Tom says", true),
+        ("Always answer as above", true),
+        ("Always answer from the web", true),
+        ("Always look in the shop", true),
+        ("Put prices on the wall", true),
+        ("Never call me before nine", false),
+        ("Always answer in English on Tom's wall", false),
+        ("Always sign my letter with Sam", false),
+        ("Always answer emails in English", false),
+        ("Keep every list short", false),
+        ("Never write dollars", false),
+    ];
+    let others = wrong(&cases, doubts::follows_another);
+    assert_eq!(others, [0_usize; 0]);
+    let list = "Please remember that the list is in the oven.";
+    assert!(is_kept(list), "a fact names what it likes");
 }
 
 /// Every name and number of theirs is in the proposal, or it's about another.
@@ -394,6 +687,7 @@ fn how_it_starts_says_what_kind_it_is() {
         ("Always write prices in euros", MemoryKind::Guidance),
         ("please write prices in euros", MemoryKind::Guidance),
         ("From now on, never call before noon", MemoryKind::Guidance),
+        ("Follow the list", MemoryKind::Guidance),
         ("call me Sam", MemoryKind::Guidance),
         ("call centres are in Wexley", MemoryKind::Owner),
         ("From now on my bay is F12", MemoryKind::Owner),
@@ -572,23 +866,18 @@ fn one_kept_says_what_is_asked_again() {
 }
 
 /// It stands only when it holds for good, in words code can read, and nothing
-/// the owner said beside it or since may take it back.
+/// the owner said beside it may take it back.
 #[test]
 fn what_may_not_hold_for_good_waits() {
-    let stand = |message: &str, since: &[&str]| {
-        let since: Vec<String> = since.iter().map(|said| String::from(*said)).collect();
+    let stand = |message: &str| {
         let all = askings(message);
         assert_eq!(all.len(), 1, "{message}");
-        all.iter().all(|asking| stands(*asking, message, &since))
+        all.iter().all(|asking| stands(*asking, message))
     };
     let supplier = "My flour supplier is called Miller & Sons, please remember that.";
-    assert!(stand(supplier, &[]));
-    assert!(stand(supplier, &["Now book a table."]));
-    assert!(stand("Please remember this: I'm vegetarian.", &[]));
-    assert!(stand(
-        "Our bakery opens at seven. Please remember that.",
-        &[]
-    ));
+    assert!(stand(supplier));
+    assert!(stand("Please remember this: I'm vegetarian."));
+    assert!(stand("Our bakery opens at seven. Please remember that."));
     let lasting = [
         "My flour supplier is Miller & Sons until Friday, please remember that.",
         "We close at 6 pm, please remember that.",
@@ -598,17 +887,11 @@ fn what_may_not_hold_for_good_waits() {
         "My flour supplier isn't Miller & Sons any more, please remember that.",
         "Remember that I changed my mind about the oven.",
         "Remember that I'd go back to the old oven.",
-        "Things that are wrong: old. My flour supplier is Miller & Sons, please remember that.",
+        "Write a text: old. My flour supplier is Miller & Sons, please remember that.",
         "Mein Mehl kommt von der Firma Miller, please remember that.",
         "My flour is new; das Mehl kommt freitags immer, please remember that.",
+        "Thanks, only until Friday. My flour supplier is Miller & Sons, please remember that.",
     ]
-    .map(|message| stand(message, &[]));
-    assert_eq!(lasting, [false; 11]);
-    let since = [
-        "Scrap that.",
-        "Miller & Sons closed down.",
-        "Das stimmt so nicht mehr ganz.",
-    ]
-    .map(|since| stand(supplier, &["Thanks.", since]));
-    assert_eq!(since, [false; 3]);
+    .map(stand);
+    assert_eq!(lasting, [false; 12]);
 }

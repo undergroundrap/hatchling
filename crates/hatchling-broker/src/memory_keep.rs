@@ -731,7 +731,7 @@ impl Rule {
         match self {
             Self::Clean => "Kept automatically: nothing in this conversation came from outside.",
             Self::Asked => {
-                "These are your own words. You asked for them to be remembered, so they're kept at once, though this conversation read something from outside."
+                "This is from your message, word for word. You asked for it to be remembered, so it's kept at once, though this conversation read something from outside."
             }
         }
     }
@@ -2089,6 +2089,8 @@ fn forget_for_good(
     let Some((scope, id)) = parse_kept_id(id, principal) else {
         return KeptResult::NotFound;
     };
+    // Before anything goes: what a run is asked to keep may be this.
+    crate::conversation_taint::forgot(config.scheduler.owners().owner_dir());
     // Not while the agent forgets it (WO-068).
     let _forgetting = crate::memory_forget::forgetting();
     // What it said, so its words are refused once it's gone (#803).

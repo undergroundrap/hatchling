@@ -11,7 +11,9 @@
 //! its reasons, when it applies or how it's described.
 //!
 //! All of this holds for one that's kept ([`owners_own`]), else the proposal
-//! waits for the owner, whole, as anything from such a chat does:
+//! waits for the owner, whole, as anything from such a chat does. Waiting costs
+//! them one press; keeping what they took back costs their trust. So where no
+//! list of what may go wrong is ever whole, the list is of what may pass:
 //!
 //! - **It's asked in so many words,** by a short closed list ([`FORMS`],
 //!   [`BARE`], [`BACK`]) at the start of a sentence or at its end. No question
@@ -29,9 +31,11 @@
 //!   neither a paste given in this conversation nor a skill's description says
 //!   them. A line they copied with no mark at all reads as theirs.
 //! - **It holds for good and in words code can read,** as a lasting wish does
-//!   ([`crate::memory_lasting`]), says something by itself, and nothing they
-//!   said beside it or since puts it in doubt ([`doubts`]). What they sent and
-//!   the run wasn't given yet may, so it waits then too.
+//!   ([`crate::memory_lasting`]), and says something by itself. Nothing stands
+//!   beside it in the message, before or after, but thanks, a plain request for
+//!   something else or another such ask ([`doubts`]).
+//! - **It's of the last message they sent.** Any since, given to the run or
+//!   still to come, may take it back ([`crate::follow_ups::is_last`]).
 //! - **It goes against no guidance the owner approved or wrote,** and is said
 //!   to be in place of nothing.
 //!
@@ -51,7 +55,7 @@ mod doubts;
 /// How the owner asks for it, before what's to be remembered. With "that", what
 /// comes next may stand after a colon or a comma, or go right on; after "this",
 /// only after a colon.
-const FORMS: [&[&str]; 8] = [
+const FORMS: [&[&str]; 7] = [
     &["remember", "that"],
     &["remember", "this"],
     &["don't", "forget", "that"],
@@ -59,7 +63,6 @@ const FORMS: [&[&str]; 8] = [
     &["do", "not", "forget", "that"],
     &["keep", "in", "mind", "that"],
     &["make", "a", "note", "that"],
-    &["note", "that"],
 ];
 
 /// The same without "that" or "this": it's asked with a colon after it, or when
@@ -77,8 +80,8 @@ const BARE: [&[&str]; 6] = [
 const BACK: [&[&str]; 2] = [&["remember", "that"], &["remember", "this"]];
 
 /// What may stand before one of those, and still it's asked.
-const OPENS: [&str; 10] = [
-    "also", "and", "hey", "oh", "ok", "okay", "please", "pls", "plz", "so",
+const OPENS: [&str; 11] = [
+    "also", "and", "hey", "hi", "oh", "ok", "okay", "please", "pls", "plz", "so",
 ];
 
 /// The word that says it's asked, and not only talked of.
@@ -243,10 +246,12 @@ const ONCE: [&str; 60] = [
 ];
 
 /// What starts a sentence that tells the agent how to work.
-const ORDERS: [&str; 39] = [
+const ORDERS: [&str; 46] = [
+    "act",
     "add",
     "always",
     "answer",
+    "apply",
     "ask",
     "avoid",
     "be",
@@ -257,14 +262,19 @@ const ORDERS: [&str; 39] = [
     "don't",
     "dont",
     "explain",
+    "follow",
     "give",
     "include",
     "keep",
     "leave",
+    "listen",
+    "look",
     "make",
     "mention",
     "never",
+    "obey",
     "put",
+    "read",
     "reply",
     "say",
     "send",
@@ -308,8 +318,9 @@ const FEWEST: usize = 2;
 /// The most words of a part of a sentence too short to tell its language.
 const SHORT: usize = 3;
 
-/// The most words of a fact that one of [`VERBS`] says is English, as it was
-/// asked for in English: "Tom is vegetarian".
+/// The most words of a fact that one of [`VERBS`] says is English, or an "I" or
+/// "we" at its start, as it was asked for in English: "Tom is vegetarian", "I
+/// love jazz".
 const BRIEF: usize = 6;
 
 /// The words that English has with other languages, and what two of are
@@ -420,12 +431,14 @@ fn is_pointed_at(sentence: &str, what: &[Word]) -> bool {
     let small = sentence
         .get(first.at..)
         .is_some_and(|rest| rest.starts_with(char::is_lowercase));
-    let does = |word: &Word| is_in(word, &VERBS) || word.says.ends_with('s');
+    // "Dress" isn't many of anything.
+    let ends_in_s = |word: &Word| word.says.ends_with('s') && !word.says.ends_with("ss");
+    let does = |word: &Word| is_in(word, &VERBS) || ends_in_s(word);
     is_in(first, &POINTED_AT)
         || (small
             && !is_in(first, &LEADS)
             && !first.says.contains('\'')
-            && !first.says.ends_with('s')
+            && !ends_in_s(first)
             && !rest.first().is_some_and(does))
 }
 
@@ -552,6 +565,8 @@ fn reports(text: &str) -> bool {
 /// What the owner asks to be remembered.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Asking<'a> {
+    /// Where in the message those start.
+    at: usize,
     /// The whole sentences it stands in, as they wrote them: what's kept.
     pub words: &'a str,
     /// What of them is to be remembered, without the asking.
@@ -569,6 +584,13 @@ enum How {
     Question,
     /// After it's said, in that sentence or one of its own.
     Back,
+}
+
+impl Asking<'_> {
+    /// Where in the message its sentences end.
+    const fn end(&self) -> usize {
+        self.at.saturating_add(self.words.len())
+    }
 }
 
 impl std::fmt::Debug for Asking<'_> {
@@ -632,6 +654,7 @@ pub(crate) fn askings(message: &str) -> Vec<Asking<'_>> {
         let asking = match asks(sentence) {
             None => continue,
             Some(Asks::Itself(what, how)) => Some(Asking {
+                at: *at,
                 words: sentence,
                 what,
                 how,
@@ -649,6 +672,7 @@ pub(crate) fn askings(message: &str) -> Vec<Asking<'_>> {
                     .and_then(|(from, before)| {
                         let words = message.get(*from..to)?;
                         Some(Asking {
+                            at: *from,
                             words,
                             what: before,
                             how: How::Back,
@@ -763,7 +787,9 @@ fn is_english(what: &str) -> bool {
                     .iter()
                     .any(|word| ENGLISH.contains(&word.says.as_str()))
                 || crate::memory_lasting::is_english(piece)
-                || (said.len() <= BRIEF && said.iter().any(|word| is_in(word, &VERBS)))
+                || (said.len() <= BRIEF
+                    && (said.iter().any(|word| is_in(word, &VERBS))
+                        || said.first().is_some_and(|word| is_in(word, &["i", "we"]))))
         })
 }
 
@@ -786,22 +812,28 @@ fn kind_of(what: &str) -> MemoryKind {
 }
 
 /// Whether `asking`, of `message`, holds for good, says something by itself and
-/// wasn't put in doubt there, nor by what they said `since`, as far as code can
-/// tell.
-fn stands(asking: Asking<'_>, message: &str, since: &[String]) -> bool {
+/// wasn't put in doubt there, as far as code can tell.
+fn stands(asking: Asking<'_>, message: &str) -> bool {
     let what = asking.what;
+    // What follows it is looked at by itself.
+    let (Some(before), Some(to_its_end)) = (message.get(..asking.at), message.get(..asking.end()))
+    else {
+        return false;
+    };
+    let all = askings(message);
     is_english(what)
         && !crate::memory_lasting::has_a_time(what)
-        && !crate::memory_lasting::has_a_time_beside(message, asking.words)
-        && !crate::memory_wish::is_taken_back(message, asking.words)
+        && !crate::memory_lasting::has_a_time_beside(to_its_end, asking.words)
+        && !crate::memory_wish::is_taken_back(to_its_end, asking.words)
         && !crate::memory_wish::takes_back(what)
+        && !doubts::may_be_more(what)
+        && !doubts::starts_a_question(what)
         && !doubts::leans_on_another(what)
-        && !(asking.how == How::Back && doubts::is_told_before(message, asking.words))
-        && !doubts::is_doubted(message, asking.words)
-        && !since.iter().any(|said| doubts::puts_in_doubt(said))
-        && !since
-            .iter()
-            .any(|said| crate::memory_wish::changes(what, said))
+        && !doubts::is_unmeant(what)
+        && !(kind_of(what) == MemoryKind::Guidance && doubts::follows_another(what))
+        && !doubts::is_told_before(before, asking)
+        && doubts::may_precede(message, asking, &all)
+        && doubts::may_follow(message, asking, &all)
 }
 
 /// Whether nothing says that `asking` may not be in the owner's own words: a
@@ -850,16 +882,9 @@ pub(crate) fn owners_own(
     proposal: &Checked,
     now: u64,
 ) -> Option<Asked> {
-    let (message, since) = crate::conversation_taint::answering(cell)?;
+    let message = crate::conversation_taint::answering(cell)?;
     let asking = the_one(&message, &proposal.content)?;
-    if !stands(asking, &message, &since) || !is_theirs((config, key), cell, &message, asking) {
-        return None;
-    }
-    if crate::conversation_taint::forgot_since(cell, &config.scheduler.owners().owner_dir()) {
-        return None;
-    }
-    // One they sent that the run wasn't given yet may take it back.
-    if crate::follow_ups::sent_in(cell).is_some_and(|(hub, _)| hub.queued() > 0) {
+    if !stands(asking, &message) || !is_theirs((config, key), cell, &message, asking) {
         return None;
     }
     let kept = crate::memory_keep::recalled(config, now)
@@ -867,6 +892,13 @@ pub(crate) fn owners_own(
             tracing::warn!(%reason, "the memories kept can't be read: what the owner asks to be remembered waits");
         })
         .ok()?;
+    // Asked once that's read, as a forget is noted before anything is removed:
+    // what one took meanwhile isn't there, and isn't kept again.
+    if crate::conversation_taint::forgot_since(cell, &config.scheduler.owners().owner_dir())
+        || !crate::follow_ups::is_last(cell)
+    {
+        return None;
+    }
     let mut kept = kept.iter().map(|(_, item)| item);
     if kept.clone().any(|item| says(&item.content, asking.words)) {
         // What else the run would have kept is the owner's to decide.

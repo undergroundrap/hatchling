@@ -512,14 +512,13 @@ impl Runs {
         }
     }
 
-    /// The owner's message that the run in `cell` answers, as they sent it,
-    /// and those it was given since: none when the chat didn't register it, or
-    /// the message may hold somebody else's words.
+    /// The owner's message that the run in `cell` answers, as they sent it:
+    /// none when the chat didn't register it, or the message may hold somebody
+    /// else's words.
     #[must_use]
-    pub fn answering(&self, cell: &str) -> Option<(String, Vec<String>)> {
+    pub fn answering(&self, cell: &str) -> Option<String> {
         let run = self.registered.iter().find(|run| run.cell == cell)?;
-        let (message, since) = run.said.answering()?;
-        Some((message.to_owned(), since.to_vec()))
+        run.said.answering().map(str::to_owned)
     }
 
     /// The `owner`, by where their records are, had something forgotten, or said
@@ -827,7 +826,7 @@ pub fn said<T>(cell: &str, with: impl FnOnce(&mut crate::said::InRun) -> T) -> O
 
 /// [`Runs::answering`], of the broker's own.
 #[must_use]
-pub fn answering(cell: &str) -> Option<(String, Vec<String>)> {
+pub fn answering(cell: &str) -> Option<String> {
     shared().answering(cell)
 }
 

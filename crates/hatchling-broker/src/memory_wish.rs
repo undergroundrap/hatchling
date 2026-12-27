@@ -857,7 +857,7 @@ pub(crate) fn takes_back(said: &str) -> bool {
 }
 
 /// Words that say no to what they point at, with one of [`POINTS`].
-pub(crate) const SAYS_NO: [&str; 17] = [
+const SAYS_NO: [&str; 17] = [
     "annoying", "avoid", "bad", "cannot", "dislike", "hate", "mustn", "never", "no", "nor", "not",
     "shouldn", "stop", "t", "without", "worst", "wrong",
 ];
