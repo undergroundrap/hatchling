@@ -195,6 +195,30 @@ fn a_memory_from_another_chat_names_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// One that the index only lists names its chat too, though none is given
+/// whole.
+#[test]
+fn a_memory_that_is_only_listed_names_its_chat() {
+    let root = root("listed");
+    let (own, _) = holding(&root, &[("kept-own", "Likes tea.")], false);
+    let trip = "the chat “Trip”";
+    let (look, _) = look(&root, trip, &[("kept-trip", "Tea on the train.")], false);
+    let looks = [look];
+    let beside = Beside {
+        looks: &looks,
+        ..Beside::default()
+    };
+    let asks = RecallAsk {
+        full_bytes: 0,
+        ..ask(&[], None, 4096)
+    };
+    let found = recalled(&own, &beside, &asks);
+    assert!(found.items.is_empty());
+    let from: Vec<&str> = found.from.iter().map(|from| from.id.as_str()).collect();
+    assert_eq!(from, ["kept-trip"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A chat's name is the owner's words, and stays on its line as one.
 #[test]
 fn a_chats_name_opens_no_line_and_closes_no_block() {
