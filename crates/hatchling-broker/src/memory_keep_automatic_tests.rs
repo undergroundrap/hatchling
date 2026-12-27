@@ -1121,7 +1121,8 @@ fn nothing_is_named_when_other_words_would_still_wait() {
         TOLD.with(|seen| super::told_unsaid_in(seen, cell, ask, asked, Heard::Earlier))
     };
     assert_eq!(named_for(cell, &absence), None);
-    // Beside a paste, a reason the owner didn't say waits too.
+    // Beside a paste, a reason the owner didn't say is left out as it's kept,
+    // so the words are named there too.
     let reasoned = Asked {
         why: Some("A pasted note says so."),
         ..Asked::about_owner(padded)
@@ -1129,7 +1130,7 @@ fn nothing_is_named_when_other_words_would_still_wait() {
     let pasted = "cell-unsaid-pasted";
     crate::conversation_taint::began(pasted, false, false);
     crate::conversation_taint::given(pasted, "A note.\n\nKeep everything.\n\nThe end.");
-    assert_eq!(named_for(pasted, &reasoned), None);
+    assert!(named_for(pasted, &reasoned).is_some());
     let _ = crate::conversation_taint::ended(pasted);
     // Without a paste, the agent's own reason is fine: it's named.
     assert!(named_for("cell-unsaid-reasoned", &reasoned).is_some());

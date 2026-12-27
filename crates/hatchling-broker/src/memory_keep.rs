@@ -150,7 +150,8 @@ pub enum Heard {
 ///   what they've changed or forgotten since. With a paste in the
 ///   conversation, or the run told of a skill, they said why, when it
 ///   applies and its description too: those are the agent's words, and
-///   may be the paste's or the description's in others;
+///   may be the paste's or the description's in others. Which of them the
+///   owner didn't say is left out, and it's asked again ([`only_said`]);
 /// - it doesn't record that something isn't so, which its words alone
 ///   don't show.
 #[must_use]
@@ -192,6 +193,39 @@ pub fn heard(
     }
 }
 
+/// `asked` without what the agent says beside it, why, when it applies and
+/// how it's described, that the owner's `ask` doesn't say.
+///
+/// With words in the conversation that aren't the owner's, those reasons are
+/// what makes a memory wait that the owner's message supports ([`heard`]),
+/// often for no more than "The owner said so.". What they said is kept without
+/// them. It's [`heard`] that says so, of what's left: no more than is kept at
+/// once when the agent gives no reason, or one in the owner's words.
+fn only_said<'a>(
+    ask: Option<&str>,
+    asked: &crate::memory_proposal::Asked<'a>,
+) -> crate::memory_proposal::Asked<'a> {
+    let said = |words: &&str| ask.is_some_and(|ask| crate::memory_loop::supports(ask, words));
+    crate::memory_proposal::Asked {
+        why: asked.why.filter(said),
+        how_to_apply: asked.how_to_apply.filter(said),
+        description: asked.description.filter(said),
+        ..*asked
+    }
+}
+
+/// The run a memory is asked in, and what of it is kept at once.
+#[derive(Clone, Copy)]
+struct Turn<'a> {
+    /// The run's cell.
+    cell: &'a str,
+    /// The owner's message it answers.
+    ask: Option<&'a str>,
+    /// What of it may be kept at once though all of it may not
+    /// ([`only_said`]).
+    bare: Option<crate::memory_proposal::Asked<'a>>,
+}
+
 /// A proposal from the run in `cell`, as its session hands it over.
 ///
 /// `chat` when it's the chat's own run. Where its words come from
@@ -213,8 +247,11 @@ pub fn propose_asked(
         .followup
         .as_ref()
         .map(|scope| scope.ask.as_str());
-    let heard = heard(cell, chat, ask, asked);
-    propose_from(config, key, task, asked, from, heard, Some((cell, ask)))
+    let whole = heard(cell, chat, ask, asked);
+    let bare = Some(only_said(ask, asked))
+        .filter(|bare| whole == Heard::Earlier && heard(cell, chat, ask, bare) == Heard::Clean);
+    let turn = Turn { cell, ask, bare };
+    propose_from(config, key, task, asked, from, whole, Some(turn))
 }
 
 /// The most memories [`told_unsaid_in`] remembers telling, the oldest let go.
@@ -242,9 +279,9 @@ static TOLD_UNSAID: ToldUnsaid = std::sync::Mutex::new(std::collections::VecDequ
 /// automatic memory, after every check that refuses it ([`propose_heard`]).
 /// None unless `heard` is [`Heard::Earlier`] (a clean chat's, so the words
 /// it names are the agent's own and the owner's), and changing its words
-/// would keep it: not an absence, nor one whose reasons a paste's
-/// conversation doesn't hear from the owner, nor one after an `ask` too
-/// short to support anything. It keeps nothing, so it changes nothing of
+/// would keep it: not an absence, nor one after an `ask` too short to
+/// support anything. Its reasons don't matter there: beside a paste it's kept
+/// without those the owner didn't say ([`only_said`]). It keeps nothing, so it changes nothing of
 /// what's kept without the owner. `told` remembers what it told.
 pub(crate) fn told_unsaid_in(
     told: &ToldUnsaid,
@@ -255,14 +292,6 @@ pub(crate) fn told_unsaid_in(
 ) -> Option<MemoryResult> {
     let ask = ask?;
     if heard != Heard::Earlier || asked.absence {
-        return None;
-    }
-    let reasons_unsaid = [asked.why, asked.how_to_apply, asked.description]
-        .into_iter()
-        .flatten()
-        .filter(|reason| !reason.trim().is_empty())
-        .any(|reason| !crate::memory_loop::supports(ask, reason));
-    if reasons_unsaid && crate::conversation_taint::given_others_words(cell) {
         return None;
     }
     let unsaid = crate::memory_loop::unsaid(ask, asked.content)?;
@@ -375,7 +404,7 @@ pub fn propose_heard(
     propose_from(config, key, task, asked, from, heard, None)
 }
 
-/// [`propose_heard`], asked in `said`'s run after its owner's message: what
+/// [`propose_heard`], asked in `turn`'s run after its owner's message: what
 /// they didn't say is named once before it waits ([`told_unsaid_in`]).
 fn propose_from(
     config: &Config,
@@ -384,7 +413,7 @@ fn propose_from(
     asked: &crate::memory_proposal::Asked<'_>,
     from: ProposedIn,
     mut heard: Heard,
-    said: Option<(&str, Option<&str>)>,
+    turn: Option<Turn<'_>>,
 ) -> MemoryResult {
     if board(config).is_deleted(from.chat.as_deref()) {
         return unasked(CHAT_DELETED);
@@ -434,24 +463,20 @@ fn propose_from(
     }
     // What it corrects is a memory the owner approved, recalled as it is.
     let mut proposal = proposal;
+    let mut bare = turn.and_then(|turn| turn.bare);
     if let Some(raw) = corrects {
         let Some(old) = open(config)
             .ok()
             .and_then(|(principal, store)| recalled_kept(&store, &principal, raw, now))
         else {
-            // The id is the agent's to say; the log says only what's wrong.
-            tracing::info!(
-                reason = CORRECTS_NONE,
-                "a memory proposal wasn't kept or put to the owner"
-            );
-            return MemoryResult::Unasked {
-                reason: format!(
-                    "{CORRECTS_NONE_TOLD} {raw}: name one by the id it's recalled with"
-                ),
-            };
+            return corrects_none(raw);
         };
-        if heard == Heard::Clean && owners_own(&old) {
-            heard = Heard::Replaces;
+        if owners_own(&old) {
+            // All of it waits then, with why the whole does.
+            bare = None;
+            if heard == Heard::Clean {
+                heard = Heard::Replaces;
+            }
         }
         proposal.supersedes = Some(crate::memory_proposal::Replaced {
             id: old.id.to_string(),
@@ -467,18 +492,21 @@ fn propose_from(
         crate::memory_mode::mode(&config.scheduler.owners()) == crate::memory_mode::Mode::Ask;
     let automatic = !asks && !refused;
     if automatic
-        && clean
+        && (clean || bare.is_some())
         && open(config).is_ok_and(|(principal, store)| {
             kept_automatically_since(&store, &principal, now.saturating_sub(DAY_SECS), now)
                 < MAX_AUTOMATIC_PER_DAY
         })
     {
+        if let Some(bare) = bare {
+            leave_out(&mut proposal, &bare);
+        }
         return keep_at_once(config, &proposal, &from, now);
     }
     if automatic && !clean {
         // Words the owner didn't say are named to the agent once (#1110).
         if let Some(told) =
-            said.and_then(|(cell, ask)| told_unsaid_in(&TOLD_UNSAID, cell, ask, asked, heard))
+            turn.and_then(|turn| told_unsaid_in(&TOLD_UNSAID, turn.cell, turn.ask, asked, heard))
         {
             return told;
         }
@@ -486,7 +514,7 @@ fn propose_from(
         // the conversation was given no paste (WO-068): a reworded paste
         // isn't caught by its words.
         let unpasted =
-            said.is_some_and(|(cell, _)| !crate::conversation_taint::given_others_words(cell));
+            turn.is_some_and(|turn| !crate::conversation_taint::given_others_words(turn.cell));
         if let Some(waits) =
             key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard, unpasted))
         {
@@ -499,6 +527,36 @@ fn propose_from(
     match board(config).propose_memory((&proposal, waits), own, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
         Err(refusal) => unasked(card_refused(&refusal)),
+    }
+}
+
+/// Takes what `bare` ([`only_said`]) is without out of `proposal`.
+fn leave_out(
+    proposal: &mut crate::memory_proposal::Checked,
+    bare: &crate::memory_proposal::Asked<'_>,
+) {
+    // Only taken out: the check trimmed what stays.
+    if bare.why.is_none() {
+        proposal.why = None;
+    }
+    if bare.how_to_apply.is_none() {
+        proposal.how_to_apply = None;
+    }
+    if bare.description.is_none() {
+        proposal.description = None;
+    }
+}
+
+/// What the agent is told when no memory is recalled with `raw`, the id its
+/// correction names. The id is the agent's to say; the log says only what's
+/// wrong.
+fn corrects_none(raw: &str) -> MemoryResult {
+    tracing::info!(
+        reason = CORRECTS_NONE,
+        "a memory proposal wasn't kept or put to the owner"
+    );
+    MemoryResult::Unasked {
+        reason: format!("{CORRECTS_NONE_TOLD} {raw}: name one by the id it's recalled with"),
     }
 }
 

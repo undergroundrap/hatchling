@@ -1129,6 +1129,29 @@ fn a_correction_kept_automatically_spends_one_of_the_days_keeps() {
     );
 }
 
+/// A fact about work may be kept without a reason (#1514): it's corrected as
+/// one with a reason is. A new one still says why.
+#[test]
+fn a_memory_kept_without_a_reason_is_corrected() {
+    let mut run = run();
+    let (_, item) = run
+        .given
+        .memories
+        .get_mut(&handle("memory:user/m4"))
+        .unwrap();
+    let record = item.record.as_mut().unwrap();
+    (record.why, record.how_to_apply) = (None, None);
+    let claims = json!([
+        {"claim": "correct", "memory": "memory:user/m4", "words": "The build runs on CI.",
+         "cites": quoted("The build runs on CI now.")},
+        {"claim": "keep", "words": "The build runs on CI now.", "kind": "work",
+         "cites": quoted("The build runs on CI now.")},
+    ]);
+    let judged = judged_with(&claims, &run, &facts(&run));
+    let verdicts: Vec<Verdict> = judged.into_iter().map(|judged| judged.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Apply, Verdict::Drop(Dropped::Unfit)]);
+}
+
 #[test]
 fn a_merge_retires_only_what_the_kept_memory_still_says() {
     let merge = |keep: &str, other: &str| {
