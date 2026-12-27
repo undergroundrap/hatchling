@@ -303,6 +303,43 @@ fn a_wish_about_another_owner_isnt_about_them() {
     assert_eq!(owner.keeps(&wishes), [1, 1]);
 }
 
+/// In what the agent wrote "the owner" is them, whichever run kept it: nothing
+/// was asked for since, so the wish isn't kept again.
+#[test]
+fn what_any_run_kept_of_them_says_the_wish() {
+    let words = "Write to the owner in German.";
+    let wish = "Always write to me in German.";
+    let mut owner = Owner::new("once-of-them");
+    owner.run_keeps(SECOND, words, SAID - 100, None);
+    owner.sends_to(FIRST, wish, SAID);
+    let applied = owner.night(0, &[wish], "run-1");
+    assert_eq!((applied.kept, applied.reasons.known), (0, 1));
+    assert_eq!(owner.keeps(&[wish, words]), [0, 1]);
+}
+
+/// What it's to replace was forgotten while the night's run worked: there's
+/// nothing left to do for a wish that's kept already.
+#[test]
+fn a_wish_that_replaces_what_is_gone_is_known() {
+    let fahrenheit = "Give temperatures in Fahrenheit.";
+    let mut owner = Owner::new("once-replaces-gone");
+    let older = owner.run_keeps(FIRST, fahrenheit, SAID - 100, None);
+    owner.sends_to(SECOND, CELSIUS, SAID);
+    owner.run_keeps(SECOND, ITS_WORDS, SAID + 9, None);
+    let mut newer = answer(0, &[CELSIUS], None);
+    let id = format!("user/{older}");
+    if let Some(entry) = newer.as_object_mut() {
+        entry.insert(String::from("replaces"), json!(format!("memory:{id}")));
+    }
+    let mut run = owner.run();
+    let forget = hatchling_core::ui::KeptOp::Forget { id };
+    let done = crate::memory_keep::handle_kept_op(&owner.config, &forget);
+    assert_eq!(done, hatchling_core::ui::KeptResult::FORGOTTEN);
+    let applied = ends(&mut run, &answers(&[newer]), "run-1");
+    assert_eq!((applied.kept, applied.reasons.known), (0, 1));
+    assert_eq!(owner.keeps(&[fahrenheit, CELSIUS, ITS_WORDS]), [0, 0, 1]);
+}
+
 /// The owner changed their mind the same day: the night kept Fahrenheit, the run
 /// put Celsius in its place at once, and the next night reads that message.
 #[test]

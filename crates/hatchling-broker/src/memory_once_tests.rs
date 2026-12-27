@@ -55,6 +55,11 @@ fn the_same_words_in_the_same_order_are_one_wish() {
         // Something else.
         ("Give temperatures in Fahrenheit.", celsius, false),
         ("Give them in Celsius.", celsius, false),
+        (
+            "Always write times, not dates.",
+            "Always write prices, not dates.",
+            false,
+        ),
         ("From now on.", "Always, please.", false),
         ("Call me Ana.", "Call Ana.", false),
     ];
@@ -217,6 +222,7 @@ fn how_a_word_is_written_is_part_of_it() {
     let pairs = [
         ("Write my name as OCEAN.", "Write my name as Ocean.", false),
         ("Write Ocean, not ocean.", "Write ocean, not Ocean.", false),
+        ("Always write iPhone.", "Always write iphone.", false),
         (
             "Write Ocean, not ocean.",
             "Always write Ocean, not ocean.",
@@ -442,6 +448,11 @@ fn a_name_the_run_ended_otherwise_isnt_theirs() {
 fn a_word_that_is_named_has_to_be_there() {
     let pairs = [
         // Manners, set off by a mark or not.
+        (
+            "Write prices in euros.",
+            "Hey, sure, write prices in euros.",
+            true,
+        ),
         (
             "Write prices in euros.",
             "Hey, write prices in euros, thanks.",
