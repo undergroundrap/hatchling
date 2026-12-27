@@ -27,14 +27,16 @@
 //! - **Seven days are seven days, whatever the clock says.** When a file was
 //!   given is never written over, and how long it waited isn't told by it: a
 //!   clock that was wrong for a moment would end every wait at once. Each
-//!   sweep counts what passed since the last one, by Hatchling's own running
-//!   time or by the clock, but of the clock's word at most [`GAP_SECS`] at a
-//!   time, and only past the latest time it ever said. A file goes once
-//!   [`WAITING_SECS`] and one such gap more are counted, so a clock that
-//!   jumps ahead once, however far, cuts no wait short of seven days. When in
-//!   doubt it waits longer: with a clock that's right, at most till Hatchling
-//!   has started on eight more days, and with any clock, till it has run for
-//!   eight days in all, by the hours between its sweeps.
+//!   sweep counts what passed since the last one twice, and apart: by
+//!   Hatchling's own running time, and by the clock, of whose word at most
+//!   [`GAP_SECS`] count at a time, and only past the latest time it ever said.
+//!   A file goes once either comes to [`WAITING_SECS`] and one such gap more.
+//!   The first is never more than what passed, and the second only by how far
+//!   the clock was ahead, a gap at most: so one that's ahead, once or at every
+//!   start and however far, cuts no wait short of seven days. When in doubt it
+//!   waits longer: with a clock that's right, at most till Hatchling has
+//!   started on eight more days, and with any clock, till it has run for eight
+//!   days in all, by the hours between its sweeps.
 //! - **Only what can't be a file is dropped.** A read that fails for a moment
 //!   is an error, and leaves every file where it is; and one file that can't
 //!   be read keeps none of the others. While a key change is unfinished
@@ -50,6 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use hatchling_core::SecretName;
 use hatchling_core::ui::{FILE_IN_BYTES, FILE_IN_NAME_BYTES};
@@ -78,6 +81,9 @@ pub const WAITING_SECS: u64 = 604_800;
 /// counts, in seconds: a day. Hatchling was off longer than that, or the clock
 /// was wrong, and nothing here can say which.
 pub const GAP_SECS: u64 = 86_400;
+
+/// What's said of a file whose entries may be under the next key.
+const MID_REKEY: &str = "a file that waits can't be read until the key change is finished";
 
 /// What the entries of these files start with.
 const ENTRY: &str = "waiting-";
@@ -139,8 +145,9 @@ enum Answer {
 
 /// A file's head, as the store keeps it.
 ///
-/// A later version may add to it: what this one doesn't know is passed over,
-/// so going back a version loses no file.
+/// A later version may add a field to it: what this one doesn't know is
+/// passed over, so going back a version loses no file. An `answer` it doesn't
+/// know is damage, so that one may only be added where losing the file is right.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Kept {
     id: String,
@@ -154,9 +161,12 @@ struct Kept {
     since: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<Answer>,
-    /// How much of its wait was counted, in seconds.
+    /// How long Hatchling ran while it waited, in seconds, between sweeps.
     #[serde(default)]
-    waited: u64,
+    ran_for: u64,
+    /// How long it waited by the clock, in seconds, a gap at most at a time.
+    #[serde(default)]
+    by_clock: u64,
     /// The latest time the clock said at a sweep since it was given, once
     /// there was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,14 +193,17 @@ impl Kept {
     }
 
     /// It, with what passed since the last sweep counted. The first one only
-    /// begins: how long the file was there before isn't known.
+    /// begins: how long the file was there before isn't known. The two are
+    /// kept apart: hours run while the clock is behind `seen` are in its next
+    /// jump past that too, and in one sum they'd be counted twice.
     fn counted(&self, passed: Passed) -> Self {
         let Passed { now, ran } = passed;
-        let more = self
+        let (ran, gap) = self
             .seen
-            .map_or(0, |seen| ran.max(now.saturating_sub(seen).min(GAP_SECS)));
+            .map_or((0, 0), |seen| (ran, now.saturating_sub(seen).min(GAP_SECS)));
         Self {
-            waited: self.waited.saturating_add(more),
+            ran_for: self.ran_for.saturating_add(ran),
+            by_clock: self.by_clock.saturating_add(gap),
             seen: Some(self.seen.map_or(now, |seen| seen.max(now))),
             ..self.clone()
         }
@@ -198,8 +211,8 @@ impl Kept {
 
     /// Whether nobody answered for it in time: a gap the clock may have made
     /// up is allowed for.
-    const fn is_over(&self) -> bool {
-        self.waited >= WAITING_SECS + GAP_SECS
+    fn is_over(&self) -> bool {
+        self.ran_for.max(self.by_clock) >= WAITING_SECS + GAP_SECS
     }
 
     /// Whether this can be the file whose entries go by `key`.
@@ -212,14 +225,28 @@ impl Kept {
     }
 }
 
-/// When a sweep comes by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Passed {
+/// When the last sweep was, by a clock nobody can set: none before the first
+/// since Hatchling started. There's one for as long as it runs.
+#[derive(Debug, Default)]
+pub struct LastSweep(Option<Instant>);
+
+impl LastSweep {
+    /// The seconds since the last sweep, now that there's one at `at`. However
+    /// that one ends: what it counted for the files it could write would
+    /// otherwise be counted for them again by the next.
+    fn ran(&mut self, at: Instant) -> u64 {
+        let last = self.0.replace(at).unwrap_or(at);
+        at.saturating_duration_since(last).as_secs()
+    }
+}
+
+/// What a sweep counts.
+#[derive(Clone, Copy)]
+struct Passed {
     /// What the clock says, in Unix seconds.
-    pub now: u64,
-    /// How long Hatchling has run since its last sweep, in seconds, by a
-    /// clock nobody can set: 0 at the first since it started.
-    pub ran: u64,
+    now: u64,
+    /// How long Hatchling ran since its last sweep, in seconds.
+    ran: u64,
 }
 
 /// A file to keep until the owner answers.
@@ -486,7 +513,13 @@ impl<'k> WaitingFiles<'k> {
     }
 
     /// The file `id`, if it still waits.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be read now, or not before a key change is finished: it
+    /// may wait still.
     fn waiting(
+        &self,
         held: &BTreeMap<String, Held>,
         vault: &SealedVault<'_>,
         id: &str,
@@ -499,6 +532,7 @@ impl<'k> WaitingFiles<'k> {
                 answer: None,
                 ..file
             }),
+            Head::Damaged if self.is_rekeying()? => return Err(String::from(MID_REKEY)),
             Head::Of(_) | Head::Damaged | Head::None => None,
         })
     }
@@ -601,7 +635,8 @@ impl<'k> WaitingFiles<'k> {
             sha256: hex(&Sha256::digest(given.bytes)),
             since: now,
             answer: None,
-            waited: 0,
+            ran_for: 0,
+            by_clock: 0,
             seen: None,
         };
         let Some(key) = key_of(&file.id).filter(|key| file.is_sound(key)) else {
@@ -675,14 +710,12 @@ impl<'k> WaitingFiles<'k> {
             return Ok(Given::Going);
         }
         let vault = self.vault()?;
-        let Some(file) = Self::waiting(&held, &vault, id)? else {
+        let Some(file) = self.waiting(&held, &vault, id)? else {
             return Ok(Given::Gone);
         };
         let Some(bytes) = Self::read(&vault, &file)? else {
             if self.is_rekeying()? {
-                return Err(String::from(
-                    "a file that waits can't be read until the key change is finished",
-                ));
+                return Err(String::from(MID_REKEY));
             }
             return Ok(Given::Damaged);
         };
@@ -715,7 +748,7 @@ impl<'k> WaitingFiles<'k> {
             return Ok(LetGo::Going);
         }
         let vault = self.vault()?;
-        let Some(file) = Self::waiting(&held, &vault, id)? else {
+        let Some(file) = self.waiting(&held, &vault, id)? else {
             return Ok(LetGo::Gone);
         };
         let key = key_of(id).unwrap_or_default();
@@ -732,7 +765,8 @@ impl<'k> WaitingFiles<'k> {
         Ok(LetGo::Removed)
     }
 
-    /// Counts what `passed` for each file that waits, and removes what waits
+    /// Counts what passed since the `last` sweep for each file that waits, up
+    /// to `at` and by the clock `now`, in Unix seconds, and removes what waits
     /// no longer: each file nobody answered for in time, each whose answer
     /// was cut short, each that's damaged, and every piece no file has, one
     /// cut short as it was written too. Each file is told to `tell` first.
@@ -742,7 +776,15 @@ impl<'k> WaitingFiles<'k> {
     /// When the store can't be read, or, once it has gone through all of it,
     /// the first thing that couldn't be read, told, counted or removed: the
     /// next sweep goes on from there.
-    pub fn sweep(&self, passed: Passed, tell: Tell<'_>) -> Result<(), String> {
+    pub fn sweep(
+        &self,
+        last: &mut LastSweep,
+        now: u64,
+        at: Instant,
+        tell: Tell<'_>,
+    ) -> Result<(), String> {
+        let ran = last.ran(at);
+        let passed = Passed { now, ran };
         let mut held = hold();
         let vault = self.vault()?;
         self.clear(&mut held, &vault, Some(passed), tell)

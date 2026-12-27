@@ -72,8 +72,8 @@ pub use room::{NotARoomImageId, ROOM_KEY_BYTES, RoomImageId, RoomKey, RoomRootKe
 pub use rotate::{Rotated, Rotation};
 pub use seal::{
     FileKey, KeySource, MasterKey, MigrateReport, OpenedKey, OpensStores, RekeyReport,
-    STORE_KEY_FILE, STORE_KEY_NEXT, SealedVault, Store, StoreKeys, check, holds_envelopes, migrate, rekey,
-    wrapped_store_key,
+    STORE_KEY_FILE, STORE_KEY_NEXT, SealedVault, Store, StoreKeys, check, holds_envelopes, migrate,
+    rekey, wrapped_store_key,
 };
 pub use secret::Secret;
 pub use totp::{PendingTotp, totp_code};

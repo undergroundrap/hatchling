@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use hatchling_vault::fault::{Step, fail_no_more, fail_nth, stop_at};
 use hatchling_vault::{FileKey, MasterKey};
@@ -50,11 +51,19 @@ fn entry_key(n: u64) -> String {
 /// What a sweep told of, and how it ended.
 type Told = (Vec<Swept>, Result<(), String>);
 
+/// The last sweep, and a moment `ran` seconds after it by the time Hatchling
+/// ran.
+fn after(ran: u64) -> (LastSweep, Instant) {
+    let last = Instant::now();
+    (LastSweep(Some(last)), last + Duration::from_secs(ran))
+}
+
 /// A sweep at `now`, `ran` seconds after the last one by the time Hatchling
 /// ran.
 fn sweep_at(waiting: &WaitingFiles<'_>, now: u64, ran: u64) -> Told {
+    let (mut last, at) = after(ran);
     let mut told = Vec::new();
-    let end = waiting.sweep(Passed { now, ran }, &mut |swept| {
+    let end = waiting.sweep(&mut last, now, at, &mut |swept| {
         told.push(swept.clone());
         Ok(())
     });
@@ -158,7 +167,8 @@ fn sized(n: u64, bytes: u64) -> Kept {
         sha256: "0".repeat(64),
         since: GIVEN,
         answer: None,
-        waited: 0,
+        ran_for: 0,
+        by_clock: 0,
         seen: None,
     }
 }
@@ -223,7 +233,7 @@ fn what_waits_is_sealed() {
     for name in names {
         let path = config.scheduler.library.join(name);
         let raw = std::fs::read(&path).unwrap();
-        for plain in [&b"horse"[..], b"key.txt", b"since", b"waited"] {
+        for plain in [&b"horse"[..], b"key.txt", b"since", b"by_clock"] {
             assert!(!raw.windows(plain.len()).any(|part| part == plain));
         }
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
@@ -379,6 +389,86 @@ fn a_clock_that_was_wrong_ends_no_wait_early() {
     sweep_at(&waiting, GIVEN - YEAR, 0).1.unwrap();
     sweep_at(&waiting, GIVEN + YEAR, HOUR).1.unwrap();
     assert_eq!(listed(&waiting), [file], "when it was given changed");
+}
+
+/// The threat: a clock that's ahead at every start, as one that holds another
+/// place's time is, and set right once Hatchling runs. The hours it runs then
+/// are in the next start's jump too, and count once. Both by the day and with
+/// Hatchling started again as soon as it stops.
+#[test]
+fn a_clock_ahead_at_each_start_ends_no_wait_early() {
+    for (ahead, on, apart) in [
+        (8, 8, 24),
+        (8, 8, 8),
+        (12, 12, 24),
+        (2, 8, 24),
+        (365 * 24, 8, 24),
+    ] {
+        let how = format!("{ahead} ahead, on {on} of {apart}");
+        let (config, _scratch, key) = store(&format!("ahead-{how}"));
+        let waiting = WaitingFiles::of(&config, &key).unwrap();
+        keep(&waiting, 1, b"x", GIVEN);
+        let went = (0..30 * 24)
+            .filter(|hour| hour % apart < on)
+            .find(|hour| {
+                let first = hour % apart == 0;
+                let now = GIVEN + HOUR * (hour + if first { ahead } else { 0 });
+                let (told, end) = sweep_at(&waiting, now, if first { 0 } else { HOUR });
+                assert_eq!(end, Ok(()), "{how}");
+                !told.is_empty()
+            })
+            .unwrap_or(0);
+        assert!((7 * 24..=9 * 24).contains(&went), "{how}: {went} hours");
+    }
+}
+
+/// The threat: one file that can never be read has every sweep end in an
+/// error. The hours since the last one count once all the same, for each of
+/// the others.
+#[test]
+fn a_sweep_that_failed_counts_its_hours_once() {
+    let (config, _scratch, key) = store("failed-sweeps");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    keep(&waiting, 2, b"x", GIVEN);
+    let head = config.scheduler.library.join(head_name(&entry_key(1)));
+    std::os::unix::fs::symlink("nowhere", head).unwrap();
+    let start = Instant::now();
+    let mut last = LastSweep::default();
+    // Nor does the clock help: it stands still.
+    let went = (0..9 * 24).find(|hour| {
+        let at = start + Duration::from_secs(hour * HOUR);
+        let mut told = Vec::new();
+        let end = waiting.sweep(&mut last, GIVEN, at, &mut |swept| {
+            told.push(swept.why);
+            Ok(())
+        });
+        assert!(end.is_err(), "the one that can't be read was read");
+        !told.is_empty()
+    });
+    assert_eq!(went, Some(8 * 24));
+}
+
+/// One nobody answered for in time is written as such before it's told: told
+/// as deleted, it never waits again, though telling or removing it failed.
+#[test]
+fn one_told_as_too_late_never_waits_again() {
+    let (config, _scratch, key) = store("late");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    keep(&waiting, 1, b"x", GIVEN);
+    assert_eq!(swept(&waiting), []);
+    let (mut last, at) = after(WAITING_SECS + GAP_SECS);
+    let end = waiting.sweep(&mut last, GIVEN, at, &mut nothing_goes);
+    assert!(end.is_err());
+    assert_eq!(ids(&waiting), [""; 0], "it waits, and its time was up");
+    fail_nth(Step::Remove, 0);
+    let (told, end) = sweep_at(&waiting, GIVEN, 0);
+    assert!(fail_no_more());
+    assert!(end.is_err());
+    assert_eq!(whys(&told), [Why::NoAnswer]);
+    assert_eq!(ids(&waiting), [""; 0], "it waits, and was told as gone");
+    assert!(matches!(waiting.give(&id_of(1)), Ok(Given::Gone)));
+    assert_eq!(whys(&swept(&waiting)), [Why::NoAnswer]);
+    assert_eq!(left(&config), [""; 0]);
 }
 
 /// Nor does it wait for ever: on a computer that's on for minutes each day,
@@ -929,7 +1019,8 @@ fn what_a_sweep_removes_is_always_told() {
             drop(yes(&waiting, n));
         }
         let before = left(&config);
-        let end = waiting.sweep(Passed { now: GIVEN, ran: 0 }, &mut nothing_goes);
+        let (mut last, at) = after(0);
+        let end = waiting.sweep(&mut last, GIVEN, at, &mut nothing_goes);
         assert!(end.is_err());
         assert_eq!(left(&config), before, "one went and wasn't told");
         fail_nth(step, 1);
@@ -1001,13 +1092,16 @@ fn a_key_change_cut_short_loses_no_file() {
         let said = change();
         let stopped = fail_no_more();
         assert_eq!(said.is_err(), stopped, "step {step}");
+        let mut was_given = false;
         if waiting.vault().is_ok() {
             let before = left(&config);
             assert_eq!(swept(&waiting), [], "step {step}");
             assert_eq!(left(&config), before, "step {step}");
             unread += waiting.list().unwrap().unread;
             let said = waiting.give(&id_of(1));
-            assert!(!matches!(said, Ok(Given::Damaged)), "step {step}");
+            // An answer meanwhile is never told that nothing waits.
+            assert!(matches!(said, Ok(Given::Now(_)) | Err(_)), "step {step}");
+            was_given = said.is_ok();
             drop(said);
         }
         if stopped {
@@ -1017,9 +1111,10 @@ fn a_key_change_cut_short_loses_no_file() {
         let new = FileKey::new(keys.join("new")).load().unwrap();
         let waiting = WaitingFiles::of(&config, &new).unwrap();
         assert_eq!(left(&config).len(), 3, "step {step}");
-        if let Some(giving) = yes(&waiting, 1) {
-            assert!(giving.bytes() == bytes, "step {step}: other bytes");
-        }
+        // Given meanwhile, it's one yes that was cut short: else it waits.
+        let is_whole = yes(&waiting, 1).map(|giving| giving.bytes() == bytes);
+        let expected = (!was_given).then_some(true);
+        assert_eq!(is_whole, expected, "step {step}");
         if !stopped {
             break;
         }
