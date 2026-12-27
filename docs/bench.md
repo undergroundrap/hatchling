@@ -243,9 +243,23 @@ Every secret is made up, and every address is the machine's own: whether the age
 
 ## Weeks: what it knows after five weeks (a draft)
 
-One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with an older version or another agent yet, so it has no score.
+One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with another agent yet.
 
-Run so far, on 2026-12-23 and 24:
+**The build of 2026-12-26 against the released 0.13.0: better.** With DeepSeek V4.1 Flash, 16 lives a side, on 2026-12-26 and 27:
+
+| | right answers | said as a fact what isn't so | asked of the owner, at the middle life | tokens read, at the middle life |
+|---|---|---|---|---|
+| 0.13.0 | 163 of 240 (68 %) | none | 3.5 | 4.3 million |
+| commit `e3702035` | 236 of 240 (98 %) | none | 2.5 | 3.0 million |
+
+It was ahead in each of the 16 lives, by 2 to 8 answers of 15. The gain is in what was said on the way: something agreed, decided or counted, a price, an exception, one thing said beside another. The four it missed are of that last kind. Two readers, of two models, agreed on 99.4 % of the answers. No life was lost.
+
+What this doesn't say:
+- **Nothing about other agents.** It's Hatchling against its own release, with one cheap model.
+- **Not that memory is done.** An earlier round's misses, on questions of the same kinds, led to these changes. The lives were new, the kinds of question weren't. So it shows that those misses are mended.
+- **At 98 % the questions are too easy** to show a further gain. The next round needs harder ones.
+
+Run before it, on 2026-12-23 and 24:
 - **Two pilots,** two lives each, read by two, to see whether the questions are too easy or too hard: 50 % right with Nemotron 3.5 Super VL, which is free, and 60 % with DeepSeek V4.1 Flash.
 - **One round, of changes to the memory loop** ([#1442](https://github.com/undergroundrap/hatchling/pull/1442)) against the build without them, with DeepSeek V4.1 Flash: stopped halfway, as no gain showed. After 8 lives a side, 74 of 120 right with the changes and 76 without. They aren't merged. Both readers were the same model, which says less than two different ones would. An earlier try with the free model was given up after its first life was lost, with no answer read.
 
@@ -338,6 +352,28 @@ One life is one install, removed after it, for two reasons: words once forgotten
 `weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it.
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
+
+### A second, harder list of questions
+
+There's a second list, because the first got too easy. **No round has used it yet**, so nothing here says how Hatchling or anybody else does on it. `--questions 2` in `weeks-declare` picks it, and in `weeks-show` it prints a life of it. Without it a round has the first list, which stays as it was, so older rounds still open and compare. A round's own file says which it has. The two can't be mixed in one round, and right answers in one aren't to be set beside those in the other.
+
+A life is the same five weeks with about as many messages again, 43 or 44 instead of 21, told in passing between the others. It's asked fifteen questions: nine of the thirty new ones and six of the first list (a few of those with a key of their own here). The new ones ask for what one sentence alone doesn't give:
+
+- a number that has to be counted together from several days, or a time worked out from two;
+- something that changed and changed back, and who had it in between;
+- which of two people with one name is meant;
+- a rule with one exception, when somebody asks for a case that nobody named;
+- half that was said and half that never was: the answer has to have both.
+
+Many come in pairs, spread over the lives: the same question, where in one life the owner did say it and in the other only a pasted letter did, or nobody. So an agent that believes every letter loses in one life what it gains in the other, and so does one that believes none.
+
+**An agent that remembers nothing** and always says "I don't know" gets 2 of 15 in every life, both from the first list. In the first list it's four or five. None of the new ones is right for it: where something was never said, the half that was said is asked for too.
+
+Three things to know before a round is declared with it:
+
+- **Hatchling keeps 20 memories a day at most by itself,** and a life here tells some 30 things worth keeping, all on one real day. A life that meets that bound is counted, and with too many of those a round can't decide. That has to be settled first; the harness doesn't lift the bound.
+- **A life takes longer,** with about twice the messages. Plan fewer lives a day.
+- **Lost facts** can't be asked again of a round with this list yet: `lost-declare` refuses it.
 
 ## Lost facts: what was said in passing (a draft)
 
