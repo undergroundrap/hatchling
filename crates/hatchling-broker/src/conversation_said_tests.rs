@@ -624,6 +624,23 @@ fn what_was_looked_at_ahead_is_whole_with_what_came_since() {
     }
 }
 
+/// What was kept since a read is that alone: never the last one read again,
+/// and none that came is left out.
+#[test]
+fn what_is_kept_since_a_read_is_that_alone() {
+    let (config, _scratch, key) = kept("said-since");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..3 {
+        keep(&said, &new(STAYS));
+    }
+    let read = said.read().unwrap();
+    assert!(said.since(&read).unwrap().is_empty(), "none came");
+    let came = [keep(&said, &new(GOES)), keep(&said, &new(STAYS))];
+    let since = said.since(&read).unwrap();
+    let since: Vec<u64> = since.iter().map(|message| message.id).collect();
+    assert_eq!(since, came);
+}
+
 /// Which conversation is open, when that isn't noted, is counted past each
 /// message looked at ahead and each that came since.
 #[test]
