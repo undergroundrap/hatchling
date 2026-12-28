@@ -42,7 +42,7 @@ const MAX_READ_BYTES: usize = 32_768;
 
 /// What a model is told once that answers with nothing handed back: small
 /// ones write their output as a reply, which nothing reads.
-const NOT_HANDED_BACK: &str = "No output of yours has been accepted yet: this step's output counts only as a call of finish, and a reply isn't read. Read the records you haven't read yet, then call finish with your whole output.";
+const NOT_HANDED_BACK: &str = "No output of yours has been accepted yet: this step's output counts only as a call of finish, and a reply isn't read. Read the records you haven't read yet, then call finish with your whole output, or with no_change if nothing is to change.";
 
 /// How a seat's step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
