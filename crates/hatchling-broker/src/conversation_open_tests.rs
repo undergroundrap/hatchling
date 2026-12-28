@@ -3,7 +3,7 @@
 //! whichever version ran in between. No message is in an assertion's output.
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
-use hatchling_vault::fault::{Step, fail_nth};
+use hatchling_vault::fault::{Step, fail_from, fail_no_more, fail_nth};
 use hatchling_vault::{MasterKey, SealedVault, Secret, Store};
 
 use super::super::said::{Before, Said, tests::new};
@@ -145,7 +145,6 @@ fn an_older_version_goes_on(config: &Config, key: &MasterKey) {
 /// read or found, what was answered there is read, and asked again all goes.
 #[test]
 fn an_unfinished_deletion_stays_so_past_an_older_version() {
-    use hatchling_vault::fault::{fail_from, fail_no_more};
     let (config, _scratch, key) = kept("open-back-unfinished");
     let store = ConversationStore::of(&config, &key).unwrap();
     let said = Said::of(&config, &key).unwrap();
@@ -365,7 +364,7 @@ fn an_entry_lost_with_no_message_kept_closes_too() {
         assert!(answered(&store, &mut talk, text, None));
     }
     assert_eq!(reads(&store, STAYS), (vec![0], 1));
-    let gone = said.forget_what_says(|_| false, &|said| said == GOES, &|_| true);
+    let gone = said.forget_what_says(|_| false, |said| said == GOES, &|_| true);
     assert!(!gone.unwrap().unread);
     assert_eq!(reads(&store, STAYS), (vec![0], 0));
     loses(&config, &key, "gone");
@@ -639,4 +638,191 @@ fn a_lost_entry_is_written_anew_before_another_run() {
     assert!(!path.exists(), "it's at work already");
     store.settle_open("run-fedcba9876543210fedcba9876543210");
     assert!(path.exists(), "another is about to be");
+}
+
+/// What a store does as each of its reads fails in passing, and the one after
+/// it, which may be the same made again, with `does`, in a chat where nothing was ever deleted or noted: what was said
+/// before is all still read for the owner's memory, and found. That no deletion
+/// is noted can't be told from a read that failed, so it's no deletion. At
+/// least `left` of the three exchanges are read, and something is noted only when
+/// it `notes`. When `does` says that what says [`GOES`] went, it did.
+fn deletes_nothing(
+    what: &str,
+    (left, notes): (usize, bool),
+    does: fn(&ConversationStore<'_>, &Said<'_>, &mut Conversation) -> bool,
+) {
+    let mut nth = 0;
+    loop {
+        let (config, _scratch, key) = kept(&format!("open-passing-{what}-{nth}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let elsewhere = super::super::said::New {
+            chat: "side",
+            ..new(STAYS)
+        };
+        said.keep(&elsewhere, || true, || 0).unwrap();
+        let mut talk = Conversation::default();
+        for text in [STAYS, STAYS, STAYS, GOES] {
+            assert!(answered(&store, &mut talk, text, None));
+        }
+        fail_from(Step::Read, nth, 2);
+        let went = does(&store, &said, &mut talk);
+        let came = fail_no_more();
+        assert!(!went || reads(&store, GOES).0.is_empty(), "{what} {nth}");
+        assert!(reads(&store, STAYS).0.len() >= left, "{what} {nth}");
+        let there = |name| config.scheduler.conversation.join(name).exists();
+        assert!(!there("said-going"), "{what} {nth}");
+        assert!(notes || !there("said-open"), "{what} {nth}");
+        let messages = said.read().unwrap().messages;
+        let found = said.still_wanted(messages).unwrap();
+        assert!(found.iter().any(|message| message.text == STAYS));
+        if !came {
+            break;
+        }
+        nth += 1;
+    }
+    assert!(nth >= 3, "{what}: {nth} reads");
+}
+
+#[test]
+fn a_message_kept_as_a_read_fails_in_passing_deletes_nothing() {
+    deletes_nothing("message", (3, true), |_, said, _| {
+        drop(said.keep(&new(LATER), || true, || 0));
+        false
+    });
+}
+
+#[test]
+fn an_exchange_kept_as_a_read_fails_in_passing_deletes_nothing() {
+    deletes_nothing("exchange", (3, false), |store, _, talk| {
+        answered(store, talk, LATER, None);
+        false
+    });
+}
+
+#[test]
+fn a_run_that_begins_as_a_read_fails_in_passing_deletes_nothing() {
+    deletes_nothing("run", (3, false), |store, _, _| {
+        drop(store.begin_in_flight(&Note::new(RUN, LATER, 100), || false));
+        false
+    });
+}
+
+#[test]
+fn a_forget_as_a_read_fails_in_passing_deletes_nothing_else() {
+    // An exchange that doesn't read then may be it, so that one is passed over.
+    deletes_nothing("forget", (1, true), |_, said, _| {
+        said.forget_what_says(|_| false, |said| said == GOES, &|_| true)
+            .is_ok()
+    });
+}
+
+/// What a run's session noted before the chat did, and the note of a run that
+/// began since, aren't lost to a read that fails in passing, and a run that
+/// ended leaves none.
+#[test]
+fn a_runs_note_outlasts_a_read_that_fails_in_passing() {
+    let next = "run-ffffffffffffffffffffffffffffffff";
+    let noted = |store: &ConversationStore<'_>| store.in_flight().unwrap();
+    for (what, is_there) in [
+        ("begins", true),
+        ("another's end", true),
+        ("its end", false),
+    ] {
+        let mut nth = 0;
+        loop {
+            let name = format!("open-passing-note-{}-{nth}", what.replace([' ', '\''], "-"));
+            let (config, _scratch, key) = kept(&name);
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let gives = |note: &mut Note| note.give(&[String::from(LATER)]);
+            store.update_in_flight(RUN, gives).unwrap();
+            let begins = |run| store.begin_in_flight(&Note::new(run, STAYS, 100), || false);
+            if what != "begins" {
+                begins(RUN).unwrap();
+                begins(next).unwrap();
+            }
+            fail_from(Step::Read, nth, 2);
+            drop(match what {
+                "begins" => begins(RUN),
+                "another's end" => store.end_in_flight(RUN),
+                _ => store.end_in_flight(next),
+            });
+            let came = fail_no_more();
+            let left = noted(&store);
+            assert_eq!(left.is_some(), is_there, "{what} {nth}");
+            if what == "begins" {
+                assert_eq!(left.unwrap().given.len(), 1, "{what} {nth}");
+            } else if is_there {
+                assert!(left.unwrap().run == next, "{what} {nth}");
+            }
+            if !came {
+                break;
+            }
+            nth += 1;
+        }
+        assert!(nth > 0, "{what}: {nth} reads");
+    }
+}
+
+/// One read that fails changes nothing as an exchange is kept, a run begins or
+/// its message is held at the next start, when what's read is one of the
+/// conversation's notes: it's made once more, and what's done is as ever.
+#[test]
+fn one_read_of_a_note_that_fails_changes_nothing() {
+    use super::super::INTERRUPTED;
+    type Does = fn(&ConversationStore<'_>, &mut Conversation) -> Result<(), String>;
+    let does: [(&str, Does); 3] = [
+        ("exchange", |store, talk| {
+            let exchange = ChatExchange {
+                user: String::from(LATER),
+                assistant: String::from("Yes."),
+            };
+            talk.push(exchange, &Bounds::LEAST);
+            store.keep_if(|| true, talk, None, None, None).map(drop)
+        }),
+        ("run", |store, _| {
+            store.begin_in_flight(&Note::new(RUN, LATER, 100), || false)
+        }),
+        ("start", |store, _| {
+            store.hold_interrupted(200, |_| {}).map(drop)
+        }),
+    ];
+    let notes = [OPEN, "said-going", IN_FLIGHT, INTERRUPTED];
+    for (what, does) in does {
+        let (mut nth, mut whole) = (0, 0);
+        loop {
+            let (config, _scratch, key) = kept(&format!("open-once-{what}-{nth}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let mut talk = Conversation::default();
+            assert!(answered(&store, &mut talk, STAYS, None));
+            if what != "exchange" {
+                let gives = |note: &mut Note| note.give(&[String::from(LATER)]);
+                store.update_in_flight(RUN, gives).unwrap();
+            }
+            fail_nth(Step::Read, nth);
+            let done = does(&store, &mut talk);
+            let came = fail_no_more();
+            match done {
+                Ok(()) => {
+                    whole += usize::from(came);
+                    let is_as_ever = match what {
+                        "exchange" => reads(&store, LATER).0 == [1],
+                        "run" => store.in_flight().unwrap().unwrap().given.len() == 1,
+                        _ => store.interrupted().unwrap().is_some(),
+                    };
+                    assert!(is_as_ever, "{what} {nth}");
+                }
+                Err(error) => {
+                    assert!(came, "{what} {nth}");
+                    let of_a_note = notes.iter().any(|note| error.contains(note));
+                    assert!(!of_a_note, "{what} {nth}");
+                }
+            }
+            if !came {
+                break;
+            }
+            nth += 1;
+        }
+        assert!(whole > 0, "{what}: {nth} reads");
+    }
 }

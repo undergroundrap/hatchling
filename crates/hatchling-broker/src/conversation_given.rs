@@ -152,16 +152,19 @@ impl GivenFrom {
 
 impl ConversationStore<'_> {
     /// What the entry says: none when it isn't there, and, which the log says,
-    /// when it can't be read.
-    fn given_from(vault: &Entries<'_>) -> Option<GivenFrom> {
-        match Self::read_json::<GivenFrom>(vault, GIVEN) {
-            Ok(Some(Ok(from))) => Some(from),
-            Ok(None) => None,
-            Ok(Some(Err(error))) | Err(error) => {
+    /// when it never will read.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read, when that may pass.
+    fn given_from(vault: &Entries<'_>) -> Result<Option<GivenFrom>, String> {
+        let read = Self::read_json::<GivenFrom>(vault, GIVEN)?;
+        Ok(read.and_then(|from| {
+            from.inspect_err(|error| {
                 tracing::error!(%error, "from where on a side chat's runs are given it can't be read: nothing said in it before is given");
-                None
-            }
-        }
+            })
+            .ok()
+        }))
     }
 
     /// How much was said in this chat, a side one, since a run that shares is
@@ -171,7 +174,7 @@ impl ConversationStore<'_> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let read = self.vault().and_then(|vault| {
             let index = Self::index_or_new(&vault)?;
-            let from = GivenFrom::beside(Self::given_from(&vault), &index);
+            let from = GivenFrom::beside(Self::given_from(&vault)?, &index);
             Ok(Fresh {
                 exchanges: index.next.saturating_sub(from.from),
                 blank: from.blank,
@@ -181,6 +184,26 @@ impl ConversationStore<'_> {
             tracing::error!(%error, "how much of a side chat its run may be given can't be told: it's given none of it");
             Fresh::default()
         })
+    }
+
+    /// Whether exchange `number` of the chat, which `index` holds, is one a run
+    /// that shares may be given, the store locked: none of a side chat's from
+    /// before it shared again.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told.
+    pub(super) fn may_give(
+        &self,
+        vault: &Entries<'_>,
+        index: &Index,
+        number: u64,
+    ) -> Result<bool, String> {
+        if self.side.is_none() {
+            return Ok(true);
+        }
+        let noted = Self::read_whole::<GivenFrom>(vault, GIVEN)?;
+        Ok(number >= GivenFrom::beside(noted, index).from)
     }
 
     /// Notes, before the exchange is kept in which the owner said `user`, from
@@ -203,7 +226,7 @@ impl ConversationStore<'_> {
         }
         let vault = self.vault()?;
         let index = Self::index_or_new(&vault)?;
-        let noted = Self::given_from(&vault);
+        let noted = Self::given_from(&vault)?;
         let had = GivenFrom::beside(noted, &index);
         let from = if apart {
             GivenFrom {

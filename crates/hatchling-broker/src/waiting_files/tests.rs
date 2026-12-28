@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hatchling_vault::fault::{Step, fail_no_more, fail_nth, stop_at};
+use hatchling_vault::fault::{Step, fail_from, fail_no_more, fail_nth, stop_at};
 use hatchling_vault::{FileKey, MasterKey};
 
 use super::*;
@@ -90,7 +90,7 @@ fn nothing_goes(swept: &Swept) -> Result<(), String> {
 /// Hatchling stopped and started again: what it knew of file `n` in memory
 /// alone is gone.
 fn restarted(n: u64) {
-    hold().remove(&id_of(n));
+    forget(&id_of(n));
 }
 
 /// Tries to keep `bytes` as file `n`, all of them called `key.txt`.
@@ -105,8 +105,9 @@ fn try_keep(
         name: "key.txt",
         stem: "key.txt",
         bytes,
+        is_name_clear: true,
     };
-    waiting.keep(&given, now, &mut nothing_goes)
+    waiting.keep(&given, now, &mut nothing_goes, &mut |_| ())
 }
 
 /// [`try_keep`], which has to go.
@@ -129,9 +130,19 @@ fn ids(waiting: &WaitingFiles<'_>) -> Vec<String> {
 /// The yes to file `n`: what's to be put in the inbox.
 fn yes<'w, 'k>(waiting: &'w WaitingFiles<'k>, n: u64) -> Option<Giving<'w, 'k>> {
     match waiting.give(&id_of(n)).unwrap() {
-        Given::Now(giving) => Some(giving),
+        Given::Now(giving) => Some(*giving),
         Given::Going | Given::Gone | Given::Damaged => None,
     }
+}
+
+/// The no to file `n`, as what goes by it is told to nobody.
+fn no(waiting: &WaitingFiles<'_>, n: u64) -> Result<LetGo, String> {
+    waiting.let_go(&id_of(n), &mut |_| Ok(()))
+}
+
+/// Whether a no was written and its copy couldn't be removed.
+fn not_yet(waiting: &WaitingFiles<'_>, n: u64) -> bool {
+    matches!(no(waiting, n), Ok(LetGo::NotYet))
 }
 
 /// Every name in the store's directory that is of these files, cut writes
@@ -166,7 +177,9 @@ fn sized(n: u64, bytes: u64) -> Kept {
         bytes,
         sha256: "0".repeat(64),
         since: GIVEN,
+        is_name_clear: true,
         answer: None,
+        placed_as: None,
         ran_for: 0,
         by_clock: 0,
         seen: None,
@@ -248,10 +261,10 @@ fn a_no_removes_the_file() {
     let waiting = WaitingFiles::of(&config, &key).unwrap();
     keep(&waiting, 1, &bytes_of(CHUNK_BYTES + 5, 1), GIVEN);
     keep(&waiting, 2, b"stays", GIVEN);
-    assert_eq!(waiting.let_go(&id_of(1)), Ok(LetGo::Removed));
+    assert_eq!(no(&waiting, 1), Ok(LetGo::Removed));
     assert_eq!(ids(&waiting), [id_of(2)]);
     assert_eq!(left(&config).len(), 2, "something of it is left");
-    assert_eq!(waiting.let_go(&id_of(1)), Ok(LetGo::Gone));
+    assert_eq!(no(&waiting, 1), Ok(LetGo::Gone));
     assert!(matches!(waiting.give(&id_of(1)), Ok(Given::Gone)));
 }
 
@@ -291,7 +304,7 @@ fn a_full_store_refuses_the_new_file_and_drops_none() {
     assert_eq!(try_keep(&waiting, 21, b"x", GIVEN), Ok(Err(Full::Files)));
     assert_eq!((ids(&waiting), left(&config)), (before, entries));
     // An answer for one makes room for one.
-    assert_eq!(waiting.let_go(&id_of(4)), Ok(LetGo::Removed));
+    assert_eq!(no(&waiting, 4), Ok(LetGo::Removed));
     keep(&waiting, 21, b"x", GIVEN);
     assert_eq!(try_keep(&waiting, 22, b"x", GIVEN), Ok(Err(Full::Files)));
 }
@@ -309,6 +322,64 @@ fn no_more_than_the_most_bytes_wait_together() {
     keep(&waiting, 9, b"all", GIVEN);
     assert_eq!(try_keep(&waiting, 10, b"x", GIVEN), Ok(Err(Full::Bytes)));
     keep(&waiting, 10, b"", GIVEN);
+}
+
+/// A file that waits no longer and couldn't be told of, or not all of it
+/// could go, is none of the twenty that wait, as the refusal says: yet what's
+/// there of it counts with the bytes that are kept.
+#[test]
+fn only_what_waits_is_counted_and_only_what_is_there_weighed() {
+    let (config, _scratch, key) = store("full-counted");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    for n in 1..=20 {
+        keep(&waiting, n, b"x", GIVEN);
+    }
+    let cant = &mut |_: &Swept| Err(String::from("no line"));
+    // Its answer is written, and its head stays for want of a line.
+    assert_eq!(waiting.let_go(&id_of(1), cant), Ok(LetGo::Removed));
+    let mut giving = yes(&waiting, 2).unwrap();
+    giving.placed("0001-key.txt").unwrap();
+    giving.unlogged();
+    yes(&waiting, 3).unwrap().unlogged();
+    fail_nth(Step::Remove, 0);
+    assert!(not_yet(&waiting, 4));
+    assert!(fail_no_more());
+    // Two that are in, as a start finds them: the bytes of one couldn't go,
+    // and that the other is in couldn't be written.
+    for (n, step, times) in [(5, Step::Remove, 1), (6, Step::TempWrite, 2)] {
+        let mut giving = yes(&waiting, n).unwrap();
+        fail_from(step, 0, times);
+        assert!(giving.placed("0002-key.txt").is_err());
+        assert!(fail_no_more());
+        drop(giving);
+        restarted(n);
+    }
+    assert_eq!(left(&config).len(), 20 + 14 + 3, "heads, and pieces");
+    let full = |bytes| waiting.full(&waiting.vault().unwrap(), bytes);
+    assert_eq!(full(0), Ok(None));
+    for n in 21..=26 {
+        assert_eq!(full(0), Ok(None), "{n}");
+        pretend(&waiting, n, &sized(n, 0));
+    }
+    assert_eq!(full(0), Ok(Some(Full::Files)));
+
+    let (config, _scratch, key) = store("full-weighed");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    let told = |n, bytes| Kept {
+        answer: Some(Answer::Told),
+        ..sized(n, bytes)
+    };
+    for n in 1..=9 {
+        pretend(&waiting, n, &told(n, FILE_IN_BYTES));
+    }
+    let full = |bytes| waiting.full(&waiting.vault().unwrap(), bytes);
+    assert_eq!(full(WAITING_BYTES), Ok(None), "none of it is there");
+    keep(&waiting, 10, b"four", GIVEN);
+    fail_nth(Step::Remove, 0);
+    assert!(not_yet(&waiting, 10));
+    assert!(fail_no_more());
+    assert_eq!(full(WAITING_BYTES - 4), Ok(None));
+    assert_eq!(full(WAITING_BYTES - 3), Ok(Some(Full::Bytes)));
 }
 
 /// An hour, a day and a year, in seconds.
@@ -335,7 +406,7 @@ fn a_file_nobody_answers_for_waits_seven_days() {
     let given = keep(&waiting, 1, &bytes_of(CHUNK_BYTES + 1, 2), GIVEN);
     assert_eq!(swept(&waiting), []);
     assert_eq!(hourly(&waiting, GIVEN, 7 * 24), None);
-    yes(&waiting, 1).unwrap().waits_on().unwrap();
+    yes(&waiting, 1).unwrap().waits_on(&mut |_| ()).unwrap();
     keep(&waiting, 2, b"a week later", GIVEN + 7 * DAY);
     // To the hour: a second before it, it's there.
     let last = GIVEN + 8 * DAY - 1;
@@ -345,6 +416,8 @@ fn a_file_nobody_answers_for_waits_seven_days() {
         id: id_of(1),
         file: Some(given),
         why: Why::NoAnswer,
+        placed_as: None,
+        is_said: false,
     };
     assert_eq!(sweep_at(&waiting, last + 1, 1), (vec![gone], Ok(())));
     assert_eq!(ids(&waiting), [id_of(2)]);
@@ -630,7 +703,7 @@ fn a_no_stopped_at_any_point_leaves_a_whole_file_or_none() {
         let waiting = WaitingFiles::of(&config, &key).unwrap();
         keep(&waiting, 1, &bytes, GIVEN);
         stop_at(step);
-        let said = waiting.let_go(&id_of(1));
+        let said = no(&waiting, 1);
         let stopped = fail_no_more();
         restarted(1);
         let listed = ids(&waiting);
@@ -666,7 +739,7 @@ fn a_no_is_written_before_the_file_goes() {
     let waiting = WaitingFiles::of(&config, &key).unwrap();
     keep(&waiting, 1, b"x", GIVEN);
     fail_nth(Step::Remove, 0);
-    assert!(waiting.let_go(&id_of(1)).is_err());
+    assert!(not_yet(&waiting, 1));
     assert!(fail_no_more());
     assert_eq!(ids(&waiting), [""; 0], "a no was undone");
     assert_eq!(
@@ -678,7 +751,7 @@ fn a_no_is_written_before_the_file_goes() {
     // On a disk that takes no write, it's removed all the same.
     keep(&waiting, 2, b"x", GIVEN);
     fail_nth(Step::TempWrite, 0);
-    assert_eq!(waiting.let_go(&id_of(2)), Ok(LetGo::Removed));
+    assert_eq!(no(&waiting, 2), Ok(LetGo::Removed));
     assert!(fail_no_more());
     assert_eq!(left(&config), [""; 0]);
 }
@@ -726,11 +799,11 @@ fn a_file_the_inbox_refused_waits_on() {
     let (config, _scratch, key) = store("refused");
     let waiting = WaitingFiles::of(&config, &key).unwrap();
     let given = keep(&waiting, 1, b"x", GIVEN);
-    yes(&waiting, 1).unwrap().waits_on().unwrap();
+    yes(&waiting, 1).unwrap().waits_on(&mut |_| ()).unwrap();
     assert_eq!(listed(&waiting), [given]);
     assert_eq!(swept(&waiting), []);
-    yes(&waiting, 1).unwrap().waits_on().unwrap();
-    assert_eq!(waiting.let_go(&id_of(1)), Ok(LetGo::Removed));
+    yes(&waiting, 1).unwrap().waits_on(&mut |_| ()).unwrap();
+    assert_eq!(no(&waiting, 1), Ok(LetGo::Removed));
 }
 
 /// The disk filled while the inbox refused the file: that's said, and the
@@ -743,7 +816,7 @@ fn a_refused_file_waits_on_though_the_disk_is_full() {
     let refused = || {
         let giving = yes(&waiting, 1).unwrap();
         fail_nth(Step::TempWrite, 0);
-        assert!(giving.waits_on().is_err());
+        assert!(giving.waits_on(&mut |_| ()).is_err());
         assert!(fail_no_more());
         assert_eq!(ids(&waiting), [id_of(1)]);
     };
@@ -761,7 +834,7 @@ fn a_refused_file_waits_on_though_the_disk_is_full() {
     // it wait again.
     refused();
     fail_nth(Step::Remove, 0);
-    assert!(waiting.let_go(&id_of(1)).is_err());
+    assert!(not_yet(&waiting, 1));
     assert!(fail_no_more());
     assert_eq!(whys(&swept(&waiting)), [Why::LetGo]);
     // Where Hatchling stops before the sweep, nobody can say it.
@@ -779,9 +852,9 @@ fn a_file_refused_again_waits_on_after_a_restart() {
     let waiting = WaitingFiles::of(&config, &key).unwrap();
     keep(&waiting, 1, b"x", GIVEN);
     fail_nth(Step::TempWrite, 1);
-    assert!(yes(&waiting, 1).unwrap().waits_on().is_err());
+    assert!(yes(&waiting, 1).unwrap().waits_on(&mut |_| ()).is_err());
     assert!(fail_no_more());
-    yes(&waiting, 1).unwrap().waits_on().unwrap();
+    yes(&waiting, 1).unwrap().waits_on(&mut |_| ()).unwrap();
     restarted(1);
     assert_eq!(ids(&waiting), [id_of(1)]);
 }
@@ -814,11 +887,12 @@ fn one_being_given_is_neither_given_again_nor_let_go() {
     let giving = yes(&waiting, 1).unwrap();
     let another = WaitingFiles::of(&config, &key).unwrap();
     assert!(matches!(another.give(&id_of(1)), Ok(Given::Going)));
-    assert_eq!(another.let_go(&id_of(1)), Ok(LetGo::Going));
+    assert_eq!(no(&another, 1), Ok(LetGo::Going));
     for ran in [0, WAITING_SECS + GAP_SECS] {
         assert_eq!(sweep_at(&another, GIVEN, ran), (vec![], Ok(())));
     }
-    assert_eq!(ids(&another), [id_of(1)], "it isn't in yet");
+    // Asked for as it goes in, the list would have the owner asked again.
+    assert_eq!(ids(&another), [""; 0], "it's listed as one that waits");
     assert_eq!(left(&config), before);
     // What was putting it failed without a word: whether it's in isn't
     // known, so it's not given again.
@@ -829,9 +903,173 @@ fn one_being_given_is_neither_given_again_nor_let_go() {
         id: id_of(1),
         file: Some(given),
         why: Why::CutShort,
+        placed_as: None,
+        is_said: false,
     };
     assert_eq!(swept(&another), [cut]);
     assert_eq!(left(&config), [""; 0]);
+}
+
+/// Once the inbox confirmed it, a Hatchling that stops is one that knows it's
+/// in the next time, by the inbox's name, and the broker's bytes are gone. The
+/// disk may be full till the bytes go.
+#[test]
+fn one_the_inbox_confirmed_is_known_to_be_in() {
+    let (config, _scratch, key) = store("confirmed");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    for (n, is_full) in [(1, false), (2, true)] {
+        let given = keep(&waiting, n, &bytes_of(CHUNK_BYTES + 1, 8), GIVEN);
+        let mut giving = yes(&waiting, n).unwrap();
+        if is_full {
+            fail_nth(Step::TempWrite, 0);
+        }
+        assert_eq!(giving.placed("0003-key.txt"), Ok(()));
+        assert_eq!(fail_no_more(), is_full);
+        assert_eq!(left(&config), [head_name(&entry_key(n))]);
+        assert!(matches!(waiting.give(&id_of(n)), Ok(Given::Going)));
+        drop(giving);
+        restarted(n);
+        assert_eq!(ids(&waiting), [""; 0]);
+        assert!(matches!(waiting.give(&id_of(n)), Ok(Given::Gone)));
+        assert_eq!(no(&waiting, n), Ok(LetGo::Gone));
+        let is_in = Swept {
+            id: id_of(n),
+            file: Some(given),
+            why: Why::Placed,
+            placed_as: Some(String::from("0003-key.txt")),
+            is_said: false,
+        };
+        assert_eq!(swept(&waiting), [is_in]);
+        assert_eq!(left(&config), [""; 0]);
+    }
+}
+
+/// Where the word can't all be told, each sweep tries again, and knows that
+/// the chat was told, till Hatchling starts again. Such a file never waits.
+#[test]
+fn what_the_chat_was_told_is_known_till_a_restart() {
+    let (config, _scratch, key) = store("said");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    for n in 1..=3 {
+        keep(&waiting, n, b"x", GIVEN);
+    }
+    for is_said in [false, true] {
+        // The second is another window's, late.
+        let mut cant = |swept: &Swept| {
+            assert_eq!(swept.is_said, is_said);
+            Err(String::from("no line"))
+        };
+        assert_eq!(waiting.let_go(&id_of(1), &mut cant), Ok(LetGo::Removed));
+    }
+    let mut giving = yes(&waiting, 2).unwrap();
+    giving.placed("0001-key.txt").unwrap();
+    giving.unlogged();
+    yes(&waiting, 3).unwrap().unlogged();
+    let sweep = || {
+        let (mut last, at) = after(3600);
+        let mut said = Vec::new();
+        let end = waiting.sweep(&mut last, GIVEN, at, &mut |swept| {
+            said.push((swept.why, swept.is_said));
+            Err(String::from("no line"))
+        });
+        assert_eq!(end, Err(String::from("no line")));
+        said
+    };
+    let expected = |is_said| [Why::LetGo, Why::Placed, Why::CutShort].map(|why| (why, is_said));
+    assert_eq!(sweep(), expected(true));
+    assert_eq!(sweep(), expected(true));
+    for n in 1..=3 {
+        assert!(matches!(waiting.give(&id_of(n)), Ok(Given::Gone)), "{n}");
+        restarted(n);
+    }
+    assert_eq!(ids(&waiting), [""; 0]);
+    assert_eq!(sweep(), expected(false));
+    assert_eq!(sweep(), expected(true));
+    assert_eq!(swept(&waiting).len(), 3);
+    assert_eq!(left(&config), [""; 0]);
+    assert!((1..=3).all(|n| !told().contains(&id_of(n))));
+}
+
+/// The inbox confirmed it and the disk takes no write, nor lets anything of it
+/// go: a sweep of the same Hatchling knows that it's in, and by what name.
+#[test]
+fn a_name_the_disk_didnt_take_is_known_till_a_restart() {
+    let (config, _scratch, key) = store("unwritten");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    let placed_unwritten = |n| {
+        keep(&waiting, n, b"x", GIVEN);
+        let mut giving = yes(&waiting, n).unwrap();
+        fail_from(Step::TempWrite, 0, 2);
+        assert!(giving.placed("0003-key.txt").is_err());
+        assert!(fail_no_more());
+        giving.unlogged();
+    };
+    placed_unwritten(1);
+    let told = swept(&waiting);
+    assert_eq!(whys(&told), [Why::Placed]);
+    let name = |told: &[Swept]| told.first().and_then(|swept| swept.placed_as.clone());
+    assert_eq!(name(&told).as_deref(), Some("0003-key.txt"));
+    assert_eq!(left(&config), [""; 0]);
+    assert!(
+        !names().contains_key(&id_of(1)),
+        "it's known of one that's gone"
+    );
+    placed_unwritten(2);
+    restarted(2);
+    assert_eq!(whys(&swept(&waiting)), [Why::CutShort]);
+}
+
+/// Told, with its line, and then its head can't go: a sweep of the same
+/// Hatchling finishes with it, and knows that the chat was told.
+#[test]
+fn one_told_whose_head_stays_is_not_told_again() {
+    let (config, _scratch, key) = store("head-stays");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    keep(&waiting, 1, b"x", GIVEN);
+    let mut giving = yes(&waiting, 1).unwrap();
+    giving.placed("0001-key.txt").unwrap();
+    fail_nth(Step::Remove, 0);
+    assert!(giving.over().is_err());
+    assert!(fail_no_more());
+    let told = swept(&waiting);
+    assert_eq!(whys(&told), [Why::Placed]);
+    assert!(told.iter().all(|swept| swept.is_said));
+    assert_eq!(left(&config), [""; 0]);
+    assert!(!told_has(1), "it's known of one that's gone");
+    keep(&waiting, 2, b"x", GIVEN);
+    let mut giving = yes(&waiting, 2).unwrap();
+    giving.placed("0002-key.txt").unwrap();
+    giving.over().unwrap();
+    assert!(!told_has(2) && !names().contains_key(&id_of(2)));
+}
+
+/// Whether it's known in memory that the chat was told of file `n`.
+fn told_has(n: u64) -> bool {
+    told().contains(&id_of(n))
+}
+
+/// A yes that the inbox refused is done with once the file waits again: a
+/// second one, given before the first is dropped, is held by its own mark, and
+/// no third gives the file while it goes in.
+#[test]
+fn a_yes_that_is_over_ends_no_newer_one() {
+    let (config, _scratch, key) = store("newer-yes");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    keep(&waiting, 1, b"x", GIVEN);
+    let mut first = yes(&waiting, 1).unwrap();
+    first.back(&mut |_| ()).unwrap();
+    let second = yes(&waiting, 1).unwrap();
+    drop(first);
+    assert!(matches!(waiting.give(&id_of(1)), Ok(Given::Going)));
+    assert_eq!(no(&waiting, 1), Ok(LetGo::Going));
+    assert_eq!(sweep_at(&waiting, GIVEN, 0), (vec![], Ok(())));
+    second.waits_on(&mut |_| ()).unwrap();
+    assert_eq!(ids(&waiting), [id_of(1)]);
+    // Nor does one that's dropped take away a mark that isn't a yes's.
+    let third = yes(&waiting, 1).unwrap();
+    hold().insert(id_of(1), Held::Back);
+    drop(third);
+    assert_eq!(hold().get(&id_of(1)), Some(&Held::Back));
 }
 
 /// Two yeses in the same moment give the file once.
@@ -888,7 +1126,7 @@ fn a_file_whose_kept_bytes_changed_is_not_given() {
         let said = waiting.give(&id_of(n)).unwrap();
         assert!(matches!(said, Given::Damaged), "{how}: {said:?}");
         assert_eq!(ids(&waiting), [id_of(n)], "{how}");
-        assert_eq!(waiting.let_go(&id_of(n)), Ok(LetGo::Removed));
+        assert_eq!(no(&waiting, n), Ok(LetGo::Removed));
         assert_eq!(left(&config), [""; 0], "{how}");
     }
 }
@@ -925,18 +1163,25 @@ fn a_damaged_head_costs_its_own_file_alone() {
         &changed(6, &|file| file.name = "n".repeat(256)),
     );
     pretend(&waiting, 7, &"not a file");
+    pretend(
+        &waiting,
+        9,
+        &changed(9, &|file| file.placed_as = Some(String::from("../9"))),
+    );
     let raw = head_name(&entry_key(8));
     std::fs::write(config.scheduler.library.join(raw), b"raw").unwrap();
     assert_eq!(ids(&waiting), [id_of(1)]);
-    for n in 2..=8 {
+    for n in 2..=9 {
         assert!(matches!(waiting.give(&id_of(n)), Ok(Given::Gone)), "{n}");
-        assert_eq!(waiting.let_go(&id_of(n)), Ok(LetGo::Gone), "{n}");
+        assert_eq!(no(&waiting, n), Ok(LetGo::Gone), "{n}");
     }
-    let expected: Vec<Swept> = (2..=8)
+    let expected: Vec<Swept> = (2..=9)
         .map(|n| Swept {
             id: id_of(n),
             file: None,
             why: Why::Damaged,
+            placed_as: None,
+            is_said: false,
         })
         .collect();
     assert_eq!(swept(&waiting), expected);
@@ -966,7 +1211,7 @@ fn a_read_that_fails_once_drops_nothing() {
             "{read}"
         );
     }
-    assert!(failing(0, &|| waiting.let_go(&id_of(1)).is_err()));
+    assert!(failing(0, &|| no(&waiting, 1).is_err()));
     assert_eq!(left(&config), before);
     assert_eq!(ids(&waiting), [id_of(1)]);
 }
@@ -988,7 +1233,7 @@ fn one_that_cant_be_read_stops_no_other() {
     assert_eq!(listed(), (vec![id_of(2)], 1));
     keep(&waiting, 3, b"x", GIVEN);
     fail_nth(Step::Remove, 0);
-    assert!(waiting.let_go(&id_of(3)).is_err());
+    assert!(not_yet(&waiting, 3));
     assert!(fail_no_more());
     let (told, end) = sweep_at(&waiting, GIVEN, 0);
     assert_eq!(whys(&told), [Why::LetGo]);
@@ -1009,16 +1254,19 @@ fn one_that_cant_be_read_stops_no_other() {
         name: "a",
         stem: "a",
         bytes: b"x",
+        is_name_clear: true,
     };
-    let said = waiting.keep(&new, GIVEN, &mut |swept| {
+    let mut tell = |swept: &Swept| {
         told.push(swept.clone());
         Ok(())
-    });
+    };
+    let said = waiting.keep(&new, GIVEN, &mut tell, &mut |_| ());
     assert_eq!((said, told), (Ok(Err(Full::Bytes)), vec![]));
 }
 
 /// What a sweep removes is told, by the owner's name for it, whatever fails
-/// later in the same sweep; and nothing goes that couldn't be told.
+/// later in the same sweep; and the head of one that couldn't be told stays,
+/// for the next to tell it.
 #[test]
 fn what_a_sweep_removes_is_always_told() {
     // The second can't be removed, or read: the other two go, and are told
@@ -1033,11 +1281,12 @@ fn what_a_sweep_removes_is_always_told() {
             keep(&waiting, n, b"x", GIVEN);
             drop(yes(&waiting, n));
         }
-        let before = left(&config);
+        let mut heads: Vec<String> = (1..=3).map(|n| head_name(&entry_key(n))).collect();
+        heads.sort();
         let (mut last, at) = after(0);
         let end = waiting.sweep(&mut last, GIVEN, at, &mut nothing_goes);
         assert!(end.is_err());
-        assert_eq!(left(&config), before, "one went and wasn't told");
+        assert_eq!(left(&config), heads, "one went and wasn't told");
         fail_nth(step, 1);
         let (mut told, end) = sweep_at(&waiting, GIVEN, 0);
         assert!(fail_no_more());
@@ -1076,11 +1325,13 @@ fn what_waits_no_longer_makes_room_at_once() {
             name: "a",
             stem: "a",
             bytes: b"x",
+            is_name_clear: true,
         };
-        let said = waiting.keep(&new, GIVEN + YEAR, &mut |swept| {
+        let mut tell = |swept: &Swept| {
             told.push(swept.clone());
             Ok(())
-        });
+        };
+        let said = waiting.keep(&new, GIVEN + YEAR, &mut tell, &mut |_| ());
         assert_eq!(said.unwrap().is_ok(), n < 23, "{n}");
     }
     assert_eq!(whys(&told), [Why::CutShort, Why::Damaged]);
@@ -1147,7 +1398,7 @@ fn a_store_that_cant_be_opened_is_an_error() {
         try_keep(waiting, 2, b"y", GIVEN).is_err()
             && waiting.list().is_err()
             && waiting.give(&id_of(1)).is_err()
-            && waiting.let_go(&id_of(1)).is_err()
+            && no(waiting, 1).is_err()
             && sweep_at(waiting, GIVEN, 0).1.is_err()
     };
     let other = MasterKey::generate().unwrap();
@@ -1184,16 +1435,23 @@ fn what_cant_be_a_file_is_not_kept_nor_found() {
             name,
             stem,
             bytes: b"x",
+            is_name_clear: true,
         };
         assert!(
-            waiting.keep(&new, GIVEN, &mut nothing_goes).is_err(),
+            waiting
+                .keep(&new, GIVEN, &mut nothing_goes, &mut |_| ())
+                .is_err(),
             "{id} {stem}"
         );
     }
     assert_eq!(left(&config), [""; 0]);
     for id in ["", "file-", "../../library", "library-index"] {
         assert!(matches!(waiting.give(id), Ok(Given::Gone)), "{id}");
-        assert_eq!(waiting.let_go(id), Ok(LetGo::Gone), "{id}");
+        assert_eq!(
+            waiting.let_go(id, &mut nothing_goes),
+            Ok(LetGo::Gone),
+            "{id}"
+        );
     }
 }
 
@@ -1208,9 +1466,10 @@ fn the_longest_name_fits() {
         name: &name,
         stem: &"s".repeat(64),
         bytes: b"x",
+        is_name_clear: true,
     };
     let file = waiting
-        .keep(&new, GIVEN, &mut nothing_goes)
+        .keep(&new, GIVEN, &mut nothing_goes, &mut |_| ())
         .unwrap()
         .unwrap();
     assert_eq!(listed(&waiting), [file]);
@@ -1232,6 +1491,22 @@ fn a_head_with_more_in_it_is_read() {
     assert_eq!(swept(&waiting), []);
 }
 
+/// A head that doesn't say whether its name was looked through is read, and
+/// its name isn't taken for one that holds no secret.
+#[test]
+fn a_name_nothing_is_said_of_is_not_clear() {
+    let (config, _scratch, key) = store("unsaid");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    let mut head = serde_json::to_value(sized(1, 1)).unwrap();
+    head.as_object_mut()
+        .unwrap()
+        .remove("is_name_clear")
+        .unwrap();
+    pretend(&waiting, 1, &head);
+    let clear: Vec<bool> = listed(&waiting).iter().map(|of| of.is_name_clear).collect();
+    assert_eq!(clear, [false]);
+}
+
 /// The Library and these files share a store and see nothing of each other.
 /// The released 0.13.0 has the same Library, so going back to it does no harm.
 #[test]
@@ -1251,7 +1526,7 @@ fn the_library_and_what_waits_see_nothing_of_each_other() {
     library.new_conversation().unwrap();
     assert!(library.remove(&first.id).unwrap());
     assert_eq!(left(&config), entries, "the Library changed what waits");
-    assert_eq!(waiting.let_go(&id_of(1)), Ok(LetGo::Removed));
+    assert_eq!(no(&waiting, 1), Ok(LetGo::Removed));
     sweep_at(&waiting, GIVEN + WAITING_SECS, 0).1.unwrap();
     assert_eq!(library.items().unwrap(), std::slice::from_ref(&second));
     assert_eq!(
@@ -1307,6 +1582,7 @@ fn each_file_shows_its_id_and_size() {
         name: "key.txt",
         stem: "key.txt",
         bytes: &bytes_of(4321, 7),
+        is_name_clear: true,
     };
     let coming = format!("{new:?}");
     let waits = format!("{:?}", keep(&waiting, 1, new.bytes, GIVEN));
@@ -1328,22 +1604,26 @@ fn the_log_never_names_a_file() {
             name: "my-bank-login.txt",
             stem: "my-bank-login.txt",
             bytes: b"hunter2-hunter2",
+            is_name_clear: true,
         };
         let shown = format!("{new:?}");
         assert!(!shown.contains("bank") && !shown.contains("hunter2"));
         waiting
-            .keep(&new, GIVEN, &mut nothing_goes)
+            .keep(&new, GIVEN, &mut nothing_goes, &mut |_| ())
             .unwrap()
             .unwrap();
         let giving = yes(&waiting, 1).unwrap();
         let shown = format!("{giving:?}");
         assert!(!shown.contains("bank") && !shown.contains("hunter2"));
-        giving.waits_on().unwrap();
+        giving.waits_on(&mut |_| ()).unwrap();
         let shown = format!("{:?}", listed(&waiting));
         assert!(!shown.contains("bank"));
-        waiting.let_go(&id_of(1)).unwrap();
+        no(&waiting, 1).unwrap();
     });
     assert!(!logged.contains("bank") && !logged.contains("hunter2"));
     let info = logged.lines().filter(|line| line.contains(" INFO"));
     assert_eq!(info.filter(|line| line.contains(&id_of(1))).count(), 2);
 }
+
+#[path = "going_tests.rs"]
+mod going;

@@ -754,18 +754,35 @@ pub const READ_BYTES: u32 = 2 * 1024;
 
 /// What a run's memory reads and searches have used of [`MEMORY_LOOKS`].
 #[derive(Debug, Default)]
-pub struct MemoryLooks(std::sync::atomic::AtomicU32);
+pub struct MemoryLooks {
+    used: std::sync::atomic::AtomicU32,
+    /// Whether one was a search, whatever came of it.
+    searched: std::sync::atomic::AtomicBool,
+}
 
 impl MemoryLooks {
     /// Takes one look: whether there was one left.
     fn take(&self) -> bool {
-        self.0
+        self.used
             .fetch_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |used| (used < MEMORY_LOOKS).then_some(used + 1),
             )
             .is_ok()
+    }
+
+    /// Notes that the run searches, whatever comes of it.
+    fn search_begins(&self) {
+        self.searched
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the run has searched: an answer that says nothing is known is
+    /// held to it ([`crate::unsearched`]).
+    #[must_use]
+    pub fn has_searched(&self) -> bool {
+        self.searched.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -782,17 +799,17 @@ pub fn register_memory<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
 ) {
-    register_memory_noting(registry, stream, Arc::default());
+    register_memory_noting(registry, stream, Arc::default(), Arc::default());
 }
 
 /// [`register_memory`], with `noted` set once a proposal goes through
-/// (#811).
+/// (#811), and the run's reads and searches counted in `looks`.
 pub fn register_memory_noting<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
     noted: Arc<std::sync::atomic::AtomicBool>,
+    looks: Arc<MemoryLooks>,
 ) {
-    let looks = Arc::new(MemoryLooks::default());
     registry.register(Box::new(MemoryProposeTool::new(stream).noting(noted)));
     registry.register(Box::new(MemoryForgetTool::new(stream)));
     registry.register(Box::new(MemorySearchTool::new(stream, Arc::clone(&looks))));
@@ -807,16 +824,17 @@ pub fn register_memory_noting<'s>(
 pub fn register_memory_naming<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
-    noted: &Arc<std::sync::atomic::AtomicBool>,
+    (noted, looks): (&Arc<std::sync::atomic::AtomicBool>, &Arc<MemoryLooks>),
     names: &Arc<ShortIds>,
 ) {
-    let (looks, names) = (Arc::new(MemoryLooks::default()), || Arc::clone(names));
+    let names = || Arc::clone(names);
     let propose = MemoryProposeTool::new(stream).noting(Arc::clone(noted));
-    let search = MemorySearchTool::new(stream, Arc::clone(&looks));
+    let search = MemorySearchTool::new(stream, Arc::clone(looks));
     registry.register(Box::new(propose.naming(names())));
     registry.register(Box::new(MemoryForgetTool::new(stream).naming(names())));
     registry.register(Box::new(search.naming(names())));
-    registry.register(Box::new(MemoryReadTool::new(stream, looks).naming(names())));
+    let read = MemoryReadTool::new(stream, Arc::clone(looks));
+    registry.register(Box::new(read.naming(names())));
 }
 
 /// What a run is told of its search when the owner's earlier messages
@@ -972,6 +990,10 @@ impl Tool for MemorySearchTool<'_> {
                 tool: self.name().to_owned(),
                 reason: String::from("missing or invalid 'query' argument"),
             })?;
+        // One with no word to look for finds nothing whatever is kept.
+        if query.contains(char::is_alphanumeric) {
+            self.looks.search_begins();
+        }
         if !self.looks.take() {
             return Ok(no_looks_left());
         }
@@ -6146,6 +6168,26 @@ pub(crate) mod tests {
         ));
         drop(agent);
         broker.join().unwrap();
+    }
+
+    /// Only a search with a word to look for counts as one: no read, no call
+    /// without a query, and no empty one. One the broker fails counts.
+    #[test]
+    fn a_run_has_searched_once_it_looked_for_a_word() {
+        let looks = Arc::new(MemoryLooks::default());
+        let (a, b) = socket_pair();
+        bounded(&a);
+        drop(b);
+        let search = MemorySearchTool::new(&a, Arc::clone(&looks));
+        let read = MemoryReadTool::new(&a, Arc::clone(&looks));
+        drop(read.execute(json!({"id": "kept-1"})));
+        drop(search.execute(json!({})));
+        drop(search.execute(json!({"query": " ?"})));
+        assert!(!looks.has_searched());
+        // One past the run's bound counts: asking again would find no more.
+        while looks.take() {}
+        drop(search.execute(json!({"query": "mooring"})));
+        assert!(looks.has_searched());
     }
 
     #[test]

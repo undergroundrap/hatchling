@@ -105,7 +105,8 @@ impl Owner {
     /// The owner deletes what they said that has `word` in it.
     fn forgets(&self, word: &str) {
         let said = crate::conversation_store::said::Said::of(&self.config, self.key).unwrap();
-        said.forget_what_says(|_| false, &|said| said.contains(word), &|_| true)
+        let word = word.to_owned();
+        said.forget_what_says(|_| false, move |said| said.contains(&word), &|_| true)
             .unwrap();
     }
 
@@ -1813,3 +1814,6 @@ fn a_cleared_store_forgets_the_window_that_was_refused() {
 
 #[path = "memory_night_wishes_tests.rs"]
 mod wishes;
+
+#[path = "memory_night_nothing_tests.rs"]
+mod nothing;

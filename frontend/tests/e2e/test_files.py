@@ -14,7 +14,7 @@ DIST = Path(__file__).resolve().parents[2] / 'dist'
 TOKEN = '0123456789abcdef' * 2
 # The welcome is the one the unit tests use, so it's this version's.
 WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME"
-# Takes files, messages and a call. A file named secret.txt holds a secret, stuck.txt is never read, and waits.txt is kept outside the inbox till the owner's yes.
+# Takes files, messages and a call. A file named secret.txt holds a secret, stuck.txt is never read, waits.txt is kept outside the inbox till the owner's yes, and nowhere.txt can't be.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, order = [], inbox = [], waits = [];
     let socket, seq = 0, uploads = 0, upload;
@@ -31,6 +31,7 @@ BROKER = """(() => {
         }
         else
             held(file, 'let_go');
+        tell({ kind: 'activity', state: 'success', event: { event: 'file_in', event_id: `${file.upload_id}:settled`, run_id: 'api', ts: '2026-12-23T09:00:00Z', bytes: file.bytes, ended: give ? 'placed' : 'abandoned', answered: give ? 'yes' : 'no', upload_id: file.upload_id, ...(give ? { name: `0009-${file.name}` } : {}) } });
         return { result: 'file_answered', upload_id: file.upload_id, give };
     };
     const answer = action => {
@@ -43,6 +44,8 @@ BROKER = """(() => {
                 return { result: 'file_in_begun', upload_id: upload.id, part_bytes: 1024 };
             case 'file_in_part': return { result: 'file_in_part_taken', upload_id: action.upload_id, seq: action.seq };
             case 'end_file_in': {
+                if (upload.name === 'nowhere.txt')
+                    return { result: 'file_in_refused', reason: { refusal: 'refused', said: 'it has to wait for your yes, and Hatchling has nowhere to keep it until then' } };
                 if (upload.name === 'waits.txt') {
                     const file = { upload_id: upload.id, name: upload.name, bytes: upload.bytes, since: 1790000000 };
                     waits.push(file);
@@ -232,6 +235,24 @@ class FileTests(unittest.TestCase):
         expect(self.page.locator('.given-card')).to_contain_text('In the agent’s inbox as 0009-waits.txt')
         self.assertEqual(self.order(), ['begin waits.txt', 'puts waits.txt', 'message Read it'])
 
+    def test_a_file_that_cant_be_kept_until_the_yes_isnt_given(self):
+        self.give('nowhere.txt')
+        self.send('Read it')
+        expect(self.page.locator('.file-tray-card')).to_contain_text('It wasn’t taken: it has to wait for your yes, and Hatchling has nowhere to keep it until then. Nothing was put.')
+        expect(self.page.locator('#message-input')).to_have_value('Read it')
+        expect(self.page.locator('.given-card')).to_have_count(0)
+        self.assertEqual(self.order(), ['begin nowhere.txt'])
+
+    def test_activity_says_by_whose_word_a_file_was_given(self):
+        for name, said in [('Give it to the agent: waits.txt', 'A file was given, by your yes'), ('Don’t give it: waits.txt', 'A file wasn’t given, by your no')]:
+            self.give('waits.txt')
+            self.send('Read it')
+            self.answer(self.page.locator('.given-card').last, name)
+            self.page.get_by_role('tab', name='Activity', exact=True).click()
+            self.page.get_by_text('Files for the agent').first.click()
+            expect(self.page.get_by_text(said).first).to_be_visible()
+            self.page.keyboard.press('Escape')
+
     def test_a_press_as_the_answers_come_up_gives_nothing(self):
         self.page.evaluate("""() => new MutationObserver((_, seen) => {
             const give = document.querySelector('[id^="give-"][id$="-in-chat"]');
@@ -270,10 +291,16 @@ class FileTests(unittest.TestCase):
         card = self.page.locator('#waiting-file-1-in-library')
         expect(card).to_be_focused()
         self.assertLessEqual(self.page.evaluate('() => document.documentElement.scrollWidth'), 375)
-        for press in card.locator('.file-answers button').all():
-            box = press.bounding_box()
-            self.assertGreaterEqual(box['x'], 0)
-            self.assertLessEqual(box['x'] + box['width'], 375)
+        # All at once: the page may be drawn anew between two questions, and a button of the old one has no place.
+        places = self.page.evaluate("""() => [...document.querySelectorAll('#waiting-file-1-in-library .file-answers button')].map(button => {
+            const { left, right, width } = button.getBoundingClientRect();
+            return { left, right, width };
+        })""")
+        self.assertGreater(len(places), 0)
+        for place in places:
+            self.assertGreater(place['width'], 0)
+            self.assertGreaterEqual(place['left'], 0)
+            self.assertLessEqual(place['right'], 375)
         self.answer(card, 'Give it to the agent: waits.txt')
         expect(card).to_have_count(0)
         expect(self.page.locator('[data-inbox="0009-waits.txt"]')).to_be_visible()

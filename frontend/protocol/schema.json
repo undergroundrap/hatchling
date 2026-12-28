@@ -534,6 +534,17 @@
         {
           "description": "A file the owner began sending into the Room's inbox (WO-041),\nonce it ended: the inbox's name for it, its size, and how it\nended. Never what it holds, the owner's name for it, or a path.",
           "properties": {
+            "answered": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FileAnswer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who said so, of a file that waited for the owner's yes (v50): none\nfor one that never waited."
+            },
             "bytes": {
               "description": "Its size.",
               "format": "uint64",
@@ -542,14 +553,21 @@
             },
             "ended": {
               "$ref": "#/$defs/FileInEnded",
-              "description": "How it ended."
+              "description": "How it ended. One that waited for the owner's yes and wasn't given\nis `abandoned`: nothing was put."
             },
             "event": {
               "const": "file_in",
               "type": "string"
             },
             "name": {
-              "description": "Its name in the inbox: none when it wasn't put, or it isn't\nknown whether it was.",
+              "description": "Its name in the inbox: none when it wasn't put, it isn't known\nwhether it was, or that name holds a secret or couldn't be\nchecked for one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "upload_id": {
+              "description": "The broker's id for it, where it waited (v50): so one told twice is\nknown for the same.",
               "type": [
                 "string",
                 "null"
@@ -4402,6 +4420,26 @@
         }
       ]
     },
+    "FileAnswer": {
+      "description": "Whose word a file that waited for the owner's yes ended by.\n\nA field beside [`FileInEnded`] and no new ending of it: a Hatchling that\ndoesn't know it passes over the field, and still reads the line.",
+      "oneOf": [
+        {
+          "const": "yes",
+          "description": "The owner's yes.",
+          "type": "string"
+        },
+        {
+          "const": "no",
+          "description": "The owner's no.",
+          "type": "string"
+        },
+        {
+          "const": "nobody",
+          "description": "Nobody's: they didn't answer in at least seven days.",
+          "type": "string"
+        }
+      ]
+    },
     "FileContent": {
       "description": "A file the user adds from their device.",
       "oneOf": [
@@ -4565,7 +4603,7 @@
           "type": "string"
         },
         "holds_secret": {
-          "description": "Whether it holds a secret the broker keeps: the owner is warned.\nIt was put all the same: it is the owner's.",
+          "description": "Whether it holds a secret the broker keeps, or couldn't be checked for\none: it waited for the owner's yes, and was put once they gave it (v50).",
           "type": "boolean"
         },
         "message_id": {
@@ -7765,6 +7803,33 @@
       },
       "type": "object"
     },
+    "LoopFailed": {
+      "description": "The memory loop's last try, when it came to nothing (v50, #1539).\n\nIts words are sent as they are, so that an app reads one it doesn't know as\nno reason given.",
+      "properties": {
+        "again": {
+          "description": "When it's tried again, as a [`LoopAgain`] is written: none when that\nisn't known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When it ended, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "why": {
+          "description": "Why, as a [`LoopNothing`] is written.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "why"
+      ],
+      "type": "object"
+    },
     "LoopLeft": {
       "description": "Something the owner said that the memory loop left out (v50, WO-081): when\nand why, never what it says.",
       "properties": {
@@ -7870,6 +7935,17 @@
             "integer",
             "null"
           ]
+        },
+        "failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopFailed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its last try, when that came to nothing (v50, #1539): what the rest\nsays is of the last run that applied."
         },
         "kept": {
           "description": "Memories it kept.",
@@ -19173,7 +19249,7 @@
           "type": "object"
         },
         {
-          "description": "End the file being sent (v5): put it in the inbox.",
+          "description": "End the file being sent (v5): it's put in the inbox, or waits for the\nowner's yes where it holds a secret or couldn't be checked (v50).",
           "properties": {
             "action": {
               "const": "end_file_in",
@@ -19191,7 +19267,7 @@
           "type": "object"
         },
         {
-          "description": "The owner's answer for a file that holds a secret, or couldn't be\nchecked (v50): theirs alone. With a yes, a file that waits is put in\nthe inbox, and the next run that answers the owner is told of it; one\nthat's in already is told of. With a no, one that waits is deleted.",
+          "description": "The owner's answer for a file that waits, as it holds a secret or\ncouldn't be checked (v50): theirs alone. With a yes it's put in the\ninbox, and the next run that answers the owner is told of it. With a no\nit's deleted.",
           "properties": {
             "action": {
               "const": "answer_file",
@@ -20529,7 +20605,7 @@
           "properties": {
             "file": {
               "$ref": "#/$defs/WaitingFile",
-              "description": "It, as the inbox's list has it too."
+              "description": "It, as the list of those that wait has it too."
             },
             "result": {
               "const": "file_in_waits",

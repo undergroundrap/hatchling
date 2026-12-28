@@ -97,8 +97,8 @@ pub enum CheckFor {
     Search,
     /// Text the agent types into a page.
     Typed,
-    /// A file the owner sends into the Room's inbox (WO-041): a hit warns
-    /// the owner, and the file is put all the same.
+    /// A file the owner sends into the Room's inbox (WO-041): one with a hit
+    /// isn't put, and waits outside it for the owner's yes (#1525).
     FileIn,
     /// A file the agent hands the owner, and its name (WO-041): a hit
     /// withholds it, and turns handing files over off for the

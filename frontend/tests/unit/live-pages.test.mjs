@@ -286,6 +286,7 @@ function contextOf(adapter) {
         dock: { isOpen: false, open, close() { } },
         run: async (command) => command.type === 'artifact.open' ? adapter.execute(command) : { ok: true, message: '' },
         toast: (message) => ctx.toasts.push(message),
+        hear: () => { },
         openArtifact: (id) => openViewer(ctx, id), openThread: (id) => openActivity(ctx, id), openBrowser: (id) => openBrowserSession(ctx, id), openSettings: (tab) => openSettings(ctx, tab), openMemoryDocument: (id) => openMemoryViewer(ctx, id), openSearch: () => openSearch(ctx),
     };
     for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])

@@ -52,6 +52,7 @@ use std::convert::Infallible;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -618,9 +619,11 @@ pub(crate) enum Message {
         op: RoomDiskOp,
         reply: Sender<DiskReply>,
     },
-    /// Do this to the room disk's inbox.
+    /// Do this to the room disk's inbox. `taken` is set just before it's done,
+    /// so whoever asked and was never answered knows that it may have been.
     Inbox {
         op: InboxOp,
+        taken: Arc<AtomicBool>,
         reply: Sender<InboxReply>,
     },
     /// End the session: the broker has gone.
@@ -1465,8 +1468,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 Message::Disk { op, reply } => {
                     let _ = reply.send((self.disk)(op));
                 }
-                Message::Inbox { op, reply } => {
-                    let _ = reply.send((self.inbox)(&op));
+                Message::Inbox { op, taken, reply } => {
+                    let _ = reply.send(self.do_inbox(&op, &taken));
                 }
                 Message::End { reason } => {
                     self.left = true;
@@ -2558,6 +2561,13 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         }
     }
 
+    /// Does `op` to the inbox, and has `taken` say so first: from here on it
+    /// may have been done, whatever comes of the session.
+    fn do_inbox(&mut self, op: &InboxOp, taken: &AtomicBool) -> InboxReply {
+        taken.store(true, Ordering::SeqCst);
+        (self.inbox)(op)
+    }
+
     /// Waits for something to be asked, or for the next try at clearing
     /// the session, and answers what can be answered meanwhile. A close or
     /// a wipe is a reason to try again at once.
@@ -2603,8 +2613,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 Message::Disk { op, reply } => {
                     let _ = reply.send((self.disk)(op));
                 }
-                Message::Inbox { op, reply } => {
-                    let _ = reply.send((self.inbox)(&op));
+                Message::Inbox { op, taken, reply } => {
+                    let _ = reply.send(self.do_inbox(&op, &taken));
                 }
                 Message::End { .. } => {
                     self.left = true;
@@ -3137,18 +3147,39 @@ impl Sessions {
     /// or takes a file out. Through the live session, which holds the
     /// disk, or `direct`ly when there is none. No session is started for
     /// it.
+    ///
+    /// A file is handed to a session again only when that session ended
+    /// without having taken it. One that was taken and not answered for is
+    /// never put again: its caller is told that nobody knows whether it's in
+    /// ([`crate::spawner::INBOX_UNHEARD`]).
     pub(crate) fn inbox(
         &self,
         op: &InboxOp,
         direct: impl FnOnce(&InboxOp) -> InboxReply,
     ) -> InboxReply {
+        let taken = Arc::new(AtomicBool::new(false));
         let message = |reply: Sender<InboxReply>| -> Result<Message, String> {
             Ok(Message::Inbox {
                 op: op.clone(),
+                taken: Arc::clone(&taken),
                 reply,
             })
         };
-        self.ask_or(&message, || direct(op))
+        let is_put = matches!(op, InboxOp::Put { .. });
+        for _ in 0..ATTEMPTS {
+            match self.ask(&message)? {
+                Asked::Answered(answer) => return answer,
+                Asked::Dropped if is_put && taken.load(Ordering::SeqCst) => {
+                    return Err(format!(
+                        "{}: the Room session ended with it in hand",
+                        crate::spawner::INBOX_UNHEARD
+                    ));
+                }
+                Asked::Dropped => {}
+                Asked::Alone(_slot, ..) => return direct(op),
+            }
+        }
+        Err(String::from(UNSETTLED))
     }
 
     /// Ends the session, waits until it is down, and lets no other start.

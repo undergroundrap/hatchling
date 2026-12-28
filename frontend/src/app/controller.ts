@@ -180,7 +180,7 @@ export class App implements AppContext {
     /** Tells when the page is given another width with nothing drawn, as the list beside it is dragged. */
     private readonly callSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.layCall(); }) : null;
     private readonly waiting = new WaitingCards();
-    /** Says that a choice of a model is on its way, to who hears the page. */
+    /** Says that a choice of a model is on its way, and what else has no words on the page, to who hears it: never drawn anew. */
     private readonly modelSaid = h('div', { id: 'model-said', class: 'sr-only', role: 'status' });
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
@@ -557,6 +557,9 @@ export class App implements AppContext {
             failed(message);
             return { ok: false, message };
         }
+    };
+    hear = (words: string): void => {
+        this.modelSaid.textContent = words;
     };
     toast = (message: string, error = false): void => {
         if (!message)

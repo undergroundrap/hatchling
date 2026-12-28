@@ -154,8 +154,8 @@ test('each refusal of a file is said in the owner\'s words, and says whether try
     assert.deepEqual(await said({ refusal: 'no_room' }), ['refused', 'The agent’s computer isn’t on, so it can’t take a file. If it stays off, `sudo hatchling-broker doctor`, in a terminal, says why.', true]);
     for (const refusal of ['unknown_upload', 'out_of_step'])
         assert.deepEqual(await said({ refusal }), ['refused', 'It didn’t arrive whole. Nothing was put.', true]);
-    assert.deepEqual(await said({ refusal: 'refused', said: 'the Room’s inbox is full: it holds 64 files' }), ['refused', 'The agent’s inbox didn’t take it: the Room’s inbox is full: it holds 64 files. Nothing was put.', true]);
-    assert.deepEqual((await said({ refusal: 'refused', said: 'the agent’s inbox couldn’t be reached: Hatchling’s log says why.' }))[1], 'The agent’s inbox didn’t take it: the agent’s inbox couldn’t be reached: Hatchling’s log says why. Nothing was put.', 'a sentence ended once');
+    assert.deepEqual(await said({ refusal: 'refused', said: 'the Room’s inbox is full: it holds 64 files' }), ['refused', 'It wasn’t taken: the Room’s inbox is full: it holds 64 files. Nothing was put.', true]);
+    assert.deepEqual((await said({ refusal: 'refused', said: 'the agent’s inbox couldn’t be reached: Hatchling’s log says why.' }))[1], 'It wasn’t taken: the agent’s inbox couldn’t be reached: Hatchling’s log says why. Nothing was put.', 'a sentence ended once');
     assert.match((await said({ refusal: 'unknown' }))[1], /^Not confirmed/u);
     const refused = (reason) => begunAs({ result: 'refused', reason });
     assert.deepEqual(await refused('not_granted'), ['refused', 'This connection may not give Hatchling files.', false]);
@@ -258,7 +258,7 @@ test('an end the broker says it can\'t know, or answers otherwise, is said as it
         return send === undefined ? 'placed' : [send.state, send.detail];
     };
     assert.match((await ended(() => ({ result: 'file_in_refused', reason: { refusal: 'unknown' } })))[1], /^Not confirmed/u);
-    assert.deepEqual(await ended(() => ({ result: 'file_in_refused', reason: { refusal: 'refused', said: 'the Room’s disk is full: the file wasn’t put in its inbox' } })), ['refused', 'The agent’s inbox didn’t take it: the Room’s disk is full: the file wasn’t put in its inbox. Nothing was put.']);
+    assert.deepEqual(await ended(() => ({ result: 'file_in_refused', reason: { refusal: 'refused', said: 'the Room’s disk is full: the file wasn’t put in its inbox' } })), ['refused', 'It wasn’t taken: the Room’s disk is full: the file wasn’t put in its inbox. Nothing was put.']);
     assert.deepEqual(await ended(() => ({ result: 'refused', reason: 'unavailable' })), ['refused', 'Hatchling couldn’t take the file. Nothing was put.']);
     // Placed under another id, or any other answer: not known.
     assert.equal((await ended(() => placed('file-9')))[0], 'unknown');

@@ -211,7 +211,7 @@ fn the_report_says_what_waits_for_another_server() {
     };
     crate::memory_apply::keep_state(&config.scheduler, &key, &all).unwrap();
     let kept = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    kept.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
+    kept.forget_what_says(|_| false, |said| said.contains("Rook"), &|_| true)
         .unwrap();
     assert_eq!(said(&config, &KeptOp::Loop), (Some(1), hosted(), false));
     // Only one of the install's servers may be given more.
@@ -509,5 +509,65 @@ fn a_forget_or_a_save_marks_the_owners_curation() {
         "{saved:?}"
     );
     assert_eq!(crate::memory_curated::before(&owners), Some(4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1539: after a restart the page is told of the last try that came to nothing,
+/// beside what the last run that applied did; and when it's tried again, but not
+/// while Hatchling's paused.
+#[test]
+fn the_report_says_that_the_last_try_came_to_nothing() {
+    use hatchling_core::ui::{LoopAgain, LoopFailed, LoopNothing};
+    let (config, dir, key) = broker("nothing");
+    let at = now();
+    let ran = LoopState {
+        last_run: Some(at - 86_400),
+        applied: Applied {
+            kept: 3,
+            ..Applied::default()
+        },
+        nothing: Some(crate::memory_nothing::Nothing::after(
+            None,
+            (LoopNothing::Unfinished, true),
+            at,
+        )),
+        ..LoopState::default()
+    };
+    crate::memory_apply::keep_state(&config.scheduler, &key, &ran).unwrap();
+    let clock = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key);
+    clock
+        .update(&mut |state| {
+            let kept = state.loops.entry(LOOP.to_owned()).or_default();
+            kept.started = i64::try_from(at - 60).ok();
+            kept.ended = i64::try_from(at).ok();
+            kept.outcome = Some(hatchling_scheduler::background::Outcome::Failed);
+        })
+        .unwrap();
+    let said = |op: &KeptOp| report(&config, &key, op).unwrap();
+    let failed = |again| {
+        Some(LoopFailed {
+            at,
+            why: LoopNothing::Unfinished,
+            again,
+        })
+    };
+    let page = said(&KeptOp::Loop);
+    assert_eq!(page.failed, failed(Some(LoopAgain::AfterNextChat)));
+    assert_eq!((page.last_run, page.kept), (Some(at - 86_400), 3));
+    let sent = serde_json::to_value(&page).unwrap();
+    let words = serde_json::json!({"at": at, "why": "unfinished", "again": "after_next_chat"});
+    assert_eq!(sent.get("failed"), Some(&words));
+    assert_eq!(
+        said(&KeptOp::SetLoop { on: false }).failed,
+        failed(None),
+        "off, it isn't tried"
+    );
+    assert_eq!(said(&KeptOp::SetLoop { on: true }).failed, page.failed);
+    let asked = said(&KeptOp::RunLoop);
+    assert_eq!(asked.failed, failed(Some(LoopAgain::Soon)));
+    let moment = hatchling_scheduler::Timestamp::now();
+    let by = hatchling_core::ui::PausedBy::Owner;
+    crate::pause_ops::pause(&config.scheduler, &key, moment, by).unwrap();
+    assert_eq!(said(&KeptOp::Loop).failed, failed(None), "paused");
     let _ = std::fs::remove_dir_all(&dir);
 }

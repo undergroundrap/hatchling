@@ -216,6 +216,7 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
 - What you ask it then to remember, in so many words, doesn't: that's remembered at once, in your words and not the agent's.
 - A command runs on the agent's computer, and what it made is there after a restart.
 - A file you send in is read; a file and a folder are given back, and are in the Library.
+- A file with a secret in it waits for your yes, over a restart too. The agent looks for it on its computer and finds nothing, then reads it once you say yes; one you say no to is gone.
 - None of what was said, made or sent in can be read in what Hatchling keeps on the disk, or in its log.
 - The doctor finds nothing wrong, and the log has no warnings and shows nothing that stopped.
 

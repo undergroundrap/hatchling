@@ -14,6 +14,8 @@
 //! - the first is answered with every reason, its one repair;
 //! - a second ends the step with nothing.
 //!
+//! A model that answers with nothing handed back is asked for it once.
+//!
 //! The broker checks the output again before it applies anything. What the
 //! cell checks here only spares a seat a wasted run.
 
@@ -37,6 +39,10 @@ pub type Check = dyn Fn(&str, &Snapshot, Attempt) -> Result<(), Refused> + Sync;
 /// them (#801): a small model's whole snapshot in a call or two. A first
 /// record larger than that by itself is still read.
 const MAX_READ_BYTES: usize = 32_768;
+
+/// What a model is told once that answers with nothing handed back: small
+/// ones write their output as a reply, which nothing reads.
+const NOT_HANDED_BACK: &str = "No output of yours has been accepted yet: this step's output counts only as a call of finish, and a reply isn't read. Read the records you haven't read yet, then call finish with your whole output, or with no_change if nothing is to change.";
 
 /// How a seat's step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +205,14 @@ pub fn run(
         let ran = Loop::new(&tools, hatchling_loop::PromptKind::Worker)
             .with_system_prompt(packet.prompt.clone())
             .with_budget(LoopBudget { max_steps })
+            .with_answer_check(Box::new(|_| {
+                // With one held there's an output already: another turn could
+                // only cost it, when the run's time is up in it.
+                let has =
+                    |progress: &Progress| progress.ending.is_some() || progress.held.is_some();
+                let has_one = has(&progress.lock().unwrap_or_else(PoisonError::into_inner));
+                (!has_one).then(|| String::from(NOT_HANDED_BACK))
+            }))
             .run(model, packet.assignment.clone());
         if let Err(error) = ran {
             tracing::debug!(%error, "a seat's loop ended without an answer");

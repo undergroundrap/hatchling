@@ -425,8 +425,9 @@ impl Cell<Ready> {
         &'s self,
         registry: &mut hatchling_loop::ToolRegistry<'s>,
         running: &'s crate::room::Running,
-        (noted, names): (
+        (noted, looks, names): (
             &std::sync::Arc<std::sync::atomic::AtomicBool>,
+            &std::sync::Arc<crate::tools::MemoryLooks>,
             &std::sync::Arc<hatchling_memory::ShortIds>,
         ),
         made: &std::sync::Arc<crate::weaker_tests::Made>,
@@ -434,12 +435,7 @@ impl Cell<Ready> {
         // Skills, the web, search and a browser only when the operator
         // turned them on: a tool the broker can only refuse costs a small
         // model a turn, and room in its prompt.
-        let on = |group| {
-            self.config()
-                .run_tools
-                .as_ref()
-                .is_none_or(|on| on.contains(&group))
-        };
+        let on = |group| self.offers(group);
         if on(hatchling_core::run_tools::ToolGroup::Skills) {
             registry.register(Box::new(crate::tools::SkillInvokeTool::new(
                 self.connection(),
@@ -458,7 +454,12 @@ impl Cell<Ready> {
             )));
         }
         if on(hatchling_core::run_tools::ToolGroup::Memory) {
-            crate::tools::register_memory_naming(registry, self.connection(), noted, names);
+            crate::tools::register_memory_naming(
+                registry,
+                self.connection(),
+                (noted, looks),
+                names,
+            );
         }
         if on(hatchling_core::run_tools::ToolGroup::Suggest) {
             registry.register(Box::new(crate::tools::IdeaSuggestTool::new(
@@ -563,9 +564,10 @@ impl Cell<Ready> {
         // What the run changed: its answer is then asked after the owner's
         // conditions (#1328).
         let made = std::sync::Arc::new(crate::weaker_tests::Made::default());
+        let looks = std::sync::Arc::default();
         // What the model knows memories by (#1538).
         let names = std::sync::Arc::new(hatchling_memory::ShortIds::default());
-        self.offer_groups(&mut registry, &running, (&noted, &names), &made);
+        self.offer_groups(&mut registry, &running, (&noted, &looks, &names), &made);
         let conditions = self.conditions(&request);
         // A chat turn told the operator's builders proposes builds from
         // ideas, for the owner to approve (WO-032).
@@ -612,17 +614,23 @@ impl Cell<Ready> {
         // A chat run is given what its owner sends while it works. No
         // other run asks: the broker would give it nothing.
         // A chat's answer is held once when it says it kept something about
-        // the owner that no memory call did (#811), once when the run changed
+        // the owner that no memory call did (#811), once when it says nothing
+        // is known and nothing was searched, once when the run changed
         // a file and the owner set conditions (#1328), once when a script was
         // changed and not run since (#917), and once for each of the two kinds
         // of code its computer can't run (#1452). With the two for a program
-        // still going that's seven at most, and one note has all it can.
+        // still going that's eight at most, and one note has all it can.
         // Another run's task holds words that aren't the owner's, and it has
         // no computer.
         let asking = if self.config().run_chat {
             asking
                 .with_system_note(crate::chat::NOTE)
                 .with_more(Box::new(|| self.more(&conditions)))
+                // It can't tell that the answer is wrong, so that one stands
+                // when no other comes.
+                .with_last_look(Box::new(|answer| {
+                    crate::unsearched::note(answer, looks.has_searched(), memory_on)
+                }))
                 .with_last_look(Box::new(|_| {
                     let also = || running.unrun.told();
                     crate::conditions::note(&conditions.borrow(), made.changed(), also)
@@ -699,12 +707,7 @@ impl Cell<Ready> {
     /// What the run is told of the skills the owner enabled: `None` with
     /// skills off, none enabled, or a list the broker couldn't give.
     fn skills_note(&self) -> Option<String> {
-        let on = |group| {
-            self.config()
-                .run_tools
-                .as_ref()
-                .is_none_or(|on| on.contains(&group))
-        };
+        let on = |group| self.offers(group);
         if !on(hatchling_core::run_tools::ToolGroup::Skills) {
             return None;
         }
@@ -881,6 +884,48 @@ mod tests {
             matches!(&err, Error::BrokerConnection { fd, .. } if *fd == i32::MAX - 1),
             "{err:?}"
         );
+    }
+
+    /// A run is told of each skill the owner enabled, of one with files only
+    /// where it has a computer for them, and of none with skills off.
+    #[test]
+    fn a_run_is_told_of_the_skills_the_owner_enabled() {
+        use hatchling_core::framing::write_frame;
+        use hatchling_core::run_tools::ToolGroup;
+        let entry = |name: &str, files| hatchling_core::SkillEntry {
+            name: name.to_owned(),
+            version: String::from("1"),
+            description: String::from("Use when asked."),
+            playbook: true,
+            capabilities: Vec::new(),
+            files,
+        };
+        let listed = hatchling_core::SessionResponse::Skill(hatchling_core::SkillResult::Listed {
+            skills: vec![entry("letters", false), entry("charts", true)],
+            more: 0,
+        });
+        let reply = serde_json::to_vec(&listed).unwrap();
+        let note = |on: Option<Vec<ToolGroup>>| {
+            let (broker, agent) = UnixStream::pair().unwrap();
+            write_frame(&broker, &reply).unwrap();
+            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+            config.run_tools = on.map(|on| on.into_iter().collect());
+            let cell = Cell::<Ready> {
+                config,
+                broker: Some(agent),
+                state: PhantomData,
+            };
+            cell.skills_note()
+        };
+        let names = |note: Option<String>| {
+            let note = note.unwrap();
+            ["letters", "charts"].map(|name| note.contains(name))
+        };
+        assert_eq!(names(note(None)), [true, true]);
+        let room = Some(vec![ToolGroup::Skills, ToolGroup::Room]);
+        assert_eq!(names(note(room)), [true, true]);
+        assert_eq!(names(note(Some(vec![ToolGroup::Skills]))), [true, false]);
+        assert_eq!(note(Some(vec![ToolGroup::Room])), None);
     }
 
     /// WO-026: a chat turn's loop gives the model the conversation it was
@@ -1150,6 +1195,83 @@ mod tests {
         let (answer, notes) = run(false, None, false);
         assert_eq!(answer, "I've noted that you work from home on Fridays.");
         assert!(notes.is_empty(), "not a chat's: {notes:?}");
+    }
+
+    /// End to end: a chat run that answers that it has no record of something,
+    /// and hasn't searched, is told so once and asked again. One that searched
+    /// isn't, nor one that isn't offered the search, or isn't a chat's.
+    #[test]
+    fn a_chat_answer_that_knows_nothing_is_held_until_it_searched() {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::run_tools::ToolGroup;
+        use hatchling_core::{ChatResult, SessionResponse};
+        use hatchling_loop::{FakeModel, Message, ModelAction};
+        const UNKNOWN: &str = "I don't have any record of that.";
+        const FOUND: &str = "It's 340 a year.";
+        let unknown = || ModelAction::Text(String::from(UNKNOWN));
+        let search = || {
+            ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
+                name: String::from("memory_search"),
+                arguments: serde_json::json!({"query": "mooring"}),
+            }])
+        };
+        let run = |chat: bool, group: Option<ToolGroup>, actions: Vec<ModelAction>| {
+            let (broker, agent) = UnixStream::pair().unwrap();
+            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+            config.broker = BrokerAddress::Connection(handed(agent));
+            config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
+            config.run_chat = chat;
+            config.run_tools = group.map(|group| [group].into());
+            let serve = std::thread::spawn(move || {
+                read_frame(&broker).unwrap();
+                let welcome = serde_json::to_vec(&hatchling_core::BrokerMessage::Welcome {
+                    v: hatchling_core::PROTOCOL_VERSION,
+                })
+                .unwrap();
+                write_frame(&broker, &welcome).unwrap();
+                let nothing_new = SessionResponse::Chat(ChatResult::More {
+                    messages: Vec::new(),
+                });
+                let reply = serde_json::to_vec(&nothing_new).unwrap();
+                while read_frame(&broker).is_ok() {
+                    write_frame(&broker, &reply).unwrap();
+                }
+            });
+            let cell = Cell::new(config)
+                .check_preconditions()
+                .and_then(Cell::connect_broker)
+                .and_then(Cell::authorize)
+                .and_then(Cell::handshake)
+                .unwrap();
+            let model = FakeModel::new(actions);
+            let result = cell
+                .run_loop_delegating(
+                    hatchling_loop::PromptKind::Chat,
+                    &model,
+                    String::from("What do I pay for my mooring?"),
+                    hatchling_loop::LoopBudget { max_steps: 5 },
+                    None,
+                )
+                .unwrap();
+            drop(cell);
+            serve.join().unwrap();
+            let histories = model.seen_histories();
+            let last = histories.last().unwrap().iter();
+            let held = |one: &&Message| matches!(one, Message::Note(note) if note == crate::unsearched::SEARCH_FIRST);
+            (result.answer, last.filter(held).count())
+        };
+        let found = || ModelAction::Text(String::from(FOUND));
+        let whole = vec![unknown(), search(), found()];
+        assert_eq!(run(true, None, whole), (String::from(FOUND), 1));
+        let as_before = (String::from(UNKNOWN), 1);
+        assert_eq!(run(true, None, vec![unknown(), unknown()]), as_before);
+        let (answer, _) = run(true, None, vec![unknown()]);
+        assert_eq!(answer, UNKNOWN, "it stands when the model fails after it");
+        let stands = (String::from(UNKNOWN), 0);
+        assert_eq!(run(true, None, vec![search(), unknown()]), stands);
+        let goals = Some(ToolGroup::Goals);
+        assert_eq!(run(true, goals, vec![unknown()]), stands, "not offered");
+        assert_eq!(run(false, None, vec![unknown()]), stands, "not a chat's");
     }
 
     /// A broker that welcomes the cell, changes any file but `no`, and hands on
