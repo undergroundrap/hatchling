@@ -547,7 +547,9 @@ impl<'k> WaitingFiles<'k> {
     fn read(vault: &SealedVault<'_>, file: &Kept) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         let key = key_of(&file.id).unwrap_or_default();
         let whole = usize::try_from(file.bytes).unwrap_or(usize::MAX);
-        let mut bytes = Zeroizing::new(Vec::with_capacity(whole));
+        // Made at its full size and never grown: a copy would be left.
+        let mut bytes = Zeroizing::new(vec![0; whole]);
+        let mut rest = bytes.as_mut_slice();
         for piece in 0..chunks_of(file.bytes) {
             let secret = match vault.fetch(&named(&piece_name(key, piece))?) {
                 Ok(secret) => secret,
@@ -556,11 +558,11 @@ impl<'k> WaitingFiles<'k> {
                 }
                 Err(_) => return Ok(None),
             };
-            // Never grown past what it was made for: a copy would be left.
-            if secret.as_bytes().len() > whole - bytes.len() {
+            let Some((place, after)) = rest.split_at_mut_checked(secret.as_bytes().len()) else {
                 return Ok(None);
-            }
-            bytes.extend_from_slice(secret.as_bytes());
+            };
+            place.copy_from_slice(secret.as_bytes());
+            rest = after;
         }
         Ok((hex(&Sha256::digest(bytes.as_slice())) == file.sha256).then_some(bytes))
     }
