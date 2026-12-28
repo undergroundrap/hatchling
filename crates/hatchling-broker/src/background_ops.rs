@@ -186,6 +186,10 @@ pub fn tick_once<L: Launcher>(
     // Every other try is left to it only while it's known to wait: a store
     // that can't be read would keep that one from the schedules.
     let report = ticked.inspect_err(|_| crate::model_hold::background_waits(scheduler, false))?;
+    // The clock forgets it as the next run ends: the owner is still to see it.
+    if report.interrupted.as_deref() == Some(crate::memory_loop::LOOP) {
+        crate::memory_nothing::cut_off(scheduler, key, report.interrupted_from);
+    }
     if model == ModelHold::OneTry && report.started.is_some() {
         crate::model_hold::tried(scheduler, now, crate::model_hold::Tries::Background);
     }

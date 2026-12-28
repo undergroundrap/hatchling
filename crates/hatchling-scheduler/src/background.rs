@@ -349,6 +349,8 @@ pub struct Report {
     pub gap: Option<Gap>,
     /// A loop an earlier broker left running.
     pub interrupted: Option<String>,
+    /// When that run had started: another may start on the same tick.
+    pub interrupted_from: Option<i64>,
 }
 
 /// The run in flight.
@@ -506,6 +508,7 @@ impl<R: Run> Clock<R> {
         let state = store.update(&mut |state| {
             report.gap = None;
             report.interrupted = None;
+            report.interrupted_from = None;
             if let Some(seen) = state
                 .seen
                 .filter(|seen| at.saturating_sub(*seen) > GAP_SECS)
@@ -521,6 +524,7 @@ impl<R: Run> Clock<R> {
                 let kept = state.loops.entry(name.clone()).or_default();
                 kept.ended = Some(at);
                 kept.outcome = Some(Outcome::Interrupted);
+                report.interrupted_from = kept.started;
                 report.interrupted = Some(name);
             }
             for each in &self.loops {

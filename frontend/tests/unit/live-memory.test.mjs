@@ -3,7 +3,9 @@
 // Memory page, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveMemory, agoOf, detailOf, elsewhereSaid, entryOf, forgottenOf, healthOf, loopSaid, serverNamed, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
+import { LiveMemory, agoOf, detailOf, elsewhereSaid, entryOf, forgottenOf, healthOf, loopSaid, nothingCameSaid, serverNamed, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
+import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
+import { WIRE_DEFINITIONS } from '../../dist/app/adapters/live/protocol/wire.js';
 import { readable } from '../../dist/app/session/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
@@ -141,7 +143,7 @@ test('trying again reads what is kept, then the mode and the memory loop, and sa
     await live.retry();
     assert.equal(live.listed(), 'read');
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/b']);
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.', elsewhere: null, left: [], reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.', nothing: null, elsewhere: null, left: [], reads: null });
 });
 test('the memory loop is said in a few words: when it last ran and what it did, never what it read', () => {
     assert.deepEqual([0, 59, 60, 119, 3599, 3600, 7200, 86399, 86400, 3 * 86400].map(ago => since(AT - ago, AT)), [
@@ -161,15 +163,52 @@ test('the memory loop is said in a few words: when it last ran and what it did, 
     assert.equal(loopSaid(report({ last_run: undefined }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
     assert.equal(loopSaid(report({ on: false, last_run: null }), AT), 'The memory loop is off. It hasn’t run yet.');
 });
+test('a try of the memory loop that came to nothing is said: when, why and when it is tried again (#1539)', () => {
+    const says = (failed, more) => nothingCameSaid({ on: true, last_run: AT - 86400, merged: 0, corrected: 0, kept: 1, asked: 0, waiting: 0, failed, more }, AT);
+    const at = AT - 7200;
+    assert.equal(says({ at, why: 'stopped', again: 'after_next_chat' }), 'The last try came to nothing, 2 hours ago: it broke off before it was done. It’s tried again an hour after you next chat.');
+    assert.equal(says({ at, why: 'unfinished', again: 'after_last_chat' }), 'The last try came to nothing, 2 hours ago: it ended without handing anything back. It’s tried again an hour after your last chat.');
+    assert.equal(says({ at, why: 'key_refused', again: 'soon' }), 'The last try came to nothing, 2 hours ago: the model’s provider refused Hatchling’s key. It’s tried again as soon as it can be.');
+    const why = word => says({ at, why: word }).replace('The last try came to nothing, 2 hours ago: ', '');
+    assert.deepEqual(['refused', 'unreadable', 'not_started', 'not_kept', 'too_small', 'calls_used_up', 'interrupted'].map(why), [
+        'what came of it didn’t pass Hatchling’s checks, so none of it was used.',
+        'Hatchling couldn’t read what it needed for it.',
+        'it couldn’t be started.',
+        'what it found couldn’t be kept.',
+        'the model in use then couldn’t take in enough at once for it.',
+        'the model’s calls were used up.',
+        'Hatchling was stopped in the middle of it.',
+    ]);
+    // The first part of a night worked, and the one after it didn't.
+    assert.equal(says({ at, why: 'not_started' }, true), 'The try at the rest came to nothing, 2 hours ago: it couldn’t be started.');
+    // Not known, or a word this app doesn't know: no reason, and no time.
+    for (const word of ['unknown', 'moonlight', 'constructor', ''])
+        assert.equal(says({ at, why: word, again: word }), 'The last try came to nothing, 2 hours ago.', word);
+    assert.equal(says({ at: AT + 9000, why: 'unknown', again: null }), 'The last try came to nothing, just now.', 'the clock was put back');
+    assert.equal(says(undefined), null);
+    assert.equal(says(null), null);
+});
+test('a word of a later version doesn’t end the connection (#1539)', () => {
+    const report = { on: true, last_run: null, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, failed: { at: AT, why: 'moonlight', again: 'at_dawn' } };
+    assert.equal(conforms(report, { $ref: '#/$defs/LoopReport' }, WIRE_DEFINITIONS), true);
+    assert.equal(conforms({ ...report, failed: { at: 'now', why: 'moonlight' } }, { $ref: '#/$defs/LoopReport' }, WIRE_DEFINITIONS), false);
+});
+test('a memory loop that never did anything but fail isn’t said not to have run, nor to have changed nothing (#1539)', () => {
+    const failed = { at: AT - 60, why: 'stopped' };
+    const report = { on: true, last_run: null, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, failed };
+    assert.equal(loopSaid(report, AT), 'Your memory hasn’t been tidied yet.');
+    assert.equal(loopSaid({ ...report, on: false }, AT), 'The memory loop is off. Your memory hasn’t been tidied yet.');
+    assert.equal(loopSaid({ ...report, last_run: AT - 7200, kept: 1 }, AT), 'Tidied 2 hours ago: kept 1.', 'what the last one that worked did stays');
+});
 test('the memory loop is switched only by the owner, and every answer is said', async () => {
     const { client, live, changes } = surface([looped({ on: false }), looped({ on: true, last_run: AT - 60, kept: 1 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'off' })]);
     assert.deepEqual(live.loop(), { kind: 'unread' });
     assert.deepEqual(await live.setLoop(false), { ok: true, message: 'The memory loop is off: nothing is tidied in the background.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop', on: false } });
-    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, left: [], reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', nothing: null, elsewhere: null, left: [], reads: null });
     assert.equal(changes(), 1);
     assert.deepEqual(await live.setLoop(true), { ok: true, message: 'The memory loop is on: an hour after you last chat, it tidies your memory.' });
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.', elsewhere: null, left: [], reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.', nothing: null, elsewhere: null, left: [], reads: null });
     // Not switched: it's as it was, and the owner is told why.
     assert.deepEqual(await live.setLoop(false), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
     assert.match((await live.setLoop(false)).message, /something else/);
@@ -207,6 +246,8 @@ test('a read that was refused says which way, until one isn\'t', async () => {
         assert.deepEqual([live.refused(), live.listed()], [refused, listed]);
     }
 });
+/** A press of "Tidy now" whose end isn't looked at. */
+const quiet = () => { };
 /** Lets the next look at the report come, and what it asks for be answered. */
 const looks = async (t, times = 1) => {
     for (let look = 0; look < times; look++) {
@@ -220,7 +261,7 @@ test('after "Tidy now" the page says what the run did, also when it kept nothing
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const before = { last_run: AT - 7200 };
     const { client, live, changes } = surface([looped(before), looped(before), { kind: 'unsent', detail: 'Not connected.' }, looped({ last_run: AT }), listed(kept('user/a', 'One.'))]);
-    await live.runLoop();
+    await live.runLoop(quiet);
     assert.equal(live.loop().said, 'Tidied 2 hours ago: nothing changed.');
     t.mock.timers.tick(19999);
     assert.deepEqual(asked(client), ['run_loop']);
@@ -237,8 +278,8 @@ test('after "Tidy now" the page says what the run did, also when it kept nothing
 test('a run that never comes is asked for ten minutes, and only for the last press', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live } = surface(Array.from({ length: 33 }, () => looped()));
-    await live.runLoop();
-    await live.runLoop();
+    await live.runLoop(quiet);
+    await live.runLoop(quiet);
     await looks(t, 40);
     assert.deepEqual(asked(client), ['run_loop', 'run_loop', ...Array.from({ length: 30 }, () => 'loop')]);
 });
@@ -246,7 +287,7 @@ test('a run that left something is followed: the page says what the last one did
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const part = looped({ last_run: AT - 60, more: true });
     const { client, live } = surface([looped(), part, listed(), part, looped({ last_run: AT }), listed()]);
-    await live.runLoop();
+    await live.runLoop(quiet);
     await looks(t);
     assert.equal(live.loop().said, 'Tidied 1 minute ago: nothing changed. It hasn’t read everything yet.');
     await looks(t, 2);
@@ -254,10 +295,99 @@ test('a run that left something is followed: the page says what the last one did
     await looks(t, 3);
     assert.deepEqual(asked(client), ['run_loop', 'loop', 'list', 'loop', 'loop', 'list']);
 });
+test('"Tidy now" ends with a try that came to nothing, and says so (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const before = { last_run: AT - 86400, kept: 1, failed: { at: AT - 7200, why: 'stopped' } };
+    const now = { ...before, failed: { at: AT, why: 'unfinished', again: 'after_next_chat' } };
+    const { client, live } = surface([looped(before), looped(before), looped(now), listed()]);
+    await live.runLoop(quiet);
+    await looks(t);
+    assert.equal(live.loop().nothing, 'The last try came to nothing, 2 hours ago: it broke off before it was done.', 'the one before isn’t what’s waited for');
+    await looks(t);
+    assert.equal(live.loop().nothing, 'The last try came to nothing, just now: it ended without handing anything back. It’s tried again an hour after you next chat.');
+    assert.equal(live.loop().said, 'Tidied 1 day ago: kept 1.');
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'loop', 'loop', 'list'], 'nothing more is waited for');
+});
+test('an older try that came to nothing, said while the run goes, isn’t taken for its end (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = { last_run: AT - 9 * 86400, failed: { at: AT - 86400, why: 'interrupted' } };
+    const older = { ...page, failed: { at: AT - 2 * 86400, why: 'stopped' } };
+    const { client, live } = surface([looped(page), looped(older), looped(page), looped({ last_run: AT, kept: 1 }), listed()]);
+    const heard = [];
+    await live.runLoop(words => { heard.push(words); });
+    await looks(t);
+    assert.match(live.loop().nothing, /Hatchling was stopped/, 'the page goes on saying the newer one');
+    await looks(t, 4);
+    assert.deepEqual(asked(client), ['run_loop', 'loop', 'loop', 'loop', 'list']);
+    assert.deepEqual(heard, ['Tidied just now: kept 1.']);
+});
+test('how a pressed "Tidy now" ended is told once: it worked, it came to nothing, or it isn’t waited for any longer (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const heardOf = async (...reports) => {
+        const { live } = surface([looped(), ...reports.flatMap(report => [looped(report), ...(report.last_run || report.failed ? [listed()] : [])])]);
+        const heard = [];
+        await live.runLoop(words => { heard.push(words); });
+        await looks(t, 40);
+        return heard;
+    };
+    assert.deepEqual(await heardOf({}, { last_run: AT }), ['Tidied just now: nothing changed.']);
+    assert.deepEqual(await heardOf({ failed: { at: AT, why: 'unfinished' } }), ['The last try came to nothing, just now: it ended without handing anything back.']);
+    // The first part is no end of it: the rest is waited for.
+    const part = { last_run: AT - 60, kept: 2, more: true };
+    assert.deepEqual(await heardOf(part, { ...part, failed: { at: AT, why: 'stopped' } }), ['The try at the rest came to nothing, just now: it broke off before it was done.']);
+    const never = Array.from({ length: 30 }, () => ({}));
+    assert.deepEqual(await heardOf(...never), ['There’s no news of your memory being tidied yet. Open the Memory page again later to see.']);
+    // Of a part that came, what it did is told once the rest is waited for no longer.
+    const { live } = surface([looped(), looped(part), listed(), ...Array.from({ length: 29 }, () => looped(part))]);
+    const heard = [];
+    await live.runLoop(words => { heard.push(words); });
+    await looks(t, 40);
+    assert.deepEqual(heard, ['Tidied 1 minute ago: kept 2. It hasn’t read everything yet.']);
+});
+test('of a press before the last, or once the loop is off, no end is told (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { live } = surface([looped(), looped(), looped({ last_run: AT }), listed(), looped({ last_run: AT }), looped({ on: false }), looped({ on: false })]);
+    const heard = [];
+    const press = which => live.runLoop(() => { heard.push(which); });
+    await press('first');
+    await press('second');
+    await looks(t);
+    assert.deepEqual(heard, ['second']);
+    await press('third');
+    await live.setLoop(false);
+    await looks(t, 3);
+    await press('off');
+    await looks(t, 3);
+    assert.deepEqual(heard, ['second']);
+});
+test('a night whose first part worked and whose rest came to nothing says both, and one tried again at once is waited for (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = { last_run: AT - 60, kept: 2, more: true };
+    const skipped = { ...first, failed: { at: AT - 40, why: 'refused', again: 'soon' } };
+    const rest = { ...first, failed: { at: AT, why: 'stopped', again: 'after_next_chat' } };
+    const { client, live } = surface([looped(), looped(first), listed(), looped(skipped), listed(), looped(rest), listed()]);
+    await live.runLoop(quiet);
+    await looks(t);
+    assert.equal(live.loop().nothing, null);
+    await looks(t, 2);
+    assert.equal(live.loop().said, 'Tidied 1 minute ago: kept 2. It hasn’t read everything yet.');
+    assert.equal(live.loop().nothing, 'The try at the rest came to nothing, just now: it broke off before it was done. It’s tried again an hour after you next chat.');
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'loop', 'list', 'loop', 'list', 'loop', 'list']);
+});
+test('a night that works takes the line away (#1539)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { live } = surface([looped({ failed: { at: AT - 7200, why: 'stopped' } }), looped({ last_run: AT, kept: 1 }), listed()]);
+    await live.runLoop(quiet);
+    assert.notEqual(live.loop().nothing, null);
+    await looks(t);
+    assert.deepEqual([live.loop().said, live.loop().nothing], ['Tidied just now: kept 1.', null]);
+});
 test('turning the loop off ends the wait, and leaving it on doesn’t', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live } = surface([looped(), looped(), looped(), looped({ on: false }), looped()]);
-    await live.runLoop();
+    await live.runLoop(quiet);
     await live.setLoop(true);
     await looks(t);
     await live.setLoop(false);
@@ -267,7 +397,7 @@ test('turning the loop off ends the wait, and leaving it on doesn’t', async (t
 test('turned off, or pressed again as the report is on its way, nothing is waited for', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live, changes } = surface([looped(), looped({ last_run: AT }), looped({ on: false })]);
-    await live.runLoop();
+    await live.runLoop(quiet);
     // The report is asked for, and its answer comes after that of the next press.
     const { request } = client;
     let answer = () => { };
@@ -277,7 +407,7 @@ test('turned off, or pressed again as the report is on its way, nothing is waite
     };
     t.mock.timers.tick(20000);
     client.answers.reverse();
-    await live.runLoop();
+    await live.runLoop(quiet);
     answer();
     await looks(t, 3);
     assert.deepEqual([asked(client), changes()], [['run_loop', 'run_loop', 'loop'], 2]);
@@ -286,16 +416,16 @@ test('turned off, or pressed again as the report is on its way, nothing is waite
 test('the memory loop is run now only by the owner, and every answer is said (#846)', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live, changes } = surface([looped({ on: true }), looped({ on: false }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
-    assert.deepEqual(await live.runLoop(), { ok: true, message: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.' });
+    assert.deepEqual(await live.runLoop(quiet), { ok: true, message: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'run_loop' } });
     assert.equal(live.loop().kind, 'read');
     assert.equal(changes(), 1);
     // Off, it isn't run: the owner is told to turn it on.
-    assert.deepEqual(await live.runLoop(), { ok: false, message: 'The memory loop is off: turn it on to tidy now.' });
+    assert.deepEqual(await live.runLoop(quiet), { ok: false, message: 'The memory loop is off: turn it on to tidy now.' });
     assert.equal(live.loop().on, false);
-    assert.deepEqual(await live.runLoop(), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
-    assert.match((await live.runLoop()).message, /something else/);
-    assert.equal((await live.runLoop()).message, 'This connection may not change your memory.');
+    assert.deepEqual(await live.runLoop(quiet), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.match((await live.runLoop(quiet)).message, /something else/);
+    assert.equal((await live.runLoop(quiet)).message, 'This connection may not change your memory.');
     assert.equal(changes(), 2);
 });
 test('the memory loop not read, or no memory, is said as such', async () => {
@@ -614,7 +744,7 @@ test('the memory loop\'s time is read from the computer\'s clock by default', as
     const client = new FakeClient([looped({ last_run: Math.floor(Date.now() / 1000) - 7200, merged: 1 })]);
     const live = new LiveMemory(client, () => { }, () => 'r1');
     await live.setLoop(true);
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, left: [], reads: null });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', nothing: null, elsewhere: null, left: [], reads: null });
 });
 test('the owner\'s memory is read as one document when asked, and each answer is said (WO-059)', async () => {
     const text = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n';

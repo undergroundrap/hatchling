@@ -75,6 +75,31 @@ fn kept(config: &Config, words: &str, kind: &str) -> String {
     }
 }
 
+/// Keeps `words` as `id`, as a version from before records did.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a test helper read by the night tests too; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn kept_before_records(config: &Config, id: &str, words: &str) {
+    let (principal, store) = crate::memory_keep::open(config).unwrap();
+    let tags = [
+        RECALL_TAG.parse().unwrap(),
+        hatchling_memory::LEGACY_APPROVED_TAG.parse().unwrap(),
+    ];
+    let keeps = hatchling_memory::RetentionPolicy::Keep;
+    store
+        .write(
+            &principal,
+            &MemoryScope::User,
+            &id.parse().unwrap(),
+            words,
+            &tags,
+            keeps,
+            5,
+        )
+        .unwrap();
+}
+
 /// The memory `id` as the store holds it now.
 fn held(config: &Config, id: &str) -> MemoryItem {
     let (principal, store) = crate::memory_keep::open(config).unwrap();
@@ -218,6 +243,61 @@ fn a_merge_keeps_one_duplicates_words_and_retires_the_rest_into_it() {
             .any(|tag| tag.as_str() == SUPERSEDED_TAG)
     );
     assert!(!retired.tags.iter().any(|tag| tag.as_str() == RECALL_TAG));
+}
+
+/// One from before records has none to change, however often it's tried: that's
+/// no write that failed, or its window would be read again each night (#1539).
+#[test]
+fn a_memory_from_before_records_is_passed_over_as_stale() {
+    let (config, dir, key) = broker("no-record");
+    kept_before_records(&config, "first", "Pepper is a cat.");
+    kept_before_records(&config, "second", "Pepper is a cat, a tabby.");
+    let merge = json!([{"claim": "merge", "memories": [handle("first"), handle("second")], "keep": handle("second"),
+                        "cites": [{"handle": handle("first")}, {"handle": handle("second")}]}]);
+    let check = json!([{"claim": "check", "memory": handle("second"), "why": "It's old.", "cites": [{"handle": handle("second")}]}]);
+    for claims in [merge, check] {
+        let counts = applied(&config, &key, &judging(&config, &[], &claims, false));
+        assert_eq!((counts.stale, counts.failed), (1, 0));
+        assert!(!counts.came_to_nothing());
+    }
+    assert_eq!(recalled_words(&config).len(), 2, "both stay");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A project's memory isn't the loop's to correct: what the owner said of it is
+/// read again, not passed over (#1539). Asking about it is, as no words of
+/// theirs go with it.
+#[test]
+fn a_correction_of_a_projects_memory_leaves_the_words_to_read_again() {
+    let (config, dir, key) = broker("project");
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    store
+        .write(
+            &principal,
+            &crate::memory_ops::bind_scope("project", &principal).unwrap(),
+            &"note".parse().unwrap(),
+            "The project uses npm.",
+            &[RECALL_TAG.parse().unwrap()],
+            hatchling_memory::RetentionPolicy::Keep,
+            5,
+        )
+        .unwrap();
+    let exchanges = owner_said("The project uses pnpm now.");
+    let note = "memory:project/note";
+    let correct = json!([{"claim": "correct", "memory": note, "words": "The project uses pnpm now.",
+                          "cites": [{"handle": "message:chat/1-owner", "quote": "The project uses pnpm now."}]}]);
+    let counts = applied(
+        &config,
+        &key,
+        &judging(&config, &exchanges, &correct, false),
+    );
+    assert_eq!((counts.stale, counts.failed, counts.wrote()), (0, 1, 0));
+    assert_eq!(counted_read(Some(1), &counts), None, "read again");
+    let check = json!([{"claim": "check", "memory": note, "why": "It's old.", "cites": [{"handle": note}]}]);
+    let counts = applied(&config, &key, &judging(&config, &[], &check, false));
+    assert_eq!((counts.stale, counts.failed), (1, 0));
+    assert_eq!(recalled_words(&config), ["The project uses npm."]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -984,6 +1064,13 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             at: Some(1_794_999_000),
             message: Some(String::from("said/4")),
         }],
+        nothing: Some(Nothing {
+            at: 1_795_000_100,
+            why: hatchling_core::ui::LoopNothing::Unfinished,
+            nights: 3,
+            counted: Some(1_795_000_100),
+            told: true,
+        }),
     };
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();

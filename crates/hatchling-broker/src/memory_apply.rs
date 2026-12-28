@@ -48,6 +48,11 @@
 //! was given and said nothing of is among `waiting`, and `left_out` until the
 //! night is over. Then it's in `again`: read once more, and after that it
 //! counts as read, whatever comes of it ([`crate::memory_answered`]).
+//!
+//! **A try that came to nothing is noted** (#1539), with when and why, until a
+//! run applies ([`crate::memory_nothing`]).
+
+use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
@@ -60,6 +65,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
 use crate::memory_loop::{Dropped, Given, Judged, QUIET_SECS, Verdict, Waits, fingerprint};
+use crate::memory_nothing::Nothing;
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -178,6 +184,10 @@ pub struct LoopState {
     /// said and why, never what it says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LoopLeft>,
+    /// Its last try, when that came to nothing (#1539): when and why, never
+    /// what it read or wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nothing: Option<Nothing>,
 }
 
 /// A damaged record of the agent's ideas, set aside (#1458): what only it
@@ -312,12 +322,6 @@ impl LoopState {
         left.extend(made.left.iter().cloned());
         let over = left.len().saturating_sub(crate::memory_answered::MAX_LEFT);
         left.drain(..over);
-        // Runs refused for the other part's window are still counted (#799).
-        let failing = self.failing.filter(|failing| {
-            failing
-                .first
-                .is_some_and(|first| !unread.contains(&(first, true)))
-        });
         let mut after = Self {
             read_to,
             waiting,
@@ -328,16 +332,29 @@ impl LoopState {
                 applied
             },
             more: false,
-            failing,
+            failing: self.failing_beside(unread),
             skipped: self.skipped.clone(),
             lost: self.lost,
             left_out,
             again,
             night_from: self.night_from,
             left,
+            nothing: None,
         };
         after.more = read.is_some() && after.leaves(&answered, next);
         after
+    }
+
+    /// The runs refused in a row, after one that read those of `unread` it could
+    /// and whose output was taken: those for that window are over, and those for
+    /// the other part's are still counted (#799).
+    #[must_use]
+    pub fn failing_beside(&self, unread: &[Unread]) -> Option<Failing> {
+        self.failing.filter(|failing| {
+            failing
+                .first
+                .is_some_and(|first| !unread.contains(&(first, true)))
+        })
     }
 
     /// Whether it hasn't read all of `unread` that the run could, and `next`.
@@ -441,6 +458,10 @@ pub fn state(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Result<LoopS
     Ok(read_json(&vault(scheduler, key)?, STATE)?.unwrap_or_default())
 }
 
+/// One change of the loop's state at a time, within this broker: a run's end,
+/// and that the owner was told (#1539).
+static CHANGES: Mutex<()> = Mutex::new(());
+
 /// Keeps `state` as the loop's.
 ///
 /// # Errors
@@ -451,10 +472,45 @@ pub fn keep_state(
     key: &dyn OpensStores,
     state: &LoopState,
 ) -> Result<(), Error> {
+    let _one = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+    write_state(scheduler, key, state)
+}
+
+fn write_state(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    state: &LoopState,
+) -> Result<(), Error> {
     if !scheduler.enabled() {
         return Ok(());
     }
     write_json(&vault(scheduler, key)?, STATE, state)
+}
+
+/// Has `change` made to the loop's state as it's kept, and keeps that when it
+/// says it changed it, with nothing else written between: the state then. A
+/// corrupt entry starts over, as it does for a run.
+///
+/// # Errors
+///
+/// Returns [`Error`] on a backend failure: then nothing was changed.
+pub(crate) fn change_state(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    change: impl FnOnce(&mut LoopState) -> bool,
+) -> Result<LoopState, Error> {
+    let _one = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = match state(scheduler, key) {
+        Err(Error::ScheduleStore { reason }) => {
+            tracing::warn!(%reason, "the memory loop's state was corrupt: it starts over");
+            LoopState::default()
+        }
+        read => read?,
+    };
+    if change(&mut kept) {
+        write_state(scheduler, key, &kept)?;
+    }
+    Ok(kept)
 }
 
 fn vault<'k>(
@@ -475,7 +531,7 @@ fn vault<'k>(
 /// chat's, which wins.
 #[must_use]
 pub const fn counted_read(read: Option<u64>, applied: &Applied) -> Option<u64> {
-    if applied.failed > 0 && applied.wrote() == 0 {
+    if applied.came_to_nothing() {
         return None;
     }
     read
@@ -486,6 +542,13 @@ impl Applied {
     #[must_use]
     pub const fn wrote(&self) -> usize {
         self.merged + self.corrected + self.kept + self.asked + self.waiting
+    }
+
+    /// Whether it wrote nothing though it had something to write, as each
+    /// write failed.
+    #[must_use]
+    pub const fn came_to_nothing(&self) -> bool {
+        self.failed > 0 && self.wrote() == 0
     }
 
     /// What it did and what `more` did, together.
@@ -657,6 +720,9 @@ impl Writer<'_> {
             LoopClaim::Correct { memory, .. } => {
                 let target = match self.unchanged(memory, snapshot, given) {
                     Target::Unchanged(MemoryScope::User, item) => item,
+                    // A project's isn't the loop's to retire, nor would the
+                    // owner's yes retire it. What they said is read again:
+                    // passed over, it would be kept nowhere.
                     Target::Unchanged(..) | Target::Unknown => return Did::Failed,
                     Target::Changed => return Did::Stale,
                 };
@@ -720,16 +786,17 @@ impl Writer<'_> {
             match self.unchanged(said, snapshot, given) {
                 Target::Unchanged(MemoryScope::User, item) if said == keep => kept = Some(*item),
                 Target::Unchanged(MemoryScope::User, item) => rest.push(*item),
-                Target::Unchanged(..) | Target::Unknown => return Did::Failed,
-                Target::Changed => return Did::Stale,
+                Target::Unknown => return Did::Failed,
+                Target::Unchanged(..) | Target::Changed => return Did::Stale,
             }
         }
         let Some(kept) = kept else {
             return Did::Failed;
         };
         let Some(record) = kept.record.clone() else {
-            // From before records: nothing can say what it replaced.
-            return Did::Failed;
+            // From before records: nothing can say what it replaced. It has none
+            // however often it's read, so that's no write that failed.
+            return Did::Stale;
         };
         let mut merged = record.merged.clone();
         merged.extend(rest.iter().map(|item| item.id.clone()));
@@ -957,11 +1024,12 @@ impl Writer<'_> {
     fn ask(&self, said: &str, why: &str, snapshot: &Snapshot, given: &Given) -> Did {
         let item = match self.unchanged(said, snapshot, given) {
             Target::Unchanged(MemoryScope::User, item) => item,
-            Target::Unchanged(..) | Target::Unknown => return Did::Failed,
-            Target::Changed => return Did::Stale,
+            Target::Unknown => return Did::Failed,
+            Target::Unchanged(..) | Target::Changed => return Did::Stale,
         };
         let Some(record) = item.record.clone() else {
-            return Did::Failed;
+            // From before records, as for a merge.
+            return Did::Stale;
         };
         let record = KeptRecord {
             check_by: Some(hatchling_memory::utc_day(
@@ -1022,4 +1090,4 @@ fn claim_said(claim: &LoopClaim) -> String {
 
 #[cfg(test)]
 #[path = "memory_apply_tests.rs"]
-mod tests;
+pub(crate) mod tests;

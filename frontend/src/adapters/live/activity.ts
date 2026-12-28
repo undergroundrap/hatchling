@@ -27,7 +27,7 @@
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
 import { MAIN_CHAT, appChat } from './chat-id.js';
-import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
+import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileAnswer, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
 import { inWords } from '../../session/side-chats.js';
 import { endWords, hasFailed, hasRun } from './scripts.js';
@@ -109,6 +109,8 @@ interface Crossing {
     readonly name: string | null;
     readonly bytes: number;
     readonly ended: FileInEnded;
+    /** By whose word it ended, where it waited for the owner's yes. */
+    readonly answered: FileAnswer | null;
 }
 /** One file the agent began giving the owner, once it ended. */
 interface Given {
@@ -465,17 +467,30 @@ const GIVEN_ENDINGS: Readonly<Record<FileOutEnded, {
 };
 /** A folder the agent gave the owner, kept. */
 const GIVEN_FOLDER = { status: 'success', icon: 'file', title: 'Gave you a folder', said: 'Hatchling keeps it for you in its Library.' } as const;
-const FILE_ENDINGS: Readonly<Record<FileInEnded, {
+interface FileEnding {
     readonly status: Verdict;
     readonly icon: ActionIcon;
     readonly title: string;
     readonly said: string;
-}>> = {
+}
+const FILE_ENDINGS: Readonly<Record<FileInEnded, FileEnding>> = {
     placed: { status: 'success', icon: 'file', title: 'Put a file in the agent’s inbox', said: 'The agent can read it there, and can change none of it.' },
-    refused: { status: 'failed', icon: 'warning', title: 'A file wasn’t put in the agent’s inbox', said: 'The inbox didn’t take it, and nothing was put. Hatchling said why when it was sent.' },
+    refused: { status: 'failed', icon: 'warning', title: 'A file wasn’t put in the agent’s inbox', said: 'It wasn’t taken, and nothing was put. Hatchling said why when it was sent.' },
     unknown: { status: 'interrupted', icon: 'warning', title: 'Not known whether a file was put', said: 'Hatchling sent it, but didn’t hear back. The inbox’s list says whether it is there.' },
     abandoned: { status: 'interrupted', icon: 'warning', title: 'A file was let go before it was whole', said: 'It stopped part way: a part came out of order, its connection closed, or it waited too long. Nothing was put.' },
 };
+/** How a file that waited for the owner's yes ended (#1525), by whose word. */
+const ANSWERED: Readonly<Record<FileAnswer, FileEnding>> = {
+    yes: { status: 'success', icon: 'file', title: 'A file was given, by your yes', said: 'It waited for you outside the agent’s inbox. The agent can read it there now, and can change none of it.' },
+    no: { status: 'success', icon: 'file', title: 'A file wasn’t given, by your no', said: 'It wasn’t put in the agent’s inbox, and Hatchling’s copy is deleted.' },
+    nobody: { status: 'interrupted', icon: 'warning', title: 'A file wasn’t given: nobody answered', said: 'It waited for your yes for at least seven days. It wasn’t put in the agent’s inbox, and Hatchling’s copy is deleted.' },
+};
+const YES_UNKNOWN: FileEnding = { status: 'interrupted', icon: 'warning', title: 'Not known whether a file was given', said: 'You said yes, and Hatchling didn’t hear whether the inbox took it. It isn’t put there a second time. The inbox’s list says whether it is there.' };
+function endingOf({ ended, answered }: Crossing): FileEnding {
+    if (answered === null)
+        return FILE_ENDINGS[ended];
+    return answered === 'yes' && ended !== 'placed' ? YES_UNKNOWN : ANSWERED[answered];
+}
 /** What each kind of API request did, in the user's words. */
 const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     hello: 'Connected',
@@ -695,7 +710,7 @@ function size(bytes: number): string {
     return `${Number((bytes / 1048576).toFixed(1))} MB`;
 }
 function crossingRow(laneId: string, crossing: Crossing): ActivityRow {
-    const end = FILE_ENDINGS[crossing.ended];
+    const end = endingOf(crossing);
     const named = crossing.name === null ? `A file of ${size(crossing.bytes)}` : `${crossing.name}, ${size(crossing.bytes)}`;
     const where = crossing.name === null ? '' : ` The agent reads it at /workspace/inbox/${crossing.name}.`;
     return { id: crossing.id, workId: crossing.id, laneId, title: end.title, subtitle: named, icon: end.icon, report: `${named}. ${end.said}${where}`, startedAt: crossing.at, endedAt: crossing.at, durationMs: null, outputFailed: end.status === 'failed', status: end.status, phase: 'action' };
@@ -950,7 +965,7 @@ export class ActivityBook {
             if (crossings.crossings.some(crossing => crossing.id === event.event_id))
                 return;
             crossings.lastAt = event.ts;
-            crossings.crossings.push({ id: event.event_id, at: event.ts, name: event.name ?? null, bytes: event.bytes, ended: event.ended });
+            crossings.crossings.push({ id: event.event_id, at: event.ts, name: event.name ?? null, bytes: event.bytes, ended: event.ended, answered: event.answered ?? null });
             return;
         }
         if (event.event === 'file_out') {

@@ -51,7 +51,8 @@ use crate::messages::{
     SkillOp, SkillResult,
 };
 use crate::subagent::{
-    ActivityEvent, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, SubagentEvent, ToolUse,
+    ActivityEvent, ChildVerdict, FileAnswer, FileInEnded, FileOutEnded, HarnessOutcome,
+    SubagentEvent, ToolUse,
 };
 
 pub mod api;
@@ -207,7 +208,8 @@ pub use surfaces::{
 /// `change_schedule`, answered `schedule_change` (WO-076). The action
 /// `answer_file`, the owner's yes or no to a file with a secret, answered
 /// `file_answered` (#612); a file that waits for it (#1525): the answer
-/// `file_in_waits`, the event `file_held` and the inbox's `waiting`.
+/// `file_in_waits`, the event `file_held`, the action `list_waiting`, answered
+/// `waiting_files`, and by whose word it ended, `answered` in its activity.
 /// `manage_grants`'s `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
 /// `blocked_sites`, `blocks_full`, `not_a_site` and `store_shut`, and the
 /// refusal of the owner's input to a browser, `site_blocked` (WO-077). Side
@@ -233,7 +235,8 @@ pub use surfaces::{
 /// (#1494): `set_memory`'s and a side chat's `uses`, its `used_others`, the
 /// chats that one made separate `left`, the refusals `pick_uses_others`,
 /// `is_picked`, `no_such_pick` and `not_separate`, and a run summary's
-/// `looked_in`.
+/// `looked_in`. The memory loop's report says when its last try came to
+/// nothing, and why, `failed` (#1539).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -574,8 +577,9 @@ pub enum ActivityState {
 /// failed. An API call the API served is a success, and one it refused
 /// is failed. A run's summary is a record of a session that ended: a
 /// success, whatever its tools' endings. A file in that was put is a
-/// success, one refused is failed, and one not known either way, or let
-/// go before it was whole, was interrupted.
+/// success, as is one the owner said no to; one refused is failed, and one
+/// not known either way, let go before it was whole, or never answered for,
+/// was interrupted.
 #[must_use]
 pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
     match event {
@@ -595,6 +599,11 @@ pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
         | SubagentEvent::RunSummary { .. }
         | SubagentEvent::FileIn {
             ended: FileInEnded::Placed,
+            ..
+        }
+        // Done as the owner said.
+        | SubagentEvent::FileIn {
+            answered: Some(FileAnswer::No),
             ..
         }
         | SubagentEvent::FileOut {
@@ -2748,6 +2757,67 @@ pub struct LoopLeft {
     pub message: Option<String>,
 }
 
+/// Why the memory loop's last try came to nothing (v50, #1539): one of these,
+/// never a word of what it read or wrote.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopNothing {
+    /// It broke off before it was done.
+    Stopped,
+    /// It ended without handing anything back.
+    Unfinished,
+    /// What came of it was refused by Hatchling's checks.
+    Refused,
+    /// What it reads, or what it's checked against, couldn't be read.
+    Unreadable,
+    /// It couldn't be started.
+    NotStarted,
+    /// What it found couldn't be kept.
+    NotKept,
+    /// The model in use then couldn't take in enough at once for it.
+    TooSmall,
+    /// The model's provider refused Hatchling's key.
+    KeyRefused,
+    /// The model's calls were used up.
+    CallsUsedUp,
+    /// Hatchling was stopped in the middle of it.
+    Interrupted,
+    /// It isn't known, or a later version's reason.
+    #[serde(other)]
+    Unknown,
+}
+
+/// When the memory loop is tried again (v50, #1539).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopAgain {
+    /// An hour after the owner's next chat.
+    AfterNextChat,
+    /// An hour after their last one, which was since.
+    AfterLastChat,
+    /// As soon as nothing holds it.
+    Soon,
+}
+
+/// The memory loop's last try, when it came to nothing (v50, #1539).
+///
+/// Its words are sent as they are, so that an app reads one it doesn't know as
+/// no reason given.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LoopFailed {
+    /// When it ended, Unix seconds.
+    pub at: u64,
+    /// Why, as a [`LoopNothing`] is written.
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub why: LoopNothing,
+    /// When it's tried again, as a [`LoopAgain`] is written: none when that
+    /// isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
+    pub again: Option<LoopAgain>,
+}
+
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
 /// counts of its last run that applied, with those it followed, never what
 /// it read or wrote.
@@ -2794,6 +2864,10 @@ pub struct LoopReport {
     /// What it left out, the oldest first: the newest 40 (v50, WO-081).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LoopLeft>,
+    /// Its last try, when that came to nothing (v50, #1539): what the rest
+    /// says is of the last run that applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<LoopFailed>,
 }
 
 /// Where a memory listed without it came from.
@@ -3711,15 +3785,16 @@ pub enum UiAction {
         /// Its bytes, base64.
         data: String,
     },
-    /// End the file being sent (v5): put it in the inbox.
+    /// End the file being sent (v5): it's put in the inbox, or waits for the
+    /// owner's yes where it holds a secret or couldn't be checked (v50).
     EndFileIn {
         /// The file, as its beginning answered.
         upload_id: String,
     },
-    /// The owner's answer for a file that holds a secret, or couldn't be
-    /// checked (v50): theirs alone. With a yes, a file that waits is put in
-    /// the inbox, and the next run that answers the owner is told of it; one
-    /// that's in already is told of. With a no, one that waits is deleted.
+    /// The owner's answer for a file that waits, as it holds a secret or
+    /// couldn't be checked (v50): theirs alone. With a yes it's put in the
+    /// inbox, and the next run that answers the owner is told of it. With a no
+    /// it's deleted.
     AnswerFile {
         /// The file, as its beginning answered: never its name.
         upload_id: String,
@@ -4119,7 +4194,7 @@ pub enum UiActionResult {
     /// The file is whole, and waits for the owner's yes (v50, #1525): it
     /// isn't in the inbox.
     FileInWaits {
-        /// It, as the inbox's list has it too.
+        /// It, as the list of those that wait has it too.
         file: WaitingFile,
     },
     /// The owner's answer was done as they said (v50): with a yes the file is
@@ -4558,6 +4633,19 @@ mod tests {
             name: (ended == FileInEnded::Placed).then(|| String::from("0001-notes.txt")),
             bytes: 3,
             ended,
+            answered: None,
+            upload_id: None,
+        }
+    }
+
+    /// A file that waited for the owner's yes, as Activity keeps it.
+    fn waited(ended: FileInEnded, answer: FileAnswer) -> SubagentEvent {
+        SubagentEvent::FileIn {
+            name: (ended == FileInEnded::Placed).then(|| String::from("0001-notes.txt")),
+            bytes: 3,
+            ended,
+            answered: Some(answer),
+            upload_id: Some(String::from("file-1")),
         }
     }
 
@@ -5032,6 +5120,91 @@ mod tests {
             &json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z", "run_id": "run-1",
                 "event": "file_in", "bytes": 3, "ended": "unknown"}),
         );
+    }
+
+    #[test]
+    fn a_file_that_waited_is_activity_with_whose_word_it_ended_by() {
+        for (ended, answer, by, state) in [
+            ("placed", FileAnswer::Yes, "yes", ActivityState::Success),
+            ("abandoned", FileAnswer::No, "no", ActivityState::Success),
+            (
+                "abandoned",
+                FileAnswer::Nobody,
+                "nobody",
+                ActivityState::Interrupted,
+            ),
+            (
+                "unknown",
+                FileAnswer::Yes,
+                "yes",
+                ActivityState::Interrupted,
+            ),
+        ] {
+            let how = serde_json::from_value(json!(ended)).unwrap();
+            let kind = waited(how, answer);
+            assert_eq!(activity_state(&kind), state, "{ended} by {by}");
+            let mut line = json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z", "run_id": "run-1",
+                "event": "file_in", "bytes": 3, "ended": ended, "answered": by, "upload_id": "file-1"});
+            if ended == "placed" {
+                let fields = line.as_object_mut().unwrap();
+                fields.insert(String::from("name"), json!("0001-notes.txt"));
+            }
+            pinned(&event(kind), &line);
+        }
+    }
+
+    /// 0.13.0's own words for a file in, and for how it ended, as its source
+    /// has them: it reads the lines of a file that waited, so an owner who
+    /// goes back to it still sees them. A new value of `ended` it couldn't
+    /// read, and the line would be missing there: say anything new beside it.
+    #[test]
+    fn the_last_release_reads_the_line_of_a_file_that_waited() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(rename_all = "snake_case")]
+        enum Ended {
+            Placed,
+            Refused,
+            Unknown,
+            Abandoned,
+        }
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "event")]
+        enum Kind {
+            #[serde(rename = "file_in")]
+            FileIn {
+                #[serde(default)]
+                name: Option<String>,
+                bytes: u64,
+                ended: Ended,
+            },
+        }
+        #[derive(Debug, Deserialize)]
+        struct Line {
+            event_id: String,
+            #[serde(flatten)]
+            kind: Kind,
+        }
+        for (ended, answer, read) in [
+            (FileInEnded::Placed, FileAnswer::Yes, Ended::Placed),
+            (FileInEnded::Refused, FileAnswer::Yes, Ended::Refused),
+            (FileInEnded::Unknown, FileAnswer::Yes, Ended::Unknown),
+            (FileInEnded::Abandoned, FileAnswer::No, Ended::Abandoned),
+            (FileInEnded::Abandoned, FileAnswer::Nobody, Ended::Abandoned),
+        ] {
+            let written = serde_json::to_string(&event(waited(ended, answer))).unwrap();
+            assert!(written.contains("answered"), "{written}");
+            let line: Line = serde_json::from_str(&written).unwrap();
+            assert_eq!(line.event_id, "run-1:3");
+            let name = (ended == FileInEnded::Placed).then(|| String::from("0001-notes.txt"));
+            assert_eq!(
+                line.kind,
+                Kind::FileIn {
+                    name,
+                    bytes: 3,
+                    ended: read
+                }
+            );
+        }
     }
 
     #[test]
@@ -7976,6 +8149,11 @@ mod tests {
                                 message: None,
                             },
                         ],
+                        failed: Some(LoopFailed {
+                            at: 1_797_600_000,
+                            why: LoopNothing::NotStarted,
+                            again: Some(LoopAgain::AfterNextChat),
+                        }),
                     }),
                 },
             },
@@ -7989,7 +8167,8 @@ mod tests {
                 "answers": {"found": 1, "already_kept": 2, "only_that_day": 3, "guess": 4,
                             "not_theirs": 5, "nothing": 6, "again": 7, "unanswered": 8, "pasted": 9},
                 "left": [{"why": "only_that_day", "at": 1_797_595_200_u64, "message": "said/1025"},
-                         {"why": "not_theirs"}]
+                         {"why": "not_theirs"}],
+                "failed": {"at": 1_797_600_000_u64, "why": "not_started", "again": "after_next_chat"}
             }}}),
         );
     }

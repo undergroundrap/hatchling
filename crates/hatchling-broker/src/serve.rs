@@ -266,7 +266,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             scope.spawn(move || worker.serve(&rules, &raw));
         }
         let swept = redaction.as_ref();
-        scope.spawn(move || crate::sweep::sweep_forever(config, swept));
+        let bus = api.as_ref().map(|api| api.bus().as_ref());
+        let keys = &key;
+        scope.spawn(move || crate::sweep::sweep_forever(config, swept, keys, bus));
         if let Some(operator) = &operator {
             scope.spawn(move || operator.serve());
         }

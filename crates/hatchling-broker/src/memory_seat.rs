@@ -27,6 +27,9 @@
 //!   worked out here of its output and what it was given. A lasting wish it
 //!   found is held to what the broker knows as it's judged: the owner's
 //!   messages as they're kept, and the guidance there is ([`Wishes`]).
+//! - **One that came to nothing is noted** (#1539), with when and why, for the
+//!   owner's Memory page: also one that couldn't start
+//!   ([`crate::memory_nothing`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hatchling_core::conversation::ChatExchange;
 use hatchling_core::memory_answers::Account;
 use hatchling_core::seat::{Broke, Ended, Handle, Origin, Packet, PacketRecord, Snapshot};
+use hatchling_core::ui::LoopNothing;
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 use sha2::{Digest as _, Sha256};
@@ -153,6 +157,23 @@ impl NothingCame {
             | Self::RefusedTwice(_)
             | Self::Unfinished => Outcome::Failed,
         }
+    }
+
+    /// What's kept of it for the owner's Memory page (#1539), and whether it
+    /// counts as a night that came to nothing: none of a run whose words they
+    /// deleted, as that runs again at once. What its model's provider turned
+    /// away doesn't count, being told of as such, but on its `last_try`, which
+    /// holds nothing and is told of nowhere else (#1444).
+    const fn noted(self, last_try: bool) -> Option<(LoopNothing, bool)> {
+        Some(match self {
+            Self::Deleted => return None,
+            Self::Unsaid => (LoopNothing::Stopped, true),
+            Self::Refused(_) | Self::RefusedTwice(_) => (LoopNothing::Refused, true),
+            Self::Unfinished => (LoopNothing::Unfinished, true),
+            Self::Untold => (LoopNothing::Unreadable, true),
+            Self::KeyRefused => (LoopNothing::KeyRefused, false),
+            Self::CallsUsedUp { .. } => (LoopNothing::CallsUsedUp, last_try),
+        })
     }
 }
 
@@ -309,6 +330,9 @@ struct Reads {
     /// Those of them whose message is shaped like a paste, so that it isn't
     /// read as the owner's own words, and none is answered for (WO-081).
     pasted: Vec<u64>,
+    /// Whether there was something to read, and the model's window can't hold
+    /// what a run needs (#807): then it reads nothing.
+    too_small: bool,
 }
 
 /// What tells an exchange from any other: a digest of both its sides.
@@ -421,7 +445,14 @@ fn reads(
             ?window,
             "the model's window is too small for the memory loop's step: it doesn't run, and what's unread stays unread"
         );
-        return Ok((state, Reads::default()));
+        let too_small = !(memories.is_empty() && exchanges.is_empty());
+        return Ok((
+            state,
+            Reads {
+                too_small,
+                ..Reads::default()
+            },
+        ));
     };
     let (snapshot, given) =
         crate::memory_loop::snapshot_within(&memories, CHAT, &exchanges, reading, budget);
@@ -433,6 +464,7 @@ fn reads(
         next,
         words,
         pasted,
+        too_small: false,
     };
     Ok((state, reads))
 }
@@ -477,7 +509,8 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
 }
 
 impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
-    /// Starts `name`'s run, ended by `hit`.
+    /// Starts `name`'s run, ended by `hit`. One that can't is noted for the
+    /// owner's Memory page (#1539).
     fn start_run(
         &self,
         name: &str,
@@ -487,18 +520,36 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
         if name != LOOP {
             return Err(format!("no background loop named {name:?} can run"));
         }
+        self.try_start(missed, hit).map_err(|(why, reason)| {
+            crate::memory_nothing::note(self.config, self.key, (why, true), unix_now());
+            reason
+        })
+    }
+
+    /// The loop's run, or why it can't start: as the owner is told, and as the
+    /// log says it.
+    fn try_start(
+        &self,
+        missed: bool,
+        hit: HeldHit,
+    ) -> Result<MemoryRun<'scope, 'env>, (LoopNothing, String)> {
+        let not_started = |reason| (LoopNothing::NotStarted, reason);
         // Its model, read once: the one its packet is sized for is the one
         // it runs on.
         let model = crate::run_launcher::run_model(&self.config.scheduler);
-        let mut run = begun(self.config, self.key, &model.0)?;
-        if !run.reads.nothing() {
+        let mut run = begun(self.config, self.key, &model.0)
+            .map_err(|reason| (LoopNothing::Unreadable, reason))?;
+        if run.reads.nothing() {
+            run.not_needed();
+        } else {
             let packet = packet(&run.reads.snapshot);
-            packet
-                .env()
-                .map_err(|error| format!("its packet can't be handed over: {error}"))?;
+            packet.env().map_err(|error| {
+                not_started(format!("its packet can't be handed over: {error}"))
+            })?;
             let cell = self
                 .cells
-                .launch_seat(LOOP, packet, missed, hit.clone(), model)?;
+                .launch_seat(LOOP, packet, missed, hit.clone(), model)
+                .map_err(not_started)?;
             run.cell = Some((cell, hit));
         }
         Ok(run)
@@ -817,6 +868,18 @@ impl MemoryRun<'_, '_> {
 }
 
 impl MemoryRun<'_, '_> {
+    /// Notes what a run without a cell says of the loop's tries (#1539): that
+    /// they come to nothing, when the model's window is too small for one, and
+    /// else that there's nothing left to try.
+    fn not_needed(&self) {
+        if self.reads.too_small {
+            let why = (LoopNothing::TooSmall, true);
+            crate::memory_nothing::note(self.config, self.key, why, unix_now());
+        } else if self.state.nothing.is_some() {
+            crate::memory_nothing::clear(self.config, self.key);
+        }
+    }
+
     /// Keeps what it read, and that it `applied` as it did at `now`, then lets
     /// go of what was set aside of it. Until that's kept, none of it counts
     /// as read, and no run follows.
@@ -834,10 +897,29 @@ impl MemoryRun<'_, '_> {
             Ok(()) => {
                 self.let_go(&state);
                 self.more = state.more;
+                // It worked: what no app was sent of the nights before is over.
+                crate::memory_nothing::look(self.config, self.key);
             }
             Err(error) => {
                 tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
             }
+        }
+    }
+
+    /// Notes that none of what it found could be written (#1539). Its output was
+    /// taken, so in the same write the runs refused for its window before are no
+    /// longer in a row (#799).
+    fn kept_none(&self, now: u64) {
+        let state = LoopState {
+            failing: self.state.failing_beside(&self.reads.unread),
+            ..self.state.clone()
+        };
+        let why = (LoopNothing::NotKept, true);
+        let kept = crate::memory_nothing::keep(self.config, self.key, why, now, |kept| {
+            *kept = state;
+        });
+        if let Err(error) = kept {
+            tracing::warn!(%error, "that nothing the memory loop found could be kept wasn't noted");
         }
     }
 
@@ -849,7 +931,8 @@ impl MemoryRun<'_, '_> {
     }
 
     /// Applies what `came` of the loop's run `run`, keeps what the loop read
-    /// and did, and logs the counts.
+    /// and did, and logs the counts. When none of what it found could be
+    /// written, that's all that's kept: it's all read again (#1539).
     fn done(&mut self, came: &Came, run: &str) {
         let now = unix_now();
         let judged = came.judged.as_slice();
@@ -865,7 +948,11 @@ impl MemoryRun<'_, '_> {
             now,
         );
         applied.answers = made.answers;
-        self.keep_read(applied, &made, now);
+        if applied.came_to_nothing() {
+            self.kept_none(now);
+        } else {
+            self.keep_read(applied, &made, now);
+        }
         crate::memory_told::tell(self.config);
         tracing::info!(
             merged = applied.merged,
@@ -898,18 +985,34 @@ impl MemoryRun<'_, '_> {
 }
 
 impl MemoryRun<'_, '_> {
+    /// Notes that it came to nothing, for `reason` (#1539), on its loop's
+    /// `last_try` or not.
+    fn came_to_nothing(&mut self, reason: NothingCame, last_try: bool) {
+        if reason.the_windows() {
+            self.refused_for_window();
+        } else if let Some(why) = reason.noted(last_try) {
+            crate::memory_nothing::note(self.config, self.key, why, unix_now());
+        }
+    }
+
     /// Counts a run whose output was refused for the window it read, and
-    /// skips the window once that's happened too often in a row (#799).
+    /// skips the window once that's happened too often in a row (#799). In the
+    /// same write, that it came to nothing.
     fn refused_for_window(&mut self) {
+        let now = unix_now();
         let state = crate::memory_apply::after_refused(
             &self.state,
             self.reads.given.read_to,
             &self.reads.unread,
             &self.reads.next,
-            unix_now(),
+            now,
         );
-        match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
-            Ok(()) => {
+        let why = (LoopNothing::Refused, true);
+        let kept = crate::memory_nothing::keep(self.config, self.key, why, now, |kept| {
+            *kept = state;
+        });
+        match kept {
+            Ok(state) => {
                 // A window skipped is read: what was set aside of it goes.
                 tracing::warn!(
                     runs = ?state.failing.map(|failing| failing.runs),
@@ -936,6 +1039,7 @@ impl background::Run for MemoryRun<'_, '_> {
         let ended = hatchling_scheduler::Run::poll(cell)?;
         let key_refused = hit.key_refused();
         let used_up = hit.used_up();
+        let last_try = hit.is_last_try();
         let run =
             hatchling_scheduler::Run::cell_id(cell).unwrap_or_else(|| format!("background-{LOOP}"));
         // Stopped as it ended: what it said, if anything, isn't applied.
@@ -943,27 +1047,30 @@ impl background::Run for MemoryRun<'_, '_> {
             return Some(Outcome::Stopped);
         }
         let ending = hatchling_scheduler::Run::ending(cell);
-        Some(ended.map_or_else(
-            |_| {
-                let reason = NothingCame::Unsaid.seen(key_refused, used_up);
-                tracing::warn!(?ending, %reason, "the memory loop's seat failed");
-                reason.outcome()
-            },
-            |said| match self.judge_said(&said, unix_now()) {
+        let reason = if let Ok(said) = ended {
+            match self.judge_said(&said, unix_now()) {
                 Ok(came) => {
                     self.done(&came, &run);
-                    Outcome::Done
+                    let failed = self.applied.is_some_and(|did| did.came_to_nothing());
+                    return Some(if failed {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Done
+                    });
                 }
                 Err(reason) => {
                     let reason = reason.seen(key_refused, used_up);
                     tracing::warn!(%reason, "the memory loop's run came to nothing");
-                    if reason.the_windows() {
-                        self.refused_for_window();
-                    }
-                    reason.outcome()
+                    reason
                 }
-            },
-        ))
+            }
+        } else {
+            let reason = NothingCame::Unsaid.seen(key_refused, used_up);
+            tracing::warn!(?ending, %reason, "the memory loop's seat failed");
+            reason
+        };
+        self.came_to_nothing(reason, last_try);
+        Some(reason.outcome())
     }
 
     fn stop(&mut self) {

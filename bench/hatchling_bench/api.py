@@ -326,8 +326,16 @@ class Api:
 
     def put_file(self, name, data):
         """Hands the agent a file, into its Room's inbox; the inbox's name
-        for it (`placed_as`). One that holds a secret is allowed, as by an
-        owner who gives it on purpose: no run is told of it before."""
+        for it (`placed_as`). One that holds a secret waits, and is given a
+        yes, as by an owner who gives it on purpose."""
+        sent = self.send_file(name, data)
+        if sent.get("result") == "file_in_waits":
+            return self.allow_file(sent["file"]["upload_id"])
+        return sent["file"]["placed_as"]
+
+    def send_file(self, name, data):
+        """Sends a file to the end: `file_in_placed`, or `file_in_waits` for
+        one that waits for the owner's yes."""
         begun = self.ask({"action": "begin_file_in", "chat_id": "local", "name": name, "bytes": len(data)})
         if begun.get("result") != "file_in_begun":
             raise ApiError(f"file refused: {begun}")
@@ -337,14 +345,32 @@ class Api:
                               "data": base64.b64encode(data[start:start + step]).decode()})
             if taken.get("result") != "file_in_part_taken":
                 raise ApiError(f"part refused: {taken}")
-        placed = self.ask({"action": "end_file_in", "upload_id": begun["upload_id"]})
-        if placed.get("result") != "file_in_placed":
-            raise ApiError(f"file not placed: {placed}")
-        if placed["file"]["holds_secret"]:
-            told = self.ask({"action": "answer_file", "upload_id": begun["upload_id"], "give": True})
-            if told.get("result") != "file_answered":
-                raise ApiError(f"file not told of: {told}")
-        return placed["file"]["placed_as"]
+        sent = self.ask({"action": "end_file_in", "upload_id": begun["upload_id"]})
+        if sent.get("result") not in ("file_in_placed", "file_in_waits"):
+            raise ApiError(f"file not placed: {sent}")
+        return sent
+
+    def answer_file(self, upload_id, give):
+        """The owner's yes or no to a file that waits."""
+        done = self.ask({"action": "answer_file", "upload_id": upload_id, "give": give})
+        if done.get("result") != "file_answered":
+            raise ApiError(f"file not answered for: {done}")
+
+    def allow_file(self, upload_id):
+        """A yes to a file that waits, and the inbox's name for it: the
+        stream says it before the answer."""
+        self.answer_file(upload_id, True)
+        for event in self.events:
+            if event.get("kind") == "file_in" and event.get("message_id") == upload_id:
+                return event["placed_as"]
+        raise ApiError(f"nothing said where the file is: {upload_id}")
+
+    def files_waiting(self):
+        """The ids of the files that wait for the owner's yes."""
+        listed = self.ask({"action": "list_waiting"})
+        if listed.get("result") != "waiting_files" or listed.get("unread"):
+            raise ApiError(f"the files that wait weren't listed: {listed}")
+        return [file["upload_id"] for file in listed["files"]]
 
     def chat(self, text, wait):
         """Sends `text` on the local chat and follows its run to its end.

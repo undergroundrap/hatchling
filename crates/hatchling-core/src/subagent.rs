@@ -486,14 +486,24 @@ pub enum SubagentEvent {
     /// ended. Never what it holds, the owner's name for it, or a path.
     #[serde(rename = "file_in")]
     FileIn {
-        /// Its name in the inbox: none when it wasn't put, or it isn't
-        /// known whether it was.
+        /// Its name in the inbox: none when it wasn't put, it isn't known
+        /// whether it was, or that name holds a secret or couldn't be
+        /// checked for one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         /// Its size.
         bytes: u64,
-        /// How it ended.
+        /// How it ended. One that waited for the owner's yes and wasn't given
+        /// is `abandoned`: nothing was put.
         ended: FileInEnded,
+        /// Who said so, of a file that waited for the owner's yes (v50): none
+        /// for one that never waited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered: Option<FileAnswer>,
+        /// The broker's id for it, where it waited (v50): so one told twice is
+        /// known for the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload_id: Option<String>,
     },
     /// A file the agent began handing its owner (WO-041), once it ended:
     /// the broker's name for it, its size, and how it ended. Never what
@@ -576,6 +586,22 @@ pub enum FileInEnded {
     /// short of its size, its turn taken while it was idle, or its
     /// connection closed. Nothing was put.
     Abandoned,
+}
+
+/// Whose word a file that waited for the owner's yes ended by.
+///
+/// A field beside [`FileInEnded`] and no new ending of it: a Hatchling that
+/// doesn't know it passes over the field, and still reads the line.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FileAnswer {
+    /// The owner's yes.
+    Yes,
+    /// The owner's no.
+    No,
+    /// Nobody's: they didn't answer in at least seven days.
+    Nobody,
 }
 
 /// A tool an agent session used, named by what it does: never by what it
