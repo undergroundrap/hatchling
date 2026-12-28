@@ -43,6 +43,8 @@ pub struct SaidLine<'a> {
     pub day: &'a str,
     /// Whether it was in another chat than this one.
     pub elsewhere: bool,
+    /// Which chat that was, when the owner lets this one read it (#1494).
+    pub from: Option<&'a str>,
     /// The passage: data.
     pub text: &'a str,
 }
@@ -72,26 +74,28 @@ fn lines(said: &[SaidLine<'_>], whose: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     for line in said {
-        let _ = writeln!(
-            out,
-            "{}{}{whose} (id {}):",
-            line.day,
-            if line.elsewhere {
-                ", in another chat"
-            } else {
-                ""
-            },
-            line.id,
-        );
-        let mut text = line.text.to_owned();
-        for words in [OWN_WORDS, PASTED_WORDS] {
-            text = neutralize_markers(&text, &format!("[{words}]"), &format!("[/{words}]"));
-        }
+        let place = match line.from {
+            // On this line, as an owner's name for a chat is no message of theirs.
+            Some(chat) => format!(", in {}", inert(&crate::recall_index::one_line(chat))),
+            None if line.elsewhere => String::from(", in another chat"),
+            None => String::new(),
+        };
+        let _ = writeln!(out, "{}{place}{whose} (id {}):", line.day, line.id);
+        let text = inert(line.text);
         for each in text.split(breaks).filter(|each| !each.trim().is_empty()) {
             let _ = writeln!(out, "{QUOTE}{each}");
         }
     }
     out
+}
+
+/// `text` without a marker of either block in it.
+fn inert(text: &str) -> String {
+    let mut text = text.to_owned();
+    for words in [OWN_WORDS, PASTED_WORDS] {
+        text = neutralize_markers(&text, &format!("[{words}]"), &format!("[/{words}]"));
+    }
+    text
 }
 
 /// Whether `c` ends a line for any reader.
@@ -112,6 +116,7 @@ mod tests {
             id,
             day: "18 December, 6 days ago",
             elsewhere: false,
+            from: None,
             text,
         }
     }

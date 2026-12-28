@@ -447,6 +447,17 @@ pub struct Recalled {
     /// The corrections of what's given that wait for the owner's approval
     /// (WO-068), as the broker found them.
     pub waiting: Vec<WaitingCorrection>,
+    /// Those of them another chat than the run's has (#1494).
+    pub from: Vec<FoundIn>,
+}
+
+/// Which chat has a recalled memory, when that's not the run's own (#1494).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundIn {
+    /// The memory.
+    pub id: MemoryId,
+    /// The chat, as the owner is told of it.
+    pub chat: String,
 }
 
 /// A correction of a recalled memory that waits for the owner's approval.
@@ -467,14 +478,22 @@ pub struct WaitingCorrection {
 
 /// What some of the memories an index had no room for are about (#1108):
 /// the words their lines begin with, and how many begin with them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Subject {
     /// The first words of their lines, lowercase.
     pub words: String,
     /// How many of them begin with those words.
     pub count: usize,
+    /// The chat they're all in, as the owner is told of it, when that's
+    /// another than the run's (#1494).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
+
+/// What a memory is about, and the chat it's in when that's another than the
+/// run's: those of two chats are never one subject.
+type About<'a> = (Option<&'a str>, String);
 
 /// What `entry` is about, lowercase: the first [`SUBJECT_WORDS`] words of
 /// its line that say something.
@@ -507,42 +526,57 @@ pub fn subject_of(entry: &RecallEntry) -> Option<String> {
 /// does. Of each, those with a memory of the owner's (approved, or kept from
 /// what they said) come before a run's alone, then by their best-ranked
 /// memory. How many memories a subject has doesn't order it, so a run can't
-/// put one first by keeping many.
+/// put one first by keeping many. Each of `left` comes with the chat it's in,
+/// when that's another than the run's, and whether it comes after all that
+/// don't.
 fn subjects_of<'e>(
-    left: impl Iterator<Item = &'e RecallEntry>,
-    shown: &std::collections::HashSet<String>,
+    left: impl Iterator<Item = (Option<&'e str>, bool, &'e RecallEntry)>,
+    shown: &std::collections::HashSet<About<'e>>,
 ) -> Vec<Subject> {
-    // Each subject, and whether it has a memory of the owner's.
-    let mut subjects: Vec<(Subject, bool)> = Vec::new();
-    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for entry in left {
+    // Each subject and how many it has, whether it comes after, and whether it
+    // has a memory of the owner's.
+    let mut subjects: Vec<(About<'e>, usize, bool, bool)> = Vec::new();
+    let mut at: std::collections::HashMap<About<'e>, usize> = std::collections::HashMap::new();
+    for (chat, after, entry) in left {
         let Some(words) = subject_of(entry) else {
             continue;
         };
+        let about = (chat, words);
         let owners = entry.approved || entry.automatic;
-        if let Some(&position) = at.get(&words) {
-            if let Some((subject, of_owner)) = subjects.get_mut(position) {
-                subject.count += 1;
+        if let Some(&position) = at.get(&about) {
+            if let Some((_, count, _, of_owner)) = subjects.get_mut(position) {
+                *count += 1;
                 *of_owner |= owners;
             }
         } else {
-            at.insert(words.clone(), subjects.len());
-            subjects.push((Subject { words, count: 1 }, owners));
+            at.insert(about.clone(), subjects.len());
+            subjects.push((about, 1, after, owners));
         }
     }
-    subjects.sort_by_key(|(subject, of_owner)| (shown.contains(&subject.words), !of_owner));
-    subjects.into_iter().map(|(subject, _)| subject).collect()
+    subjects.sort_by_key(|(about, _, after, of_owner)| (*after, shown.contains(about), !of_owner));
+    let subject = |((chat, words), count, ..): (About<'e>, usize, bool, bool)| Subject {
+        words,
+        count,
+        chat: chat.map(str::to_owned),
+    };
+    subjects.into_iter().map(subject).collect()
 }
 
 /// Of `subjects`, in order, each that fits what's left of `room`: one that
-/// doesn't is skipped for those after it.
-fn fitting(subjects: Vec<Subject>, mut room: usize) -> Vec<Subject> {
+/// doesn't is skipped for those after it. The first of another chat brings
+/// what a run is told of those, unless `told_from` already.
+fn fitting(subjects: Vec<Subject>, mut room: usize, mut told_from: bool) -> Vec<Subject> {
     subjects
         .into_iter()
         .filter(|subject| {
-            room.checked_sub(crate::prompt::subject_bytes(subject))
-                .map(|after| room = after)
-                .is_some()
+            let is_from = subject.chat.is_some();
+            let mut takes = crate::prompt::subject_bytes(subject);
+            if is_from && !told_from {
+                takes += crate::prompt::FOUND_IN_TOLD.len();
+            }
+            let fits = room.checked_sub(takes).map(|after| room = after).is_some();
+            told_from |= fits && is_from;
+            fits
         })
         .collect()
 }
@@ -566,61 +600,174 @@ pub fn choose(
     index_bytes: usize,
     full_bytes: usize,
 ) -> Chosen {
-    let score = scores(entries, query);
-    let mut ordered: Vec<(usize, &RecallEntry)> = entries.iter().enumerate().collect();
-    ordered.sort_by(|&(at_a, a), &(at_b, b)| {
-        let guidance = |entry: &RecallEntry| entry.kind != Some(MemoryKind::Guidance);
-        let of = |at: usize| score.get(at).copied().unwrap_or(0.0);
-        guidance(a)
-            .cmp(&guidance(b))
-            .then_with(|| of(at_b).total_cmp(&of(at_a)))
-            .then_with(|| b.updated_at_secs.cmp(&a.updated_at_secs))
-            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-    });
-    let listed = |room: usize| {
-        let mut index = Vec::new();
-        let mut used = 0;
-        let mut told = false;
-        for &(position, entry) in &ordered {
+    choose_beside(
+        entries,
+        &Elsewhere::default(),
+        query,
+        (index_bytes, full_bytes),
+    )
+}
+
+/// Which of a recall's entries are of other chats than the run's (#1494), and
+/// how they share its room.
+#[derive(Debug, Clone, Default)]
+pub struct Elsewhere<'a> {
+    /// The chat of each entry, in the entries' order, and none for one of the
+    /// run's own: those past its end are too.
+    pub chats: Vec<Option<&'a str>>,
+    /// Whether the run's own come first, and are given just what they'd be
+    /// with no others there: the others have what's left.
+    pub own_first: bool,
+    /// Of the index's room, the bytes that the others don't take.
+    pub kept_back: usize,
+}
+
+impl Elsewhere<'_> {
+    /// The chat of the entry at `position`, when it's another than the run's.
+    fn chat(&self, position: usize) -> Option<&str> {
+        self.chats.get(position).copied().flatten()
+    }
+
+    /// Whether the entry at `position` gives way to the run's own.
+    fn after(&self, position: usize) -> bool {
+        self.own_first && self.chat(position).is_some()
+    }
+
+    /// `entries` by position, in the order a run is given them.
+    fn ordered<'e>(
+        &self,
+        entries: &'e [RecallEntry],
+        query: &[String],
+    ) -> Vec<(usize, &'e RecallEntry)> {
+        // By themselves too: how rare a word is in another chat's doesn't
+        // order the run's own, when those come first.
+        let score: Vec<f64> = if self.own_first {
+            let mut score = vec![0.0; entries.len()];
+            let (others, own): (Vec<usize>, Vec<usize>) =
+                (0..entries.len()).partition(|at| self.after(*at));
+            for part in [&own, &others] {
+                let of: Vec<RecallEntry> = part
+                    .iter()
+                    .filter_map(|at| entries.get(*at).cloned())
+                    .collect();
+                for (at, found) in part.iter().zip(scores(&of, query)) {
+                    if let Some(score) = score.get_mut(*at) {
+                        *score = found;
+                    }
+                }
+            }
+            score
+        } else {
+            scores(entries, query)
+        };
+        let mut ordered: Vec<(usize, &RecallEntry)> = entries.iter().enumerate().collect();
+        ordered.sort_by(|&(at_a, a), &(at_b, b)| {
+            let guidance = |entry: &RecallEntry| entry.kind != Some(MemoryKind::Guidance);
+            let of = |at: usize| score.get(at).copied().unwrap_or(0.0);
+            (self.after(at_a).cmp(&self.after(at_b)))
+                .then_with(|| guidance(a).cmp(&guidance(b)))
+                .then_with(|| of(at_b).total_cmp(&of(at_a)))
+                .then_with(|| b.updated_at_secs.cmp(&a.updated_at_secs))
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        ordered
+    }
+
+    /// How many of `ordered`, at most `most`, an index of `room` bytes lists,
+    /// and the bytes they take.
+    fn listed(
+        &self,
+        ordered: &[(usize, &RecallEntry)],
+        most: usize,
+        room: usize,
+    ) -> (usize, usize) {
+        let (mut count, mut used) = (0, 0);
+        let (mut told, mut told_from) = (false, false);
+        for &(position, entry) in ordered.iter().take(most) {
+            let chat = self.chat(position);
             let described = entry.description.is_some();
-            // The first described line brings what a run is told about them.
-            let told_now = if described && !told {
-                crate::prompt::DESCRIBED_TOLD.len()
-            } else {
-                0
-            };
-            let line = crate::prompt::index_line(entry).len() + 1 + told_now;
-            if used + line > room {
+            // The first described line brings what a run is told about them,
+            // and so does the first from another chat.
+            let mut line = crate::prompt::index_line(entry, chat).len() + 1;
+            if described && !told {
+                line += crate::prompt::DESCRIBED_TOLD.len();
+            }
+            if chat.is_some() && !told_from {
+                line += crate::prompt::FOUND_IN_TOLD.len();
+            }
+            let kept_back = chat.map_or(0, |_| self.kept_back);
+            if used + line + kept_back > room {
                 break;
             }
             used += line;
             told |= described;
-            index.push(position);
+            told_from |= chat.is_some();
+            count += 1;
         }
-        (index, used)
-    };
-    let (mut index, _) = listed(index_bytes);
+        (count, used)
+    }
+}
+
+/// [`choose`], with some of `entries` of other chats, as `elsewhere` says:
+/// the index within the first of `room`, and the items given whole within the
+/// second.
+///
+/// Where the run's own come first, one of another chat is given whole only
+/// when the index lists it, so what's said of it always has its room.
+#[must_use]
+pub fn choose_beside(
+    entries: &[RecallEntry],
+    elsewhere: &Elsewhere<'_>,
+    query: &[String],
+    (index_bytes, full_bytes): (usize, usize),
+) -> Chosen {
+    let ordered = elsewhere.ordered(entries, query);
+    let own = ordered
+        .iter()
+        .take_while(|(position, _)| elsewhere.own_first && !elsewhere.after(*position))
+        .count();
+    let (mut listed, _) = elsewhere.listed(&ordered, ordered.len(), index_bytes);
     let mut subjects = Vec::new();
-    if index.len() < ordered.len() {
+    if listed < ordered.len() {
+        // The run's own that all fit by themselves stay.
+        let keeps = if listed >= own { own } else { 0 };
         let used;
-        (index, used) = listed(index_bytes - index_bytes / SUBJECTS_SHARE);
-        let (listed_now, left) = ordered.split_at(index.len().min(ordered.len()));
-        let shown: std::collections::HashSet<String> = listed_now
+        (listed, used) = elsewhere
+            .listed(
+                &ordered,
+                ordered.len(),
+                index_bytes - index_bytes / SUBJECTS_SHARE,
+            )
+            .max(elsewhere.listed(&ordered, keeps, index_bytes));
+        let (listed_now, left) = ordered.split_at(listed.min(ordered.len()));
+        let shown: std::collections::HashSet<About<'_>> = listed_now
             .iter()
-            .filter_map(|&(_, entry)| subject_of(entry))
+            .filter_map(|&(position, entry)| Some((elsewhere.chat(position), subject_of(entry)?)))
             .collect();
-        if let Some(room) = (index_bytes - used).checked_sub(crate::prompt::SUBJECTS_TOLD_BYTES) {
-            subjects = fitting(
-                subjects_of(left.iter().map(|&(_, entry)| entry), &shown),
-                room,
-            );
+        let has_others = listed_now
+            .iter()
+            .any(|(position, _)| elsewhere.chat(*position).is_some());
+        let kept_back = if has_others { elsewhere.kept_back } else { 0 };
+        if let Some(room) =
+            index_bytes.checked_sub(used + kept_back + crate::prompt::SUBJECTS_TOLD_BYTES)
+        {
+            let left = left
+                .iter()
+                .map(|&(at, entry)| (elsewhere.chat(at), elsewhere.after(at), entry));
+            subjects = fitting(subjects_of(left, &shown), room, has_others);
         }
     }
+    let index: Vec<usize> = ordered
+        .iter()
+        .take(listed)
+        .map(|(position, _)| *position)
+        .collect();
     let left_out = ordered.len() - index.len();
     let mut whole = Vec::new();
     let mut room = full_bytes;
     for &(position, entry) in &ordered {
-        if entry.body_bytes <= room {
+        let given = !elsewhere.after(position) || index.contains(&position);
+        if given && entry.body_bytes <= room {
             room -= entry.body_bytes;
             whole.push(position);
         }

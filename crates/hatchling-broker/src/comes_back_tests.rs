@@ -173,6 +173,7 @@ fn it_comes_back_separate_when_how_it_shared_isnt_known() {
     let back = ComesBack {
         was: old,
         memory: Separate,
+        used_others: false,
     };
     assert_eq!((asked.deleted, asked.back), (None, Some(back)));
 }
@@ -196,6 +197,28 @@ fn only_the_word_shared_brings_it_back_shared() {
         assert_eq!(asked.back.as_ref().unwrap().memory, expected, "{memory}");
         let of = ["chat-1", "chat-2", "chat-3"].map(|id| asked.is_of(id));
         assert_eq!(of, [true, true, false], "it's known by both its ids");
+    }
+}
+
+/// What a schedule says of whether its deleted chat ever used others (#1494) is
+/// taken for a yes unless it's a plain no, or isn't there: no broker that wrote
+/// none had chats that use others. One that never did writes nothing of it.
+#[test]
+fn one_that_used_others_is_said_to_unless_its_plainly_not() {
+    for (written, expected) in [
+        ("", false),
+        (r#","used_others":false"#, false),
+        (r#","used_others":true"#, true),
+        (r#","used_others":null"#, true),
+        (r#","used_others":"no""#, true),
+        (",\"used_others\":{\"by\":[1]}", true),
+    ] {
+        let said = format!(r#"{{"chat_id":"chat-2","back":{{"was":"chat-1"{written}}}}}"#);
+        let asked: AskedIn = serde_json::from_str(&said).unwrap();
+        let back = asked.back.as_ref().unwrap();
+        assert_eq!(back.used_others, expected, "{written}");
+        let again = serde_json::to_string(&asked).unwrap();
+        assert_eq!(again.contains("used_others"), expected);
     }
 }
 
@@ -554,7 +577,7 @@ fn one_whose_schedules_couldnt_be_told_comes_back_after_a_restart() {
         let broker = Broker::started(&config, &key);
         let bus = shown_on(&broker);
         let old = taxes(&broker, Shared, &["one"]);
-        broker.sides.set_memory(&old, Separate).unwrap();
+        broker.sides.set_memory(&old, Separate, &[]).unwrap();
         let (path, was) = spoiled(&broker, file);
         assert_eq!(broker.sides.remove(&old, &[]), Ok(0));
         broker.sides.finish(&old);
@@ -597,7 +620,7 @@ fn one_kept_separate_since_never_comes_back_shared_or_as_what_it_was() {
         let second = second.chat_id;
         if broker.sides.get(&second).is_some() {
             away += usize::from(asked_of(&broker, "one").deleted.is_some());
-            broker.sides.set_memory(&second, Separate).unwrap();
+            broker.sides.set_memory(&second, Separate, &[]).unwrap();
             let (index, was) = spoiled(&broker, "schedule-index");
             broker.sides.remove(&second, &[]).unwrap();
             broker.sides.finish(&second);
@@ -732,4 +755,44 @@ fn one_that_comes_back_as_the_app_starts_is_shown() {
     let new = asked.chat_id;
     let rent = (new.clone(), String::from("The rent is due."));
     assert_eq!(said_where(&bus).split_off(before), [line(&new), rent]);
+}
+
+/// A chat that used others, and was used by one, comes back using none, and
+/// used by none (#1494): what the owner picked, they picked for the one that
+/// they deleted. It says all the same that it once used others: what its
+/// schedule was asked to do may be put in words of theirs. One that never did
+/// comes back not saying so.
+#[test]
+fn one_that_used_others_comes_back_using_none() {
+    let (config, _scratch, key) = kept("back-uses");
+    let echoes = together(0x1495_3000);
+    let broker = Broker::started(&config, &key);
+    let _bus = shown_on(&broker);
+    let old = taxes(&broker, Shared, &["one"]);
+    let never = taxes(&broker, Separate, &["two"]);
+    let picks = |of: &str| [String::from("shared"), of.to_owned()];
+    let set = |id: &str, uses: &[String]| broker.sides.set_memory(id, Separate, uses);
+    set(&old, &[]).unwrap();
+    let other = broker.sides.open_listed("Other", Separate).unwrap().0.id;
+    set(&other, &picks(&old)).unwrap();
+    set(&other, &[]).unwrap();
+    set(&old, &picks(&other)).unwrap();
+    let third = broker.sides.open_listed("Third", Separate).unwrap().0.id;
+    set(&third, &picks(&other)).unwrap();
+    for (chat, its) in [(&old, "one"), (&never, "two")] {
+        broker.sides.remove(chat, &[]).unwrap();
+        broker.sides.finish(chat);
+        fires(&broker, &echoes, its);
+    }
+    let [new, plain] = ["one", "two"].map(|its| asked_of(&broker, its).chat_id);
+    let chats = broker.sides.list().unwrap();
+    let of = |id: &str| {
+        let line = chats.iter().find(|chat| chat.id == id).unwrap();
+        (line.uses.clone(), line.used_others)
+    };
+    assert_ne!(new, old);
+    assert_eq!(of(&new), (Vec::new(), true));
+    assert_eq!(of(&plain), (Vec::new(), false));
+    assert_eq!(of(&other), (Vec::new(), true));
+    assert_eq!(of(&third), (picks(&other).to_vec(), true));
 }

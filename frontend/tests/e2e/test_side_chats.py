@@ -18,12 +18,33 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, isAway = false, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, isSlow = false, held = null, heard = null;
+    let socket, isAway = false, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false, isStuck = false, isSlow = false, held = null, heard = null, lost = null;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
     const status = (state, chat_id, waits_for) => tell({ kind: 'agent_status', state, detail: '', ...(chat_id === 'local' ? {} : { chat_id }), ...(waits_for ? { waits_for } : {}) });
     const refused = (reason, said) => ({ result: 'refused', reason, said });
+    // Takes the chat out of what every other uses: which did.
+    const leaves = id => {
+        const left = chats.filter(one => one.uses?.includes(id));
+        left.forEach(one => { chats[chats.indexOf(one)] = { ...one, uses: one.uses.filter(word => word !== id) }; });
+        return left.map(one => one.chat_id);
+    };
+    const shares = (at, { chat_id, memory, uses = [] }) => {
+        for (const pick of uses.filter(word => word !== 'shared' && word !== 'local').map(word => chats.find(one => one.chat_id === word && word !== chat_id))) {
+            if (pick === undefined)
+                return refused('no_such_pick', 'A chat you picked isn’t there any more, or it’s this one. Pick again.');
+            if (pick.uses?.length > 0)
+                return refused('pick_uses_others', `“${pick.title}” uses other chats itself, so no chat can use it. Take those away there first.`);
+        }
+        const by = chats.find(one => one.uses?.includes(chat_id));
+        if (by !== undefined && uses.length > 0 && chats[at].memory === 'separate')
+            return refused('is_picked', `“${by.title}” uses this chat, so this one can’t use others. Take it away there first.`);
+        const left = chats[at].memory === 'shared' && memory === 'separate' ? leaves(chat_id) : [];
+        const { uses: before, ...chat } = chats[at];
+        chats[at] = { ...chat, memory, ...(uses.length > 0 ? { uses, used_others: true } : {}) };
+        return { result: 'memory_set', chat: chats[at], ...(left.length > 0 ? { left } : {}) };
+    };
     const manage = op => {
         const at = chats.findIndex(one => one.chat_id === op.chat_id);
         if (op.op === 'list')
@@ -44,11 +65,10 @@ BROKER = """(() => {
         }
         if (op.op === 'set_memory' && isStuck)
             return refused('failed', 'That couldn’t be kept, so nothing changed.');
-        if (op.op === 'set_memory') {
-            chats[at] = { ...chats[at], memory: op.memory };
-            return { result: 'memory_set', chat: chats[at] };
-        }
+        if (op.op === 'set_memory')
+            return shares(at, op);
         chats.splice(at, 1);
+        leaves(op.chat_id);
         return { result: 'deleted', chat_id: op.chat_id };
     };
     // What each chat keeps for itself: the first it has are of one.
@@ -85,9 +105,16 @@ BROKER = """(() => {
                 return { result: 'memory', outcome: keeps(action.op) };
             case 'manage_chats':
                 if (action.op.op !== 'list')
-                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? (action.op.cancel ?? []).join(' ')]);
+                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? action.op.memory ?? (action.op.cancel ?? []).join(' '), ...(action.op.uses ?? [])]);
                 else if (isSlow)
                     return null;
+                if (action.op.op === 'set_memory' && lost !== null) {
+                    if (lost)
+                        manage(action.op);
+                    lost = null;
+                    window.__broker.away(true);
+                    return null;
+                }
                 return { result: 'chats', outcome: manage(action.op) };
             case 'send_message': {
                 if (isSilent)
@@ -130,6 +157,8 @@ BROKER = """(() => {
             if (now)
                 socket.dispatchEvent(new Event('close'));
         },
+        // The connection goes as the next change of what a chat shares gets there, and it's done or it isn't.
+        loses: isDone => { lost = isDone; },
         // It answers no message from here on: whether one arrived isn't known.
         silent: () => { isSilent = true; },
         // It doesn't say any more which chats there are.
@@ -176,7 +205,15 @@ BROKER = """(() => {
         close() { }
     };
 })()"""
+# What of an open dialog goes past its sides, of what's shown.
+WIDE = """() => [...document.querySelectorAll('dialog, dialog *')].filter(one => {
+    const { left, right } = one.getBoundingClientRect(), own = one.closest('dialog').getBoundingClientRect();
+    return one.checkVisibility() && (right > innerWidth + 1 || right > own.right + 1 || left < own.left - 1);
+}).map(one => `${one.tagName} ${one.className}`)"""
 TAXES, GARDEN = {'chat_id': 'chat-taxes', 'title': 'Taxes', 'opened_at': 1790000000, 'memory': 'shared'}, {'chat_id': 'chat-garden', 'title': 'Garden', 'opened_at': 1789000000, 'memory': 'shared'}
+# Kept separate (WO-082): one, one that used others before, and one that does (#1494).
+APART, TRIP = {**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'}, {**TAXES, 'chat_id': 'chat-trip', 'title': 'Trip', 'memory': 'separate', 'used_others': True}
+WORK = {**TRIP, 'chat_id': 'chat-work', 'title': 'Work', 'uses': ['shared']}
 
 
 class Files(SimpleHTTPRequestHandler):
@@ -268,6 +305,12 @@ class SideChatTests(unittest.TestCase):
         opened = self.page.locator('.menu-popover')
         opened.get_by_role('button', name=does).or_(opened.get_by_role('menuitem', name=does)).locator('visible=true').click()
 
+    def choice(self, what):
+        return self.dialog.locator(f'input[name=memory][value={what}]')
+
+    def pick(self, name):
+        return self.dialog.get_by_role('checkbox', name=name)
+
     def test_one_is_opened_named_and_deleted_and_says_what_goes(self):
         self.open()
         expect(self.page.locator('.sidebar-empty')).to_have_text('Start a side chat to keep a topic separate.')
@@ -345,11 +388,7 @@ class SideChatTests(unittest.TestCase):
                 self.dialog.get_by_role('radio', name='Shared').check()
                 expect(self.dialog).to_contain_text('The agent starts afresh here: what was said above stays for you to read, and isn’t given to it any more.')
                 expect(self.dialog).to_contain_text('Hatchling is working in this chat. Changing this stops it.')
-                wide = """() => [...document.querySelectorAll('dialog, dialog *')].filter(one => {
-                    const { left, right } = one.getBoundingClientRect(), own = one.closest('dialog').getBoundingClientRect();
-                    return right > innerWidth + 1 || right > own.right + 1 || left < own.left - 1;
-                }).map(one => `${one.tagName} ${one.className}`)"""
-                self.assertEqual(self.page.evaluate(wide), [], 'all of it is in sight, side to side')
+                self.assertEqual(self.page.evaluate(WIDE), [], 'all of it is in sight, side to side')
                 self.dialog.get_by_role('button', name='Forget: The surprise is on Friday.').click()
                 asks = self.dialog.filter(has_text='can’t be undone')
                 expect(asks).to_contain_text('deleted for good, in every chat')
@@ -372,7 +411,7 @@ class SideChatTests(unittest.TestCase):
     def test_what_cant_be_changed_there_is_said_there_and_the_choice_is_what_holds(self):
         self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'separate'})
         self.manage('Taxes', 'Memory')
-        shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
+        shared, separate = self.choice('shared'), self.choice('separate')
         change, says = self.dialog.get_by_role('button', name='Change'), self.dialog.get_by_role('alert')
         self.broker('broker.stuck(true);')
         shared.check()
@@ -400,7 +439,7 @@ class SideChatTests(unittest.TestCase):
     def test_the_memory_dialog_follows_what_happens_while_it_is_open(self):
         self.open({**TAXES, 'chat_id': 'chat-1', 'memory': 'shared'})
         self.manage('Taxes', 'Memory')
-        shared, separate = (self.dialog.get_by_role('radio', name=name) for name in ('Shared', 'Separate'))
+        shared, separate = self.choice('shared'), self.choice('separate')
         change = self.dialog.get_by_role('button', name='Change')
         expect(self.dialog).to_contain_text('Not used while this chat is shared.')
         separate.check()
@@ -437,6 +476,190 @@ class SideChatTests(unittest.TestCase):
         self.broker('broker.elsewhere(chats => { chats.pop(); });')
         expect(self.dialog).to_have_count(0)
         self.assertEqual(self.asked(), [])
+
+    def test_a_separate_chat_is_let_use_others_and_says_so_wherever_it_is_named(self):
+        for width, height in ((1280, 844), (320, 640)):
+            with self.subTest(width=width):
+                self.open(APART, GARDEN, TRIP, WORK, width=width, height=height)
+                if width < 800:
+                    self.page.locator('#chat-navigation-toggle').click()
+                self.manage('Taxes', 'Memory')
+                change, picks = self.dialog.get_by_role('button', name='Change'), self.dialog.get_by_role('group', name='This chat may use', exact=True)
+                expect(picks).to_have_count(0)
+                # By the keyboard alone, from the choice into the list.
+                self.choice('separate').focus()
+                self.page.keyboard.press('ArrowDown')
+                expect(self.choice('uses')).to_be_checked()
+                expect(picks).to_be_visible()
+                expect(self.dialog).to_contain_text('Nothing is ticked, so this is the same as Separate.')
+                expect(change).to_be_disabled()
+                self.page.keyboard.press('Tab')
+                expect(self.pick('What your shared chats remember')).to_be_focused()
+                self.page.keyboard.press('Tab')
+                expect(self.pick('Main chat')).to_be_focused()
+                self.page.keyboard.press('Tab')
+                expect(self.pick('Garden')).to_be_focused()
+                self.page.keyboard.press('Space')
+                expect(self.pick('Garden')).to_be_checked()
+                # One that uses others itself stands there, passed over, with why.
+                expect(self.pick('Work')).to_be_disabled()
+                expect(picks).to_contain_text('Can’t be ticked, as it uses other chats itself.')
+                self.page.keyboard.press('Tab')
+                expect(self.pick('Trip')).to_be_focused()
+                expect(picks).to_contain_text('It may also know things from chats it used before.')
+                self.page.keyboard.press('Space')
+                expect(picks).to_contain_text('Once it has read something from outside, or you pasted in a longer text, the agent asks you before it uses a site, even one you already allow. What this chat remembers from another stays here when you take the tick away.')
+                expect(self.dialog).to_contain_text('From your next message, this chat may use what’s ticked.')
+                self.assertEqual(self.page.evaluate(WIDE), [], 'all of it is in sight, side to side')
+                self.assertEqual(self.asked(), [])
+                change.click()
+                says = self.dialog.get_by_role('status').filter(has_text='This chat is separate now, and may use “Garden” and “Trip”, from your next message.')
+                expect(says).to_be_in_viewport()
+                expect(change).to_be_disabled()
+                expect(self.choice('uses')).to_be_focused()
+                self.assertEqual(self.asked(), [['set_memory', 'chat-1', 'separate', 'chat-garden', 'chat-trip']])
+                self.page.keyboard.press('Escape')
+                expect(self.dialog).to_have_count(0)
+                # In the list it says so, and pressing that opens the choice, not the chat.
+                self.row('Taxes').get_by_role('button', name='Uses others: memory in “Taxes”').click()
+                expect(self.pick('Garden')).to_be_checked()
+                expect(self.pick('Main chat')).not_to_be_checked()
+                self.assertFalse(self.page.url.endswith('#chat/chat-1'))
+                self.page.keyboard.press('Escape')
+                self.go('Taxes')
+                expect(self.words).to_contain_text('Hatchling can also look in “Garden” and “Trip” here, as you picked. It only reads there.')
+                expect(self.words).not_to_contain_text('isn’t given anything')
+                self.page.locator('#chat-separate').click()
+                # All of it taken away, it's a separate chat like any other, and what it took over isn't said to be gone.
+                self.pick('Garden').uncheck()
+                self.pick('Trip').uncheck()
+                expect(self.dialog).to_contain_text('What it remembered from there stays in it too.')
+                change.click()
+                expect(self.dialog.get_by_role('status').filter(has_text='uses no other, from your next message')).to_be_visible()
+                expect(self.choice('separate')).to_be_checked()
+                expect(picks).to_have_count(0)
+                self.assertEqual(self.asked()[1:], [['set_memory', 'chat-1', 'separate']])
+                self.page.keyboard.press('Escape')
+                expect(self.page.locator('#chat-separate')).to_have_text('Separate')
+
+    def test_a_pick_that_cant_be_is_said_there_and_the_other_ticks_stay(self):
+        self.open(APART, GARDEN, TRIP)
+        self.manage('Taxes', 'Memory')
+        self.choice('uses').check()
+        self.pick('Garden').check()
+        self.pick('Trip').check()
+        change, says = self.dialog.get_by_role('button', name='Change'), self.dialog.get_by_role('alert')
+        self.broker('broker.stuck(true);')
+        change.click()
+        expect(says).to_have_text('That couldn’t be kept, so nothing changed.')
+        expect(change).to_be_enabled()
+        expect(change).to_be_focused()
+        expect(self.pick('Garden')).to_be_checked()
+        expect(self.pick('Trip')).to_be_checked()
+        # Deleted on another device, which this window wasn't told of yet: once it is, it's said which.
+        self.broker("broker.stuck(false); broker.chats.splice(2, 1);")
+        change.click()
+        expect(says).to_have_text('“Trip” can’t be used any more, so the tick is gone.')
+        expect(self.pick('Trip')).to_have_count(0)
+        expect(self.pick('Garden')).to_be_checked()
+        expect(self.row('Taxes').get_by_text('Uses others')).to_have_count(0)
+        change.click()
+        expect(self.dialog.get_by_role('status').filter(has_text='may use “Garden”, from')).to_be_visible()
+        expect(says).to_have_text('')
+        self.assertEqual([asked[3:] for asked in self.asked()], [['chat-garden', 'chat-trip'], ['chat-garden', 'chat-trip'], ['chat-garden']])
+
+    def test_a_connection_lost_while_it_is_kept_never_says_it_was(self):
+        for is_done in (False, True):
+            with self.subTest(is_done=is_done):
+                self.open(APART, GARDEN)
+                self.manage('Taxes', 'Memory')
+                self.choice('uses').check()
+                self.pick('Garden').check()
+                self.broker(f'broker.loses({json.dumps(is_done)});')
+                self.dialog.get_by_role('button', name='Change').click()
+                expect(self.dialog.get_by_role('alert')).to_have_text('The connection closed before Hatchling answered. It may still have been received.')
+                expect(self.dialog).not_to_contain_text('This chat is separate now')
+                expect(self.pick('Garden')).to_be_checked()
+                self.broker('broker.away(false);')
+                if is_done:
+                    # The list says so now, and only then the app.
+                    expect(self.dialog.get_by_role('status').filter(has_text='This chat is separate now, and may use what’s ticked.')).to_be_visible()
+                    expect(self.dialog.get_by_role('button', name='Change')).to_be_disabled()
+                    expect(self.row('Taxes')).to_contain_text('Uses others')
+                else:
+                    # The list, read again, settles it.
+                    expect(self.dialog.get_by_role('alert')).to_have_text('Hatchling is connected again, and this wasn’t changed. You can try again.')
+                    expect(self.dialog.locator('#chat-memory-retry')).to_have_count(0)
+                    expect(self.dialog.get_by_role('button', name='Change')).to_be_enabled()
+                    expect(self.dialog).not_to_contain_text('This chat is separate now')
+                    expect(self.row('Taxes')).not_to_contain_text('Uses others')
+                expect(self.pick('Garden')).to_be_checked()
+
+    def test_the_list_of_what_it_may_use_changes_while_the_dialog_is_open(self):
+        many = [{**GARDEN, 'chat_id': f'chat-m{at}', 'title': f'Chat {at}'} for at in range(29)]
+        self.open(APART, *many, GARDEN, TRIP)
+        self.manage('Taxes', 'Memory')
+        self.choice('uses').check()
+        self.pick('Trip').check()
+        self.pick('Chat 0').first.check()
+        self.pick('Chat 0').first.focus()
+        list_ = self.dialog.locator('.chat-picks-list')
+        at = list_.evaluate('one => one.scrollTop')
+        self.assertGreater(at, 0)
+        self.broker("broker.elsewhere(chats => { chats.splice(5, 1); chats[1] = { ...chats[1], title: 'Renamed' }; });")
+        expect(self.pick('Renamed')).to_be_focused()
+        expect(self.pick('Renamed')).to_be_checked()
+        expect(self.pick('Renamed')).to_be_in_viewport()
+        expect(self.pick('Trip')).to_be_checked()
+        self.assertLess(abs(list_.evaluate('one => one.scrollTop') - at), 90, 'it stays where it was, but for the line that went')
+        expect(self.dialog.get_by_role('alert')).to_have_text('')
+        # It uses others now, so its tick goes, and which is said.
+        self.broker("broker.elsewhere(chats => { chats[chats.length - 1] = { ...chats.at(-1), uses: ['local'] }; });")
+        expect(self.dialog.get_by_role('alert')).to_have_text('“Trip” can’t be used any more, so the tick is gone.')
+        expect(self.pick('Trip')).to_be_disabled()
+        expect(self.pick('Trip')).not_to_be_checked()
+        # One lets this one be used: it can't use others itself then.
+        self.broker("broker.elsewhere(chats => { chats[chats.length - 1] = { ...chats.at(-1), uses: ['chat-1'] }; });")
+        expect(self.choice('uses')).to_be_disabled()
+        expect(self.choice('separate')).to_be_checked()
+        expect(self.choice('separate')).to_be_focused()
+        expect(self.dialog).to_contain_text('You let “Trip” use this chat, so it can’t use others itself. Take the tick away there first.')
+        self.assertEqual(self.asked(), [])
+
+    def test_a_chat_made_separate_or_deleted_says_which_chats_lose_it(self):
+        self.open({**APART, 'uses': ['chat-garden', 'chat-trip'], 'used_others': True}, GARDEN, TRIP)
+        self.manage('Garden', 'Memory')
+        self.choice('separate').check()
+        expect(self.dialog).to_contain_text('You let “Taxes” use this chat, and that ends. You can tick this chat there again.')
+        self.assertEqual(self.asked(), [])
+        self.dialog.get_by_role('button', name='Change').click()
+        expect(self.dialog.get_by_role('status').filter(has_text='This chat is separate now, from your next message. “Taxes” can’t use it any more.')).to_be_visible()
+        self.page.keyboard.press('Escape')
+        self.manage('Taxes', 'Memory')
+        expect(self.pick('Garden')).not_to_be_checked()
+        expect(self.pick('Trip')).to_be_checked()
+        self.page.keyboard.press('Escape')
+        self.manage('Trip', 'Delete chat')
+        expect(self.dialog).to_contain_text('You let “Taxes” use this chat, and that ends. What was remembered there from here stays there.')
+        self.dialog.get_by_role('button', name='Delete chat').click()
+        expect(self.row('Trip')).to_have_count(0)
+        expect(self.row('Taxes').locator('.chat-separate')).to_have_text('Separate')
+
+    def test_activity_and_the_answer_name_the_chats_something_was_from(self):
+        self.open({**APART, 'uses': ['shared', 'chat-garden'], 'used_others': True}, GARDEN)
+        self.go('Taxes')
+        self.broker("""
+            broker.chat('chat-1', 'm1', 'agent', 'It’s due in April.', { run: 'run-1' });
+            broker.tell({ kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: 's1', run_id: 'run-1', ts: '2026-12-27T12:00:00Z', cell_id: 'run-1', chat: true, chat_id: 'chat-1', tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, looked_in: ['chat-garden', 'shared', 'chat-gone'] } });
+        """)
+        expect(self.words).to_contain_text('Given something from “Garden”, your shared chats and a chat that’s gone.')
+        expect(self.page.locator('body')).not_to_contain_text('chat-garden')
+        self.broker("broker.elsewhere(chats => { chats[1] = { ...chats[1], title: 'Yard' }; });")
+        expect(self.words).to_contain_text('Given something from “Yard”, your shared chats')
+        self.words.get_by_role('button', name='View evidence').click()
+        expect(self.dialog).to_contain_text('Used no tools, and was given something from other chats.')
+        self.dialog.get_by_text('Was given something from other chats', exact=True).first.click()
+        expect(self.dialog.locator('#activity-selected-report')).to_contain_text('The run was given something from “Yard”, your shared chats and a chat that’s gone, as you let its chat use that.')
 
     def test_words_written_while_it_was_separate_are_the_owners_again_once_it_shares(self):
         self.open({**TAXES, 'memory': 'separate'})

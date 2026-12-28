@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::{ChatMemory, ChatSchedule};
-use hatchling_scheduler::{AskedIn, Creator, Timestamp, memory_said, separate};
+use hatchling_scheduler::{AskedIn, Creator, Timestamp, memory_said, said_at_all, separate};
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
@@ -199,6 +199,50 @@ pub struct Listed {
     /// goes at the next start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cancel: Vec<String>,
+    /// For one kept separate, what else it may read (#1494): what the others
+    /// share ([`hatchling_core::ui::USES_SHARED`]), and chats, each by its id.
+    /// What each gives is worked out in [`crate::chat_picks`] alone. A word
+    /// that isn't known here stays, and gives nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "uses_said"
+    )]
+    pub uses: Vec<String>,
+    /// Whether it ever used others: what it remembers may be from them then.
+    /// It's never taken back, and goes with the chat, but for one that comes
+    /// back for a schedule: that says it too, as the schedule's task may be put
+    /// in words of theirs.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "said_at_all"
+    )]
+    pub used_others: bool,
+}
+
+/// What stands in [`Listed::uses`] for what isn't a word: it names no chat, so
+/// it gives nothing, and the chat still counts as one that uses others.
+const NO_WORD: &str = "unknown";
+
+/// What a line says its chat uses, whatever was written there: a line that
+/// can't be read would take every side chat with it.
+fn uses_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    use serde_json::Value;
+    let word = |value: Value| match value {
+        Value::String(word) => word,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            String::from(NO_WORD)
+        }
+    };
+    Ok(match Value::deserialize(from)? {
+        Value::Array(words) => words.into_iter().map(word).collect(),
+        one @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Object(_)) => vec![word(one)],
+    })
 }
 
 /// The list, as it's kept: in the order they were opened.
@@ -226,6 +270,24 @@ pub enum Refused {
     Unknown,
     /// The store couldn't, for the reason given: never with a title in it.
     Store(String),
+    /// A chat it was to use, this one, uses others itself (#1494).
+    PickUsesOthers(Titled),
+    /// It was to use others, and this one uses it.
+    IsPicked(Titled),
+    /// A chat it was to use isn't there, or is itself.
+    NoSuchPick,
+    /// It was to use others, and to share.
+    NotSeparate,
+}
+
+/// What the owner calls a chat, for what they're told alone: it's in no log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Titled(pub String);
+
+impl std::fmt::Debug for Titled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Titled(..)")
+    }
 }
 
 impl From<String> for Refused {
@@ -352,15 +414,29 @@ impl ConversationStore<'_> {
         &self,
         change: impl FnOnce(&mut Vec<Listed>) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
+        self.change_reach(change).map(|(done, _)| done)
+    }
+
+    /// [`Self::change_list`], with the ids of the chats whose own runs reach
+    /// anything else since: by this change or, when one they use was changed,
+    /// through it. What they have in flight is to be stopped.
+    fn change_reach<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Listed>) -> Result<T, Refused>,
+    ) -> Result<(T, std::collections::BTreeSet<String>), Refused> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.install()?;
         let mut list = Self::list_in(&vault).map_err(|error| {
             tracing::error!(%error, "the list of side chats can't be read: nothing in it is changed");
             Refused::Unreadable
         })?;
+        let was = list.chats.clone();
         let done = change(&mut list.chats)?;
         Self::write_json(&vault, LIST, &list)?;
-        Ok(done)
+        let reach = |chats: &[Listed], id: &str| crate::chat_reach::reach_in(chats, id, true);
+        let ids = list.chats.iter().map(|chat| chat.id.clone());
+        let changed = ids.filter(|id| reach(&was, id) != reach(&list.chats, id));
+        Ok((done, changed.collect()))
     }
 
     /// Removes every entry a side chat can have, the memory of its own among
@@ -424,6 +500,20 @@ impl ConversationStore<'_> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.install()?;
         remove_own(&vault, self.root, |chat| !ids.contains(chat))
+    }
+}
+
+#[cfg(test)]
+impl ConversationStore<'_> {
+    /// Has the side chat `id`'s line say that it uses `uses`, as no setting
+    /// writes it.
+    pub(crate) fn writes_uses(&self, id: &str, uses: &[&str]) -> Result<(), Refused> {
+        self.change_list(|chats| {
+            for chat in chats.iter_mut().filter(|chat| chat.id == id) {
+                chat.uses = uses.iter().map(|word| (*word).to_owned()).collect();
+            }
+            Ok(())
+        })
     }
 }
 
@@ -701,6 +791,7 @@ impl<'k> SideChats<'k> {
         let Some(title) = now.deleted.as_ref().filter(|_| now.back.is_none()) else {
             return Some(now);
         };
+        // Nor could it read others then.
         let line = Listed {
             id: now.chat_id.clone(),
             title: title.clone(),
@@ -708,6 +799,8 @@ impl<'k> SideChats<'k> {
             going: true,
             memory: separate(),
             cancel: Vec::new(),
+            uses: Vec::new(),
+            used_others: false,
         };
         if let Err(error) = self.name_in_schedules(&line) {
             tracing::error!(%error, "a chat deleted before it was kept how it comes back may not come back yet");
@@ -717,6 +810,9 @@ impl<'k> SideChats<'k> {
 
     /// Has the deleted chat that `now` is of come back, called `title`: empty,
     /// sharing what it did, and under an id that nothing was ever kept under.
+    /// It uses no other chat, and none uses it: what the owner picked, they
+    /// picked for the chat they deleted. If that one ever used others, it says
+    /// so still: the schedule it comes back for was asked for there.
     /// It's there already when its owner wasn't told so yet.
     fn comes_back(&self, now: &AskedIn, title: String) -> Answers {
         let is_back = true;
@@ -730,6 +826,8 @@ impl<'k> SideChats<'k> {
             going: false,
             memory: now.back.as_ref().map_or_else(separate, |back| back.memory),
             cancel: Vec::new(),
+            uses: Vec::new(),
+            used_others: now.back.as_ref().is_some_and(|back| back.used_others),
         };
         match self.list_new(line) {
             Ok(side) => {
@@ -854,6 +952,8 @@ impl<'k> SideChats<'k> {
             going: false,
             memory,
             cancel: Vec::new(),
+            uses: Vec::new(),
+            used_others: false,
         };
         Ok((self.list_new(listed.clone())?, listed))
     }
@@ -894,9 +994,12 @@ impl<'k> SideChats<'k> {
     }
 
     /// Has the side chat `id` share what `memory` says from its next run on
-    /// (WO-082): its line in the list first, then its run is stopped, so none
-    /// started since has what's no longer its to have. One that shares just
-    /// that already is left as it is, and so is its run.
+    /// (WO-082), and use `uses` when that's nothing (#1494): in the list first,
+    /// then its run is stopped, so none started since has what's no longer its
+    /// to have. One that's set just so already is left as it is, and so is its
+    /// run. With it, the chats that used it and don't any more, by their ids:
+    /// becoming separate, it goes out of what every other uses
+    /// ([`crate::chat_picks::set`]). Their runs are stopped too.
     ///
     /// From separate to shared the agent starts afresh there: no run that
     /// shares is given what was said before ([`super::given`]). That's noted
@@ -907,8 +1010,13 @@ impl<'k> SideChats<'k> {
     ///
     /// Why it doesn't: then the chat shares what it did, and has all that its
     /// next run would be given.
-    pub fn set_memory(&self, id: &str, memory: ChatMemory) -> Result<Listed, Refused> {
-        self.set_memory_then(id, memory, || {})
+    pub fn set_memory(
+        &self,
+        id: &str,
+        memory: ChatMemory,
+        uses: &[String],
+    ) -> Result<(Listed, Vec<String>), Refused> {
+        self.set_memory_then(id, (memory, uses), || {})
     }
 
     /// [`Self::set_memory`], with what goes on `meanwhile`: once the list says
@@ -916,10 +1024,9 @@ impl<'k> SideChats<'k> {
     fn set_memory_then(
         &self,
         id: &str,
-        memory: ChatMemory,
+        (memory, uses): (ChatMemory, &[String]),
         meanwhile: impl FnOnce(),
-    ) -> Result<Listed, Refused> {
-        let mut changed = false;
+    ) -> Result<(Listed, Vec<String>), Refused> {
         let was = self.list()?.into_iter().find(|chat| chat.id == id);
         let was = was.ok_or(Refused::Unknown)?.memory;
         let side = self.get(id);
@@ -933,44 +1040,49 @@ impl<'k> SideChats<'k> {
         } else {
             (false, None)
         };
-        let set = list.change_list(|chats| {
-            let chat = chats
-                .iter_mut()
-                .find(|chat| chat.id == id && !chat.going)
-                .ok_or(Refused::Unknown)?;
-            changed = chat.memory != memory;
-            chat.memory = memory;
-            Ok(chat.clone())
-        });
+        // Which chat uses which is looked at in the one write that changes it:
+        // of two changes that would make a chain, the second finds the first.
+        let set = list.change_reach(|chats| crate::chat_picks::set(chats, id, (memory, uses)));
         if let (Err(_), Some(side), Some(went)) = (&set, &side, went) {
             side.hub.goes_on(went);
         }
-        let listed = set?;
+        let (set, changed) = set?;
         meanwhile();
-        if let Some(side) = side.filter(|_| changed) {
-            // Once more, for what was sent and told until now.
-            if afresh {
-                let _went = side.hub.start_afresh();
-                said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
-                said |= list
-                    .in_chat(Some(id.to_owned()))
-                    .sets_said_aside()
-                    .unwrap_or_else(|error| {
-                        tracing::error!(%error, "what a schedule said just as its chat began to share may be given to that chat's runs");
-                        false
-                    });
-            }
-            self.stop(&side);
-            if said {
-                crate::approval_board::board(self.config).tell_in(Some(id), super::AFRESH);
+        // Once more, for what was sent and told until now.
+        if let Some(side) = side.filter(|_| afresh && changed.contains(id)) {
+            let _went = side.hub.start_afresh();
+            said |= !side.hub.waiting().is_empty() || crate::follow_ups::in_flight(&side.hub);
+            said |= list
+                .in_chat(Some(id.to_owned()))
+                .sets_said_aside()
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "what a schedule said just as its chat began to share may be given to that chat's runs");
+                    false
+                });
+        } else {
+            said = false;
+        }
+        self.stop_all(&changed);
+        if said {
+            crate::approval_board::board(self.config).tell_in(Some(id), super::AFRESH);
+        }
+        Ok(set)
+    }
+
+    /// Stops the runs the side chats `ids` have in flight.
+    fn stop_all(&self, ids: &std::collections::BTreeSet<String>) {
+        for side in self.all() {
+            if ids.contains(&side.id) {
+                self.stop(&side);
             }
         }
-        Ok(listed)
     }
 
     /// Removes the side chat `id`: marked in the list first, then closed, so
     /// nothing more is sent, shown or kept there. The app is told nothing more
     /// of it, its run is stopped, and what it asked the owner is taken back.
+    /// The same mark takes it out of what other chats use (#1494), and stops
+    /// what those have in flight.
     /// The chat's loop lets it go once that run has ended ([`Self::finish`]).
     ///
     /// Of the schedules asked for in it, those in `cancel` go too, which the
@@ -997,14 +1109,16 @@ impl<'k> SideChats<'k> {
     ) -> Result<usize, Refused> {
         let one = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
         let cancel = self.of_chat(id, cancel)?;
-        let marked = self.listed()?.change_list(|chats| {
+        let (marked, changed) = self.listed()?.change_reach(|chats| {
             let chat = chats
                 .iter_mut()
                 .find(|chat| chat.id == id && !chat.going)
                 .ok_or(Refused::Unknown)?;
             chat.going = true;
             chat.cancel = cancel;
-            Ok(chat.clone())
+            let marked = chat.clone();
+            let _used = crate::chat_picks::out_of_every_pick(chats, id);
+            Ok(marked)
         })?;
         meanwhile();
         // Before it's closed: what's said from then on goes by them. What
@@ -1017,6 +1131,8 @@ impl<'k> SideChats<'k> {
             crate::app_stream::stream(self.config).forget_chat(id);
             self.stop(side);
         }
+        // Those that used it.
+        self.stop_all(&changed);
         crate::approval_board::board(self.config).forget_chat(id);
         Ok(settled.cancelled)
     }
@@ -1079,6 +1195,7 @@ impl<'k> SideChats<'k> {
             settled.all()?;
             store.change_list(|chats| {
                 chats.retain(|chat| chat.id != id);
+                let _used = crate::chat_picks::out_of_every_pick(chats, id);
                 Ok(())
             })?;
             stayed.name = false;
@@ -1154,7 +1271,8 @@ impl<'k> SideChats<'k> {
         let store = SealedScheduleStore::new(&self.config.scheduler.root, self.keys);
         let anew = new_id().map_err(|error| format!("{error:?}"))?;
         let ids = (chat.id.as_str(), anew);
-        let told = store.chat_deleted(ids, &chat.title, chat.memory, &chat.cancel);
+        let had = (chat.memory, chat.used_others);
+        let told = store.chat_deleted(ids, &chat.title, had, &chat.cancel);
         told.map_err(|error| error.to_string())
     }
 

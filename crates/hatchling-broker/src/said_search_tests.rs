@@ -17,7 +17,14 @@ const fn asks(cell: &str) -> Asks<'_> {
 
 fn searched(owner: &Owner, cell: &str, query: &str) -> SaidFound {
     let now = Timestamp::from_second(NOW).unwrap();
-    search(&owner.config, &owner.key, asks(cell), query, now).unwrap()
+    search(
+        &owner.config,
+        &owner.key,
+        asks(cell),
+        (query, now),
+        &mut Reads::default(),
+    )
+    .unwrap()
 }
 
 /// The numbers of `hits`' messages.
@@ -72,7 +79,13 @@ fn only_the_chats_own_run_is_given_any() {
         // One the chat never registered, whatever it's said to be.
         asks("run-said-search-whose-nobodys"),
     ] {
-        let found = search(&owner.config, &owner.key, asks, "gymnastics", now);
+        let found = search(
+            &owner.config,
+            &owner.key,
+            asks,
+            ("gymnastics", now),
+            &mut Reads::default(),
+        );
         let expected = SaidFound {
             state: SaidState::NotThisRun,
             ..SaidFound::default()
@@ -86,7 +99,13 @@ fn only_the_chats_own_run_is_given_any() {
         cell: &cell,
         own: false,
     };
-    let found = search(&owner.config, &owner.key, another, "gymnastics", now);
+    let found = search(
+        &owner.config,
+        &owner.key,
+        another,
+        ("gymnastics", now),
+        &mut Reads::default(),
+    );
     assert!(found.is_none(), "it's told of messages nobody keeps");
 }
 
@@ -105,6 +124,7 @@ fn they_come_with_a_search_alone() {
         waiting_json: Vec::new(),
         subjects_json: Vec::new(),
         said: None,
+        from: Vec::new(),
     };
     let with = |query: Option<&str>, id: Option<&str>| {
         let op = MemoryOp::RecallBudgeted {
@@ -114,7 +134,14 @@ fn they_come_with_a_search_alone() {
             query: query.map(str::to_owned),
             id: id.map(str::to_owned),
         };
-        with_said(&owner.config, &owner.key, asks(&cell), &op, recalled())
+        with_said(
+            &owner.config,
+            &owner.key,
+            asks(&cell),
+            &op,
+            &mut Reads::default(),
+            recalled(),
+        )
     };
     for (query, id) in [
         (None, None),
@@ -133,7 +160,13 @@ fn they_come_with_a_search_alone() {
     assert_eq!(items_json.len(), 1, "what fits a frame");
     crate::said::choose(&owner.config.scheduler, false).unwrap();
     let now = Timestamp::from_second(NOW).unwrap();
-    let off = search(&owner.config, &owner.key, asks(&cell), "gymnastics", now);
+    let off = search(
+        &owner.config,
+        &owner.key,
+        asks(&cell),
+        ("gymnastics", now),
+        &mut Reads::default(),
+    );
     assert!(off.is_none());
 }
 

@@ -93,6 +93,9 @@ pub struct Trail {
     /// How many of the owner's earlier messages its searches gave it
     /// (WO-081).
     said: u32,
+    /// The other chats its own reads that it was given something of (#1494),
+    /// by their ids: this log isn't sealed, so not by what they're called.
+    looked_in: std::collections::BTreeSet<String>,
     /// What it did outside itself, counted from its record (WO-053).
     did: hatchling_core::run_record::Did,
     peak_input_tokens: u64,
@@ -161,6 +164,7 @@ impl Trail {
             thought: false,
             thinking_off: 0,
             said: 0,
+            looked_in: std::collections::BTreeSet::new(),
             did: hatchling_core::run_record::Did::default(),
             peak_input_tokens: 0,
             peak_parts: None,
@@ -762,6 +766,13 @@ impl Trail {
         }
     }
 
+    /// Notes that it was given something of each of `chats`, which its own
+    /// chat only reads: each as the setting names it
+    /// ([`crate::chat_picks::Reads::found`]).
+    pub fn looked_in(&mut self, chats: &std::collections::BTreeSet<String>) {
+        self.looked_in.extend(chats.iter().cloned());
+    }
+
     /// Notes a use of `tool`, the tool a request used ([`tool_of`]), if
     /// it used one, answered with `response`: by how it ended. A model
     /// call is noted apart ([`Self::model_call`]).
@@ -853,6 +864,7 @@ impl Trail {
                 model: self.model.as_ref().map(|(_, name)| name.clone()),
                 chat_id: self.chat_id.clone(),
                 context_parts: self.peak_parts,
+                looked_in: self.looked_in.iter().cloned().collect(),
             },
         )
     }
@@ -1059,6 +1071,7 @@ const fn memory_ending(result: &MemoryResult) -> Ending {
         MemoryResult::MemoryError => Failed,
         MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Stored
         | MemoryResult::Item { .. }
         | MemoryResult::Items { .. }
@@ -1433,6 +1446,7 @@ mod tests {
             id: id.to_owned(),
             day: String::from("24 December, today"),
             elsewhere: false,
+            from: None,
             text: String::from("Quillmere"),
         };
         let recalled = |said| {
@@ -1443,6 +1457,7 @@ mod tests {
                 waiting_json: Vec::new(),
                 subjects_json: Vec::new(),
                 said,
+                from: Vec::new(),
             })
         };
         let mut trail = Trail::new(None, "run", "cell");
@@ -2588,6 +2603,7 @@ mod tests {
                 model: None,
                 chat_id: None,
                 context_parts: None,
+                looked_in: Vec::new(),
             })
         );
     }
@@ -2814,6 +2830,7 @@ mod tests {
                 model: None,
                 chat_id: None,
                 context_parts: None,
+                looked_in: Vec::new(),
             })
         );
         let _ = std::fs::remove_dir_all(&usage);

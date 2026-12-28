@@ -179,6 +179,12 @@ pub struct WebSession {
     /// shown on a site card it asks for (WO-065). Until the broker says,
     /// taken to have.
     before: Before,
+    /// Whether it was given words that somebody else may have written before
+    /// it, which no card says by itself ([`Self::asks_anew`]).
+    given: bool,
+    /// What the owner picked for its chat to read of others (#1494), as a site
+    /// card says it: as the list was when the site was last asked for.
+    reads: Option<String>,
 }
 
 impl Drop for WebSession {
@@ -269,6 +275,8 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            given: false,
+            reads: None,
         }
     }
 
@@ -290,6 +298,8 @@ impl WebSession {
             hit: HeldHit::default(),
             cell: None,
             before: Before::Unknown,
+            given: false,
+            reads: None,
         }
     }
 
@@ -313,10 +323,30 @@ impl WebSession {
         self.before = before;
     }
 
+    /// Whether its run was given words that somebody else may have written
+    /// before the call it serves next, as
+    /// [`crate::conversation_taint::given_a_paste`] says (#1494).
+    pub const fn given_others_words(&mut self, given: bool) {
+        self.given = given;
+    }
+
     /// What a card this session asks for says its run had read from
     /// outside before it asked (WO-065): `None` when it had read nothing.
     pub(crate) fn read_before(&self) -> Option<String> {
         self.before.shown()
+    }
+
+    /// Whether what a grant let its run reach is asked for again now
+    /// ([`crate::chat_picks::asks_anew`]).
+    pub(crate) fn asks_anew(&self, config: &Config) -> bool {
+        crate::chat_picks::asks_anew(config, &self.before, self.given)
+    }
+
+    /// The number of the latest revoke that the owner's yes to `site`, for this
+    /// session, saw: none when it holds no such yes, or it was taken back since.
+    pub(crate) fn holds_since(&mut self, config: &Config, site: &Origin) -> Option<u64> {
+        let _ = self.revokes_taken(config);
+        self.sites.get(site).copied()
     }
 
     /// This session, the run of `cell`, when the broker knows it.
@@ -620,6 +650,9 @@ pub(crate) struct Yes {
     /// When it stops covering the site: a day grant's end, by both clocks.
     /// `None` for every other yes.
     pub until: Option<crate::browser_proxy::End>,
+    /// Whether it's one the owner gave before, for a day or always, and not to
+    /// this session.
+    pub by_grant: bool,
 }
 
 /// When a grant that `cover`s at `now` (the broker's clock, in seconds)
@@ -640,6 +673,64 @@ fn ends_at(
     }
 }
 
+/// What the owner's standing grants say of a site a session asks for.
+enum Granted {
+    /// It's allowed by one, and that's recorded.
+    Covers(Yes),
+    /// It is, but the owner is asked in this run all the same
+    /// ([`crate::chat_picks::asks_anew`]).
+    AsksAnew,
+    /// It isn't, or that can't be read or recorded.
+    No,
+}
+
+/// What `grants` say of `url`'s site for the session `web`, which `visit`s it
+/// or reads one page, having seen the revokes up to `seen`.
+fn by_grant(
+    config: &Config,
+    web: &mut WebSession,
+    grants: &crate::site_grants::SiteGrants<'_>,
+    url: &WebUrl,
+    (seen, visit): (u64, bool),
+) -> Granted {
+    let site = url.origin().to_string();
+    let now = Timestamp::now().as_second();
+    let cover = match grants.covering(&site, now) {
+        Ok(Some(cover)) => cover,
+        Ok(None) => return Granted::No,
+        Err(error) => {
+            tracing::error!(%error, "the allowed sites couldn't be read: the owner is asked");
+            return Granted::No;
+        }
+    };
+    if web.asks_anew(config) {
+        return Granted::AsksAnew;
+    }
+    // Covered only once it's recorded: the owner sees what a standing grant
+    // let through (WO-036).
+    let scope = match cover {
+        crate::site_grants::Cover::Always => hatchling_core::ui::GrantScope::Always,
+        crate::site_grants::Cover::Until(_) => hatchling_core::ui::GrantScope::Day,
+    };
+    let via = if visit {
+        hatchling_core::ui::CoveredVia::Browser
+    } else {
+        hatchling_core::ui::CoveredVia::Fetch
+    };
+    let key = format!("web.visit:{site}");
+    match web.covered_by(config, &key, scope, url, via) {
+        Ok(()) => Granted::Covers(Yes {
+            seen,
+            until: ends_at(cover, now, Instant::now()),
+            by_grant: true,
+        }),
+        Err(error) => {
+            tracing::error!(%error, %site, "a covered request couldn't be recorded: the owner is asked");
+            Granted::No
+        }
+    }
+}
+
 /// `Ok` when the session may read `url`'s site now: it holds the site, the
 /// owner always allows it, or the owner allows it now, once, for the
 /// session, or always. Otherwise what the agent is told.
@@ -647,6 +738,11 @@ fn ends_at(
 /// `Ok` says what allowed it ([`Yes`]). Every site the owner revoked is let
 /// go first. The caller has looked whether they blocked it; it's looked at
 /// again after the owner's wait, and a block is the answer over a yes.
+///
+/// What they allowed for a day or always isn't enough for a run that has read
+/// from outside, or was given somebody else's words, and whose chat reads
+/// others, or did (#1494): they're asked in that run, once for each site, as
+/// their yes is for the task then.
 ///
 /// Approved once, it's `url` the owner was shown and allowed: another page
 /// on the site is asked about again. `visit` asks for the agent's browser,
@@ -668,53 +764,33 @@ pub(crate) fn allow(
         return Ok(Yes {
             seen: *held,
             until: None,
+            by_grant: false,
         });
     }
     let site = origin.to_string();
     let grants = crate::site_grants::SiteGrants::of(config, keys);
-    if let (None, Some(grants)) = (warning, &grants) {
-        let now = Timestamp::now().as_second();
-        match grants.covering(&site, now) {
-            Ok(Some(cover)) => {
-                // Covered only once it's recorded: the owner sees what a
-                // standing grant let through (WO-036).
-                let scope = match cover {
-                    crate::site_grants::Cover::Always => hatchling_core::ui::GrantScope::Always,
-                    crate::site_grants::Cover::Until(_) => hatchling_core::ui::GrantScope::Day,
-                };
-                let via = if visit {
-                    hatchling_core::ui::CoveredVia::Browser
-                } else {
-                    hatchling_core::ui::CoveredVia::Fetch
-                };
-                let key = format!("web.visit:{site}");
-                match web.covered_by(config, &key, scope, url, via) {
-                    Ok(()) => {
-                        return Ok(Yes {
-                            seen,
-                            until: ends_at(cover, now, Instant::now()),
-                        });
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, %site, "a covered request couldn't be recorded: the owner is asked");
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::error!(%error, "the allowed sites couldn't be read: the owner is asked");
+    let granted = match &grants {
+        Some(grants) if warning.is_none() => {
+            match by_grant(config, web, grants, url, (seen, visit)) {
+                Granted::Covers(yes) => return Ok(yes),
+                Granted::AsksAnew => true,
+                Granted::No => false,
             }
         }
-    }
+        Some(_) | None => false,
+    };
     let board = board(config);
     // The owner's yes is to the card as it was: one given while the run
-    // had read less from outside doesn't let this call through (WO-065).
+    // had read less from outside, or could read less of their other chats,
+    // doesn't let this call through (WO-065, #1494).
+    web.reads = crate::chat_picks::shown(config, keys);
+    let had = (web.before.shown(), web.reads.as_deref());
     let found = board.approvals().find(
         &web.task,
-        &site_action(&site, &url.to_string(), web.before.shown().as_deref()),
+        &site_action(&site, &url.to_string(), (had.0.as_deref(), had.1)),
         State::Approved,
     );
-    let standing = grants.is_some();
+    let standing = (grants.is_some(), granted);
     let id = found.map_or_else(
         || {
             // A site no yes could let be read isn't put to the owner. Only
@@ -758,7 +834,11 @@ pub(crate) fn allow(
         )
         | None => {}
     }
-    Ok(Yes { seen, until: None })
+    Ok(Yes {
+        seen,
+        until: None,
+        by_grant: false,
+    })
 }
 
 /// Whether `url`'s name can only mean a machine inside a network
@@ -779,14 +859,15 @@ fn inside(url: &WebUrl) -> bool {
 
 /// Puts `site` to the owner for `web`'s session, which asks to read `url`
 /// for `reason`, and waits for the decision as long as the session does:
-/// the approved request's id, or what the agent is told.
+/// the approved request's id, or what the agent is told. `standing` says
+/// whether they may allow it for a day or always, and whether they have.
 fn ask_owner(
     config: &Config,
     web: &WebSession,
     url: &WebUrl,
     reason: &str,
     site: &str,
-    standing: bool,
+    (standing, granted): (bool, bool),
     visit: bool,
 ) -> Result<String, WebResult> {
     let board = board(config);
@@ -798,9 +879,11 @@ fn ask_owner(
         reason,
         led: web.led_to(url),
         standing,
+        granted,
         visit,
         warning: crate::warnings::site_warning(url),
         before: before.as_deref(),
+        reads: web.reads.as_deref(),
     };
     let requested = crate::site_blocks::asking(config, url.origin().host(), || {
         board.propose_site(&ask, &web.task, now)
@@ -1487,9 +1570,11 @@ pub(crate) mod tests {
             reason: "why",
             led: None,
             standing: false,
+            granted: false,
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         }
     }
 
@@ -1724,7 +1809,7 @@ pub(crate) mod tests {
             &url,
             "why",
             "https://a.example",
-            false,
+            (false, false),
             false,
         );
         let Err(WebResult::Waiting { request, .. }) = waiting else {
@@ -1738,7 +1823,7 @@ pub(crate) mod tests {
                 &other,
                 "why",
                 "https://b.example",
-                false,
+                (false, false),
                 false
             ),
             Err(WebResult::Unasked {
@@ -1763,7 +1848,7 @@ pub(crate) mod tests {
                 &url,
                 "why",
                 "https://a.example",
-                false,
+                (false, false),
                 false
             ),
             Err(WebResult::Denied {
@@ -1793,7 +1878,7 @@ pub(crate) mod tests {
             &url,
             "why",
             "https://a.example",
-            false,
+            (false, false),
             false,
         );
         assert!(
@@ -2626,7 +2711,7 @@ pub(crate) mod tests {
         let action = site_action(
             "https://a.example",
             "https://a.example/one",
-            continuation.before.shown().as_deref(),
+            (continuation.before.shown().as_deref(), None),
         );
         let approved = |task: &str| {
             board(&config)
@@ -2754,6 +2839,141 @@ pub(crate) mod tests {
             .allow(site, Timestamp::now().as_second())
             .unwrap();
         (config, scratch, master)
+    }
+
+    /// What a run has read from outside, as a page it was given has it.
+    fn read_a_page() -> Before {
+        Before::Read {
+            earlier: false,
+            files: false,
+            kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
+        }
+    }
+
+    /// The site cards on `bus`, each as its scopes and what it says of why it
+    /// asks.
+    fn whys(bus: &crate::api_stream::Bus) -> Vec<(Vec<GrantScope>, Option<String>)> {
+        let cards = bus.after(None).into_iter().filter_map(|event| {
+            if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        let of = |card: hatchling_core::ui::ConfirmationRequest| {
+            let mut fields = card.fields.into_iter();
+            let why = fields.find(|field| field.label == "Why it asks");
+            (card.scopes, why.map(|field| field.value))
+        };
+        cards.map(of).collect()
+    }
+
+    /// A chat that reads others, or did, asks for a site the owner allowed
+    /// before once its run has read from outside (#1494): once for the site in
+    /// that run, saying why, for the task alone. Before that, and in a chat
+    /// that never did, the grant goes on as it was; and a no takes the grant
+    /// from no other run.
+    #[test]
+    fn a_site_allowed_before_is_asked_for_where_others_may_be_known() {
+        let (mut config, _scratch, master) = granted("anew", "https://a.example");
+        crate::site_grants::SiteGrants::of(&config, &master)
+            .unwrap()
+            .grant(
+                &crate::site_grants::GrantKey::site("https://b.example").unwrap(),
+                crate::site_grants::Scope::Day,
+                Timestamp::now().as_second(),
+            )
+            .unwrap();
+        let sites = ["https://a.example", "https://b.example"];
+        let pages = sites.map(|site| page(&format!("{site}/1"), "1"));
+        let more = sites.map(|site| page(&format!("{site}/2"), "2"));
+        let (fetcher, _) = scripted(pages.into_iter().chain(more).collect());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        let reads = |config: &Config, web: &mut WebSession, site: &str, n: u8| {
+            let answer = handle_web_op(config, &master, web, &fetch(&format!("{site}/{n}")));
+            matches!(answer, WebResult::Page { .. })
+        };
+        // Never read another chat: allowed, whatever the run has read.
+        let mut web = unattended("t-never", &fetcher);
+        web.before(read_a_page());
+        assert!(reads(&config, &mut web, "https://a.example", 1));
+        config.scheduler.used_others = true;
+        let mut asked = 0;
+        for before in [read_a_page(), Before::Unknown] {
+            let task = format!("t-once-{asked}");
+            let mut web = unattended(&task, &fetcher);
+            for site in sites {
+                web.before(Before::Clean);
+                assert!(reads(&config, &mut web, site, 1), "it has read nothing");
+                assert_eq!(whys(&bus).len(), asked);
+                web.before(before.clone());
+                assert!(!reads(&config, &mut web, site, 1), "it isn't asked");
+                asked += 1;
+                let cards = whys(&bus);
+                assert_eq!(cards.len(), asked);
+                let why = String::from(crate::chat_picks::WHY_IT_ASKS);
+                assert_eq!(cards.last(), Some(&(vec![GrantScope::Task], Some(why))));
+                owner_decides(&config, &task, site, Decision::ApproveSession);
+                for n in [1, 2, 1] {
+                    assert!(reads(&config, &mut web, site, n), "asked again");
+                }
+                assert_eq!(whys(&bus).len(), asked);
+            }
+        }
+        // A no is that run's: another of its chat asks anew, and one of a chat
+        // that never read others has it still.
+        for task in ["t-no", "t-after"] {
+            let mut web = unattended(task, &fetcher);
+            web.before(read_a_page());
+            let answer = handle_web_op(&config, &master, &mut web, &fetch("https://a.example/1"));
+            assert!(waiting(&answer, "https://a.example"), "{answer:?}");
+            owner_decides(&config, task, "https://a.example", Decision::Deny);
+            assert!(!reads(&config, &mut web, "https://a.example", 1));
+        }
+        config.scheduler.used_others = false;
+        let mut web = unattended("t-other", &fetcher);
+        web.before(read_a_page());
+        assert!(reads(&config, &mut web, "https://a.example", 2));
+    }
+
+    /// So does one that was given words somebody else may have written (#1494),
+    /// as a paste, though it has read nothing: also when they came after a grant
+    /// was used in that run. The card's reason names them. In a chat that never
+    /// read others a paste changes nothing.
+    #[test]
+    fn a_site_allowed_before_is_asked_for_once_somebody_elses_words_were_given() {
+        let site = "https://a.example";
+        let (mut config, _scratch, master) = granted("anew-pasted", site);
+        let pages = [1, 2].map(|n| page(&format!("{site}/{n}"), "x"));
+        let (fetcher, _) = scripted(pages.into_iter().collect());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        let reads = |config: &Config, web: &mut WebSession, n: u8| {
+            let answer = handle_web_op(config, &master, web, &fetch(&format!("{site}/{n}")));
+            matches!(answer, WebResult::Page { .. })
+        };
+        for used_others in [false, true] {
+            config.scheduler.used_others = used_others;
+            let task = format!("t-{used_others}");
+            let mut web = unattended(&task, &fetcher);
+            web.before(Before::Clean);
+            assert!(reads(&config, &mut web, 1), "before it was given any");
+            web.given_others_words(true);
+            assert_eq!(reads(&config, &mut web, 2), !used_others);
+            assert_eq!(whys(&bus).len(), usize::from(used_others));
+            if used_others {
+                owner_decides(&config, &task, site, Decision::ApproveSession);
+                assert!([2, 1, 2].iter().all(|n| reads(&config, &mut web, *n)));
+                // Once they take it back, no browser has it by that yes either.
+                assert!(web.holds_since(&config, &origin(site)).is_some());
+                crate::grant_reach::revoke(&config, site);
+                assert_eq!(web.holds_since(&config, &origin(site)), None);
+            }
+        }
+        let why = String::from(crate::chat_picks::WHY_IT_ASKS);
+        assert!(why.contains("words that somebody else may have written"));
+        assert_eq!(whys(&bus), [(vec![GrantScope::Task], Some(why))], "once");
     }
 
     /// An address over 1,024 characters.

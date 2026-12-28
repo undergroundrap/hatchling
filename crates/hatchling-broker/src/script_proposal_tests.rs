@@ -236,6 +236,29 @@ fn the_card_shows_the_whole_script_and_what_it_cannot_promise() {
     );
 }
 
+/// A script a chat asks for that may read others (#1494) says so on its card,
+/// in the broker's words, also when they can't be named.
+#[test]
+fn a_scripts_card_says_what_the_chat_can_also_read() {
+    let mut world = World::new("reads");
+    world.config.scheduler.uses = crate::chat_picks::Picks::of_the_shared();
+    let asked = world.ask(&Computer::with(SCRIPT), "Rain check", None);
+    assert!(matches!(asked, ScheduleResult::Proposed { .. }));
+    let cards = world.cards();
+    let told: Vec<_> = cards
+        .iter()
+        .flat_map(|card| &card.fields)
+        .filter(|field| field.label == crate::approval_board::ALSO_READS)
+        .map(|field| {
+            (
+                field.source,
+                field.value.contains("Other chats that you picked"),
+            )
+        })
+        .collect();
+    assert_eq!(told, [(FieldSource::Broker, true)]);
+}
+
 /// A script of a file that has one on the schedule already says so on its
 /// card, in the broker's words, with when that was approved and when it runs;
 /// and each card says what a yes does to one. Another file's isn't named.

@@ -10,7 +10,7 @@ use hatchling_scheduler::Timestamp;
 
 use crate::api_ops::LOCAL_CHAT;
 use crate::api_stream::Bus;
-use crate::conversation_store::side::{Listed, MOST, MOST_TITLE_CHARS, Refused, SideChats};
+use crate::conversation_store::side::{Listed, MOST, MOST_TITLE_CHARS, Refused, SideChats, Titled};
 
 impl From<Listed> for SideChatView {
     fn from(chat: Listed) -> Self {
@@ -19,6 +19,8 @@ impl From<Listed> for SideChatView {
             title: chat.title,
             opened_at: u64::try_from(chat.opened_at).unwrap_or(0),
             memory: chat.memory,
+            uses: chat.uses,
+            used_others: chat.used_others,
             schedules: None,
         }
     }
@@ -85,10 +87,17 @@ fn act(
         SideChatOp::Rename { chat_id, title } => Ok(SideChatResult::Renamed {
             chat: sides.rename(chat_id, title)?.into(),
         }),
-        SideChatOp::SetMemory { chat_id, memory } => {
-            let chat = sides.set_memory(chat_id, *memory)?;
-            tracing::info!(memory = ?chat.memory, "the owner set what a side chat shares");
-            Ok(SideChatResult::MemorySet { chat: chat.into() })
+        SideChatOp::SetMemory {
+            chat_id,
+            memory,
+            uses,
+        } => {
+            let (chat, left) = sides.set_memory(chat_id, *memory, uses)?;
+            tracing::info!(memory = ?chat.memory, uses = chat.uses.len(), left = left.len(), "the owner set what a side chat shares and uses");
+            Ok(SideChatResult::MemorySet {
+                chat: chat.into(),
+                left,
+            })
         }
         SideChatOp::Delete { chat_id, cancel } => {
             let cancelled = sides.remove(chat_id, cancel)?;
@@ -142,6 +151,26 @@ fn why(refused: &Refused) -> (SideChatRefusal, String) {
         Refused::Store(_) => (
             SideChatRefusal::Failed,
             String::from("That couldn't be saved, so nothing changed. The broker's log says why."),
+        ),
+        Refused::PickUsesOthers(Titled(title)) => (
+            SideChatRefusal::PickUsesOthers,
+            format!(
+                "“{title}” uses other chats itself, so no chat can use it. Take those away there first."
+            ),
+        ),
+        Refused::IsPicked(Titled(title)) => (
+            SideChatRefusal::IsPicked,
+            format!(
+                "“{title}” uses this chat, so this one can't use others. Take it away there first."
+            ),
+        ),
+        Refused::NoSuchPick => (
+            SideChatRefusal::NoSuchPick,
+            String::from("A chat you picked isn't there any more, or it's this one. Pick again."),
+        ),
+        Refused::NotSeparate => (
+            SideChatRefusal::NotSeparate,
+            String::from("Only a chat kept separate can use others."),
         ),
     }
 }

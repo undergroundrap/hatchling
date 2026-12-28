@@ -29,6 +29,7 @@ import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActi
 import { MAIN_CHAT, appChat } from './chat-id.js';
 import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
+import { inWords } from '../../session/side-chats.js';
 import { endWords, hasFailed, hasRun } from './scripts.js';
 import { UNHEARD, between, clockTime, count, quoted } from './text.js';
 interface Ending {
@@ -177,6 +178,8 @@ interface Trail {
     readonly tools: readonly ToolTally[];
     /** How many of the owner's earlier messages its searches were given (WO-081). */
     readonly given: number;
+    /** The other chats it was given something from, as the owner let its chat (#1494): by the app's ids. */
+    readonly from: readonly string[];
     /** Why uses were refused or failed, in the broker's own words (v20, #834). */
     readonly refusals: readonly ToolRefusal[];
     readonly modelCalls: number;
@@ -280,11 +283,13 @@ export const THINKING_OFF = 'Written with thinking off';
  * and, when the run turned its model's thinking off after it had thought,
  * that this answer was written without it (#876). What it did outside itself
  * comes first (WO-053), and how many of the owner's earlier messages it was
- * given goes with the look in memory that found them (WO-081).
+ * given goes with the look in memory that found them (WO-081). Last is what
+ * other chats it was given something from, by their names in `from` (#1494):
+ * some of that is given as the run starts, before any tool.
  */
-export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did, given = 0): string {
+export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did, given = 0, from: readonly string[] = []): string {
     const done = did === undefined ? '' : didWords(did);
-    const used = usedLine(tools, thinkingOff > 0, given);
+    const used = from.length === 0 ? usedLine(tools, thinkingOff > 0, given) : `${tools.length === 0 ? `Used no tools.${thinkingOff > 0 ? ` ${THINKING_OFF}.` : ''}` : `${usedLine(tools, thinkingOff > 0, given)}.`} Given something from ${inWords(from)}.`;
     return done === '' ? used : `Did: ${done}. ${used}`;
 }
 /** How many of the owner's earlier messages a run's searches gave it (WO-081), as part of the look in memory that found them; empty with none. */
@@ -316,6 +321,11 @@ function toolRow(trail: Trail, laneId: string, tally: ToolTally): ActivityRow {
     const because = why.length === 0 ? '' : ` Why, as Hatchling said it: ${why.join('; ')}.`;
     return { id: `${trail.id}:${tally.tool}`, workId: `${trail.id}:${tally.tool}`, laneId, title: what, subtitle, icon: status === 'success' ? 'check' : 'warning', report: `${what}: ${said}.${because} Hatchling counted each use as it answered it, never from what the agent said.`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: status === 'failed', status, phase: 'action' };
 }
+/** The row of the other chats a run was given something from, by their names, each of them (#1494). */
+function fromRow(trail: Trail, laneId: string, called: (chatId: string) => string): ActivityRow {
+    const from = inWords(trail.from.map(called), trail.from.length);
+    return { id: `${trail.id}:from`, workId: `${trail.id}:from`, laneId, title: 'Was given something from other chats', subtitle: from, icon: 'check', report: `The run was given something from ${from}, as you let its chat use that. Hatchling counted each as it gave it, never from what the agent said.`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: false, status: 'success', phase: 'action' };
+}
 /** The model's row: its calls, the largest prompt, and any it was refused. */
 function modelRow(trail: Trail, laneId: string): ActivityRow {
     const calls = count(trail.modelCalls, 'model call', 'model calls');
@@ -326,10 +336,10 @@ function modelRow(trail: Trail, laneId: string): ActivityRow {
     const status: Verdict = trail.modelCallsRefused === 0 ? 'success' : 'partial';
     return { id: `${trail.id}:model`, workId: `${trail.id}:model`, laneId, title: 'Called the model', subtitle, icon: status === 'success' ? 'check' : 'warning', report: `The run made ${calls}, as the model server reported them.${room}${limit}`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: false, status, phase: 'action' };
 }
-function projectTrail(trail: Trail): ActivityThread {
+function projectTrail(trail: Trail, called: (chatId: string) => string): ActivityThread {
     const laneId = `${trail.id}:agent`;
     const used = trail.tools.length;
-    const summary = used === 0 ? 'Used no tools: everything in its answer came from the model alone.' : `Used ${count(used, 'tool', 'tools')}, as Hatchling served them: ${trail.tools.map(tally => TOOLS[tally.tool].toLowerCase()).join(', ')}.`;
+    const summary = used === 0 ? trail.from.length > 0 ? 'Used no tools, and was given something from other chats.' : 'Used no tools: everything in its answer came from the model alone.' : `Used ${count(used, 'tool', 'tools')}, as Hatchling served them: ${trail.tools.map(tally => TOOLS[tally.tool].toLowerCase()).join(', ')}.`;
     return {
         id: trail.id,
         ...(trail.chat ? { chatId: trail.chatId } : {}),
@@ -344,7 +354,7 @@ function projectTrail(trail: Trail): ActivityThread {
         startedAt: trail.startedAt,
         endedAt: trail.lastAt,
         evidenceArtifactId: null,
-        lanes: [{ id: laneId, name: 'Main agent', parentId: null, rows: [...trail.tools.map(tally => toolRow(trail, laneId, tally)), modelRow(trail, laneId)] }],
+        lanes: [{ id: laneId, name: 'Main agent', parentId: null, rows: [...trail.tools.map(tally => toolRow(trail, laneId, tally)), ...(trail.from.length === 0 ? [] : [fromRow(trail, laneId, called)]), modelRow(trail, laneId)] }],
         pendingSteps: [],
     };
 }
@@ -824,10 +834,10 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Trail, isUnheard: boolean): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Trail, isUnheard: boolean, called: (chatId: string) => string): ActivityThread {
     switch (thread.kind) {
         case 'trail':
-            return projectTrail(thread);
+            return projectTrail(thread, called);
         case 'run':
             return project(thread, isUnheard);
         case 'calls':
@@ -918,7 +928,7 @@ export class ActivityBook {
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
-                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, chatId: appChat(event.chat_id ?? MAIN_CHAT), cell: event.cell_id, tools: event.tools, given: event.said ?? 0, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
+                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, chatId: appChat(event.chat_id ?? MAIN_CHAT), cell: event.cell_id, tools: event.tools, given: event.said ?? 0, from: (event.looked_in ?? []).map(appChat), refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
             return;
         }
         if (event.event === 'harness_run') {
@@ -1109,8 +1119,8 @@ export class ActivityBook {
         this.#order.push(thread);
         return thread;
     }
-    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. What the agent does in one the app hears nothing of, as `isUnheard` says, isn't said; nor, of work that names no chat (null), while there's any such chat. */
-    threads(hasChat: (chatId: string) => boolean, isUnheard: (chatId: string | null) => boolean): ActivityThread[] {
-        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId), isUnheard(thread.chatId)) : projectAny(thread, isUnheard(null)));
+    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. What the agent does in one the app hears nothing of, as `isUnheard` says, isn't said; nor, of work that names no chat (null), while there's any such chat. A chat that's named is as it's `called` now. */
+    threads(hasChat: (chatId: string) => boolean, isUnheard: (chatId: string | null) => boolean, called: (chatId: string) => string): ActivityThread[] {
+        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId), isUnheard(thread.chatId)) : projectAny(thread, isUnheard(null), called));
     }
 }

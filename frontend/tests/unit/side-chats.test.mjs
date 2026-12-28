@@ -58,7 +58,7 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         state: { mode: 'live', turn: 'working', clock: '2026-12-23T00:00:00Z', chats: sides, settings: { keepChatPanelVisible: true }, threads: [], messages: [], purchases: [], connectors: [], memories: [], browserTasks: [] },
         delivery: { connection: { kind: connection, detail: '' }, count: () => 0, left: () => ({ unsent: [], unsure: [] }), attention: () => false, entries: () => [], savedDrafts: () => [] },
         approvals: { pending: id => pending.filter(one => id === undefined || one.chatId === id) },
-        sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, missed: id => missed[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
+        sideChats: { uses: () => [], usedBy: () => [], called: id => `“${id}”`, list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, missed: id => missed[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [], sharing: () => 'shared' },
         navigate: (...where) => { did.push(['navigate', ...where]); },
         render: () => { },
         toast: (...said) => { did.push(['toast', ...said]); },
@@ -232,6 +232,12 @@ test('deleting a chat asks by the schedules it has now, and cancels only those s
     assert.deepEqual(await ask({ mayHave: () => false }), ['read'], 'it went meanwhile');
     const refused = await ask({ remove: () => Promise.resolve({ ok: false, message: 'No.' }) });
     assert.deepEqual(refused.at(-1), ['No.', true], 'nothing of it is let go of');
+    // Before it's asked for, the owner is told which chats use it (#1494).
+    let says;
+    await ask({ usedBy: of => of === id ? ['chat-work', 'chat-trip'] : assert.fail('of another chat') }, detail => { says = words(detail); });
+    assert.match(says, /You let “chat-work” and “chat-trip” use this chat, and that ends\. What was remembered there from here stays there\./u);
+    await ask({}, detail => { says = words(detail); });
+    assert.doesNotMatch(says, /You let/u);
 });
 test('that a chat’s delete is about to be asked about shows at once, is said when it takes a while, and isn’t asked once the owner went on to something else', async (t) => {
     globalThis.requestAnimationFrame = run => { run(0); };
@@ -361,6 +367,12 @@ test('a side chat with nothing in it says what’s so of what Hatchling remember
     const [title, apart] = chats.sideChatStart(at);
     assert.equal(title, 'Kept to itself');
     assert.match(apart, /isn’t given anything from your other chats or its memory here\. .* goes when you delete it\. .* All chats use the same computer and browser\.$/u);
+    // One that may use others says which, and claims nothing of keeping them out (#1494).
+    at.sideChats.uses = id => id === 'chat-taxes' ? ['main', 'chat-garden'] : [];
+    const [others, may] = chats.sideChatStart(at);
+    assert.equal(others, 'Kept to itself, and may use others');
+    assert.match(may, /^Hatchling can also look in “main” and “chat-garden” here, as you picked\. It only reads there\. .* goes when you delete it\. .* All chats use the same computer and browser\.$/u);
+    assert.doesNotMatch(may, /isn’t given/u);
 });
 test('while a chat’s message waits for another’s run, the panel shows the run that’s on', () => {
     const thread = (id, chatId) => ({ id, chatId, state: 'running', name: id, title: id, subtitle: '', statusTitle: `At ${id}`, time: '', currentAction: '', nodes: [] });

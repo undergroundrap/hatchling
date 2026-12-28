@@ -41,6 +41,7 @@ pub trait MemoryProvider: Send + Sync {
             left_out: 0,
             subjects: Vec::new(),
             waiting: Vec::new(),
+            from: Vec::new(),
         })
     }
 }
