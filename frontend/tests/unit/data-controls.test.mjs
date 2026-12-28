@@ -69,7 +69,7 @@ function install(overrides = {}) {
             state: { mode: 'live' },
             usage: { context: chat => chat === 'main' && keeps.tokens !== null ? { parts: { system: 1, tools: 1, memory: 1, conversation: keeps.tokens } } : null },
             agentFiles: { current: () => ({ kind: 'read', standing: STANDING }) },
-            inbox: { current: () => ({ kind: 'read', files: keeps.files }), opened: () => { asked.push('inbox'); return Promise.resolve(); } },
+            inbox: { waiting: () => keeps.waiting ?? [], waitingUnread: () => 0, held: () => undefined, current: () => ({ kind: 'read', files: keeps.files }), opened: () => { asked.push('inbox'); return Promise.resolve(); } },
             memoryDetails: {
                 listed: () => keeps.listed, usage: () => keeps.usage ?? { kind: 'read', items: keeps.items, size: '3.4 KB' },
                 forgotten: () => ({ kind: 'read', entries: keeps.forgotten }),

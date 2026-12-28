@@ -550,7 +550,7 @@ impl<'a> Ops<'a> {
             UiAction::BeginFileIn { .. }
             | UiAction::FileInPart { .. }
             | UiAction::EndFileIn { .. }
-            | UiAction::TellOfFile { .. }
+            | UiAction::AnswerFile { .. }
             | UiAction::ListInbox {}
             | UiAction::RemoveInboxFile { .. } => self.inbox(owns, action, replies),
             UiAction::StartCall { .. }
@@ -2011,12 +2011,15 @@ impl<'a> Ops<'a> {
                 Err(reason) => not(reason),
             };
         }
-        if let UiAction::TellOfFile { upload_id } = action {
+        if let UiAction::AnswerFile { upload_id, give } = action {
             // Named by the broker's own id for that one file: a name may be
-            // another file's later.
-            if self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
-                let upload_id = upload_id.clone();
-                return served(UiActionResult::ToldOfFile { upload_id });
+            // another file's later. No file waits to be let go of yet, and one
+            // that's in is taken out by its name (#1525).
+            if *give && self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
+                return served(UiActionResult::FileAnswered {
+                    upload_id: upload_id.clone(),
+                    give: true,
+                });
             }
             return not(FileInRefusal::UnknownUpload);
         }
@@ -2050,6 +2053,8 @@ impl<'a> Ops<'a> {
                         bytes: file.bytes,
                     })
                     .collect(),
+                waiting: Vec::new(),
+                waiting_unread: 0,
             }),
             Err(said) => not(FileInRefusal::Refused { said: plain(&said) }),
         }
@@ -8274,8 +8279,9 @@ mod tests {
     }
 
     fn tell_of(upload_id: &str) -> UiAction {
-        UiAction::TellOfFile {
+        UiAction::AnswerFile {
             upload_id: upload_id.to_owned(),
+            give: true,
         }
     }
 
@@ -8663,10 +8669,18 @@ mod tests {
         };
         assert!(hub.take_notes().is_empty(), "told before the owner's word");
         assert_eq!(answer(&ops, tell_of(&first_name)), unknown);
+        // A no is for a file that waits, and none does: this one is in.
+        let no = UiAction::AnswerFile {
+            upload_id: first.clone(),
+            give: false,
+        };
+        assert_eq!(answer(&ops, no), unknown);
+        assert!(hub.take_notes().is_empty(), "a no told a run");
         assert_eq!(
             answer(&ops, tell_of(&first)),
-            UiActionResult::ToldOfFile {
-                upload_id: first.clone()
+            UiActionResult::FileAnswered {
+                upload_id: first.clone(),
+                give: true,
             }
         );
         let line = crate::file_in::note(&first_name, 1);
@@ -8799,7 +8813,9 @@ mod tests {
                         name: String::from("0002-b.txt"),
                         bytes: 1
                     }
-                ]
+                ],
+                waiting: Vec::new(),
+                waiting_unread: 0
             }
         );
         let remove = |name: &str| UiAction::RemoveInboxFile {
@@ -8828,7 +8844,9 @@ mod tests {
                 files: vec![InboxFile {
                     name: String::from("0002-b.txt"),
                     bytes: 1
-                }]
+                }],
+                waiting: Vec::new(),
+                waiting_unread: 0
             }
         );
         let closed = Stand {
@@ -8873,7 +8891,9 @@ mod tests {
                 files: vec![InboxFile {
                     name: name.clone(),
                     bytes: 1
-                }]
+                }],
+                waiting: Vec::new(),
+                waiting_unread: 0
             }
         );
         assert_eq!(

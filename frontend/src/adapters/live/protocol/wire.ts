@@ -793,7 +793,7 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
-                "const": "tell_of_file",
+                "const": "answer_file",
                 "type": "string"
             },
             {
@@ -2200,6 +2200,55 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "spreadsheet",
+                "type": "string"
+            }
+        ]
+    },
+    "FileHeld": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "chat_id": {
+                "type": "string"
+            },
+            "message_id": {
+                "type": "string"
+            },
+            "name": {
+                "type": "string"
+            },
+            "since": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "state": {
+                "$ref": "#/$defs/FileHeldState"
+            }
+        },
+        "required": [
+            "chat_id",
+            "message_id",
+            "name",
+            "bytes",
+            "since",
+            "state"
+        ],
+        "type": "object"
+    },
+    "FileHeldState": {
+        "oneOf": [
+            {
+                "const": "waits",
+                "type": "string"
+            },
+            {
+                "const": "let_go",
+                "type": "string"
+            },
+            {
+                "const": "unconfirmed",
                 "type": "string"
             }
         ]
@@ -9902,8 +9951,11 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
-                        "const": "tell_of_file",
+                        "const": "answer_file",
                         "type": "string"
+                    },
+                    "give": {
+                        "type": "boolean"
                     },
                     "upload_id": {
                         "type": "string"
@@ -9911,7 +9963,8 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "required": [
                     "action",
-                    "upload_id"
+                    "upload_id",
+                    "give"
                 ],
                 "type": "object"
             },
@@ -11056,8 +11109,27 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "file": {
+                        "$ref": "#/$defs/WaitingFile"
+                    },
                     "result": {
-                        "const": "told_of_file",
+                        "const": "file_in_waits",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "file"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "give": {
+                        "type": "boolean"
+                    },
+                    "result": {
+                        "const": "file_answered",
                         "type": "string"
                     },
                     "upload_id": {
@@ -11066,7 +11138,8 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "required": [
                     "result",
-                    "upload_id"
+                    "upload_id",
+                    "give"
                 ],
                 "type": "object"
             },
@@ -11097,6 +11170,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result": {
                         "const": "inbox",
                         "type": "string"
+                    },
+                    "waiting": {
+                        "items": {
+                            "$ref": "#/$defs/WaitingFile"
+                        },
+                        "type": "array"
+                    },
+                    "waiting_unread": {
+                        "minimum": 0,
+                        "type": "integer"
                     }
                 },
                 "required": [
@@ -11627,6 +11710,19 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "properties": {
                     "kind": {
                         "const": "file_in",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "kind"
+                ],
+                "type": "object"
+            },
+            {
+                "$ref": "#/$defs/FileHeld",
+                "properties": {
+                    "kind": {
+                        "const": "file_held",
                         "type": "string"
                     }
                 },
@@ -12313,5 +12409,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             }
         ]
+    },
+    "WaitingFile": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "name": {
+                "type": "string"
+            },
+            "since": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "upload_id": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "upload_id",
+            "name",
+            "bytes",
+            "since"
+        ],
+        "type": "object"
     }
 };

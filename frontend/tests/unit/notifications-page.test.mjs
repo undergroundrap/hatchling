@@ -212,8 +212,20 @@ test('without a connection it says that what’s shown is what was last read, an
         assert.doesNotMatch(page.textContent, /Try again/u);
     }
 });
+test('a file that waits for the owner’s yes is among what needs them, and leads to it in the Library', () => {
+    const waiting = [{ id: 'file-1', chatId: 'main', name: 'keys\u202Etxt.exe', bytes: 1, state: 'waits', answering: null }];
+    const ctx = Object.assign(context({ approvals: [] }), { inbox: { waiting: () => waiting } });
+    const page = renderNotifications(ctx);
+    assert.deepEqual([lines(page).map(({ id }) => id), needsYou(ctx).length], [['need-file-1'], 1]);
+    assert.match(byId(page, 'need-file-1').textContent, /^A file waits for your yeskeys⟨U\+202E⟩txt\.exe: the agent can’t reach it until you say yes\./u);
+    ctx.did.length = 0;
+    put('main', 'waiting-file-1-in-library');
+    assert.deepEqual([press(page, 'need-file-1'), ctx.did], [['waiting-file-1-in-library'], [['go', 'library', 'inbox']]], 'to its card, not to an answer');
+    put('main');
+    assert.deepEqual(press(page, 'need-file-1'), ['main'], 'answered for meanwhile');
+});
 test('a message that waits for the owner’s word on a file is among what needs them, and leads to where it’s answered', () => {
-    const tray = { chatId: 'plans', asker: () => 'message', secrets: () => [{ name: 'keys\u202Etxt.exe' }], unsure: () => [], mayMiss: () => false, unsent: () => [] };
+    const tray = { chatId: 'plans', awaiting: () => [], asker: () => 'message', secrets: () => [{ name: 'keys\u202Etxt.exe' }], unsure: () => [], mayMiss: () => false, unsent: () => [] };
     const ctx = Object.assign(context({ approvals: [approval('a1')] }), { tray });
     ctx.ui.contextOpen = true;
     const page = renderNotifications(ctx);

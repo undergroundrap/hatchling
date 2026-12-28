@@ -45,8 +45,31 @@ export interface GivenFile {
     readonly bytes: number;
     /** It holds a secret Hatchling keeps, or couldn't be checked. */
     readonly holdsSecret: boolean;
+    /** The owner has said yes to it already: it isn’t asked about again. What the agent gets is the broker’s to say. */
+    readonly hasYes?: boolean;
     /** Taken out of the inbox since. */
     readonly removed: boolean;
+}
+/**
+ * A file the owner gave that holds a secret, or couldn't be checked for one:
+ * Hatchling keeps it apart from the inbox, where no run can reach it, till the
+ * owner says yes (#1525).
+ */
+export interface WaitingFile {
+    /** Its message in the chat, and what an answer names. */
+    readonly id: string;
+    readonly chatId: string;
+    /** The owner's name for it: untrusted text, shown inert. */
+    readonly name: string;
+    readonly bytes: number;
+    /**
+     * It waits; it was let go of, by a no or with no answer in time, and
+     * never got to the agent; a yes was said, and whether it went in isn't
+     * known; or it waits no longer, and nothing said why.
+     */
+    readonly state: 'waits' | 'let_go' | 'unconfirmed' | 'over';
+    /** The owner's answer, on its way or being done: a yes, or a no. */
+    readonly answering: boolean | null;
 }
 /** A file in the inbox, as the broker lists it. */
 export interface InboxEntry {
@@ -79,7 +102,7 @@ export interface InboxPort {
     give(chatId: string, file: File): string;
     /** Takes back the file of a send, which is then no send: none once its end was asked for, as it may be put since. */
     takeBack(id: string): File | undefined;
-    /** The chat's message that says the file of the send `id` was put, once it was. */
+    /** The chat's message that says the file of the send `id` was put, or waits for the owner's yes, once it is. */
     placed(id: string): string | undefined;
     /** The files being sent in `chatId`, or that ended without being put, oldest first. */
     sends(chatId: string): readonly FileSend[];
@@ -93,6 +116,14 @@ export interface InboxPort {
     untold(chatId: string): readonly string[];
     /** Has the agent told of the file the chat's message `messageId` showed as put, which holds a secret: the broker tells no run of it before. Where it hasn't said in time, `settled` hears what it says after all. */
     tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord>;
+    /** The files that wait for the owner's yes, the oldest first. */
+    waiting(): readonly WaitingFile[];
+    /** How many more wait that can't be read now. */
+    waitingUnread(): number;
+    /** The file the chat's message `messageId` showed as waiting, or that did: none once it's in the inbox. */
+    held(messageId: string): WaitingFile | undefined;
+    /** The owner's answer for a file that waits: `give`, it goes into the agent's inbox; else Hatchling's copy is deleted. */
+    answer(messageId: string, give: boolean): Promise<CommandResult>;
     /** Whether the agent may be at work: it is, or was when the connection was lost, and nothing is heard of it since. */
     mayWork(): boolean;
     /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */

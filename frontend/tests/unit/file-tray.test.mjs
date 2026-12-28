@@ -15,7 +15,7 @@ globalThis.setTimeout = (run, ms, ...given) => {
 const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
-const { trayFor, trayProgress, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
+const { trayFor, trayProgress, unsentMessages, waitingMessage } = await import('../../dist/app/features/chat/file-in.js');
 const { conversationsFor, waitForModel, whySentBack } = await import('../../dist/app/features/chat/model-wait.js');
 const { askForModel } = await import('../../dist/app/features/settings/model-asking.js');
 const flush = async () => {
@@ -25,10 +25,23 @@ const flush = async () => {
 const file = (name, words = 'abc') => new File([words], name);
 /** A live app, as far as its composer, over a broker that answers as `options` say. */
 function app(options = {}) {
-    const order = [], toasts = [], held = [], inbox = [], told = [];
+    const order = [], toasts = [], held = [], inbox = [], told = [], waits = [];
     let handlers, seq = 0, uploads = 0, upload, said;
     const deliver = frame => handlers.received(JSON.stringify(frame));
     const tell = body => deliver({ type: 'event', seq: ++seq, ts: '2026-12-22T09:00:00Z', body });
+    const tellHeld = (file, state) => tell({ kind: 'file_held', chat_id: 'local', message_id: file.upload_id, name: file.name, bytes: file.bytes, since: file.since, state });
+    /** What the owner's answer for a file that waits comes to: here, or in another window. */
+    const settle = (file, give, state = 'let_go') => {
+        waits.splice(waits.indexOf(file), 1);
+        order.push(`${give ? 'puts' : 'drops'} ${file.name}`);
+        if (give) {
+            inbox.push(`0009-${file.name}`);
+            tell({ kind: 'file_in', chat_id: 'local', message_id: file.upload_id, name: file.name, placed_as: `0009-${file.name}`, bytes: file.bytes, holds_secret: true });
+        }
+        else
+            tellHeld(file, state);
+        return { result: 'file_answered', upload_id: file.upload_id, give };
+    };
     /** The broker's word of a message it took, then that the agent is at work, then what it says and that it's done. */
     const begin = () => {
         const id = said;
@@ -55,23 +68,35 @@ function app(options = {}) {
                 const other = options.end?.(upload);
                 if (other !== undefined)
                     return other;
+                // One the broker keeps outside the inbox till the owner's yes (#1525).
+                if (upload.name.startsWith('waits')) {
+                    const file = { upload_id: upload.id, name: upload.name, bytes: upload.bytes, since: 1790000000 };
+                    waits.push(file);
+                    order.push(`keeps ${upload.name}`);
+                    tellHeld(file, 'waits');
+                    return { result: 'file_in_waits', file };
+                }
                 order.push(`placed ${upload.name}`);
                 inbox.push(placed.placed_as);
                 tell({ kind: 'file_in', ...placed });
                 return { result: 'file_in_placed', upload_id: upload.id, file: placed };
             }
-            case 'tell_of_file':
+            case 'answer_file': {
+                const kept = waits.find(file => file.upload_id === action.upload_id);
+                if (kept !== undefined)
+                    return options.word?.(action) ?? settle(kept, action.give);
                 // The broker's word on its order is asked for by the tests that are about it.
                 told.push(action.upload_id);
                 assert.ok(told.length < 20, 'told of it without end');
                 if (options.isWordInOrder === true)
                     order.push(`tell of ${action.upload_id}`);
-                return options.word?.(action) ?? { result: 'told_of_file', upload_id: action.upload_id };
+                return options.word?.(action) ?? { result: 'file_answered', upload_id: action.upload_id, give: true };
+            }
             case 'remove_inbox_file':
                 inbox.splice(inbox.indexOf(action.name), 1);
                 return { result: 'inbox_file_removed', name: action.name };
             case 'list_inbox':
-                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })), ...(waits.length === 0 ? {} : { waiting: waits }) };
             case 'keep_going':
             case 'start_call':
                 order.push(action.action);
@@ -141,7 +166,7 @@ function app(options = {}) {
     adapter.subscribe(() => tray.step());
     delivery.subscribe(() => tray.step());
     return {
-        adapter, delivery, tray, ui, order, context, toasts, drafts, held, told, tell, files: inbox, inbox: adapter.inbox,
+        adapter, delivery, tray, ui, order, context, toasts, drafts, held, told, tell, waits, settle, files: inbox, inbox: adapter.inbox,
         /** The page opened again over the same broker: nothing's left of what the last one kept. */
         again: () => trayFor(context, adapter.inbox, saved, () => { }),
         /** Answers what was held, and holds nothing more. */
@@ -1275,7 +1300,7 @@ test('a message in a side chat waits till the broker is told of the file the own
     assert.deepEqual([one.order.filter(what => what.startsWith('chat-')), one.told], [['chat-taxes Sum these'], ['file-1', 'file-1']]);
     assert.deepEqual(one.inbox.untold('main'), ['file-1'], 'its run isn’t told: that’s for the main chat’s next');
 });
-const isWord = action => action.action === 'tell_of_file';
+const isWord = action => action.action === 'answer_file';
 /** A page with a file with a secret in, and `Read it` waiting for the owner's word on it. */
 async function asked(options = {}) {
     const one = app({ isWordInOrder: true, ...options });
@@ -1291,7 +1316,7 @@ test('the owner’s word on a file is told to the broker, which answers before t
     assert.deepEqual(one.held, [], 'nothing is said of it before the owner’s word');
     one.tray.anyway();
     await flush();
-    assert.deepEqual([one.order, one.held.map(frame => frame.action), one.tray.stage('main'), one.tray.asker('main'), one.tray.waits('main')], [['begin secret.txt', 'placed secret.txt'], [{ action: 'tell_of_file', upload_id: 'file-1' }], 'telling', null, 'telling']);
+    assert.deepEqual([one.order, one.held.map(frame => frame.action), one.tray.stage('main'), one.tray.asker('main'), one.tray.waits('main')], [['begin secret.txt', 'placed secret.txt'], [{ action: 'answer_file', upload_id: 'file-1', give: true }], 'telling', null, 'telling']);
     assert.match(one.tray.withWords('main') ? trayProgress(one) : '', /^Letting Hatchling know of what you allowed\. Your message goes after\.$/u);
     // Looked at again meanwhile, it isn't asked twice; and nothing else starts the agent.
     one.tray.step();
@@ -1325,7 +1350,7 @@ test('where the broker keeps nothing back of a file, the message goes, and the o
     assert.deepEqual([one.order.at(-1), one.told, one.toasts], ['message Read it', ['file-1'], ['The file you allowed had been allowed already or taken out, or Hatchling restarted since. If Hatchling doesn’t know of it, name it in a message.']]);
 });
 test('a word the broker doesn’t take sends nothing: the owner is asked again', async () => {
-    const answers = [{ result: 'refused', reason: 'unavailable' }, { result: 'told_of_file', upload_id: 'file-1' }];
+    const answers = [{ result: 'refused', reason: 'unavailable' }, { result: 'file_answered', upload_id: 'file-1', give: true }];
     const one = await asked({ word: () => answers.shift() });
     one.tray.anyway();
     await flush();
@@ -1787,4 +1812,143 @@ test('a message with a file in the main chat and one in a side chat, for a model
     await flush();
     assert.deepEqual([messages(one), aside(one)], [[], []]);
     one.stop();
+});
+const YES = 'Your message waits for your yes to a file';
+/** An app whose message `words` went with `names`, up to where it waits. */
+const sentWith = async (names, words = 'Read it', options = {}) => {
+    const one = app(options);
+    await flush();
+    one.tray.add('main', names.map(name => file(name)));
+    one.send(words);
+    await flush();
+    return one;
+};
+const awaited = one => one.tray.awaiting('main').map(each => each.name);
+test('a file that waits for the owner’s yes stops the message about it, and after the yes the message goes', async () => {
+    const one = await sentWith(['a.txt', 'waits-1.txt', 'waits-2.txt']);
+    assert.deepEqual([one.tray.stage('main'), awaited(one), one.tray.asker('main'), one.tray.holdsBox('main'), one.ui.draft], ['yes', ['waits-1.txt', 'waits-2.txt'], null, true, 'Read it']);
+    assert.deepEqual([one.order.at(-1), one.tray.sends('main'), one.tray.stop('main')], ['keeps waits-2.txt', [], null]);
+    await one.inbox.answer('file-2', true);
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), awaited(one)], ['yes', ['waits-2.txt']], 'one left still stops it');
+    await one.inbox.answer('file-3', true);
+    await flush();
+    assert.deepEqual([one.order.slice(-3), one.tray.stage('main'), one.ui.draft, one.toasts], [['puts waits-1.txt', 'puts waits-2.txt', 'message Read it'], null, '', []]);
+    // They were allowed as they waited: nothing asks about them again, nor tells the broker again.
+    assert.deepEqual([one.told, one.tray.waits('main'), one.send('And now?')], [[], null, false]);
+});
+test('with a file not given the message stays in its box and says so; sent again, it goes', async () => {
+    for (const [last, state, stop] of [[false, 'let_go', 'ungiven'], [true, 'let_go', 'ungiven'], [false, 'unconfirmed', 'unconfirmed']]) {
+        const one = await sentWith(['waits-1.txt', 'waits-2.txt']);
+        one.settle(one.waits[0], false, state);
+        await flush();
+        assert.deepEqual([one.tray.stage('main'), one.tray.stop('main')], ['yes', null], 'the other is answered for first');
+        one.settle(one.waits[0], last);
+        await flush();
+        assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.ui.draft, one.toasts.length], [null, stop, 'Read it', 1]);
+        assert.ok(!one.order.includes('message Read it'));
+        assert.equal(one.send('Read it'), false, 'asked nothing more');
+        assert.deepEqual(one.tray.unsent(), [], 'by the owner’s own doing');
+    }
+    // One nobody knows the end of stops it too: it's in no list, and nothing said why.
+    const gone = await sentWith(['waits-1.txt']);
+    gone.waits.length = 0;
+    await gone.inbox.refresh();
+    await flush();
+    assert.deepEqual([gone.tray.stop('main'), gone.ui.draft], ['ungiven', 'Read it']);
+});
+test('while a file waits everything else goes on: a call, what’s pressed, and messages in other chats', async () => {
+    const one = await sentWith(['waits-1.txt'], 'Read it', { side: 'chat-2' });
+    assert.deepEqual([one.tray.waits('main'), one.tray.stops('main', true), one.tray.stops('main', false), one.tray.stops('chat-2', false)], [null, null, null, null]);
+    one.delivery.enqueue('chat-2', 'Taxes?', []);
+    await flush();
+    assert.ok(one.order.includes('chat-2 Taxes?'));
+    assert.deepEqual([one.tray.stage('main'), one.toasts], ['yes', []]);
+});
+test('files sent in another chat that takes them meanwhile are asked to wait for the same answer', async () => {
+    const one = await sentWith(['waits-1.txt'], 'Read it', { side: 'chat-2' });
+    one.inbox.takes = () => true;
+    assert.equal(one.tray.send('chat-2', 'Words alone'), false, 'they aren’t about the file in the main chat');
+    one.tray.add('chat-2', [file('b.txt')]);
+    assert.equal(one.tray.send('chat-2', 'And this'), true);
+    assert.deepEqual([one.tray.stop('chat-2'), one.tray.stage('main')], ['asked', 'yes']);
+    assert.ok(!one.order.some(each => each.includes('b.txt')));
+});
+test('the owner can have the message go without the file, which waits on', async () => {
+    const one = await sentWith(['waits-1.txt']);
+    one.tray.without();
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main'), one.inbox.waiting().length], ['message Read it', null, 1]);
+    assert.equal(one.send('Another'), false, 'nor does the next one wait for it');
+    one.tray.without();
+    assert.equal(one.inbox.waiting().length, 1, 'with nothing waiting it does nothing');
+});
+test('held back, the message waits for the same yes when it’s sent again; answered for meanwhile, it just goes', async () => {
+    for (const [give, isIn] of [[null, false], [true, true], [false, false]]) {
+        const one = await sentWith(['waits-1.txt']);
+        one.tray.hold();
+        assert.deepEqual([one.tray.stage('main'), one.ui.draft, one.tray.stop('main')], [null, 'Read it', null]);
+        if (give !== null)
+            one.settle(one.waits[0], give);
+        await flush();
+        assert.equal(one.send('Read it, please'), give === null);
+        assert.equal(one.tray.stage('main'), give === null ? 'yes' : null);
+        assert.equal(one.inbox.given('file-1') !== undefined, isIn);
+    }
+});
+test('sent without words, a file that waits asks for no message, and the next one is about it', async () => {
+    const one = await sentWith(['waits-1.txt'], '');
+    assert.deepEqual([one.tray.stage('main'), one.inbox.waiting().length], [null, 1]);
+    assert.equal(one.send('What’s in it?'), true);
+    assert.deepEqual(awaited(one), ['waits-1.txt']);
+    one.settle(one.waits[0], true);
+    await flush();
+    assert.equal(one.order.at(-1), 'message What’s in it?');
+});
+test('one that’s heard to wait only later stops the next message as well', async () => {
+    const one = await sentWith(['b.txt'], 'Read it', { end: () => ({ result: 'file_in_refused', reason: { refusal: 'unknown' } }) });
+    assert.deepEqual([one.tray.stage('main'), one.tray.stop('main')], [null, 'failed']);
+    const late = { upload_id: 'file-1', name: 'b.txt', bytes: 3, since: 1790000000 };
+    one.waits.push(late);
+    await one.inbox.refresh();
+    await flush();
+    assert.deepEqual([one.tray.sends('main'), one.tray.stop('main'), one.send('Read it')], [[], null, true]);
+    assert.deepEqual(awaited(one), ['b.txt']);
+});
+test('a file from before the page was opened holds no message, and can still be answered for', async () => {
+    const one = app();
+    await flush();
+    one.waits.push({ upload_id: 'file-old', name: 'waits.txt', bytes: 3, since: 1790000000 });
+    await one.inbox.refresh();
+    assert.equal(one.inbox.waiting().length, 1);
+    assert.equal(one.send('Hello'), false);
+    assert.equal((await one.inbox.answer('file-old', false)).ok, true);
+});
+test('the owner is told of the yes a message waits for when they aren’t looking at its chat, and only then', async () => {
+    const one = app();
+    await flush();
+    one.tray.add('main', [file('waits-1.txt')]);
+    one.send('Read it');
+    one.ui.route = 'memory';
+    await flush();
+    assert.deepEqual(one.toasts, [`${YES}, in the chat. The agent can’t reach the file until then.`]);
+    assert.equal(waitingMessage({ tray: one.tray }).title, YES);
+});
+test('a file in the inbox that holds a secret is asked about first, then the yes to one that waits', async () => {
+    const one = await sentWith(['secret-1.txt', 'waits-2.txt']);
+    assert.deepEqual([one.tray.stage('main'), awaited(one)], ['secret', []]);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), awaited(one)], ['yes', ['waits-2.txt']]);
+    // Another comes in with a secret meanwhile, and is taken out: that's what's told of, not the one that waits.
+    one.tell({ kind: 'file_in', chat_id: 'local', message_id: 'file-7', name: 'k.txt', placed_as: '0007-k.txt', bytes: 3, holds_secret: true });
+    one.files.push('0007-k.txt');
+    await flush();
+    assert.equal(one.tray.stage('main'), 'secret');
+    one.tray.anyway();
+    await flush();
+    assert.equal(one.tray.stage('main'), 'yes');
+    one.settle(one.waits[0], true);
+    await flush();
+    assert.equal(one.order.at(-1), 'message Read it');
 });

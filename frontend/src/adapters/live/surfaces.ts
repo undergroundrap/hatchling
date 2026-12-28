@@ -115,6 +115,7 @@ export class Surfaces {
             case 'confirmation_closed':
             case 'attachment':
             case 'file_in':
+            case 'file_held':
             case 'file_offered':
             case 'folder_offered':
             case 'file_withheld':

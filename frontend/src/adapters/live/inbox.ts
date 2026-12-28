@@ -9,12 +9,16 @@
 import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
-import type { FileSend, FileWord, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
+import type { FileSend, FileWord, GivenFile, InboxPort, InboxState, WaitingFile } from '../../session/inbox.js';
 import { isInboxName, isStoppable } from '../../session/inbox.js';
 import { MAIN_CHAT, appChat, wireChat } from './chat-id.js';
 /** A file the broker put in the inbox, as the stream says. */
 export type FileIn = Extract<UiEventBody, {
     kind: 'file_in';
+}>;
+/** A file that waits for the owner's yes, or no longer does, as the stream says. */
+export type FileHeld = Extract<UiEventBody, {
+    kind: 'file_held';
 }>;
 /** The most bytes a file given to the agent may hold: the inbox's bound. */
 export const FILE_IN_BYTES = 8 * 1024 * 1024;
@@ -121,6 +125,41 @@ const NOT_REMOVED: Readonly<Record<Refusal, string>> = {
     unavailable: 'Hatchling couldn’t remove it.',
     not_connected: 'Not connected.',
 };
+/** Why the owner's answer for a file wasn't taken, by the API's refusal. */
+const NOT_ANSWERED: Readonly<Record<Refusal, string>> = {
+    not_granted: 'This connection may not answer for files.',
+    bad_request: UNEXPECTED,
+    unavailable: 'Hatchling couldn’t do that now.',
+    not_connected: 'Not connected.',
+};
+const STILL_WAITS = 'The file still waits for your answer, and the agent can’t reach it.';
+const NOT_HEARD = 'Not confirmed: Hatchling didn’t say what came of your answer. The Library, under Given to the agent, lists what waits and what the agent has.';
+/** Why it wasn't taken, by the broker's: none where it doesn't say what became of the file. */
+function notAnswered(reason: FileInRefusal): string | null {
+    switch (reason.refusal) {
+        case 'refused':
+            return `${sentence(reason.said)}. ${STILL_WAITS}`;
+        case 'no_room':
+            return `The agent’s computer isn’t on, so it can’t take a file. ${STILL_WAITS}`;
+        case 'busy':
+            return `Another file is being given to Hatchling. Try again when it’s done. ${STILL_WAITS}`;
+        case 'too_large':
+        case 'out_of_step':
+            return `${UNEXPECTED} ${STILL_WAITS}`;
+        case 'unknown_upload':
+        case 'unknown':
+            return null;
+    }
+}
+/** A file that waits, or did, as kept here. */
+type Waiter = Omit<WaitingFile, 'state' | 'answering'> & {
+    readonly state: Exclude<WaitingFile['state'], 'over'>;
+    readonly answering: boolean | null;
+    /** The broker took the yes: the file's own event says it's in. */
+    readonly isGiven: boolean;
+    /** Reads of the list begun before this was known of it. */
+    readonly after: number;
+};
 /** A file given, as kept here: by the inbox read it was first known before. */
 type Kept = GivenFile & {
     /** Reads of the list begun before this file was known. */
@@ -147,6 +186,13 @@ export class LiveInbox implements InboxPort {
     /** The message that says each file was put, by its send. */
     readonly #placed = new Map<string, string>();
     readonly #given = new Map<string, Kept>();
+    /** The files that wait for the owner's yes, or did and never got in, by their message. */
+    readonly #waiters = new Map<string, Waiter>();
+    /** Those the last list held, the oldest first, and how many more it couldn't read. */
+    #listing: readonly string[] = [];
+    #unread = 0;
+    /** The last yes said, once it's answered. */
+    #yes: Promise<unknown> = Promise.resolve();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
     /** Times the connection opened. */
@@ -226,7 +272,96 @@ export class LiveInbox implements InboxPort {
             return undefined;
         const state = this.#state;
         const gone = state.kind === 'read' && this.#listed > kept.after && !state.files.some(file => file.name === kept.placedAs);
-        return { name: kept.name, placedAs: kept.placedAs, bytes: kept.bytes, holdsSecret: kept.holdsSecret, removed: kept.removed || gone };
+        return { name: kept.name, placedAs: kept.placedAs, bytes: kept.bytes, holdsSecret: kept.holdsSecret, ...(this.#allowed.has(messageId) ? { hasYes: true } : {}), removed: kept.removed || gone };
+    }
+    waiting(): readonly WaitingFile[] {
+        const all = [...this.#waiters.values()].map(kept => this.#shown(kept)).filter(file => file.state === 'waits');
+        const place = (file: WaitingFile): number => this.#listing.includes(file.id) ? this.#listing.indexOf(file.id) : this.#listing.length;
+        return all.sort((a, b) => place(a) - place(b));
+    }
+    waitingUnread(): number {
+        return this.#unread;
+    }
+    held(messageId: string): WaitingFile | undefined {
+        const kept = this.#waiters.get(messageId);
+        return kept === undefined ? undefined : this.#shown(kept);
+    }
+    /** What's known of a file that waits, or did, now. */
+    #shown(kept: Waiter): WaitingFile {
+        const { id, chatId, name, bytes, state } = kept;
+        // A list asked for since what was last heard of it, once what was missed is in: it says whether the file waits.
+        const isListed = this.#state.kind === 'read' && this.#listed > kept.after && this.caughtUp();
+        const isGone = isListed && state === 'waits' && !this.#listing.includes(id) && (kept.answering === null || kept.isGiven);
+        return { id, chatId, name, bytes, state: !isGone ? state : kept.isGiven ? 'unconfirmed' : 'over', answering: isGone || (kept.isGiven && isListed) ? null : kept.answering };
+    }
+    async answer(messageId: string, give: boolean): Promise<CommandResult> {
+        const before = this.held(messageId);
+        if (before?.state !== 'waits')
+            return { ok: false, message: 'That file no longer waits for you.' };
+        if (before.answering !== null)
+            return { ok: false, message: 'Your answer is on its way already.' };
+        this.#hear(messageId, { answering: give, isGiven: false });
+        this.#changed();
+        const ask = (): Promise<Reply> => this.#client.request(this.#nextId(), { action: 'answer_file', upload_id: messageId, give });
+        // One file is put at a time: a yes waits for the one before it to be answered.
+        const asked = give ? this.#yes.then(ask) : ask();
+        if (give)
+            this.#yes = asked;
+        // A yes may wait its turn at the agent's disk, as a file's end does.
+        const reply = await within(asked, give ? this.#waits.end : this.#waits.step);
+        if (reply !== 'late')
+            return this.#answeredFor(messageId, give, reply);
+        void asked.then(late => this.#answeredFor(messageId, give, late));
+        return { ok: false, message: NOT_HEARD };
+    }
+    /** What `reply` says of the owner's answer for that file. */
+    #answeredFor(messageId: string, give: boolean, reply: Reply): CommandResult {
+        const result = reply.kind === 'answered' ? reply.result : null;
+        const isDone = result?.result === 'file_answered' && result.upload_id === messageId && result.give === give;
+        if (isDone && give)
+            this.#hear(messageId, { isGiven: true });
+        else
+            this.#hear(messageId, { answering: null, ...(isDone ? { state: 'let_go' } : {}) });
+        this.#changed();
+        // Whatever was said: the list has it, or not.
+        void this.refresh();
+        if (isDone)
+            return { ok: true, message: give ? 'It’s in the agent’s inbox now.' : 'The agent wasn’t given it. Hatchling’s copy is deleted.' };
+        if (result === null)
+            return { ok: false, message: reply.kind === 'unsent' ? `Not connected. ${STILL_WAITS}` : NOT_HEARD };
+        if (result.result === 'refused')
+            return { ok: false, message: `${NOT_ANSWERED[result.reason]} ${STILL_WAITS}` };
+        if (result.result !== 'file_in_refused')
+            return { ok: false, message: NOT_HEARD };
+        const why = notAnswered(result.reason);
+        return { ok: false, message: why ?? (result.reason.refusal === 'unknown' ? NOT_HEARD : 'That file no longer waits for you. The Library, under Given to the agent, lists what the agent has.') };
+    }
+    /** Something was heard of a file that waits, unless it's in since. */
+    #hear(messageId: string, heard: Partial<Waiter>): void {
+        const known = this.#waiters.get(messageId);
+        if (known !== undefined)
+            this.#waiters.set(messageId, { ...known, after: this.#reads, ...heard });
+    }
+    /** The file waits, as far as is known: what became of it since, if anything did, is kept. */
+    #hold(file: Pick<Waiter, 'id' | 'chatId' | 'name' | 'bytes'>, after: number): void {
+        if (!this.#waiters.has(file.id) && !this.#given.has(file.id))
+            this.#waiters.set(file.id, { ...file, state: 'waits', answering: null, isGiven: false, after });
+    }
+    /** The stream's word that a file waits for the owner's yes, or no longer does and isn't in: a send not confirmed is settled by it. */
+    observeHeld(event: FileHeld): void {
+        const id = event.message_id;
+        this.#hold({ id, chatId: appChat(event.chat_id), name: event.name, bytes: event.bytes }, this.#reads);
+        if (event.state !== 'waits')
+            this.#hear(id, { state: event.state, answering: null });
+        this.#settle(id);
+        void this.refresh();
+    }
+    /** The send of the file `messageId` is over: that message says what came of it. */
+    #settle(messageId: string): void {
+        for (const send of this.#sends)
+            if (send.uploadId === messageId)
+                this.#placed.set(send.id, messageId);
+        this.#sends = this.#sends.filter(send => send.uploadId !== messageId);
     }
     current(): InboxState {
         return this.#state;
@@ -265,7 +400,7 @@ export class LiveInbox implements InboxPort {
     }
     async tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord> {
         // The message's id is the one the broker gave the file as it was begun: no other file's, whatever its name.
-        const asked = this.#client.request(this.#nextId(), { action: 'tell_of_file', upload_id: messageId });
+        const asked = this.#client.request(this.#nextId(), { action: 'answer_file', upload_id: messageId, give: true });
         const reply = await within(asked, this.#waits.step);
         if (reply !== 'late')
             return this.#word(messageId, reply);
@@ -277,7 +412,7 @@ export class LiveInbox implements InboxPort {
         if (reply.kind !== 'answered')
             return 'lost';
         const { result } = reply;
-        const isTold = result.result === 'told_of_file' && result.upload_id === messageId;
+        const isTold = result.result === 'file_answered' && result.upload_id === messageId && result.give;
         if (!isTold && !(result.result === 'file_in_refused' && result.reason.refusal === 'unknown_upload'))
             return 'failed';
         this.#allowed.add(messageId);
@@ -297,11 +432,11 @@ export class LiveInbox implements InboxPort {
         if (!this.#heard.has(event.message_id))
             this.#untold.set(event.message_id, appChat(event.chat_id));
         this.#heard.add(event.message_id);
+        // One that waited is in by the owner's yes, here or elsewhere: they aren't asked again.
+        if (this.#waiters.delete(event.message_id))
+            this.#allowed.add(event.message_id);
         this.#keep(event.message_id, { name: event.name, placedAs: event.placed_as, bytes: event.bytes, holdsSecret: event.holds_secret, removed: false });
-        for (const send of this.#sends)
-            if (send.uploadId === event.message_id)
-                this.#placed.set(send.id, event.message_id);
-        this.#sends = this.#sends.filter(send => send.uploadId !== event.message_id);
+        this.#settle(event.message_id);
         void this.refresh();
     }
     #keep(messageId: string, file: GivenFile): void {
@@ -335,6 +470,14 @@ export class LiveInbox implements InboxPort {
             this.#state = { kind: 'read', files: reply.result.files.filter(file => isInboxName(file.name)).map(file => ({ name: file.name, bytes: file.bytes })) };
             this.#listed = read;
             this.#fresh = true;
+            // The list doesn't say the chat: files are given in the main one alone.
+            const waiting = reply.result.waiting ?? [];
+            this.#listing = waiting.map(file => file.upload_id);
+            this.#unread = reply.result.waiting_unread ?? 0;
+            for (const file of waiting) {
+                this.#hold({ id: file.upload_id, chatId: MAIN_CHAT, name: file.name, bytes: file.bytes }, read);
+                this.#settle(file.upload_id);
+            }
         }
         else if (reply.result.result === 'file_in_refused' && reply.result.reason.refusal === 'no_room')
             this.#state = { kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' };
@@ -447,9 +590,20 @@ export class LiveInbox implements InboxPort {
             void this.refresh();
             return null;
         }
+        // It waits for the owner's yes, where the agent can't reach it: not put, and not refused.
+        if (result.result === 'file_in_waits' && result.file.upload_id === uploadId) {
+            const file = result.file;
+            this.#hold({ id: uploadId, chatId: send.chatId, name: file.name, bytes: file.bytes }, this.#reads);
+            this.#placed.set(send.id, uploadId);
+            void this.refresh();
+            return null;
+        }
         // Refused before the broker took it, or by the inbox in its words: not put.
-        if (result.result === 'refused' || (result.result === 'file_in_refused' && result.reason.refusal !== 'unknown'))
-            return this.#answered(result, refused);
+        if (result.result === 'refused' || (result.result === 'file_in_refused' && result.reason.refusal !== 'unknown')) {
+            // On a full disk one that was refused may wait all the same: the list says.
+            void this.refresh();
+            return { ...this.#answered(result, refused), uploadId };
+        }
         return unknown;
     }
     /** Asks `action` within `ms`: its answer, or why there was none. */

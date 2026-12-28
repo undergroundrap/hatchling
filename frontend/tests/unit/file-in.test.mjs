@@ -31,14 +31,19 @@ class FakeElement extends FakeNode {
     replaceChildren(...nodes) { this.childNodes = nodes.map(node => typeof node === 'string' ? new FakeText(node) : node); }
     focus() { this.focused++; }
     remove() { }
+    get children() { return this.childNodes.filter(node => node instanceof FakeElement); }
+    contains(node) { return node === this || this.children.some(child => child.contains(node)); }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0 }; }
 }
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.window = { innerWidth: 1280 };
 const messageBox = new FakeElement('textarea');
-globalThis.document = { querySelector: () => null, getElementById: id => id === 'message-input' ? messageBox : null, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [], getElementById: id => id === 'message-input' ? messageBox : null, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
 const { FileTray } = await import('../../dist/app/features/chat/file-tray.js');
 const { addFiles, fileTray, givenFileCard, givenFileDetail, offersFiles, pickFiles, takesFiles, waitingMessage, wordlessNote } = await import('../../dist/app/features/chat/file-in.js');
+const { otherWaiting } = await import('../../dist/app/features/chat/file-waits.js');
+const { inboxSummary } = await import('../../dist/app/features/library/live-inbox.js');
 const { WaitingCards } = await import('../../dist/app/features/approvals/waiting.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const { streamEvent } = await import('../../dist/app/features/chat/stream-event.js');
@@ -69,6 +74,8 @@ function stand(overrides = {}) {
         retry: id => asked.push(['retry', id]),
         dismiss: id => asked.push(['dismiss', id]),
         given: () => undefined,
+        waiting: () => [], waitingUnread: () => 0, held: () => undefined,
+        answer: (id, give) => { asked.push(['answer', id, give]); return Promise.resolve({ ok: true, message: give ? 'It’s in the agent’s inbox now.' : 'The agent wasn’t given it. Hatchling’s copy is deleted.' }); },
         untold: () => [], mayWork: () => false, caughtUp: () => true, missed: () => null, guard() { },
         tell: id => { asked.push(['tell', id]); return Promise.resolve('told'); },
         current: () => ({ kind: 'unread' }),
@@ -463,4 +470,130 @@ test('a chat notice shows each hidden character in it as its code point: a memor
     const shown = text(streamEvent(ctx, { id: 'n', kind: 'notice', role: 'agent', text: `Remembered: “bus${String.fromCodePoint(0x200b)}”.`, evidenceId: null }));
     assert.match(shown, /Remembered: “bus⟨U\+200B⟩”\./u);
     assert.ok(![...shown].some(character => character.codePointAt(0) === 0x200b));
+});
+/** A file that waits for the owner's yes, as the app has it. */
+const waiter = (fields = {}) => ({ id: 'file-1', chatId: 'main', name: 'key\u202e.txt', bytes: 2048, state: 'waits', answering: null, ...fields });
+const WHY = 'It has one of your saved secrets in it, or couldn’t be checked. Yes puts it in the agent’s inbox, where the agent may read it, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copy; your own file stays as it is. With no answer, it’s kept for at least seven days.';
+const WHY_ALL = 'Each has one of your saved secrets in it, or couldn’t be checked. Yes puts them in the agent’s inbox, where the agent may read them, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copies; your own files stay as they are. With no answer, they’re kept for at least seven days.';
+const labels = node => all(node, 'button').map(text);
+const lines = node => all(node, 'p').map(text);
+const NOTICE = { id: 'file-1', kind: 'notice', role: 'agent', text: '' };
+test('the chat’s card of a file that waits says first that it’s out of reach, then what each answer does', async () => {
+    const inbox = stand({ held: id => id === 'file-1' ? waiter() : undefined });
+    const ctx = context(inbox);
+    const card = givenFileCard(ctx, NOTICE);
+    assert.deepEqual(lines(card), [`Waiting for your yes. The agent can’t reach it until then. ${WHY}`]);
+    assert.equal(card.attributes.get('aria-label'), 'key⟨U+202E⟩.txt, waiting for your yes');
+    assert.ok(!text(card).includes('\u202e'), 'nothing in its name is hidden');
+    assert.match(text(card), /TXT · 2 KB/u);
+    assert.deepEqual(labels(card), ['Give it to the agent', 'Don’t give it']);
+    buttonNamed(card, 'Give it to the agent').fire('click');
+    buttonNamed(card, 'Don’t give it').fire('click');
+    await flush();
+    assert.deepEqual(inbox.asked, [['answer', 'file-1', true], ['answer', 'file-1', false]]);
+    assert.deepEqual(ctx.shown.toasts, [['It’s in the agent’s inbox now.', false], ['The agent wasn’t given it. Hatchling’s copy is deleted.', false]]);
+    assert.equal(givenFileCard(ctx, { ...NOTICE, id: 'file-2' }), null);
+});
+test('its card says what became of it, and offers no answer once there’s nothing to answer', () => {
+    for (const [fields, says, offers] of [
+        [{ answering: true }, 'Giving it to the agent…', []],
+        [{ answering: false }, 'Deleting Hatchling’s copy…', []],
+        [{ state: 'let_go' }, 'Not given to the agent. Hatchling’s copy is deleted.', []],
+        [{ state: 'unconfirmed' }, 'You said yes, and it isn’t known whether the agent got it. Look in its inbox', ['Look in its inbox']],
+        [{ state: 'over' }, 'It no longer waits for you, and what became of it isn’t known here. Look in its inbox', ['Look in its inbox']],
+    ]) {
+        const ctx = context(stand({ held: () => waiter({ name: 'key', ...fields }) }));
+        const card = givenFileCard(ctx, NOTICE);
+        assert.deepEqual([lines(card), labels(card)], [[says], offers]);
+        assert.equal(card.attributes.get('aria-label'), fields.state === undefined ? 'key, waiting for your yes' : 'key');
+        if (offers.length > 0) {
+            buttonNamed(card, 'Look in its inbox').fire('click');
+            assert.deepEqual(ctx.shown.went, [['library', 'inbox']]);
+        }
+    }
+});
+/** An app whose message waits for a yes to `files`, by its tray. */
+function asking(files, answer = undefined) {
+    const inbox = stand({ held: id => files.find(file => file.id === id), waiting: () => files.filter(file => file.state === 'waits'), placed: id => id.replace('send', 'file'), give: () => `send-${++given}`, ...(answer === undefined ? {} : { answer }) });
+    let given = 0;
+    const { ctx, tray } = trayed(inbox);
+    ctx.ui.draft = 'Read it';
+    tray.add('main', files.map(file => new File(['a'], file.name)));
+    tray.send('main', 'Read it');
+    return { ctx, tray, inbox };
+}
+test('above the message box: one yes for all the files, a no for each, going without them, or not yet', async () => {
+    const files = [waiter({ name: 'key.txt' }), waiter({ id: 'file-2', name: 'b.txt' }), waiter({ id: 'file-3', name: 'key.txt' })];
+    const { ctx, tray, inbox } = asking(files);
+    assert.equal(tray.stage('main'), 'yes');
+    const { note, presses } = drawn(ctx);
+    assert.equal(words(find(note, element => element.tagName === 'p')), `key.txt, b.txt, key.txt wait for your yes, and so does your message. The agent can’t reach them until then. ${WHY_ALL}`);
+    assert.deepEqual(presses, ['Give them to the agent', 'Don’t give key.txt, 1 of 2', 'Don’t give b.txt', 'Don’t give key.txt, 2 of 2', 'Send without it', 'Don’t send yet']);
+    assert.match(note.attributes.get('class'), / attention$/u);
+    // What the answers do is said once on the screen: on its card in the chat only when it isn't said here.
+    assert.deepEqual(lines(givenFileCard(ctx, NOTICE)), ['Waiting for your yes. The agent can’t reach it until then.']);
+    buttonNamed(note, 'Give them to the agent').fire('click');
+    await flush();
+    assert.deepEqual(inbox.asked.filter(([what]) => what === 'answer'), [['answer', 'file-1', true], ['answer', 'file-2', true], ['answer', 'file-3', true]]);
+    assert.deepEqual(ctx.shown.toasts, [['They’re in the agent’s inbox now.', false]], 'said once');
+    buttonNamed(drawn(ctx).note, 'Don’t give b.txt').fire('click');
+    assert.deepEqual(inbox.asked.at(-1), ['answer', 'file-2', false]);
+    // While it's done nothing is asked, and then it's said where the message is.
+    files.forEach((file, at) => { files[at] = { ...file, answering: true }; });
+    assert.deepEqual([words(drawn(ctx).note), drawn(ctx).presses], ['Giving the agent your files. Your message goes after.Don’t send yet', ['Don’t send yet']]);
+    assert.equal(waitingMessage(ctx), null);
+    files.splice(0, 2);
+    files[0] = { ...files[0], answering: false };
+    assert.match(words(drawn(ctx).note), /^Deleting Hatchling’s copy of your file\./u);
+    files[0] = { ...files[0], answering: null };
+    assert.deepEqual(drawn(ctx).presses, ['Give it to the agent', 'Don’t give it', 'Send without it', 'Don’t send yet']);
+    buttonNamed(drawn(ctx).note, 'Send without it').fire('click');
+    assert.deepEqual([inbox.asked.at(-1), tray.stage('main')], [['message', 'main', 'Read it'], null]);
+});
+test('of several, the first answer that wasn’t taken is what’s told', async () => {
+    const { ctx } = asking([waiter(), waiter({ id: 'file-2' })], id => Promise.resolve({ ok: id === 'file-1', message: id }));
+    buttonNamed(drawn(ctx).note, 'Give them to the agent').fire('click');
+    await flush();
+    assert.deepEqual(ctx.shown.toasts, [['file-2', true]]);
+});
+test('the message that waits, and each other file that does, is told of once wherever what needs the owner is', () => {
+    const files = [waiter({ name: 'key.txt' })];
+    const { ctx, tray } = asking(files);
+    assert.deepEqual(waitingMessage(ctx), { id: 'files-main', chatId: 'main', title: 'Your message waits for your yes to a file', detail: `key.txt waits for your yes, and so does your message. The agent can’t reach it until then. ${WHY}` });
+    files.push(waiter({ id: 'file-8', name: 'old.txt' }), waiter({ id: 'file-9', answering: true }));
+    assert.deepEqual(otherWaiting(ctx).map(file => file.id), ['file-8'], 'not the one asked about, nor the one answered for');
+    Object.assign(ctx, { approvals: { pending: () => [] }, state: { mode: 'live', chats: [], purchases: [], browserTasks: [], messages: [] } });
+    ctx.ui.route = 'chat';
+    const region = new WaitingCards(), heard = [];
+    region.root.append = node => { heard.push(text(node)); };
+    region.say(ctx);
+    assert.deepEqual(heard, [`Your message waits for your yes to a file. key.txt waits for your yes, and so does your message. The agent can’t reach it until then. ${WHY}`, `A file waits for your yes. old.txt: the agent can’t reach it until you say yes. ${WHY}`]);
+    tray.hold();
+    assert.deepEqual(otherWaiting(ctx).map(file => file.id), ['file-1', 'file-8']);
+    assert.deepEqual(otherWaiting({ inbox: undefined, tray: undefined }), []);
+});
+test('the Library shows the files that wait first, whatever its search or its list says, and Settings how many', () => {
+    const files = [waiter({ name: 'key.txt' }), waiter({ id: 'file-2', name: 'b.txt', answering: true })];
+    const shown = (state, ui = {}, unread = 0) => {
+        const inbox = stand({ current: () => state, waiting: () => files, waitingUnread: () => unread });
+        const ctx = context(inbox);
+        Object.assign(ctx.ui, { libraryFilter: 'inbox', libraryLayout: 'grid', navSearch: '', ...ui });
+        return { root: renderLibrary(ctx), inbox };
+    };
+    for (const [state, ui, more] of [[{ kind: 'read', files: FILES }, { navSearch: 'none such' }, /No file here matches/u], [{ kind: 'failed', detail: 'It’s off.' }, {}, /It’s off\./u], [{ kind: 'read', files: [] }, {}, /No files\./u]]) {
+        const { root } = shown(state, ui);
+        const section = find(root, element => element.attributes.get('aria-label') === 'Files waiting for your yes');
+        assert.deepEqual([text(find(section, element => element.tagName === 'h2')), lines(section)], ['Waiting for your yes', [WHY_ALL, 'Waiting for your yes. The agent can’t reach it until then.', 'Giving it to the agent…']]);
+        assert.deepEqual(labels(section), ['Give it to the agent', 'Don’t give it']);
+        assert.ok(cards(root)[0].attributes.get('id') === 'waiting-file-1-in-library', 'the keyboard is led to it');
+        assert.match(text(root), more);
+        assert.doesNotMatch(text(root), /Nothing yet/u);
+    }
+    const { root, inbox } = shown({ kind: 'read', files: FILES }, {}, 1);
+    assert.match(text(root), /One more file waits that Hatchling can’t read now\. The agent can’t reach it either\./u);
+    assert.equal(inboxSummary(inbox), '2 files, 2 KB. 3 files wait for your yes, out of the agent’s reach.');
+    files.length = 0;
+    assert.match(text(shown({ kind: 'read', files: FILES }, {}, 2).root), /Waiting for your yes2 more files wait that Hatchling can’t read now\. The agent can’t reach them either\./u);
+    assert.equal(inboxSummary(shown({ kind: 'unread' }, {}, 1).inbox), 'Reading the agent’s inbox… 1 file waits for your yes, out of the agent’s reach.');
+    assert.equal(find(shown({ kind: 'read', files: FILES }).root, element => element.attributes.get('aria-label') === 'Files waiting for your yes'), undefined);
 });

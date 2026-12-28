@@ -15,6 +15,7 @@ import { revealedText, revealedValue } from '../approvals/fields.js';
 import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
+import { waitingAnswers, waitingCard, yesWords } from './file-waits.js';
 import { extensionLabel } from './message-actions.js';
 import { homeChat } from './side-chats.js';
 import { withCommands } from '../../components/commands.js';
@@ -113,6 +114,8 @@ const STOPPED: Readonly<Record<TrayStop, string>> = {
     removed: 'The file is out of the agent’s inbox. Your message hasn’t been sent.',
     dismissed: 'You took the file away, so your message hasn’t been sent. It’s still here.',
     asked: 'Your message hasn’t been sent, and is still here. Answer the question above the message box first.',
+    ungiven: 'The agent wasn’t given the file, so your message hasn’t been sent. It’s still here.',
+    unconfirmed: 'It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.',
     blocked: 'Your message can’t be sent right now. It’s still here.',
 };
 /** How long the broker's word that the agent is at work may be behind its word that it took a message. */
@@ -124,7 +127,7 @@ const COMING_MS = 5000;
  * broker said since may never come, as when the connection was lost.
  */
 function isComing(app: Pick<AppContext, 'state' | 'delivery'>, inbox: InboxPort, chatId: string): boolean {
-    const said = app.state.messages.filter(message => message.chatId === chatId && ['text', 'notice', 'error', 'attachment'].includes(message.kind) && inbox.given(message.id) === undefined && !message.id.endsWith(SECRET_SUFFIX));
+    const said = app.state.messages.filter(message => message.chatId === chatId && ['text', 'notice', 'error', 'attachment'].includes(message.kind) && inbox.given(message.id) === undefined && inbox.held(message.id) === undefined && !message.id.endsWith(SECRET_SUFFIX));
     return app.delivery.entries(chatId).some(item => item.phase === 'sending' || (item.phase === 'accepted' && item.messageId !== null && Date.now() - (item.acceptedAt ?? 0) < COMING_MS && (said.at(-1)?.id === item.messageId || !said.some(message => message.id === item.messageId))));
 }
 /** Why something that starts the agent isn't done now, in the owner's words. */
@@ -191,7 +194,11 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
                 app.call?.dismiss();
         },
         asks: chatId => {
-            if (app.ui.route !== 'chat' || app.ui.chatId !== chatId)
+            if (app.ui.route === 'chat' && app.ui.chatId === chatId)
+                return;
+            if (tray.stage(chatId) === 'yes')
+                app.toast(`${YES_TITLE}, in ${homeChat(app)}. The agent can’t reach the file until then.`, true);
+            else
                 app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in ${homeChat(app)}: a file in the agent’s inbox may hold a secret.`, true);
         },
         worded: (word, isAsked) => app.toast(word === 'gone' ? NOT_KEPT_BACK : `${UNWORDED[word]}${isAsked ? `, so nothing has gone. The question is in ${homeChat(app)} again.` : '.'}`, true),
@@ -221,12 +228,20 @@ function stageWords(tray: FileTray, chatId: string): string {
             return `Giving Hatchling your ${files}.${hasWords ? ' Your message goes after.' : ''}`;
         case 'telling':
             return `Letting Hatchling know of what you allowed.${hasWords ? ' Your message goes after.' : ''}`;
+        case 'yes': {
+            // Asked for till each is answered; then said once.
+            const awaited = tray.awaiting(chatId);
+            const isGiving = awaited.some(file => file.answering === true);
+            return awaited.some(file => file.answering === null) ? '' : isGiving ? `Giving the agent your ${many(awaited.length, 'file', 'files')}. Your message goes after.` : 'Deleting Hatchling’s copy of your file.';
+        }
         case 'answer':
             return `Your ${files} ${many(count, 'is', 'are')} in. Your message waits until Hatchling has finished what it’s doing, so it’s told of ${many(count, 'the file', 'the files')} with it. Sent now, it isn’t told until the message after.`;
         default:
             return '';
     }
 }
+/** What a message that waits for the owner's yes to a file is called. */
+const YES_TITLE = 'Your message waits for your yes to a file';
 /** How the question is said, by what waits for the answer. */
 const ASKED: Readonly<Record<TrayAsker, {
     readonly title: string;
@@ -262,6 +277,9 @@ export interface WaitingMessage {
 /** What waits for the owner's word, if something does: for the pages that say what needs them. */
 export function waitingMessage(ctx: Pick<AppContext, 'tray'>): WaitingMessage | null {
     const chatId = ctx.tray?.chatId ?? null;
+    const awaited = chatId === null ? [] : ctx.tray?.awaiting(chatId).filter(file => file.answering === null) ?? [];
+    if (chatId !== null && awaited.length > 0)
+        return { id: `files-${chatId}`, chatId, title: YES_TITLE, detail: `${awaited.map(file => file.name).join(', ')} ${yesWords(awaited)}` };
     const asker = chatId === null ? null : ctx.tray?.asker(chatId) ?? null;
     if (ctx.tray === undefined || chatId === null || asker === null)
         return null;
@@ -302,6 +320,7 @@ function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement
         presses.push(node);
     };
     let words: (string | HTMLElement)[] = [];
+    let answers: HTMLElement | null = null;
     const stage = tray.stage(chatId);
     switch (stage) {
         case 'connection':
@@ -322,6 +341,18 @@ function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement
                 press('Not now', 'hold-message', () => tray.hold());
             break;
         }
+        case 'yes': {
+            const awaited = tray.awaiting(chatId).filter(file => file.answering === null);
+            if (awaited.length === 0) {
+                words = [stageWords(tray, chatId)];
+                break;
+            }
+            words = [...awaited.flatMap((file, at) => [at === 0 ? '' : ', ', named(file.name)]), ` ${yesWords(awaited)}`];
+            press('Send without it', 'send-without', () => tray.without());
+            press('Don’t send yet', 'hold-message', () => tray.hold());
+            answers = waitingAnswers(ctx, port, awaited, 'chat', presses.splice(0));
+            break;
+        }
         case 'answer':
             words = [stageWords(tray, chatId)];
             press('Send now', 'send-now', () => tray.now());
@@ -335,9 +366,9 @@ function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement
         }
     }
     // One in the outbox is edited or removed there.
-    if (tray.holdsBox(chatId))
+    if (tray.holdsBox(chatId) && answers === null)
         press('Don’t send yet', 'hold-message', () => tray.hold());
-    return h('div', { class: `file-tray-note${stage === null || stage === 'secret' ? ' attention' : ''}`, id: TRAY_NOTE_ID, tabindex: -1 }, h('p', {}, ...words), presses.length === 0 ? null : h('div', { class: 'file-tray-presses' }, ...presses));
+    return h('div', { class: `file-tray-note${stage === null || stage === 'secret' || answers !== null ? ' attention' : ''}`, id: TRAY_NOTE_ID, tabindex: -1 }, h('p', {}, ...words), answers, presses.length === 0 ? null : h('div', { class: 'file-tray-presses' }, ...presses));
 }
 /** The files beside the message in the chat open now, or on their way with it, and what's said of them. */
 export function fileTray(ctx: AppContext): HTMLElement[] {
@@ -390,11 +421,15 @@ export function removeFile(ctx: AppContext, port: InboxPort, placedAs: string): 
  * the owner's side, by their own name for it, inert, with its name in the
  * inbox, and taking it out again. It's where the broker put it, before the
  * message sent after it: which message it came with, the broker doesn't say.
+ * One that waits for the owner's yes, or did and isn't in, has its own card.
  * Nothing for any other message, or with no inbox to ask.
  */
 export function givenFileCard(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement | null {
     const port = ctx.inbox;
     const given = port === undefined ? undefined : givenBy(port, message);
+    const held = given === undefined ? port?.held(message.id) : undefined;
+    if (port !== undefined && held !== undefined)
+        return waitingCard(ctx, port, held, 'its-message', !ctx.tray?.awaiting(ctx.tray.chatId ?? '').some(file => file.id === held.id));
     if (port === undefined || given === undefined || given[1])
         return null;
     const [file] = given;

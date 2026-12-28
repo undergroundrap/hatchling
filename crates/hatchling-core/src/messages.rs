@@ -3861,8 +3861,8 @@ mod tests {
         assert!(serde_json::from_slice::<SessionResponse>(reply).is_err());
         // The owner's word on a file is no cell's to give (#612).
         for json in [
-            br#"{"action":"tell_of_file","upload_id":"file-1"}"#.as_slice(),
-            br#"{"kind":"tell_of_file","upload_id":"file-1"}"#,
+            br#"{"action":"answer_file","upload_id":"file-1","give":true}"#.as_slice(),
+            br#"{"kind":"answer_file","upload_id":"file-1","give":true}"#,
         ] {
             assert!(serde_json::from_slice::<SessionRequest>(json).is_err());
         }

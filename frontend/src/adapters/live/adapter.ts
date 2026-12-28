@@ -601,6 +601,10 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#chats.fileIn(body, event.ts);
                 this.#inbox.observe(body);
                 return undefined;
+            case 'file_held':
+                this.#chats.fileHeld(body, event.ts);
+                this.#inbox.observeHeld(body);
+                return undefined;
             case 'file_offered':
                 this.#chats.fileOffered(body, event.ts);
                 this.#agentFiles.observe(body);

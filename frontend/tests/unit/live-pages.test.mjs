@@ -562,13 +562,20 @@ test('what needs the owner is the same number on the page, on the way to it, and
     event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits', expires_at: '2026-12-20T10:00:00Z' });
     const ctx = contextOf(adapter);
     const having = (root, name, wanted) => elements(root).filter(element => wanted === undefined ? element.hasAttribute(name) : element.getAttribute(name) === wanted).length;
+    const inboxPage = () => {
+        ctx.ui.libraryFilter = 'inbox';
+        const drawn = PAGES.library(ctx);
+        ctx.ui.libraryFilter = 'all';
+        return drawn;
+    };
     const places = {
         approvals: ctx.approvals.pending().length,
         codes: ctx.state.browserTasks.filter(task => task.codeRequest !== undefined).length,
         schedule: having(PAGES.schedule(ctx), 'data-attention'),
         memory: having(PAGES.memory(ctx), 'data-review-state', 'waiting'),
+        files: having(inboxPage(), 'class', 'file-answers'),
     };
-    for (const place of ['approvals', 'schedule', 'memory'])
+    for (const place of ['approvals', 'schedule', 'memory', 'files'])
         assert.ok(places[place] > 0, `something waits in ${place}: ${JSON.stringify(places)}`);
     const wanted = Object.values(places).reduce((sum, count) => sum + count, 0);
     const page = PAGES.notifications(ctx);

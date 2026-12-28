@@ -66,11 +66,19 @@
 .message-row.user > .given-in { justify-items: end; max-width: min(100%, var(--user-bubble-width)); }
 .given-in .native-file-open { cursor: default; }
 .given-in > .given-file-detail { text-align: right; }
+/* The answers for a file that waits for the owner's yes. */
+.file-answers { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+.file-answers .button { min-height: 32px; padding: 0; font-size: var(--text-sm); }
+.given-in > .file-answers { justify-content: flex-end; }
+.waiting-files { display: grid; justify-items: start; gap: var(--space-3); margin-bottom: var(--space-6); }
+.waiting-files > :is(h2, p) { margin: 0; }
+.waiting-files .given-file-detail { text-align: left; }
+.waiting-files .file-answers { justify-content: flex-start; }
 .given-in > .given-file-detail .button { padding: 0; font-size: inherit; }
 /* Files held over the chat: where they may be let go. */
 .chat-view.is-dropping::after { content: attr(data-drop); position: absolute; inset: var(--space-3); z-index: 6; display: grid; place-items: center; padding: var(--space-4); border: 2px dashed var(--focus); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--text); font-size: var(--text-title); text-align: center; pointer-events: none; }
 @media (pointer: coarse) {
-  .code-block-bar .button, .given-press, .file-tray-presses .button, .file-tray-copy .button { min-height: var(--control-touch); }
+  .code-block-bar .button, .given-press, .file-tray-presses .button, .file-answers .button, .file-tray-copy .button { min-height: var(--control-touch); }
   .file-tray-card .icon-button { width: var(--control-touch); height: var(--control-touch); }
 }
 @media (max-width: 600px) {

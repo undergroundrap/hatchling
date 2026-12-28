@@ -67,9 +67,9 @@ pub use api::{ApiOutcome, ApiRequest, ApiToken};
 pub use call::{CALL_SOUND_BYTES, CallOver, CallRefusal, CallState, CallUpdate, HeardWords};
 pub use control::{Actor, Control, Handoff};
 pub use files::{
-    FILE_IN_BYTES, FILE_IN_NAME_BYTES, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
-    FileOffered, FileOutRefusal, FileWithheld, FolderEntry, FolderOffered, InboxFile, LibraryFile,
-    LibraryFolder, LibraryRemoved, LibraryStanding,
+    FILE_IN_BYTES, FILE_IN_NAME_BYTES, FILE_IN_PART_BYTES, FOLDER_PAGE, FileHeld, FileHeldState,
+    FileIn, FileInRefusal, FileOffered, FileOutRefusal, FileWithheld, FolderEntry, FolderOffered,
+    InboxFile, LibraryFile, LibraryFolder, LibraryRemoved, LibraryStanding, WaitingFile,
 };
 pub use runs::{
     CallSide, RunsOp, RunsResult, TRACE_CALLS_PAGE, TRACE_PART_BYTES, TracedCall, TracedRun,
@@ -205,8 +205,10 @@ pub use surfaces::{
 /// an answer was refused as `too_big` before; and the newest event the
 /// stream keeps for a connection, the welcome's `kept_to`. The action
 /// `change_schedule`, answered `schedule_change` (WO-076). The action
-/// `tell_of_file`, answered `told_of_file` (#612). `manage_grants`'s
-/// `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
+/// `answer_file`, the owner's yes or no to a file with a secret, answered
+/// `file_answered` (#612); a file that waits for it (#1525): the answer
+/// `file_in_waits`, the event `file_held` and the inbox's `waiting`.
+/// `manage_grants`'s `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
 /// `blocked_sites`, `blocks_full`, `not_a_site` and `store_shut`, and the
 /// refusal of the owner's input to a browser, `site_blocked` (WO-077). Side
 /// chats (WO-078), each with what it shares (WO-082): the action
@@ -484,6 +486,9 @@ pub enum UiEventBody {
     ArtifactListed(UiArtifact),
     /// The owner put a file in the Room's inbox (v5).
     FileIn(FileIn),
+    /// A file of the owner's waits for their yes, or no longer does (v50,
+    /// #1525).
+    FileHeld(FileHeld),
     /// The agent handed the owner a file, kept in the Library (v6).
     FileOffered(FileOffered),
     /// The agent tried to hand the owner a file, and it was withheld (v6).
@@ -3673,12 +3678,15 @@ pub enum UiAction {
         /// The file, as its beginning answered.
         upload_id: String,
     },
-    /// Have the agent told of a file that's in and holds a secret, or
-    /// couldn't be checked (v50): the owner's alone. Until then no run is
-    /// told of it. It's in the inbox all the same, where a run may find it.
-    TellOfFile {
+    /// The owner's answer for a file that holds a secret, or couldn't be
+    /// checked (v50): theirs alone. With a yes, a file that waits is put in
+    /// the inbox, and the next run that answers the owner is told of it; one
+    /// that's in already is told of. With a no, one that waits is deleted.
+    AnswerFile {
         /// The file, as its beginning answered: never its name.
         upload_id: String,
+        /// Whether the agent gets it.
+        give: bool,
     },
     /// Start a call in a chat (v50): the owner's alone, one at a time. It
     /// belongs to this connection, and ends with it.
@@ -4066,10 +4074,20 @@ pub enum UiActionResult {
         /// How the chat shows it.
         file: FileIn,
     },
-    /// The next run that answers the owner is told of the file (v50).
-    ToldOfFile {
+    /// The file is whole, and waits for the owner's yes (v50, #1525): it
+    /// isn't in the inbox.
+    FileInWaits {
+        /// It, as the inbox's list has it too.
+        file: WaitingFile,
+    },
+    /// The owner's answer was done as they said (v50): with a yes the file is
+    /// in the inbox, and the next run that answers them is told of it; with a
+    /// no Hatchling's copy is deleted.
+    FileAnswered {
         /// The file.
         upload_id: String,
+        /// Their answer.
+        give: bool,
     },
     /// The file wasn't taken in, the inbox wasn't listed or changed (v5),
     /// or no file by that id waits for the owner's word (v50).
@@ -4081,6 +4099,13 @@ pub enum UiActionResult {
     Inbox {
         /// Its files.
         files: Vec<InboxFile>,
+        /// The files that wait for the owner's yes (v50, #1525), the oldest
+        /// first. None of them is in the inbox.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waiting: Vec<WaitingFile>,
+        /// How many more wait that can't be read now.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        waiting_unread: u32,
     },
     /// The file was taken out of the Room's inbox (v5).
     InboxFileRemoved {
@@ -6219,10 +6244,11 @@ mod tests {
                 json!({"action": "end_file_in", "upload_id": "file-1"}),
             ),
             (
-                UiAction::TellOfFile {
+                UiAction::AnswerFile {
                     upload_id: s("file-1"),
+                    give: false,
                 },
-                json!({"action": "tell_of_file", "upload_id": "file-1"}),
+                json!({"action": "answer_file", "upload_id": "file-1", "give": false}),
             ),
             (UiAction::ListInbox {}, json!({"action": "list_inbox"})),
             (
@@ -6285,10 +6311,11 @@ mod tests {
                 json!({"result": "file_in_refused", "reason": {"refusal": "refused", "said": "full"}}),
             ),
             (
-                UiActionResult::ToldOfFile {
+                UiActionResult::FileAnswered {
                     upload_id: s("file-1"),
+                    give: true,
                 },
-                json!({"result": "told_of_file", "upload_id": "file-1"}),
+                json!({"result": "file_answered", "upload_id": "file-1", "give": true}),
             ),
             (
                 UiActionResult::FileInRefused {
@@ -6302,6 +6329,8 @@ mod tests {
                         name: s("0001-notes.txt"),
                         bytes: 3,
                     }],
+                    waiting: Vec::new(),
+                    waiting_unread: 0,
                 },
                 json!({"result": "inbox", "files": [{"name": "0001-notes.txt", "bytes": 3}]}),
             ),
@@ -6322,6 +6351,48 @@ mod tests {
         // A part's bytes fit one frame as base64, with room for the rest.
         let part = usize::try_from(FILE_IN_PART_BYTES).unwrap();
         assert!(part.div_ceil(3) * 4 + 1024 < crate::framing::MAX_FRAME_BYTES);
+    }
+
+    /// A file that waits for the owner's yes is said to wait, by words that a
+    /// client of a file that's in can't take for one (v50, #1525): another
+    /// answer, another event, a list of its own, and no name in an inbox.
+    #[test]
+    fn a_file_that_waits_is_never_told_as_one_that_is_in() {
+        let file = WaitingFile {
+            upload_id: s("file-1"),
+            name: s("key.txt"),
+            bytes: 3,
+            since: 5,
+        };
+        let shown = json!({"upload_id": "file-1", "name": "key.txt", "bytes": 3, "since": 5});
+        let waits = UiActionResult::FileInWaits { file: file.clone() };
+        pinned(&waits, &json!({"result": "file_in_waits", "file": shown}));
+        let listed = UiActionResult::Inbox {
+            files: Vec::new(),
+            waiting: vec![file],
+            waiting_unread: 2,
+        };
+        pinned(
+            &listed,
+            &json!({"result": "inbox", "files": [], "waiting": [shown], "waiting_unread": 2}),
+        );
+        for (state, word) in [
+            (FileHeldState::Waits, "waits"),
+            (FileHeldState::LetGo, "let_go"),
+            (FileHeldState::Unconfirmed, "unconfirmed"),
+        ] {
+            let held = UiEventBody::FileHeld(FileHeld {
+                chat_id: s("local"),
+                message_id: s("file-1"),
+                name: s("key.txt"),
+                bytes: 3,
+                since: 5,
+                state,
+            });
+            let wire = json!({"kind": "file_held", "chat_id": "local", "message_id": "file-1", "name": "key.txt", "bytes": 3, "since": 5, "state": word});
+            pinned(&held, &wire);
+            assert!(serde_json::from_value::<FileIn>(wire).is_err());
+        }
     }
 
     #[test]

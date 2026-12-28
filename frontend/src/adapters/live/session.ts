@@ -143,7 +143,8 @@ export class LiveChatSession implements ChatSessionPort {
             case 'file_in_begun':
             case 'file_in_part_taken':
             case 'file_in_placed':
-            case 'told_of_file':
+            case 'file_in_waits':
+            case 'file_answered':
             case 'file_in_refused':
             case 'inbox':
             case 'inbox_file_removed':

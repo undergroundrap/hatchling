@@ -444,7 +444,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'tell_of_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -1877,6 +1877,44 @@ export type FileContent = {
  * The kinds of file a surface can show.
  */
 export type FileFormat = 'markdown' | 'text' | 'csv' | 'code' | 'html' | 'image' | 'pdf' | 'document' | 'spreadsheet';
+/**
+ * A file that waits for the owner's yes, or did (v50, #1525), as the chat
+ * shows it.
+ *
+ * After a yes the file comes as a [`FileIn`] with the same `message_id`. It's
+ * an event of its own, with no name in an inbox: nothing can take it for a
+ * file that's in.
+ */
+export type FileHeld = {
+    /**
+     * Its size.
+     */
+    readonly bytes: number;
+    /**
+     * The chat it was sent in.
+     */
+    readonly chat_id: string;
+    /**
+     * Its place in the chat: the broker's id for it.
+     */
+    readonly message_id: string;
+    /**
+     * The owner's name for it. Untrusted text.
+     */
+    readonly name: string;
+    /**
+     * When it was given, in Unix seconds.
+     */
+    readonly since: number;
+    /**
+     * Whether it waits.
+     */
+    readonly state: FileHeldState;
+};
+/**
+ * What a file that waited for the owner's yes has come to (v50).
+ */
+export type FileHeldState = 'waits' | 'let_go' | 'unconfirmed';
 /**
  * A file the owner put in the Room's inbox, as the chat shows it.
  */
@@ -7848,7 +7886,11 @@ export type UiAction = {
      */
     readonly upload_id: string;
 } | {
-    readonly action: 'tell_of_file';
+    readonly action: 'answer_file';
+    /**
+     * Whether the agent gets it.
+     */
+    readonly give: boolean;
     /**
      * The file, as its beginning answered: never its name.
      */
@@ -8331,7 +8373,17 @@ export type UiActionResult = {
      */
     readonly upload_id: string;
 } | {
-    readonly result: 'told_of_file';
+    /**
+     * It, as the inbox's list has it too.
+     */
+    readonly file: WaitingFile;
+    readonly result: 'file_in_waits';
+} | {
+    /**
+     * Their answer.
+     */
+    readonly give: boolean;
+    readonly result: 'file_answered';
     /**
      * The file.
      */
@@ -8348,6 +8400,15 @@ export type UiActionResult = {
      */
     readonly files: readonly (InboxFile)[];
     readonly result: 'inbox';
+    /**
+     * The files that wait for the owner's yes (v50, #1525), the oldest
+     * first. None of them is in the inbox.
+     */
+    readonly waiting?: readonly (WaitingFile)[];
+    /**
+     * How many more wait that can't be read now.
+     */
+    readonly waiting_unread?: number;
 } | {
     /**
      * Its name, as it was.
@@ -8629,6 +8690,8 @@ export type UiEventBody = {
     readonly kind: 'artifact_listed';
 } | FileIn & {
     readonly kind: 'file_in';
+} | FileHeld & {
+    readonly kind: 'file_held';
 } | FileOffered & {
     readonly kind: 'file_offered';
 } | FileWithheld & {
@@ -9076,6 +9139,32 @@ export type VaultProtection = {
  * How the vault opens.
  */
 export type VaultTier = 'file' | 'totp' | 'hardware_key';
+/**
+ * A file that Hatchling keeps, sealed, till the owner says whether the agent
+ * gets it (v50, #1525).
+ *
+ * It holds a secret the broker keeps, or couldn't be checked. It isn't in the
+ * inbox, and no cell can reach it.
+ */
+export type WaitingFile = {
+    /**
+     * Its size.
+     */
+    readonly bytes: number;
+    /**
+     * The owner's name for it, as [`FileIn::name`] is. Untrusted text.
+     */
+    readonly name: string;
+    /**
+     * When it was given, in Unix seconds. With no answer it's kept for at
+     * least seven days from then, and deleted after.
+     */
+    readonly since: number;
+    /**
+     * The broker's id for it, as its beginning answered.
+     */
+    readonly upload_id: string;
+};
 /**
  * One search result: the provider's words about a page, untrusted.
  */
