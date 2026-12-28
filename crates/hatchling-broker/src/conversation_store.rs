@@ -4780,6 +4780,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// Damage is judged by the read that found it: nothing is read after, as
+    /// one that failed in passing then would call it unknown.
+    #[test]
+    fn a_read_is_judged_once_when_it_finds_damage() {
+        use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+        let (config, _scratch, key) = kept("read-once");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let vault = store.vault().unwrap();
+        ConversationStore::write_json(&vault, WAITED, &"a").unwrap();
+        let name = ConversationStore::part(WAITED, 0);
+        std::fs::write(config.scheduler.conversation.join(name), b"broken").unwrap();
+        fail_nth(Step::Read, 1);
+        let read = ConversationStore::read_json::<String>(&vault, WAITED);
+        assert!(!fail_no_more(), "it's read once");
+        assert!(matches!(read, Ok(Some(Err(_)))), "damage");
+    }
+
     /// What the notice above them says: one, more, and how many couldn't
     /// be kept (#1270).
     #[test]
