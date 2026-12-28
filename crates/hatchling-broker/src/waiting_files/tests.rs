@@ -771,6 +771,21 @@ fn a_refused_file_waits_on_though_the_disk_is_full() {
     assert_eq!(whys(&swept(&waiting)), [Why::CutShort]);
 }
 
+/// Refused once while the disk was full, and once when it wasn't: the second
+/// time it's written that the file waits, so it does after a restart too.
+#[test]
+fn a_file_refused_again_waits_on_after_a_restart() {
+    let (config, _scratch, key) = store("refused-again");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    keep(&waiting, 1, b"x", GIVEN);
+    fail_nth(Step::TempWrite, 1);
+    assert!(yes(&waiting, 1).unwrap().waits_on().is_err());
+    assert!(fail_no_more());
+    yes(&waiting, 1).unwrap().waits_on().unwrap();
+    restarted(1);
+    assert_eq!(ids(&waiting), [id_of(1)]);
+}
+
 /// A yes the disk failed to take back, as it failed to take it: nothing was
 /// given, so the file waits, as is said.
 #[test]
@@ -1279,6 +1294,26 @@ fn a_piece_under_the_next_key_is_not_damaged() {
     assert_eq!(ids(&waiting), [id_of(1)]);
     std::fs::remove_file(&next).unwrap();
     assert!(matches!(waiting.give(&id_of(1)), Ok(Given::Damaged)));
+}
+
+/// A file shows as which it is and how big, on its way in, while it waits and
+/// on its way to the inbox.
+#[test]
+fn each_file_shows_its_id_and_size() {
+    let (config, _scratch, key) = store("shown");
+    let waiting = WaitingFiles::of(&config, &key).unwrap();
+    let new = NewFile {
+        id: &id_of(1),
+        name: "key.txt",
+        stem: "key.txt",
+        bytes: &bytes_of(4321, 7),
+    };
+    let coming = format!("{new:?}");
+    let waits = format!("{:?}", keep(&waiting, 1, new.bytes, GIVEN));
+    let going = format!("{:?}", yes(&waiting, 1).unwrap());
+    for shown in [coming, waits, going] {
+        assert!(shown.contains(&id_of(1)) && shown.contains("4321"));
+    }
 }
 
 /// The log has a line for each file kept or removed, by its id: nothing of
