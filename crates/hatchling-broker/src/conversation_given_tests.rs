@@ -299,8 +299,8 @@ fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::ffi::OsString
         .collect()
 }
 
-/// Stops [`goes_on`] at each step, and fails each write and each read of it, one
-/// after the other: a run that shares is given what was said since the chat
+/// Stops [`goes_on`] at each step, and fails each write of it, and each read
+/// with the one after it, one after the other: a run that shares is given what was said since the chat
 /// shares or less, and `whole` when nothing failed. It's never given what was
 /// said before, nor what a run kept apart answered. What's said after is given
 /// either way.
@@ -322,7 +322,7 @@ fn gives_no_more(ends: Option<bool>, whole: &[&str]) {
             match how {
                 "stop" => fault::stop_at(at),
                 "write" => fault::fail_nth(Step::TempWrite, at),
-                _ => fault::fail_nth(Step::Read, at),
+                _ => fault::fail_from(Step::Read, at, 2),
             }
             goes_on(&store, &talk, ends);
             let failed = fault::fail_no_more();
@@ -421,5 +421,43 @@ fn a_side_chat_whose_index_is_lost_gives_no_more() {
         let mut talk = Conversation::default();
         keeps(&store, &mut talk, "shared", false);
         assert_eq!(given(&store, &talk), ["shared"]);
+    }
+}
+
+/// From where on a side chat is given isn't moved on by a read that fails in
+/// passing, and again: the exchange isn't kept then, and those before it still
+/// are given. When it's what is noted of that which fails, and fails but once,
+/// nothing changes.
+#[test]
+fn a_read_that_fails_in_passing_gives_no_less() {
+    for times in [1, 2] {
+        let (mut nth, mut unnoted, mut ungiven) = (0, 0, 0);
+        loop {
+            let (config, _scratch, keys) = kept(&format!("given-passing-{times}-{nth}"));
+            let store = side(&config, &keys);
+            let mut talk = Conversation::default();
+            keeps(&store, &mut talk, "one", true);
+            keeps(&store, &mut talk, "two", false);
+            fault::fail_from(Step::Read, nth, times);
+            let is_less = given(&store, &talk) != ["two"];
+            let has_come = fault::fail_no_more();
+            assert!(has_come || !is_less, "{times} {nth}");
+            ungiven += usize::from(is_less);
+            fault::fail_from(Step::Read, nth, times);
+            let noted = store.note_given(|| true, false, "three");
+            let came = fault::fail_no_more();
+            assert!(came || noted.is_ok(), "{times} {nth}");
+            unnoted += usize::from(noted.is_err());
+            assert_eq!(given(&store, &talk), ["two"], "{times} {nth}");
+            if !came && !has_come {
+                break;
+            }
+            nth += 1;
+        }
+        // The index is read but once, by each.
+        let (less, all) = ((1, 1), (nth, nth));
+        let expected = if times == 1 { less } else { all };
+        assert_eq!((unnoted, ungiven), expected, "{times}");
+        assert!(nth > 1, "{nth} reads");
     }
 }

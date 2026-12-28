@@ -32,7 +32,8 @@
 //!   so no words are left unnamed. One the store can't read is an error:
 //!   nothing is removed for a failure that may pass.
 //! - **An exchange whose message the owner deleted is never read**
-//!   (WO-081): it's noted ([`super::open`]) and passed over from then on
+//!   (WO-081), nor one in which they or the agent said a memory they forgot
+//!   ([`Goes`]): it's noted ([`super::open`]) and passed over from then on
 //!   ([`ConversationStore::forget_exchanges`]). One set aside goes after
 //!   that, so one that won't go is only words on the disk. A reading of it
 //!   that's under way comes to nothing
@@ -44,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hatchling_core::conversation::ChatExchange;
 use serde::{Deserialize, Serialize};
 
+use super::at_work::Says;
 use super::open::Open;
 use super::{ConversationStore, Entries, IN_FLIGHT, Index, STORE, at_work, slot};
 use crate::in_flight::Note;
@@ -134,6 +136,18 @@ pub struct ForLoop {
     pub server: String,
     /// The run that answered it, when that's known (#1511).
     pub run: Option<String>,
+}
+
+/// Which exchanges go with what the owner deletes or forgets, by what's said in
+/// them.
+#[derive(Clone, Copy)]
+pub(super) struct Goes<'a> {
+    /// Whether one goes in which the owner said this, all of it: it has a
+    /// message in it that they deleted. None when there's no such message.
+    pub(super) deleted: Option<&'a dyn Fn(&str) -> bool>,
+    /// What says a memory they forgot, if they did: one goes in which either
+    /// side does. "Who's my dentist?" says nothing of it, and its answer does.
+    pub(super) forgotten: Option<&'a Says>,
 }
 
 /// What the list's entry held.
@@ -230,16 +244,17 @@ impl ConversationStore<'_> {
     }
 
     /// The run that answered each exchange set aside, by its number: none
-    /// where that can't be read.
-    fn runs_aside(vault: &Entries<'_>) -> BTreeMap<u64, String> {
-        match Self::read_json(vault, RUNS) {
-            Ok(Some(Ok(runs))) => runs,
-            Ok(None) => BTreeMap::new(),
-            Ok(Some(Err(reason))) | Err(reason) => {
-                tracing::warn!(%reason, "which runs answered the exchanges set aside can't be read");
-                BTreeMap::new()
-            }
-        }
+    /// where that never will read.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read, when that may pass.
+    fn runs_aside(vault: &Entries<'_>) -> Result<BTreeMap<u64, String>, String> {
+        let runs = Self::read_json(vault, RUNS)?.unwrap_or_else(|| Ok(BTreeMap::new()));
+        Ok(runs.unwrap_or_else(|reason| {
+            tracing::warn!(%reason, "which runs answered the exchanges set aside can't be read");
+            BTreeMap::new()
+        }))
     }
 
     /// Notes that the runs `new` answered the exchanges with those numbers,
@@ -247,17 +262,18 @@ impl ConversationStore<'_> {
     /// Logged when it fails: a wish in one may then be kept twice, and nothing
     /// is lost.
     fn note_runs(vault: &Entries<'_>, held: &[Held], new: &BTreeMap<u64, String>) {
-        let before = Self::runs_aside(vault);
-        let mut runs = before.clone();
-        runs.extend(new.iter().map(|(number, run)| (*number, run.clone())));
-        runs.retain(|number, run| {
-            !run.is_empty() && held.iter().any(|held| held.number == *number)
+        let noted = Self::runs_aside(vault).and_then(|before| {
+            let mut runs = before.clone();
+            runs.extend(new.iter().map(|(number, run)| (*number, run.clone())));
+            runs.retain(|number, run| {
+                !run.is_empty() && held.iter().any(|held| held.number == *number)
+            });
+            match (runs == before, runs.is_empty()) {
+                (true, _) => Ok(()),
+                (false, true) => Self::remove_side(vault, RUNS),
+                (false, false) => Self::write_json(vault, RUNS, &runs),
+            }
         });
-        let noted = match (runs == before, runs.is_empty()) {
-            (true, _) => Ok(()),
-            (false, true) => Self::remove_side(vault, RUNS),
-            (false, false) => Self::write_json(vault, RUNS, &runs),
-        };
         if let Err(error) = noted {
             tracing::warn!(%error, "which runs answered the exchanges set aside wasn't noted");
         }
@@ -380,7 +396,7 @@ impl ConversationStore<'_> {
 
     /// The model server `index`'s exchange `number` went to: empty when it
     /// isn't known.
-    fn server_of(index: &Index, number: u64) -> String {
+    pub(super) fn server_of(index: &Index, number: u64) -> String {
         Self::of_exchange(index, number, &Self::servers_of(index))
     }
 
@@ -440,7 +456,10 @@ impl ConversationStore<'_> {
                 Aside::default()
             }
         };
-        let mut runs = Self::runs_aside(&vault);
+        let mut runs = Self::runs_aside(&vault).unwrap_or_else(|reason| {
+            tracing::warn!(%reason, "which runs answered the exchanges set aside can't be read now");
+            BTreeMap::new()
+        });
         for held in held.into_iter().filter(|held| !skips(held.number)) {
             let [user, assistant] = Self::aside_sides(held.at());
             match (
@@ -540,17 +559,16 @@ impl ConversationStore<'_> {
         open: u64,
     ) -> Result<bool, String> {
         let first = from.unwrap_or(open);
-        Self::let_go_aside(vault, |held, _| held.number >= first)?;
+        Self::let_go_aside(vault, |held| held.number >= first)?;
         let left = !Self::aside_or_over(vault)?.held.is_empty();
         Ok(left && from.is_none())
     }
 
-    /// Lets go of the exchanges set aside that `goes` says so of, given what
-    /// the owner said in each: none when that doesn't read. One that won't go
-    /// stays named, and keeps no other.
+    /// Lets go of the exchanges set aside that `goes` says so of. One that won't
+    /// go stays named, and keeps no other.
     pub(super) fn let_go_aside(
         vault: &Entries<'_>,
-        goes: impl Fn(&Held, Option<&str>) -> bool,
+        goes: impl Fn(&Held) -> bool,
     ) -> Result<(), String> {
         let mut aside = Self::aside_or_over(vault)?;
         // Their words go first: stopped part way, the list names sides
@@ -558,8 +576,7 @@ impl ConversationStore<'_> {
         let mut done = Ok(());
         let mut went = BTreeSet::new();
         aside.held.retain(|held| {
-            let [user, _] = Self::aside_sides(held.at());
-            if !goes(held, Self::read_side(vault, &user).ok().as_deref()) {
+            if !goes(held) {
                 return true;
             }
             let gone = Self::clear_aside(vault, held.at());
@@ -579,8 +596,18 @@ impl ConversationStore<'_> {
         done
     }
 
-    /// The memory loop never reads an exchange of which `goes` says so,
-    /// given all the owner said in it (WO-081): one set aside, one the
+    /// Whether the exchange with the sides `sides` goes, by what's said in it.
+    /// One that doesn't read now may later, and may be it.
+    fn goes_with(vault: &Entries<'_>, [user, assistant]: &[String; 2], goes: Goes<'_>) -> bool {
+        let forgotten = |said: &str| goes.forgotten.is_some_and(|says| says(said));
+        Self::read_side(vault, user).map_or(true, |said| {
+            forgotten(&said) || goes.deleted.is_some_and(|deleted| deleted(&said))
+        }) || (goes.forgotten.is_some()
+            && Self::read_side(vault, assistant).map_or(true, |said| forgotten(&said)))
+    }
+
+    /// The memory loop never reads an exchange of which `goes` says so
+    /// (WO-081), nor is another chat given its answer: one set aside, one the
     /// conversation still holds and the one a run at work will make are
     /// passed over, and then the one set aside is let go.
     ///
@@ -590,27 +617,30 @@ impl ConversationStore<'_> {
     pub(super) fn forget_exchanges(
         &self,
         vault: &Entries<'_>,
-        goes: &dyn Fn(&str) -> bool,
+        goes: Goes<'_>,
     ) -> Result<(), String> {
         // Noted first: one set aside that then won't go isn't read either.
         let passed = self.pass_over(vault, goes);
         // Tried though it couldn't be: one that went needs no note.
-        let aside = Self::let_go_aside(vault, |_, said| said.is_none_or(goes));
+        let aside = Self::let_go_aside(vault, |held| {
+            Self::goes_with(vault, &Self::aside_sides(held.at()), goes)
+        });
         passed.and(aside)
     }
 
     /// Notes each exchange the conversation still holds or that's set aside
-    /// of which `goes` says so, and the one a run at work will make: the
-    /// memory loop passes over them.
+    /// of which `goes` says so, and the one a run at work will make: they're
+    /// passed over. What that run answers isn't known yet, so whether it says a
+    /// memory that's forgotten is asked as its exchange is kept
+    /// ([`Self::says_forgotten`]).
     ///
     /// # Errors
     ///
     /// Why it can't be told of one, or noted: what could be told is noted.
-    pub(super) fn pass_over(
-        &self,
-        vault: &Entries<'_>,
-        goes: &dyn Fn(&str) -> bool,
-    ) -> Result<(), String> {
+    pub(super) fn pass_over(&self, vault: &Entries<'_>, goes: Goes<'_>) -> Result<(), String> {
+        if let Some(says) = goes.forgotten {
+            at_work::forgets(&self.run_slot(), says);
+        }
         let index = Self::index_unless_lost(vault)?.map_or_else(|| Self::new_index(vault), Ok)?;
         // What the entry itself says: a deletion of all under way covers them
         // too, but only until it's done.
@@ -618,9 +648,7 @@ impl ConversationStore<'_> {
         let mut open = noted.unwrap_or_else(|| Open::of(&index));
         let mut new = false;
         for number in index.next.saturating_sub(index.kept)..index.next {
-            // One that doesn't read now may later, and may be it.
-            let [user, _] = Self::sides(slot(number, index.slots));
-            if Self::read_side(vault, &user).map_or(true, |said| goes(&said)) {
+            if Self::goes_with(vault, &Self::sides(slot(number, index.slots)), goes) {
                 new |= open.skip(number);
             }
         }
@@ -634,14 +662,13 @@ impl ConversationStore<'_> {
             }
         };
         for held in aside {
-            let [user, _] = Self::aside_sides(held.at());
-            if Self::read_side(vault, &user).map_or(true, |said| goes(&said)) {
+            if Self::goes_with(vault, &Self::aside_sides(held.at()), goes) {
                 new |= open.skip(held.number);
             }
         }
         // Before the run's exchange is kept, only its note says what it's of.
         let note = Self::read_json::<Note>(vault, IN_FLIGHT);
-        if let Some(run) = at_work::of(&self.run_slot()) {
+        if let (Some(deleted), Some(run)) = (goes.deleted, at_work::of(&self.run_slot())) {
             let told = match &note {
                 Ok(Some(Ok(note))) if note.run == run.id && !run.untold => Some(note),
                 _ => None,
@@ -649,7 +676,7 @@ impl ConversationStore<'_> {
             // With none that says all of it, it may be of any.
             let may_go = told.is_none_or(|note| {
                 let mut said = std::iter::once(&note.said).chain(&note.given);
-                note.may_say_more() || said.any(|said| goes(said))
+                note.may_say_more() || said.any(|said| deleted(said))
             });
             if may_go {
                 new |= open.skip_run(&run.id);
@@ -659,6 +686,14 @@ impl ConversationStore<'_> {
             self.write_open(vault, &open)?;
         }
         note.map(drop)
+    }
+
+    /// Whether either side of `newest`, about to be kept, says a memory the
+    /// owner forgot while the run at work answered it.
+    pub(super) fn says_forgotten(&self, newest: &ChatExchange) -> bool {
+        at_work::of(&self.run_slot()).is_some_and(|run| {
+            run.says_forgotten(&newest.user) || run.says_forgotten(&newest.assistant)
+        })
     }
 
     /// Whether the memory loop would still read every exchange numbered in

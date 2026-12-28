@@ -43,11 +43,13 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
+use super::aside::Goes;
+use super::at_work::Says;
 use super::open::{Open, Talk};
 use super::{ConversationStore, Entries, HELD_WORDS, HeldWords, Index, STORE, Unread, side};
 use crate::Config;
@@ -68,8 +70,12 @@ pub const PAGES: usize = 1024;
 /// How many numbers a page has for its messages.
 const NUMBERS: u64 = 1024;
 
-/// Whether words the owner said in a chat, that chat first, are to go.
-type Says<'a> = dyn Fn(&str, &str) -> bool + 'a;
+/// What says a memory the owner forgot, and in which chats it's to go.
+#[derive(Clone, Copy)]
+struct Forgets<'a> {
+    says: &'a Says,
+    of: &'a dyn Fn(&str) -> bool,
+}
 
 /// The entry of the list. Not `said` alone: what the store keeps in parts
 /// ([`ConversationStore::part`]) has `said-1` as its second, a page.
@@ -482,6 +488,27 @@ impl<'k> Said<'k> {
         Ok(read)
     }
 
+    /// The messages kept since `read` was, the store locked.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told what there is besides `read`: some of either
+    /// can't be read.
+    pub(super) fn since(&self, read: &Read) -> Result<Vec<Message>, String> {
+        let pages = self.pages()?;
+        if read.unread || missing(&pages) {
+            return Err(String::from("some of the owner's messages can't be read"));
+        }
+        let next = read.messages.last().map_or(0, |last| last.id + 1);
+        let vault = self.0.vault()?;
+        let mut since = Vec::new();
+        for number in pages.into_iter().filter(|page| *page >= next / NUMBERS) {
+            let said = Self::page(&vault, number)?.said.into_iter();
+            since.extend(said.filter(|message| message.id >= next));
+        }
+        Ok(since)
+    }
+
     /// Whether the oldest messages went, for want of room.
     ///
     /// # Errors
@@ -545,9 +572,10 @@ impl<'k> Said<'k> {
     }
 
     /// [`Self::forget`], and the exchanges the memory loop hasn't read, of
-    /// any chat `of` says, in which what the owner said is said by `says` to
-    /// go too: one whose message was never kept says a memory they forgot as
-    /// well.
+    /// any chat `of` says, in which what the owner said, or what the agent
+    /// answered, is said by `says` to go too: one whose message was never kept
+    /// says a memory they forgot as well, and so does an answer to one that
+    /// only asked. `says` is held for as long as the run at work is.
     ///
     /// # Errors
     ///
@@ -555,16 +583,17 @@ impl<'k> Said<'k> {
     pub fn forget_what_says(
         &self,
         gone: impl FnMut(&Message) -> bool,
-        says: &dyn Fn(&str) -> bool,
+        says: impl Fn(&str) -> bool + Send + Sync + 'static,
         of: &dyn Fn(&str) -> bool,
     ) -> Result<Gone, String> {
-        self.forget_all_that(gone, Some(&|chat, said| of(chat) && says(said)))
+        let says: Says = Arc::new(says);
+        self.forget_all_that(gone, Some(Forgets { says: &says, of }))
     }
 
     fn forget_all_that(
         &self,
         mut gone: impl FnMut(&Message) -> bool,
-        says: Option<&Says<'_>>,
+        says: Option<Forgets<'_>>,
     ) -> Result<Gone, String> {
         let found = self.look(&self.0.vault()?, &mut gone)?;
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -717,7 +746,11 @@ impl<'k> Said<'k> {
             let own = chat.vault()?;
             let noted = chat.begin_going(&own, messages);
             // Tried all the same: it alone keeps the open conversation's out.
-            let passed = chat.pass_over(&own, &|_| true);
+            let all = Goes {
+                deleted: Some(&|_| true),
+                forgotten: None,
+            };
+            let passed = chat.pass_over(&own, all);
             noted.and(passed)
         };
         // The main chat's whatever chats there are: it covers the messages.
@@ -883,7 +916,7 @@ impl<'k> Said<'k> {
         &self,
         mut found: Found,
         goes: &mut dyn FnMut(&Message) -> bool,
-        says: Option<&Says<'_>>,
+        says: Option<Forgets<'_>>,
     ) -> Result<Gone, String> {
         let vault = &self.0.vault()?;
         let pages = self.pages()?;
@@ -918,28 +951,34 @@ impl<'k> Said<'k> {
 
     /// Lets go of what there is in this store of the messages `went`: the
     /// exchange each was sent in, in its own chat, and its words held in any,
-    /// as a search gives them there too. With `says`, every chat's exchanges
-    /// in which the owner said what it says so of, there, as well. One chat's that
-    /// won't go doesn't keep another's.
+    /// as a search gives them there too. With `says`, the exchanges in which
+    /// either side said what it says so of, in its chats, as well. One chat's
+    /// that won't go doesn't keep another's.
     ///
     /// # Errors
     ///
     /// Why some of it couldn't go.
-    fn forget_copies(&self, went: &[Message], says: Option<&Says<'_>>) -> Result<(), String> {
+    fn forget_copies(&self, went: &[Message], says: Option<Forgets<'_>>) -> Result<(), String> {
         let of_chat = |chat: &ConversationStore<'_>| {
             let own = chat.vault()?;
             let here: Vec<&Message> = went
                 .iter()
                 .filter(|message| message.chat == chat.chat())
                 .collect();
-            let goes = |said: &str| {
-                says.is_some_and(|says| says(chat.chat(), said))
-                    || here.iter().any(|message| message.is_in(said))
-            };
-            let exchanges = if here.is_empty() && says.is_none() {
+            let forgotten = says
+                .filter(|says| (says.of)(chat.chat()))
+                .map(|says| says.says);
+            let is_there = |said: &str| here.iter().any(|message| message.is_in(said));
+            // Nothing of a chat's that neither reaches is looked at: one that
+            // doesn't read now would be passed over for good.
+            let exchanges = if here.is_empty() && forgotten.is_none() {
                 Ok(())
             } else {
-                chat.forget_exchanges(&own, &goes)
+                let goes = Goes {
+                    deleted: (!here.is_empty()).then_some(&is_there),
+                    forgotten,
+                };
+                chat.forget_exchanges(&own, goes)
             };
             let gave = |held: &str| went.iter().any(|message| message.gave(held));
             // Tried whatever became of those.

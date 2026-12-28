@@ -68,6 +68,8 @@ use crate::Config;
 use crate::api_stream::Bus;
 use crate::chat_run::Keeps;
 
+#[path = "conversation_answers.rs"]
+pub mod answers;
 #[path = "conversation_aside.rs"]
 mod aside;
 #[path = "conversation_at_work.rs"]
@@ -880,33 +882,38 @@ impl<'k> ConversationStore<'k> {
 
     /// Side `side`, its parts read in order until one isn't there.
     fn read_side(vault: &Entries<'_>, side: &str) -> Result<String, String> {
-        Self::read_judged(vault, side).map_err(|unread| unread.why)
+        Self::read_judged(vault, side)
+            .map_err(|unread| unread.why)?
+            .ok_or_else(|| format!("the conversation's {side} isn't there"))
     }
 
-    /// [`Self::read_side`], whether what kept it from being read may pass:
-    /// not when it's damaged, as nothing will ever be read there. Judged by
-    /// the read that failed: another one tells of another moment, and would
-    /// have a failure that passed meanwhile taken for damage.
-    fn read_judged(vault: &Entries<'_>, side: &str) -> Result<String, Unread> {
+    /// [`Self::read_side`], none when it isn't there, and whether what kept
+    /// it from being read may pass: not when it's damaged, as nothing will
+    /// ever be read there. Judged by the read that failed: another one tells
+    /// of another moment, and would have a failure that passed meanwhile taken
+    /// for damage.
+    fn read_judged(vault: &Entries<'_>, side: &str) -> Result<Option<String>, Unread> {
         let mut bytes = Vec::new();
         for at in 0..PARTS {
             let name = Self::part(side, at);
+            // Nothing is read without a name, so nothing is damaged.
             let entry = vault.name(&name).map_err(|why| Unread {
                 why,
-                may_pass: false,
+                may_pass: true,
             })?;
             match vault.fetch(&entry) {
                 Ok(secret) => bytes.extend_from_slice(secret.as_bytes()),
                 Err(hatchling_vault::Error::NotFound { .. }) if at > 0 => break,
+                Err(hatchling_vault::Error::NotFound { .. }) => return Ok(None),
                 Err(error) => {
                     return Err(Unread {
                         why: format!("the conversation's {name} can't be read: {error}"),
-                        may_pass: !Self::never_reads(&error),
+                        may_pass: !Self::never_opens(&error),
                     });
                 }
             }
         }
-        String::from_utf8(bytes).map_err(|_| Unread {
+        String::from_utf8(bytes).map(Some).map_err(|_| Unread {
             why: format!("the conversation's {side} isn't text"),
             may_pass: false,
         })
@@ -1061,7 +1068,13 @@ impl<'k> ConversationStore<'k> {
             // The messages are the install's, one list for all its chats.
             || Ok(self.said().next_message(&self.install()?)),
         )?;
-        if let Some(open) = self.open_beside(&vault, &index)? {
+        let mut open = self.open_beside(&vault, &index)?;
+        let newest = conversation.exchanges.last();
+        if newest.is_some_and(|newest| self.says_forgotten(newest)) {
+            open.get_or_insert_with(|| open::Open::of(&index))
+                .skip(number);
+        }
+        if let Some(open) = open {
             self.write_open(&vault, &open.with_newest(run, next, kept))?;
         }
         let earlier = conversation::earlier(&conversation.earlier, &Bounds::MOST);
@@ -1359,18 +1372,24 @@ impl<'k> ConversationStore<'k> {
     /// error inside when what it holds doesn't open or decode. That error
     /// says where, never what: it may hold the owner's words.
     ///
+    /// A read that fails in passing is made once more, and judged by that one
+    /// alone: an answer isn't kept, or a run is given nothing, when one can't
+    /// be read. Damage is never read again.
+    ///
     /// # Errors
     ///
-    /// Why it can't be read at all.
+    /// Why it can't be read now: whether there is one can't be told.
     fn read_json<T: DeserializeOwned>(
         vault: &Entries<'_>,
         side: &str,
     ) -> Result<Option<Result<T, String>>, String> {
-        if let Err(hatchling_vault::Error::NotFound { .. }) = vault.fetch(&vault.name(side)?) {
-            return Ok(None);
-        }
-        let text = match Self::read_judged(vault, side) {
-            Ok(text) => text,
+        let judged = match Self::read_judged(vault, side) {
+            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
+            judged => judged,
+        };
+        let text = match judged {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(None),
             Err(unread) if unread.may_pass => return Err(unread.why),
             Err(unread) => return Ok(Some(Err(unread.why))),
         };
@@ -1430,7 +1449,8 @@ impl<'k> ConversationStore<'k> {
         let vault = self.vault()?;
         let mut note = note.clone();
         note.moved |= left();
-        if let Ok(Some(Ok(noted))) = Self::read_json::<Note>(&vault, IN_FLIGHT) {
+        // One that can't be read now isn't written over: it may be this run's.
+        if let Some(Ok(noted)) = Self::read_json::<Note>(&vault, IN_FLIGHT)? {
             if noted.run == note.run {
                 let apart = note.record.apart || noted.record.apart;
                 note.record = noted.record;
@@ -1492,6 +1512,8 @@ impl<'k> ConversationStore<'k> {
         // run's, as far as anyone can tell.
         match Self::read_json::<Note>(&vault, IN_FLIGHT) {
             Ok(Some(Ok(note))) if note.run != run => Ok(()),
+            // Another run is at work by now: it may be that one's.
+            Err(error) if at_work::of(&self.run_slot()).is_some() => Err(error),
             _ => Self::remove_side(&vault, IN_FLIGHT),
         }
     }
@@ -2400,6 +2422,18 @@ impl<'k> SealedConversation<'k> {
         crate::held_notice::tell_in(&self.config, self.store.side.as_deref(), text)
     }
 
+    fn keeping(&self) -> std::sync::MutexGuard<'_, Keeping> {
+        self.keeping.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The last answer, given in the conversation `sent_in`, couldn't be kept:
+    /// the owner is told at the chat's next turn.
+    fn unkept(&self, sent_in: u64) {
+        let mut keeping = self.keeping();
+        keeping.is_unkept = true;
+        keeping.unkept_in = sent_in;
+    }
+
     /// Whether the taint of the conversation `sent_in` couldn't be kept yet.
     fn owes_taint(&self, sent_in: u64) -> bool {
         let owed = self.untainted.load(std::sync::atomic::Ordering::SeqCst);
@@ -2444,16 +2478,16 @@ impl Keeps for SealedConversation<'_> {
         } else {
             true
         };
-        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
-        keeping.is_unkept = is_unkept;
         if is_unkept {
-            keeping.unkept_in = sent_in;
+            self.unkept(sent_in);
+        } else {
+            self.keeping().is_unkept = false;
         }
     }
 
     fn tell_unkept(&self, now: Timestamp) {
         let now = now.as_second();
-        let mut keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut keeping = self.keeping();
         let is_unkept = keeping.is_unkept;
         let again = if keeping.unkept_in == self.hub.conversation() {
             KEPT_AGAIN
@@ -2604,6 +2638,7 @@ impl Keeps for SealedConversation<'_> {
             .note_given(current, apart, user)
             .inspect_err(|error| {
                 tracing::error!(%error, "an exchange of a side chat isn't kept: from where on its runs are given it can't be noted");
+                self.unkept(sent_in);
             })
             .is_ok()
     }
@@ -4655,6 +4690,111 @@ pub(crate) mod tests {
         assert_eq!(hold(), "six");
         std::fs::remove_dir(&blocked).unwrap();
         assert_eq!(before(), None);
+    }
+
+    /// One read that fails as a start holds the last message never answered
+    /// loses none before it, wherever it fails: they're held, or are at the
+    /// next start.
+    #[test]
+    fn a_read_that_fails_once_loses_no_earlier_message() {
+        use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+        let mut nth = 0;
+        loop {
+            let (config, _scratch, key) = kept(&format!("unanswered-blip-{nth}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            for (n, said) in [(1, "one"), (2, "two"), (3, "three")] {
+                store.begin_in_flight(&noted(n, said), || false).unwrap();
+                if n < 3 {
+                    store.hold_interrupted(50, |_| {}).unwrap();
+                }
+            }
+            fail_nth(Step::Read, nth);
+            drop(store.hold_interrupted(50, |_| {}));
+            let came = fail_no_more();
+            let last = store.hold_interrupted(60, |_| {}).unwrap().unwrap();
+            let before = store.unanswered_before().unwrap().unwrap().said;
+            assert!(last.said == "three" && before == ["one", "two"], "{nth}");
+            if !came {
+                break;
+            }
+            nth += 1;
+        }
+        assert!(nth >= 6, "{nth} reads");
+    }
+
+    /// A read that fails in passing is made once more, and that one tells: an
+    /// entry that isn't there is none, never damage, and a damaged one is
+    /// damage, never none, whichever part of it. What fails twice can't be told.
+    #[test]
+    fn a_read_is_judged_by_the_one_after_a_passing_failure() {
+        use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+        let (config, _scratch, key) = kept("read-again");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let vault = store.vault().unwrap();
+        let long = "a".repeat(hatchling_core::MAX_SECRET_BYTES);
+        let whole = || ConversationStore::write_json(&vault, WAITED, &long).unwrap();
+        let path = |part| {
+            let name = ConversationStore::part(WAITED, part);
+            config.scheduler.conversation.join(name)
+        };
+        let read = || match ConversationStore::read_json::<String>(&vault, WAITED) {
+            Ok(None) => "none",
+            Ok(Some(Ok(text))) if text == long => "it",
+            Ok(Some(Ok(_))) => "another",
+            Ok(Some(Err(_))) => "damage",
+            Err(_) => "can't be told",
+        };
+        // Of a stranger's key, moved from another name, and not sealed at all.
+        let stranger = MasterKey::generate().unwrap();
+        let strange = kept("read-again-strange");
+        let other = ConversationStore::of(&strange.0, &stranger).unwrap();
+        let other = other.vault().unwrap();
+        ConversationStore::write_json(&other, WAITED, &long).unwrap();
+        let strange = strange.0.scheduler.conversation.join(WAITED);
+        for (how, reads, expected) in [
+            ("absent", 1, "none"),
+            ("whole", 2, "it"),
+            ("not sealed", 1, "damage"),
+            ("another key's", 1, "damage"),
+            ("another name's", 1, "damage"),
+            ("second part damaged", 2, "damage"),
+        ] {
+            whole();
+            match how {
+                "absent" => ConversationStore::remove_side(&vault, WAITED).unwrap(),
+                "not sealed" => std::fs::write(path(0), b"broken").unwrap(),
+                "another key's" => drop(std::fs::copy(&strange, path(0)).unwrap()),
+                "another name's" => drop(std::fs::copy(path(1), path(0)).unwrap()),
+                "second part damaged" => std::fs::write(path(1), b"broken").unwrap(),
+                _ => {}
+            }
+            assert_eq!(read(), expected, "{how}");
+            for nth in 0..reads {
+                fail_from(Step::Read, nth, 1);
+                assert_eq!(read(), expected, "{how}: {nth} fails once");
+                assert!(fail_no_more(), "{how}: {nth}");
+                fail_from(Step::Read, nth, 2);
+                assert_eq!(read(), "can't be told", "{how}: {nth} fails twice");
+                assert!(fail_no_more(), "{how}: {nth}");
+            }
+        }
+    }
+
+    /// Damage is judged by the read that found it: nothing is read after, as
+    /// one that failed in passing then would call it unknown.
+    #[test]
+    fn a_read_is_judged_once_when_it_finds_damage() {
+        use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+        let (config, _scratch, key) = kept("read-once");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let vault = store.vault().unwrap();
+        ConversationStore::write_json(&vault, WAITED, &"a").unwrap();
+        let name = ConversationStore::part(WAITED, 0);
+        std::fs::write(config.scheduler.conversation.join(name), b"broken").unwrap();
+        fail_nth(Step::Read, 1);
+        let read = ConversationStore::read_json::<String>(&vault, WAITED);
+        assert!(!fail_no_more(), "it's read once");
+        assert!(matches!(read, Ok(Some(Err(_)))), "damage");
     }
 
     /// What the notice above them says: one, more, and how many couldn't

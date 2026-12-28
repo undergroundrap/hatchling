@@ -9,9 +9,10 @@
 //!
 //! - **What the owner deleted is noted here** ([`Open::skips`]): an exchange
 //!   the open conversation still holds, or that's set aside, of which a
-//!   message went, isn't read by the memory loop, nor set aside for it. One
-//!   set aside already is taken out right after, so this entry keeps it out
-//!   only when that fails, until it's gone.
+//!   message went, or in which either side says a memory they forgot, isn't
+//!   read by the memory loop, nor set aside for it, and no other chat is given
+//!   its answer ([`super::answers`]). One set aside already is taken out right
+//!   after, so this entry keeps it out only when that fails, until it's gone.
 //! - **Two entries, so a stop may come between the writes.** The index is
 //!   still the one write that starts a conversation. This entry is written
 //!   before it, and says both which conversation is open and which one
@@ -79,16 +80,16 @@ pub(super) struct Open {
     /// The conversation being started, if one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     begins: Option<Talk>,
-    /// The numbers of its exchanges a message of which the owner deleted,
-    /// and of those set aside.
+    /// The numbers of its exchanges a message of which the owner deleted, or
+    /// that say a memory they forgot, and of those set aside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gone: Vec<u64>,
     /// No exchange with a lower number is read: what was deleted of them
     /// can't be told any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shut: Option<u64>,
-    /// The run at work of which the owner deleted a message: its exchange
-    /// has no number yet.
+    /// The run at work of which the owner deleted a message: its exchange has
+    /// no number yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run: Option<String>,
 }
@@ -103,7 +104,8 @@ impl Open {
         }
     }
 
-    /// Whether the memory loop never reads exchange `number`.
+    /// Whether the memory loop never reads exchange `number`, and no other
+    /// chat is given its answer.
     pub(super) fn skips(&self, number: u64) -> bool {
         self.shut.is_some_and(|shut| number < shut) || self.gone.contains(&number)
     }
@@ -300,7 +302,7 @@ impl ConversationStore<'_> {
         if open.gone.is_empty() {
             return Ok(());
         }
-        Self::let_go_aside(vault, |held, _| open.gone.contains(&held.number()))?;
+        Self::let_go_aside(vault, |held| open.gone.contains(&held.number()))?;
         let first = open.next.saturating_sub(open.kept);
         open.gone.retain(|number| *number >= first);
         Ok(())

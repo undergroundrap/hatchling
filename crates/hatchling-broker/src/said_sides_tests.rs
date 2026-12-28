@@ -579,9 +579,9 @@ fn a_deleted_messages_exchange_goes_from_its_own_chat() {
         assert_eq!(world.page().1, [trip.id.clone(), main.id.clone()]);
         let read = [main, taxes, trip].map(|chat| chat.loop_reads(text).0.len());
         assert_eq!(read, [1, 0, 1]);
-        let says = |said: &str| said == text;
         let said = Said::of(world.config, world.key).unwrap();
-        said.forget_what_says(|_| false, &says, &|_| true).unwrap();
+        said.forget_what_says(|_| false, move |said| said == text, &|_| true)
+            .unwrap();
         let read = [main, taxes, trip].map(|chat| chat.loop_reads(text).0.len());
         assert_eq!(read, [0; 3]);
     });
