@@ -16,6 +16,8 @@
 //!     words pass the check the agent's own proposals do, hold no secret
 //!     the vault holds, and aren't words the owner said no to; otherwise
 //!     it's dropped;
+//!   - a correct or a keep that looks turned beside the owner's sentences it
+//!     quotes from waits ([`crate::memory_turned`]);
 //!   - a correct or a keep that cites a message holding an idea of the
 //!     agent's, as starting one puts it in the owner's chat box, waits, and
 //!     so does one that quotes a line quoting someone (#1458);
@@ -472,6 +474,9 @@ pub enum Waits {
     /// just before it, or since, may turn or take back (WO-081): the run wasn't
     /// given that.
     MaybeTurned,
+    /// It may say the opposite of the owner's sentences it's made of
+    /// ([`crate::memory_turned`]).
+    MaybeOpposite,
 }
 
 /// Why a claim is dropped.
@@ -512,26 +517,29 @@ pub enum Dropped {
 /// correction they support (#805): "Thanks." supports nothing.
 pub const MIN_SUPPORT_WORDS: usize = 3;
 
+/// What `cites` quotes from the owner's own messages, each with its message.
+pub(crate) fn owners_words<'c, 's: 'c>(
+    cites: &'c [hatchling_core::seat::Cited],
+    snapshot: &'s Snapshot,
+) -> impl Iterator<Item = (&'s Record, &'c str)> {
+    cites.iter().filter_map(|cited| {
+        let handle = cited.handle.parse::<Handle>().ok()?;
+        let record = snapshot
+            .get(&handle)
+            .filter(|_| matches!(handle, Handle::Message { .. }))
+            .filter(|record| record.origin == Origin::Owner)?;
+        Some((record, cited.quote.as_deref()?))
+    })
+}
+
 /// What the owner said, quoted in `cites` from their own messages, as one
 /// text: what a keep or a correction rests on.
 fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> String {
-    cites
-        .iter()
-        .filter(|cited| {
-            cited
-                .handle
-                .parse::<Handle>()
-                .ok()
-                .filter(|handle| matches!(handle, Handle::Message { .. }))
-                .and_then(|handle| snapshot.get(&handle))
-                .is_some_and(|record| record.origin == Origin::Owner)
-        })
-        .filter_map(|cited| cited.quote.as_deref())
-        .fold(String::new(), |mut all, quote| {
-            all.push(' ');
-            all.push_str(quote);
-            all
-        })
+    owners_words(cites, snapshot).fold(String::new(), |mut all, (_, quote)| {
+        all.push(' ');
+        all.push_str(quote);
+        all
+    })
 }
 
 /// Whether the owner's `quoted` words support `words` (#805), by code:
@@ -958,6 +966,9 @@ pub struct Judged {
     /// The run that answered the message such a wish stands in, when that's
     /// known (#1511).
     pub its_run: Option<crate::memory_wish::ItsRun>,
+    /// Whether it may say the opposite of what the owner said: its card says so,
+    /// whatever else it waits for ([`crate::memory_turned`]).
+    pub opposite: bool,
 }
 
 /// What `kind` is called where the proposal check reads it.
@@ -1340,6 +1351,10 @@ impl Judging<'_> {
             verdict = Verdict::Wait(waits);
             self.keeps_left = self.keeps_left.saturating_add(1);
         }
+        let opposite = self.opposite(&claim, proposal.as_ref());
+        if opposite {
+            verdict = self.waits_as_opposite(verdict);
+        }
         if verdict == Verdict::Apply {
             let spent = match claim {
                 LoopClaim::Merge { .. } => Some((&mut self.merges, MAX_MERGES_PER_RUN)),
@@ -1362,6 +1377,34 @@ impl Judging<'_> {
             said_at: None,
             stead: None,
             its_run: None,
+            opposite,
+        }
+    }
+
+    /// Whether `proposal`, made of `claim`, may say the opposite of what the
+    /// owner said.
+    fn opposite(
+        &self,
+        claim: &LoopClaim,
+        proposal: Option<&crate::memory_proposal::Checked>,
+    ) -> bool {
+        let (LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. }) = claim else {
+            return false;
+        };
+        proposal
+            .is_some_and(|proposal| crate::memory_turned::turned(proposal, cites, self.snapshot))
+    }
+
+    /// `verdict`, of a claim that may say the opposite of what the owner said:
+    /// it waits, for that when nothing but a full day has it wait already.
+    const fn waits_as_opposite(&mut self, verdict: Verdict) -> Verdict {
+        match verdict {
+            Verdict::Apply => {
+                self.keeps_left = self.keeps_left.saturating_add(1);
+                Verdict::Wait(Waits::MaybeOpposite)
+            }
+            Verdict::Wait(Waits::DayFull) => Verdict::Wait(Waits::MaybeOpposite),
+            Verdict::Wait(_) | Verdict::Drop(_) => verdict,
         }
     }
 
@@ -1588,6 +1631,7 @@ pub fn judge(
         said_at: None,
         stead: None,
         its_run: None,
+        opposite: false,
     }));
     judged
 }

@@ -659,6 +659,7 @@ fn a_wish_said_twice_that_isnt_written_keeps_its_ask() {
         said_at: u64::try_from(SAID).ok(),
         stead: None,
         its_run: None,
+        opposite: false,
     };
     let applied = crate::memory_apply::apply(
         &owner.config,
