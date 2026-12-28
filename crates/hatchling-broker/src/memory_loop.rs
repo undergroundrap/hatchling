@@ -1258,6 +1258,8 @@ struct Judging<'a> {
     /// The owner's messages a dropped correction cited (#852), worked out before
     /// anything is judged ([`contested`]).
     contested: std::collections::BTreeSet<String>,
+    /// The run's lasting wishes, as it found them.
+    wishes: &'a [crate::memory_wish::Found],
     /// The lasting wishes that aren't dropped (WO-081).
     wished: Vec<String>,
     /// Those that wait, and why.
@@ -1289,6 +1291,11 @@ impl Judging<'_> {
                 if verdict == Verdict::Apply {
                     self.keeps_left = self.keeps_left.saturating_add(1);
                 }
+                verdict = Verdict::Drop(Dropped::AlreadyKept);
+            }
+            (LoopClaim::Correct { .. }, Verdict::Drop(Dropped::Unfit))
+                if is_a_wish_too(&claim, self.wishes, facts) =>
+            {
                 verdict = Verdict::Drop(Dropped::AlreadyKept);
             }
             (LoopClaim::Keep { cites, .. }, Verdict::Apply)
@@ -1434,10 +1441,42 @@ impl Judging<'_> {
     }
 }
 
+/// Whether `claim`, a correction, is one of `wishes` said once more: of the
+/// same message alone, in the same words, in the place of the same memory, and
+/// one that the wish may take the place of without asking. Not one of a wish
+/// that's dropped: that stands for nothing.
+fn is_a_wish_too(
+    claim: &LoopClaim,
+    wishes: &[crate::memory_wish::Found],
+    facts: &Facts<'_>,
+) -> bool {
+    let LoopClaim::Correct {
+        memory,
+        words,
+        cites,
+    } = claim
+    else {
+        return false;
+    };
+    wishes.iter().any(|wish| {
+        let message = wish.message.to_string();
+        let older = wish.replaces.as_ref().map(ToString::to_string);
+        older.as_ref() == Some(memory)
+            && messages(cites).all(|cited| cited == message)
+            && crate::memory_once::same(&wish.words, words)
+            && crate::memory_wish::may_take_its_place(wish, facts)
+    })
+}
+
 /// The owner's messages that a correction among `claims` cites and that's
 /// dropped (#852). What's left of the day has no part in that.
+///
+/// Not one that's a wish of the run's too, and dropped as unfit: a wish may
+/// start "from today on", where a correction may not. The wish takes the older
+/// one's place itself.
 fn contested(
     claims: &[LoopClaim],
+    wishes: &[crate::memory_wish::Found],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
 ) -> std::collections::BTreeSet<String> {
@@ -1450,7 +1489,9 @@ fn contested(
         } = claim
         {
             let (verdict, _) = judge_correct(said, words, cites, snapshot, facts, &mut 0);
-            if matches!(verdict, Verdict::Drop(_)) {
+            let its_wish_stands =
+                verdict == Verdict::Drop(Dropped::Unfit) && is_a_wish_too(claim, wishes, facts);
+            if matches!(verdict, Verdict::Drop(_)) && !its_wish_stands {
                 contested.extend(messages(cites));
             }
         }
@@ -1486,7 +1527,8 @@ pub fn judge(
         keeps_left: facts.keeps_left,
         merges: facts.before.merged,
         checks: facts.before.asked,
-        contested: contested(&grounded, snapshot, facts),
+        contested: contested(&grounded, wishes, snapshot, facts),
+        wishes,
         wished: Vec::new(),
         waiting: Vec::new(),
         unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),

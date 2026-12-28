@@ -380,6 +380,33 @@ fn a_step_finishes_once() {
     assert!(nth(&told(&histories), 1).contains("already ended"));
 }
 
+/// A small model writes its output as its reply, and nothing reads that: it's
+/// asked once to hand it back. One that has, or was refused for good, isn't.
+#[test]
+fn a_seat_that_answers_without_handing_back_is_asked_for_it_once() {
+    let written = || ModelAction::Text(String::from(r#"{"no_change": true}"#));
+    let asked = |histories: &[Vec<Message>]| {
+        let last = histories.last().unwrap().iter();
+        last.filter(|one| matches!(one, Message::Note(said) if said == NOT_HANDED_BACK))
+            .count()
+    };
+    let (ending, histories) = seated(vec![written(), good(), done()], 10);
+    assert!(matches!(ending, Ending::Finished { .. }), "{ending:?}");
+    assert_eq!(asked(&histories), 1);
+    let (ending, histories) = seated(vec![written(), written(), good()], 10);
+    assert_eq!(ending, Ending::Unfinished);
+    assert_eq!((histories.len(), asked(&histories)), (2, 1));
+    let (_, histories) = seated(vec![good(), done()], 10);
+    assert_eq!((histories.len(), asked(&histories)), (2, 0));
+    let (ending, histories) = seated(vec![bad(), bad(), done()], 10);
+    assert!(matches!(ending, Ending::Failed(_)));
+    assert_eq!((histories.len(), asked(&histories)), (3, 0));
+    // Refused once, and then only words: the repair is asked for.
+    let (ending, histories) = seated(vec![bad(), written(), good(), done()], 10);
+    assert!(matches!(ending, Ending::Finished { repaired: true, .. }));
+    assert_eq!(asked(&histories), 1);
+}
+
 #[test]
 fn a_seat_that_never_finishes_hands_back_nothing() {
     let (ending, _) = seated(vec![done()], 10);
@@ -591,7 +618,12 @@ fn the_memory_seat_is_sent_back_once_for_a_message_it_left_out() {
     assert_eq!(ending, first, "it has ended");
     let (ending, _) = ends(vec![left_out.clone()]);
     assert_eq!(ending, first, "none came");
-    let one_step = FakeModel::new(vec![call("finish", left_out.clone())]);
+    // Answered with words then, it ends at once: it isn't asked for more.
+    let output = || call("finish", left_out.clone());
+    let model = FakeModel::new(vec![output(), done(), call("finish", whole.clone())]);
+    let ending = run(&model, &packet, &snapshot, (&memory, &schema), 10);
+    assert_eq!((ending, model.seen_histories().len()), (first.clone(), 2));
+    let one_step = FakeModel::new(vec![output()]);
     let ending = run(&one_step, &packet, &snapshot, (&memory, &schema), 1);
     assert_eq!(ending, first, "out of steps");
     // Nor does one that answers, and leaves out what stood.

@@ -1,0 +1,1 @@
+- **A night's reading that writes its result as a reply is asked once to hand it in** ([#590](https://github.com/undergroundrap/hatchling/issues/590)). Small models do that now and then. The night then came to nothing, and what you'd said waited for the next one.

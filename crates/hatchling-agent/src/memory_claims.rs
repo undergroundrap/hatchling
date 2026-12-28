@@ -83,6 +83,16 @@ const NOT: [&str; 9] = [
     "not", "can't", "cannot", "couldn't", "don't", "didn't", "won't", "wasn't", "never",
 ];
 
+/// Words that say memory was looked through and has none of it (#1533).
+const FOUND_NOTHING: [&str; 6] = [
+    "nothing about",
+    "nothing on",
+    "nothing in",
+    "no record",
+    "no mention",
+    "found no",
+];
+
 /// Words that save, in a file as much as in memory.
 const SAVES: [&str; 6] = ["save", "saved", "saving", "recorded", "recording", "logged"];
 
@@ -163,7 +173,14 @@ fn first_person_memory(sentence: &str) -> bool {
         .iter()
         .any(|word| MEMORY_WORDS.contains(word) && !(filed && SAVES.contains(word)))
         || notes(&words);
-    let not = words.iter().any(|word| NOT.contains(word)) || sentence.contains("i haven't");
+    // "I saved it, as there was no record of it" is still a claim.
+    let looked = !words
+        .iter()
+        .any(|word| SAVES.contains(word) || *word == "noted")
+        && (FOUND_NOTHING.iter().any(|none| sentence.contains(none))
+            || crate::unsearched::says_nothing_is_known(sentence));
+    let not =
+        looked || words.iter().any(|word| NOT.contains(word)) || sentence.contains("i haven't");
     mine && memory && !not
 }
 
@@ -245,6 +262,10 @@ mod tests {
             "I've noted in menu.pdf that you don't eat meat.",
             "I've saved that, so you don't have to say it again.",
             "I've saved your site, example.com.",
+            // Nothing found beside it doesn't hide a claim (#1533).
+            "I saved your address, as there was no record of it.",
+            "I saved that, so there's nothing more for you to do.",
+            "You haven't told me your budget. I saved your address.",
         ] {
             assert!(says_remembered(said), "{said}");
         }
@@ -272,6 +293,10 @@ mod tests {
             "Approve the site in the app, then ask me again and I'll read the note.",
             "I also checked the workspace for a local copy of that note.",
             "I haven't saved anything to memory.",
+            // Nothing found isn't something kept (#1533).
+            "I searched my memory and there's nothing about it.",
+            "I searched my memory and found no record of a mooring.",
+            "Nothing I remember says so.",
             // The conversation test's stand-in model, quoting the owner.
             "Turns before this: 2. Earlier you said: Remember the word heron. | Which word did I ask you to remember?",
             "Do you remember where you put it?",
