@@ -443,6 +443,9 @@ export class LiveMemory implements MemoryDetailsPort {
         if (outcome.result !== 'loop')
             return { ok: false, message: this.#says(outcome) };
         this.#loop = this.#loopOf(outcome.report);
+        // Off, no run comes: none is waited for.
+        if (!outcome.report.on)
+            this.#presses++;
         this.#changed();
         return { ok: true, message: outcome.report.on ? LOOP_SET.on : LOOP_SET.off };
     }
@@ -471,7 +474,7 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#lookAgain(this.#presses, outcome.report.last_run, MOST_LOOKS);
         return { ok: true, message: LOOP_NOW.on };
     }
-    /** Asks for the report, `left` times at most, until it's of a later run than `last`: the page the owner pressed on says what that did, and shows what's kept now. */
+    /** Asks for the report, `left` times at most, until it's of a later run than `last` that read everything: the page the owner pressed on says what that did, and shows what's kept now. One that left something is followed by another. */
     #lookAgain(press: number, last: LoopReport['last_run'], left: number): void {
         setTimeout(() => {
             if (press !== this.#presses)
@@ -479,13 +482,14 @@ export class LiveMemory implements MemoryDetailsPort {
             void this.#ask({ op: 'loop' }).then(outcome => {
                 if (press !== this.#presses)
                     return;
-                if (outcome?.result === 'loop' && outcome.report.last_run !== last) {
-                    this.#loop = this.#loopOf(outcome.report);
+                const report = outcome?.result === 'loop' && outcome.report.last_run !== last ? outcome.report : undefined;
+                if (report !== undefined) {
+                    this.#loop = this.#loopOf(report);
                     this.#changed();
                     void this.#moved();
                 }
-                else if (left > 1)
-                    this.#lookAgain(press, last, left - 1);
+                if (left > 1 && (report === undefined || report.more === true))
+                    this.#lookAgain(press, report?.last_run ?? last, left - 1);
             });
         }, LOOK_EVERY);
     }

@@ -242,6 +242,28 @@ test('a run that never comes is asked for ten minutes, and only for the last pre
     await looks(t, 40);
     assert.deepEqual(asked(client), ['run_loop', 'run_loop', ...Array.from({ length: 30 }, () => 'loop')]);
 });
+test('a run that left something is followed: the page says what the last one did', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const part = looped({ last_run: AT - 60, more: true });
+    const { client, live } = surface([looped(), part, listed(), part, looped({ last_run: AT }), listed()]);
+    await live.runLoop();
+    await looks(t);
+    assert.equal(live.loop().said, 'Tidied 1 minute ago: nothing changed. It hasn’t read everything yet.');
+    await looks(t, 2);
+    assert.equal(live.loop().said, 'Tidied just now: nothing changed.');
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'loop', 'list', 'loop', 'loop', 'list']);
+});
+test('turning the loop off ends the wait, and leaving it on doesn’t', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, live } = surface([looped(), looped(), looped(), looped({ on: false }), looped()]);
+    await live.runLoop();
+    await live.setLoop(true);
+    await looks(t);
+    await live.setLoop(false);
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'set_loop', 'loop', 'set_loop']);
+});
 test('turned off, or pressed again as the report is on its way, nothing is waited for', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live, changes } = surface([looped(), looped({ last_run: AT }), looped({ on: false })]);

@@ -515,6 +515,84 @@ fn a_spaces_recall_index_is_kept_apart() {
     );
 }
 
+/// A space's recall index that's damaged, whichever part of it, is made again
+/// from the items at the next change, with nothing left of the damaged one.
+#[test]
+fn a_damaged_recall_index_is_made_again() {
+    let (_scratch, key, root) = sealed("index-damaged");
+    let store = open(Place::shared(&root), &key).unwrap();
+    let (me, user) = (principal(), MemoryScope::User);
+    let keeps = |name: &str| {
+        store
+            .write(
+                &me,
+                &user,
+                &id(name),
+                name,
+                &[tag("t")],
+                RetentionPolicy::Keep,
+                1,
+            )
+            .unwrap();
+    };
+    keeps("first");
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    let index = recall_index_key(&space);
+    let files = || {
+        every_file(&root)
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.to_string_lossy().contains(&index))
+            .collect::<Vec<_>>()
+    };
+    let head = sealed_root(&root).join(format!("h{index}"));
+    let whole = files().len();
+    let damages: [&dyn Fn(); 5] = [
+        // Cut short after its first bytes, and grown past what one may be.
+        &|| {
+            let sealed = std::fs::read(&head).unwrap();
+            std::fs::write(&head, sealed.get(..12).unwrap()).unwrap();
+        },
+        &|| {
+            let mut sealed = std::fs::read(&head).unwrap();
+            sealed.resize(hatchling_vault::MAX_SECRET_BYTES * 2, 0);
+            std::fs::write(&head, sealed).unwrap();
+        },
+        &|| {
+            let secret = hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap();
+            let name = format!("h{index}").parse().unwrap();
+            let vault = backing.vault().unwrap();
+            vault.vault.store_quietly(&name, &secret).unwrap();
+        },
+        &|| std::fs::write(&head, b"no seal").unwrap(),
+        &|| {
+            let chunk = files().into_iter().find(|path| *path != head).unwrap();
+            std::fs::write(chunk, b"no seal").unwrap();
+        },
+    ];
+    for (n, damage) in damages.into_iter().enumerate() {
+        damage();
+        let seen = backing.get_index(&space);
+        assert!(
+            matches!(seen, Err(hatchling_memory::Error::Corrupt)),
+            "{n}: {:?}",
+            seen.err()
+        );
+        let name = format!("next-{n}");
+        keeps(&name);
+        let again = backing.get_index(&space).unwrap().unwrap();
+        let again = String::from_utf8(again).unwrap();
+        for id in ["first", name.as_str()] {
+            assert!(again.contains(id), "{n}: {id} isn't in it");
+        }
+        assert_eq!(files().len(), whole, "{n}");
+        damage();
+        assert!(store.remove(&me, &user, &id(&name)).unwrap(), "{n}");
+        assert!(store.recall(&me, &user, &id("first"), 2).unwrap().is_some());
+    }
+}
+
 /// The record of when items were given to runs is kept under a name of
 /// its own, a hash, apart from every other value the store keeps.
 #[test]

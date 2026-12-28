@@ -324,7 +324,13 @@ fn forgetting_the_newer_one_loses_no_older_one() {
 fn a_forget_that_fails_leaves_the_newer_and_lists_no_older_one() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
     let mut there = 0;
-    for step in [Step::Remove, Step::TempWrite, Step::Read] {
+    for step in [
+        Step::Remove,
+        Step::TempWrite,
+        Step::Rename,
+        Step::DirSync,
+        Step::Read,
+    ] {
         for nth in 0.. {
             let (config, _scratch) = install(&format!("stead-forget-fails-{step:?}-{nth}"));
             let first = wishes(&config, OLDER, SAID, None, true);
@@ -341,14 +347,16 @@ fn a_forget_that_fails_leaves_the_newer_and_lists_no_older_one() {
                 assert_eq!(forgot, KeptResult::Failed);
                 assert!(listed.is_empty(), "none was forgotten: {step:?} {nth}");
                 there += 1;
-            } else if !hit || step != Step::Read {
-                let mut both = vec![first, second];
-                both.sort();
-                assert_eq!(listed, both, "each can be restored: {step:?} {nth}");
+            } else {
                 assert_eq!(forgot, KeptResult::FORGOTTEN, "it's gone: {step:?} {nth}");
+                if !hit || step != Step::Read {
+                    let mut both = vec![first, second];
+                    both.sort();
+                    assert_eq!(listed, both, "each can be restored: {step:?} {nth}");
+                }
             }
             if !hit {
-                assert_eq!(forgot, KeptResult::FORGOTTEN);
+                assert!(!is_there);
                 break;
             }
             assert!(nth < 100, "it never ends");
