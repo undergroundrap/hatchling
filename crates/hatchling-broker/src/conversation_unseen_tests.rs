@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hatchling_channel::{LocalHub, OutputGate};
-use hatchling_vault::fault::{Step, fail_next, fail_nth};
+use hatchling_vault::fault::{Step, fail_from, fail_next, fail_no_more, fail_nth};
 use hatchling_vault::{MasterKey, Secret};
 
 use super::*;
@@ -159,6 +159,40 @@ fn what_cant_be_read_is_counted_and_let_go() {
         assert_eq!((unseen.lost, unseen.said.len()), (2, 0));
     }
     assert_eq!(in_slots(&store), 0);
+}
+
+/// A read that fails in passing lets go of none, once or twice in a row: one
+/// that wasn't read then is there the next time, and isn't counted as lost.
+#[test]
+fn what_cant_be_read_now_is_there_the_next_time() {
+    let (dir, key) = fresh("passing");
+    let store = ConversationStore::at(&dir.0, &key);
+    let texts = ["a", "b", "c"];
+    for text in texts {
+        store.hold_unseen(&said(text)).unwrap();
+    }
+    for times in [1, 2] {
+        let (mut nth, mut fewer) = (0, 0);
+        loop {
+            fail_from(Step::Read, nth, times);
+            let shown = store
+                .unseen()
+                .map(|unseen| (unseen.said.len(), unseen.lost));
+            let came = fail_no_more();
+            assert!(
+                !shown.as_ref().is_ok_and(|(_, lost)| *lost > 0),
+                "{times} {nth}"
+            );
+            fewer += usize::from(shown.is_ok_and(|(said, _)| said < texts.len()));
+            assert_eq!(held(&store), texts, "{times} {nth}");
+            assert_eq!(store.unseen().unwrap().lost, 0, "{times} {nth}");
+            if !came {
+                break;
+            }
+            nth += 1;
+        }
+        assert_eq!(fewer > 0, times == 2, "{times}: {fewer} of {nth}");
+    }
 }
 
 /// A new conversation the owner starts takes them with it; one that starts
@@ -437,7 +471,7 @@ fn the_newest_told_are_kept() {
 }
 
 /// A stop after an answer is told and before it's let go of as unseen shows
-/// it once, as unseen.
+/// it once, as unseen, and never as told while it can't be read there.
 #[test]
 fn one_in_both_is_shown_once() {
     let (dir, key) = fresh("told-both");
@@ -451,6 +485,17 @@ fn one_in_both_is_shown_once() {
         (held(&store), told(&store)),
         (vec![String::from("a")], vec![])
     );
+    let mut nth = 0;
+    loop {
+        fail_from(Step::Read, nth, 2);
+        let shown = store.unseen().map(|unseen| unseen.told.len());
+        let came = fail_no_more();
+        assert!(!shown.is_ok_and(|told| told > 0), "{nth}");
+        if !came {
+            break;
+        }
+        nth += 1;
+    }
     store.seen(&[number]).unwrap();
     assert_eq!(
         (held(&store), told(&store)),

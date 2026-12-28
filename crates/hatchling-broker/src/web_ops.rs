@@ -2846,6 +2846,7 @@ pub(crate) mod tests {
         Before::Read {
             earlier: false,
             files: false,
+            answers: false,
             kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
         }
     }

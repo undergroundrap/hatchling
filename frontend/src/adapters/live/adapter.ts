@@ -161,6 +161,8 @@ export class LiveAdapter implements ProtocolAdapter {
     /** A call with the agent: straight to the broker, never as a Command (WO-049). */
     readonly call: CallPort;
     readonly #inbox: LiveInbox;
+    /** What was told of files known as given: that each waits, to say in the chat where it does. */
+    readonly #retold = new Map<string, () => void>();
     readonly agentFiles: AgentFilesPort;
     readonly #agentFiles: LiveAgentFiles;
     readonly #listeners = new Set<() => void>();
@@ -216,7 +218,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#review = new LiveReview(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.review = this.#review;
         this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
-        this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#inbox = new LiveInbox(this.#client, () => this.#inboxChanged(), () => `live-command-${++this.#serial}`);
         this.#inbox.mayWork = () => work.mayWork(MAIN_CHAT);
         this.inbox = this.#inbox;
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
@@ -602,9 +604,11 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#inbox.observe(body);
                 return undefined;
             case 'file_held':
-                // Told again, one that's in keeps what the chat says of it.
+                // Told again, one that's in keeps what the chat says of it, unless the list has it: it waits again then.
                 if (this.#inbox.given(body.message_id) === undefined)
                     this.#chats.fileHeld(body, event.ts);
+                else if (body.state === 'waits')
+                    this.#retold.set(body.message_id, () => this.#chats.fileHeld(body, event.ts));
                 this.#inbox.observeHeld(body);
                 return undefined;
             case 'file_offered':
@@ -638,6 +642,15 @@ export class LiveAdapter implements ProtocolAdapter {
                 void this.#sides.refresh();
                 return undefined;
         }
+    }
+    /** A file known as given that the broker told of as waiting again, as after a backup was put back, is said to wait in the chat once the list has it. */
+    #inboxChanged(): void {
+        for (const [id, say] of this.#retold)
+            if (this.#inbox.held(id)?.state === 'waits') {
+                this.#retold.delete(id);
+                say();
+            }
+        this.#publish();
     }
     /** Deletes a side chat. What it cancelled with it is off the list of schedules at once. */
     async #removeChat(chatId: string, cancel: readonly string[]): Promise<CommandResult> {

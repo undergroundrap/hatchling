@@ -96,7 +96,7 @@ impl Level {
                 "This clears the main chat and every side chat, and what a separate chat remembers. Shared memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
-                "This clears the main chat and every side chat, memory, goals, schedules and what the agent made. Your API keys, sign-ins, security keys and backup codes stay."
+                "This clears the main chat and every side chat, memory, goals, schedules, what the agent made and any file that waits for your yes. Your API keys, sign-ins, security keys and backup codes stay."
             }
             Self::Everything => {
                 "This erases everything: the agent's data, and your API keys and sign-ins in the vault. Security keys aren't changed, and work again once you register them."
@@ -1611,10 +1611,12 @@ pub(crate) mod tests {
             name: "key.txt",
             stem: "key.txt",
             bytes: &bytes,
+            is_name_clear: true,
         };
         let waiting = || WaitingFiles::of(&config, key).unwrap();
         let never = &mut |_: &Swept| Err(String::new());
-        waiting().keep(&new, 100, never).unwrap().unwrap();
+        let kept = waiting().keep(&new, 100, never, &mut |_| ());
+        kept.unwrap().unwrap();
         let before = waiting().list().unwrap();
         assert_eq!(before.files.len(), 1);
         let file = scratch.0.join("made.backup");

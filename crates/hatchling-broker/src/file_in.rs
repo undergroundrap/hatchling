@@ -23,6 +23,8 @@ use hatchling_core::subagent::SubagentEvent;
 use hatchling_core::ui::{FILE_IN_BYTES, FILE_IN_NAME_BYTES, FILE_IN_PART_BYTES, FileInRefusal};
 use hatchling_sys::room_inbox::{STEM_BYTES, is_stem};
 
+use crate::held_check::MIN_SCAN_BYTES;
+
 /// How long a file on its way in may go without a part before another
 /// file may take its turn.
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
@@ -47,6 +49,12 @@ impl Turns {
 
     fn held(&self) -> std::sync::MutexGuard<'_, Option<(u64, Instant)>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turn at `now`, for a file that's put without being sent first:
+    /// none while another one has it.
+    pub(crate) fn take_now(&'static self, now: Instant) -> Option<Turn> {
+        Turn::take(self, now)
     }
 
     /// Whether anybody holds the turn.
@@ -159,12 +167,21 @@ pub(crate) fn told(notes: &[(String, String)], is_any_held: bool) -> String {
 }
 
 /// What Activity keeps of a file in once it ended.
+///
+/// One that waited for the owner's yes has its line from
+/// [`crate::waiting_ops`].
 pub(crate) const fn crossing(
     name: Option<String>,
     bytes: u64,
     ended: FileInEnded,
 ) -> SubagentEvent {
-    SubagentEvent::FileIn { name, bytes, ended }
+    SubagentEvent::FileIn {
+        name,
+        bytes,
+        ended,
+        answered: None,
+        upload_id: None,
+    }
 }
 
 /// A file in, whole, ready to be put: its turn is held until it is.
@@ -177,16 +194,48 @@ pub(crate) struct Ready {
     pub(crate) name: String,
     /// The stem the inbox names it for.
     pub(crate) stem: String,
+    /// The whole name the owner gave it. It's there to be checked, and goes
+    /// nowhere.
+    given: String,
     /// The file.
     pub(crate) bytes: Vec<u8>,
     _turn: Turn,
+}
+
+/// Where a look through a file, before it's put, found a secret or couldn't
+/// look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hits {
+    /// In what it holds.
+    pub(crate) in_bytes: bool,
+    /// In its name, or in the one made from it.
+    pub(crate) in_name: bool,
+}
+
+impl Ready {
+    /// Looks through the file for a secret, by `holds`, which says yes of what
+    /// it can't check too: its bytes, then the whole name the owner gave it,
+    /// and the name made from that, as a name can hold one by itself, and the
+    /// agent is told it.
+    ///
+    /// A short secret is found only where it's all there is, and a text file
+    /// ends in a line's end: so a short text is looked at without the space
+    /// around it too.
+    pub(crate) fn looked_through(&self, holds: impl Fn(&[u8]) -> bool) -> Hits {
+        let text = self.bytes.trim_ascii();
+        let is_short = (1..MIN_SCAN_BYTES).contains(&text.len()) && text.len() < self.bytes.len();
+        let made = (self.stem != self.given).then_some(self.stem.as_bytes());
+        Hits {
+            in_bytes: holds(&self.bytes) || (is_short && holds(text)),
+            in_name: holds(self.given.as_bytes()) || made.is_some_and(holds),
+        }
+    }
 }
 
 impl std::fmt::Debug for Ready {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ready")
             .field("upload_id", &self.upload_id)
-            .field("stem", &self.stem)
             .field("bytes", &self.bytes.len())
             .finish_non_exhaustive()
     }
@@ -194,7 +243,8 @@ impl std::fmt::Debug for Ready {
 
 /// The one file in that may be on its way, held: let go when dropped, or
 /// taken by another once it has gone [`IDLE`].
-struct Turn {
+#[derive(Debug)]
+pub(crate) struct Turn {
     turns: &'static Turns,
     token: u64,
 }
@@ -243,6 +293,7 @@ struct Upload {
     chat_id: String,
     name: String,
     stem: String,
+    given: String,
     size: usize,
     next: u32,
     bytes: Vec<u8>,
@@ -290,6 +341,7 @@ impl Sending {
             chat_id: chat_id.to_owned(),
             name: shown_name(name),
             stem: stem_of(name),
+            given: name.to_owned(),
             size,
             next: 0,
             bytes: Vec::with_capacity(size),
@@ -342,6 +394,7 @@ impl Sending {
             upload_id: upload.id,
             name: upload.name,
             stem: upload.stem,
+            given: upload.given,
             bytes: upload.bytes,
             _turn: upload.turn,
         })
@@ -404,6 +457,35 @@ mod tests {
             )
             .unwrap();
         upload
+    }
+
+    /// A text without the space around it is looked at by itself only where
+    /// it's too short for the check to find it inside another, and the bytes
+    /// and the names are looked at whatever the others hold.
+    #[test]
+    fn a_short_text_is_looked_at_without_the_space_around_it() {
+        for (bytes, expected) in [
+            (
+                &b"1234567\n"[..],
+                &["1234567\n", "1234567", "notes.txt"][..],
+            ),
+            (b"12345678\n", &["12345678\n", "notes.txt"]),
+            (b"1234567", &["1234567", "notes.txt"]),
+            (b" \n", &[" \n", "notes.txt"]),
+        ] {
+            let now = Instant::now();
+            let mut upload = begun(turns(), u64::try_from(bytes.len()).unwrap(), now);
+            upload.part("file-1", 0, &b64(bytes), now).unwrap();
+            let looked = std::cell::RefCell::new(Vec::new());
+            let hits = upload.end("file-1", now).unwrap().looked_through(|text| {
+                let text = String::from_utf8(text.to_vec()).unwrap();
+                let is_name = text == "notes.txt";
+                looked.borrow_mut().push(text);
+                is_name
+            });
+            assert_eq!(looked.into_inner(), expected);
+            assert_eq!((hits.in_bytes, hits.in_name), (false, true));
+        }
     }
 
     #[test]
@@ -774,17 +856,14 @@ mod tests {
         assert!(sending.contains("file-7"), "{sending}");
         let ready = upload.end("file-7", now).unwrap();
         let shown = format!("{ready:?}");
-        assert!(
-            shown.contains("file-7") && shown.contains("secret_name.txt"),
-            "{shown}"
-        );
+        assert!(shown.contains("file-7"), "{shown}");
         assert!(shown.contains("bytes: 6"), "{shown}");
         for printed in [&sending, &shown] {
             assert!(
                 !printed.contains("hidden") && !printed.contains("104"),
                 "{printed}"
             );
-            assert!(!printed.contains("secret name"), "{printed}");
+            assert!(!printed.contains("name.txt"), "{printed}");
         }
     }
 
@@ -802,7 +881,9 @@ mod tests {
             Some(SubagentEvent::FileIn {
                 name: Some(String::from("0001-a")),
                 bytes: 1,
-                ended: FileInEnded::Placed
+                ended: FileInEnded::Placed,
+                answered: None,
+                upload_id: None,
             })
         );
         assert_eq!(upload.take_crossed(), None);

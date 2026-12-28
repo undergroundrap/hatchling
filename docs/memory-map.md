@@ -27,6 +27,14 @@ So a large memory doesn't fill the agent's context, but it can crowd a relevant 
 
 Hatchling never forgets a memory on its own: forgetting is always your click.
 
+## When a night came to nothing
+
+An hour after you last chat, the memory loop tidies your memory. When that comes to nothing, the page says so on a line of its own: when it was, why in a few words, and when it's tried again. What the last night that worked did stays above it, and the line goes once a night has worked. **Tidy now** ends the same way, and how it ended is read out by a screen reader.
+
+After three nights that came to nothing, with none that worked between them, Hatchling tells you once in the main chat, and not again until a night has worked. If one works before you open the app, you aren't told. Tries less than 20 hours apart count as one night. What isn't counted: a night stopped because you began to chat or paused Hatchling, one cut off as Hatchling itself was stopped, and one your model's provider turned away for its key or a used-up limit, as Hatchling tells you of those by themselves.
+
+What's kept of it is when it was, one of a fixed list of reasons, and how many nights it's been: none of what was read or written.
+
 ## What a night left out
 
 Each night the memory loop says of each message of yours what it made of it. A long one, or three or more sent in one go, may be pasted text, and it can't tell: so it isn't read as your own words, though you may have typed it all, and the page says how many there were. Under **Tidy memory in the background**, **What it left out** lists the newest 40 it kept nothing of though there was something in them, each with its day and why: it mattered only that day, it would have been a guess, the words weren't yours, or it was passed over twice. **Show what you said** opens the message, as long as it's still kept. The list itself holds none of your words.

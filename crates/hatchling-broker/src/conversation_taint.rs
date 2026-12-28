@@ -56,6 +56,12 @@
 //!   text the broker knows not to be the owner's own though they sent it.
 //!   They're held for the conversation, since a later run is given an answer
 //!   that may reword them ([`crate::said::hold`]).
+//! - **An answer from another chat taints by where it was given** (#1494).
+//!   **The threat is a page passed on through a clean chat:** an answer in a
+//!   conversation that read one may repeat its words. So a run given one of
+//!   those has read from outside too ([`Runs::read_answer`]), and so has its
+//!   conversation, which is written down before the run is given it
+//!   ([`crate::conversation_store::answers::Answer::mark`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -214,11 +220,18 @@ impl Described {
 /// conversation was when it started, files were sent in with it, or it
 /// used a tool that reads from outside since. And what reached it from
 /// outside, by tool (WO-065), and the pastes it was given (#794).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is something else that reached it"
+)]
 #[derive(Debug)]
 struct Run {
     cell: String,
     earlier: bool,
     files: bool,
+    /// Whether it was given an answer from another chat's conversation that
+    /// had read from outside ([`Runs::read_answer`]).
+    answers: bool,
     kinds: BTreeSet<ToolUse>,
     served: BTreeSet<ToolUse>,
     pasted: Vec<String>,
@@ -272,6 +285,7 @@ impl Run {
             cell: cell.to_owned(),
             earlier: false,
             files: false,
+            answers: false,
             kinds: BTreeSet::new(),
             served: BTreeSet::new(),
             pasted: Vec::new(),
@@ -286,6 +300,7 @@ impl Run {
         self.unsure
             || self.earlier
             || self.files
+            || self.answers
             || !self.kinds.is_empty()
             || self.told == Told::Unheld
     }
@@ -303,14 +318,17 @@ pub enum Before {
     /// given: taken to have read from outside.
     Unknown,
     /// It had: its conversation before it began (`earlier`), files sent
-    /// in with its message (`files`), and the outside tools whose answers
-    /// reached it (`kinds`).
+    /// in with its message (`files`), another chat's answer (`answers`), and
+    /// the outside tools whose answers reached it (`kinds`).
     Read {
         /// An earlier run in its conversation read from outside, or files
         /// were sent in before.
         earlier: bool,
         /// Files were sent in with the message it answers.
         files: bool,
+        /// It was given an answer from another chat, whose conversation had
+        /// read from outside.
+        answers: bool,
         /// The outside tools whose answers reached it, in [`ToolUse`]'s
         /// order.
         kinds: Vec<ToolUse>,
@@ -330,9 +348,13 @@ impl Before {
             Self::Read {
                 earlier,
                 files,
+                answers,
                 kinds,
             } => {
                 let mut what: Vec<&str> = kinds.iter().map(|kind| named(*kind)).collect();
+                if *answers {
+                    what.push("an answer from another chat");
+                }
                 if *files {
                     what.push("files sent in with your message");
                 }
@@ -615,6 +637,14 @@ impl Runs {
         }
     }
 
+    /// The run in `cell` is given an answer from another chat whose
+    /// conversation had read from outside: it counts as one that did too.
+    pub fn read_answer(&mut self, cell: &str) {
+        if let Some(run) = self.noted(cell) {
+            run.answers = true;
+        }
+    }
+
     /// Whether `words`, asked to be kept by the run in `cell`, are what a
     /// paste it was given says (#805's support), not the owner's own.
     #[must_use]
@@ -758,10 +788,13 @@ impl Runs {
         match self.registered.iter().find(|run| run.cell == cell) {
             None => Before::Unknown,
             Some(run) if run.unsure => Before::Unknown,
-            Some(run) if !run.earlier && !run.files && run.served.is_empty() => Before::Clean,
+            Some(run) if !run.earlier && !run.files && !run.answers && run.served.is_empty() => {
+                Before::Clean
+            }
             Some(run) => Before::Read {
                 earlier: run.earlier,
                 files: run.files,
+                answers: run.answers,
                 kinds: run.served.iter().copied().collect(),
             },
         }
@@ -821,6 +854,11 @@ pub fn held(cell: &str, text: &str) {
 /// [`Runs::unheld`], of the broker's own.
 pub fn unheld(cell: &str) {
     shared().unheld(cell);
+}
+
+/// [`Runs::read_answer`], of the broker's own.
+pub fn read_answer(cell: &str) {
+    shared().read_answer(cell);
 }
 
 /// What `with` does with [`Runs::said`], of the broker's own: none for a run
@@ -950,6 +988,33 @@ mod tests {
         runs.began("run-b", true, false);
         assert!(!runs.clean("run-b"));
         assert!(runs.ended("run-b"));
+    }
+
+    /// #1494: a run given an answer from a chat that read a page has read from
+    /// outside, as its card says and as it ends, though it's noted before the
+    /// chat registers it.
+    #[test]
+    fn a_run_given_a_tainted_answer_is_never_clean() {
+        for early in [true, false] {
+            let mut runs = Runs::new();
+            if early {
+                runs.read_answer("run-h");
+            }
+            runs.began("run-h", false, false);
+            if !early {
+                assert!(runs.clean("run-h"));
+                runs.read_answer("run-h");
+            }
+            assert!(!runs.clean("run-h"), "{early}");
+            let shown = runs.before("run-h").shown();
+            assert_eq!(
+                shown.as_deref(),
+                Some(
+                    "it had read from outside: an answer from another chat. What it read could be steering this request."
+                )
+            );
+            assert!(runs.ended("run-h"), "its mark goes to the conversation");
+        }
     }
 
     #[test]
@@ -1090,6 +1155,7 @@ mod tests {
             Before::Read {
                 earlier: false,
                 files: false,
+                answers: false,
                 kinds: vec![ToolUse::WebSearch, ToolUse::WebPage],
             }
         );
@@ -1271,6 +1337,7 @@ mod tests {
                 Before::Read {
                     earlier: false,
                     files: false,
+                    answers: false,
                     kinds: vec![ToolUse::Skill],
                 }
             } else {
@@ -1322,6 +1389,7 @@ mod tests {
             Before::Read {
                 earlier: false,
                 files: false,
+                answers: false,
                 kinds: vec![ToolUse::WebPage],
             }
         );

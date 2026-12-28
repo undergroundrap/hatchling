@@ -63,6 +63,10 @@ pub enum PutError {
     /// The volume or the inbox wasn't as it must be, or a write failed.
     #[error(transparent)]
     Failed(#[from] Error),
+    /// The file was named, and it could neither be synced nor taken out
+    /// again: it may be in the inbox.
+    #[error("{0}: the file may be in the inbox")]
+    Unsure(Error),
 }
 
 /// A stem that isn't one.
@@ -163,6 +167,7 @@ fn readable_inbox(volume: BorrowedFd<'_>, trusted: u32) -> Result<OwnedFd, Error
 /// no room for this one in [`BYTES`], or a disk with no space for it.
 /// [`PutError::Failed`]: a volume or an inbox that isn't root's, or a
 /// write that failed. Either way, no file is left in the inbox.
+/// [`PutError::Unsure`]: one that may be left there.
 pub fn put(volume: BorrowedFd<'_>, stem: &str, bytes: &[u8]) -> Result<String, PutError> {
     put_as(volume, stem, bytes, 0)
 }
@@ -470,10 +475,20 @@ fn write_new(inbox: &OwnedFd, name: &str, bytes: &[u8]) -> Result<(), PutError> 
     if let Err(errno) = rustix::fs::fsync(inbox) {
         // Named and not known to be kept: it is taken out again, so a
         // put that is said to have failed left nothing.
-        let _ = rustix::fs::unlinkat(inbox, name, AtFlags::empty());
-        return Err(failed("sync the room inbox")(errno).into());
+        let taken_out = rustix::fs::unlinkat(inbox, name, AtFlags::empty());
+        return Err(unsynced(errno, taken_out));
     }
     Ok(())
+}
+
+/// What a put came to whose file was named and couldn't be synced (`errno`),
+/// by whether it could be `taken_out` again.
+fn unsynced(errno: Errno, taken_out: Result<(), Errno>) -> PutError {
+    let error = failed("sync the room inbox")(errno);
+    match taken_out {
+        Ok(()) | Err(Errno::NOENT) => PutError::Failed(error),
+        Err(_) => PutError::Unsure(error),
+    }
 }
 
 #[cfg(test)]
@@ -546,6 +561,21 @@ mod tests {
             Err(PutError::Refused(why)) => why,
             other => unreachable!("not refused: {other:?}"),
         }
+    }
+
+    /// A file that couldn't be synced is said to have failed where it was
+    /// taken out again, or was gone. Where it wasn't, it may be there, and
+    /// that's never said to be a failure or a refusal.
+    #[test]
+    fn a_file_that_may_be_left_is_never_said_to_have_failed() {
+        for gone in [Ok(()), Err(Errno::NOENT)] {
+            assert!(matches!(unsynced(Errno::IO, gone), PutError::Failed(_)));
+        }
+        let unsure = unsynced(Errno::IO, Err(Errno::ROFS));
+        assert!(matches!(unsure, PutError::Unsure(_)));
+        let said = unsure.to_string();
+        assert!(said.contains("sync the room inbox"), "{said}");
+        assert!(said.contains("may be in the inbox") && !is_refusal(&said));
     }
 
     /// Each refusal says the bound it holds to.

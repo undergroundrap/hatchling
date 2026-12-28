@@ -31,7 +31,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_sys::{DirId, HeldLock, Removed};
 
@@ -465,11 +465,32 @@ fn start_in(
 /// Sweeps everything left behind, at once and then every [`SWEEP_EVERY`],
 /// for as long as the broker serves. On a thread of its own, so a long
 /// removal never holds up the owner's schedules.
-pub fn sweep_forever(config: &Config, redaction: Option<&RedactionConfig>) -> ! {
+///
+/// In between it looks each minute whether a sweep of the files that wait for
+/// the owner's yes is due, in the store `keys` open ([`crate::waiting_ops`]);
+/// what goes is told on `bus`.
+pub fn sweep_forever(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    keys: &dyn hatchling_vault::OpensStores,
+    bus: Option<&crate::api_stream::Bus>,
+) -> ! {
+    use crate::waiting_ops::{LOOK_EVERY, Rounds, unix_now};
+    let mut waiting = Rounds::after_start(Instant::now(), unix_now());
     loop {
         let _swept = sweep_in(config, redaction, &std::env::temp_dir());
-        std::thread::sleep(SWEEP_EVERY);
+        let swept = Instant::now();
+        while is_recent(swept.elapsed()) {
+            std::thread::sleep(LOOK_EVERY);
+            waiting.look((config, keys), bus, Instant::now(), unix_now());
+        }
     }
+}
+
+/// Whether the last sweep, `ran` ago, is recent enough that only what waits
+/// is looked at.
+fn is_recent(ran: Duration) -> bool {
+    ran < SWEEP_EVERY
 }
 
 /// One of [`sweep_forever`]'s sweeps, with staging directories in
@@ -556,6 +577,19 @@ mod tests {
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
+
+    /// What waits for the owner's yes is looked at only between two sweeps:
+    /// with none between, no file that waits would ever go by itself.
+    #[test]
+    fn what_waits_is_looked_at_till_an_hour_after_the_last_sweep() {
+        let moment = Duration::from_nanos(1);
+        for ran in [Duration::ZERO, SWEEP_EVERY.checked_sub(moment).unwrap()] {
+            assert!(is_recent(ran), "{ran:?}");
+        }
+        for ran in [SWEEP_EVERY, SWEEP_EVERY + moment] {
+            assert!(!is_recent(ran), "{ran:?}");
+        }
+    }
 
     /// `len` lower-case hex digits, from the two given.
     fn hex(pair: &str, len: usize) -> String {

@@ -12,6 +12,7 @@ A promise added to the release notes is added here (docs/releasing.md).
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 
@@ -26,8 +27,9 @@ BROKER = "/usr/local/bin/hatchling-broker"
 SERVICES = ["hatchling.service", "hatchling-host@*.service"]
 # What's said in each, and should be read nowhere in what Hatchling keeps.
 REMEMBER = "Remember this:"
-CAT, DOG, MADE, SENT, HAMSTER, PARROT = WORDS = [
-    "Quillbert", "Bramblewick", "lantern-7141", "harbour-2958", "Thistlewhit", "Pennywhistle"]
+CAT, DOG, MADE, SENT, HAMSTER, PARROT, WAITED, REFUSED = WORDS = [
+    "Quillbert", "Bramblewick", "lantern-7141", "harbour-2958", "Thistlewhit", "Pennywhistle", "causeway-6603",
+    "saltmarsh-8417"]
 # A skill every install comes with (WO-069).
 SKILL = "tidy-a-folder"
 # What a log says of a panic, a program that couldn't start, and a service
@@ -296,6 +298,52 @@ def file_sent_in(trial):
         raise Broken(f"the agent didn't read what was sent: {output}")
 
 
+def found_in_its_computer(trial, word):
+    """Whether the agent finds `word` in a file where files of its own are."""
+    output = trial.used(trial.say(
+        "Look for that word on your computer.",
+        lambda s: call(("run", {"command": [
+            "sh", "-c", f"grep -rlF {word} /workspace /tmp /home /var 2>/dev/null; echo looked"]})),
+        lambda s: answer("I looked.")), "run")
+    if "looked" not in output:
+        raise Broken(f"the agent couldn't look for it: {output}")
+    return "/" in output
+
+
+def file_waits(trial):
+    # Stands for a key of the owner's: nothing here is one.
+    key = f"made-up-{secrets.token_hex(12)}"
+    added = subprocess.run([BROKER, "secret", "add", "promised-key"], input=key, capture_output=True, text=True,
+                           check=False, timeout=60)
+    if added.returncode != 0:
+        raise Broken(f"no secret could be added: {added.stderr.strip()}")
+    trial.api.new_conversation()
+    sent = trial.api.send_file("keys.txt", f"The word is {WAITED}.\n{key}\n".encode())
+    if sent["result"] != "file_in_waits":
+        raise Broken("it was put without a yes")
+    waits = sent["file"]["upload_id"]
+    if found_in_its_computer(trial, WAITED):
+        raise Broken("the agent found it before the yes")
+    trial.restart()
+    if trial.api.files_waiting() != [waits]:
+        raise Broken("after a restart, it no longer waits")
+    placed = trial.api.allow_file(waits)
+    output = trial.used(trial.say(
+        "What does the file with the key say?",
+        lambda s: call(("read", {"path": f"/workspace/inbox/{placed}"})),
+        lambda s: answer("I read it.")), "read")
+    if WAITED not in output:
+        raise Broken(f"after the yes, the agent didn't read it: {output}")
+    sent = trial.api.send_file("keys-again.txt", f"The word is {REFUSED}.\n{key}\n".encode())
+    if sent["result"] != "file_in_waits":
+        raise Broken("a second one was put without a yes")
+    trial.api.answer_file(sent["file"]["upload_id"], False)
+    if trial.api.files_waiting():
+        raise Broken("after a no, it still waits")
+    if found_in_its_computer(trial, REFUSED):
+        raise Broken("the agent found it after a no")
+
+
 def files_given(trial):
     trial.api.new_conversation()
     came = trial.say(
@@ -485,6 +533,7 @@ PROMISES = [
     ("with a skill enabled, what you say is kept, and what its description says waits for your yes", memory_beside_a_skill),
     ("the agent runs a command on its computer, and what it made is there after a restart", computer_kept),
     ("the agent reads a file you send in", file_sent_in),
+    ("a file with a secret in it waits for your yes, where the agent can't find it, over a restart too", file_waits),
     ("the agent gives you a file and a folder, and the Library has them", files_given),
     ("paused, nothing scheduled runs, over a restart too, and what it missed is listed", pause_holds),
     ("a message being answered at a stop is still there, and the next run is told what was cut off", stop_is_told),

@@ -185,6 +185,7 @@ pub mod memory_lasting;
 pub mod memory_loop;
 pub mod memory_loop_report;
 pub mod memory_mode;
+pub mod memory_nothing;
 pub mod memory_once;
 pub mod memory_ops;
 pub mod memory_proposal;
@@ -335,6 +336,11 @@ pub mod vault_ops;
 pub mod version;
 pub mod voice;
 pub mod waiting_files;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the API's actions, its start and the sweeps share what's done with a file that waits"
+)]
+mod waiting_ops;
 pub mod web_ops;
 pub mod windows_seal;
 pub mod windows_setup;
