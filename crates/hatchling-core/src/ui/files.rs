@@ -76,8 +76,8 @@ pub struct FileIn {
     pub placed_as: String,
     /// Its size.
     pub bytes: u64,
-    /// Whether it holds a secret the broker keeps: the owner is warned.
-    /// It was put all the same: it is the owner's.
+    /// Whether it holds a secret the broker keeps, or couldn't be checked for
+    /// one: it waited for the owner's yes, and was put once they gave it (v50).
     pub holds_secret: bool,
 }
 

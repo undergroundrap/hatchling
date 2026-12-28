@@ -269,6 +269,9 @@ impl Api {
             // (WO-029).
             crate::browser_board::board(config).attach(Arc::clone(&self.bus));
         });
+        // The files that wait for the owner's yes are asked about again (#1525),
+        // and one that no longer waits has its line in the log by now.
+        crate::waiting_ops::at_start(config, key, Some(&self.bus));
         // What the log holds already is on the stream before anyone is let
         // in, or it would come to them as news (#1409).
         let mut follower = Follower::new(self.log.clone());
@@ -2247,6 +2250,8 @@ mod tests {
             name: Some(String::from("0001-a")),
             bytes: 1,
             ended: hatchling_core::FileInEnded::Placed,
+            answered: None,
+            upload_id: None,
         });
         let end = UiAction::EndFileIn {
             upload_id: String::from("file-1"),
@@ -2273,6 +2278,8 @@ mod tests {
                     name: Some(String::from("0001-a")),
                     bytes: 1,
                     ended: hatchling_core::FileInEnded::Placed,
+                    answered: None,
+                    upload_id: None,
                 },
                 call(ApiRequest::EndFileIn, ApiOutcome::Served),
             ]
@@ -3013,4 +3020,6 @@ mod tests {
         let logged = crate::test_log::captured(|| api.serve_client(&server, &ops));
         crate::test_log::assert_no_forged_line(&logged, "FORGED api admitted");
     }
+
+    mod waiting;
 }
