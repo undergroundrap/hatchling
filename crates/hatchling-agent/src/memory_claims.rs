@@ -221,6 +221,18 @@ pub fn note(answer: &str, asked: bool, memory_on: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// "Memory" in an answer that has none of it says nothing was kept (#1533).
+    #[test]
+    fn having_no_memory_of_something_is_no_claim_to_have_kept_it() {
+        for said in [
+            "I have no memory of a choir.",
+            "I looked, and that isn't in my memory.",
+        ] {
+            assert!(!says_remembered(said), "{said}");
+        }
+        assert!(says_remembered("I have put that in my memory."));
+    }
+
     /// The trials' own answers are caught; answers that claim nothing,
     /// or say what memory can't do, aren't.
     #[test]
