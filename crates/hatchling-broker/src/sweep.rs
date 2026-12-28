@@ -480,11 +480,17 @@ pub fn sweep_forever(
     loop {
         let _swept = sweep_in(config, redaction, &std::env::temp_dir());
         let swept = Instant::now();
-        while swept.elapsed() < SWEEP_EVERY {
+        while is_recent(swept.elapsed()) {
             std::thread::sleep(LOOK_EVERY);
             waiting.look((config, keys), bus, Instant::now(), unix_now());
         }
     }
+}
+
+/// Whether the last sweep, `ran` ago, is recent enough that only what waits
+/// is looked at.
+fn is_recent(ran: Duration) -> bool {
+    ran < SWEEP_EVERY
 }
 
 /// One of [`sweep_forever`]'s sweeps, with staging directories in
@@ -571,6 +577,19 @@ mod tests {
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
+
+    /// What waits for the owner's yes is looked at only between two sweeps:
+    /// with none between, no file that waits would ever go by itself.
+    #[test]
+    fn what_waits_is_looked_at_till_an_hour_after_the_last_sweep() {
+        let moment = Duration::from_nanos(1);
+        for ran in [Duration::ZERO, SWEEP_EVERY.checked_sub(moment).unwrap()] {
+            assert!(is_recent(ran), "{ran:?}");
+        }
+        for ran in [SWEEP_EVERY, SWEEP_EVERY + moment] {
+            assert!(!is_recent(ran), "{ran:?}");
+        }
+    }
 
     /// `len` lower-case hex digits, from the two given.
     fn hex(pair: &str, len: usize) -> String {

@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::api_auth::tests::{Scratch, scratch};
+use std::sync::mpsc::RecvTimeoutError;
 
 /// When the files of these tests are given.
 const GIVEN: u64 = 1_798_000_000;
@@ -376,14 +377,51 @@ fn what_waits_is_told_of_at_each_start() {
     }
 }
 
+/// A log that can't be read is no log without the file's line: it isn't
+/// written a second time then. One that isn't there yet has none.
+#[test]
+fn a_log_that_cant_be_read_is_not_an_empty_one() {
+    let (_config, dir, _key) = config_in("waiting-log");
+    let id = file(1).id;
+    let none = dir.0.join("activity.log");
+    assert_eq!(line_of(Some(&none), &id, FileAnswer::No).unwrap(), None);
+    std::fs::write(&none, "a file, where a folder has to be").unwrap();
+    let under = none.join("activity.log");
+    let error = line_of(Some(&under), &id, FileAnswer::No).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+}
+
+/// The clock is the computer's: with one that stood still no wait would end.
+/// And what the answers reach is never written out, as its keys would be.
+#[test]
+fn the_clock_runs_and_the_keys_are_not_written_out() {
+    assert!(unix_now() > GIVEN - 365 * 24 * 3600);
+    let (config, _dir, key) = config_in("waiting-debug");
+    let waits = Waits {
+        config: &config,
+        keys: &key,
+        hub: None,
+        bus: &Arc::new(Bus::starting_at(1)),
+    };
+    assert_eq!(format!("{waits:?}"), "Waits { .. }");
+}
+
 /// A sweep that tells of files while the stream is read and the list asked
 /// for, over and over: each is answered, and none waits for another.
+///
+/// The readers ask till the sweep's thread has ended, by a panic too: one that
+/// asked till all were told of never ended when one wasn't. Each file is saved
+/// to the disk several times, which takes seconds on a busy one, so the wait
+/// is long.
 #[test]
 fn a_sweep_and_the_readers_of_what_it_tells_never_wait_for_each_other() {
     let (config, _dir, key) = config_in("waiting-readers");
     let ids: Vec<String> = (0..12).map(|_| new_id()).collect();
     let bus = Bus::starting_at(1);
     let (done, over) = std::sync::mpsc::channel();
+    // Gone with the thread that has it.
+    let at_work = Arc::new(());
+    let sweeps = Arc::downgrade(&at_work);
     std::thread::scope(|scope| {
         let (config, key, bus, ids) = (&config, &key, &bus, &ids);
         let from = done.clone();
@@ -394,22 +432,25 @@ fn a_sweep_and_the_readers_of_what_it_tells_never_wait_for_each_other() {
                 drop(waiting.give(id).unwrap());
                 at_start(config, key, Some(bus));
             }
+            drop(at_work);
             from.send(()).unwrap();
         });
         for _ in 0..3 {
-            let done = done.clone();
+            let (done, sweeps) = (done.clone(), sweeps.clone());
             scope.spawn(move || {
                 let waiting = WaitingFiles::of(config, key).unwrap();
-                while states(bus).len() < ids.len() {
+                while sweeps.strong_count() > 0 {
+                    assert!(states(bus).len() <= ids.len());
                     waiting.list().unwrap();
                 }
                 done.send(()).unwrap();
             });
         }
+        // Of one that panicked nothing comes, and the scope tells of it.
+        drop(done);
         for _ in 0..4 {
-            let ended = over.recv_timeout(Duration::from_secs(8));
             // One that waits for ever would have this wait for it too.
-            if ended.is_err() {
+            if over.recv_timeout(Duration::from_secs(60)) == Err(RecvTimeoutError::Timeout) {
                 std::process::abort();
             }
         }
