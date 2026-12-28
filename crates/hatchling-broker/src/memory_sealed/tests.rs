@@ -560,10 +560,10 @@ fn a_damaged_recall_index_is_made_again() {
             std::fs::write(&head, sealed).unwrap();
         },
         &|| {
-            let secret = hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap();
+            let unparsed = hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap();
             let name = format!("h{index}").parse().unwrap();
             let vault = backing.vault().unwrap();
-            vault.vault.store_quietly(&name, &secret).unwrap();
+            vault.vault.store_quietly(&name, &unparsed).unwrap();
         },
         &|| std::fs::write(&head, b"no seal").unwrap(),
         &|| {
