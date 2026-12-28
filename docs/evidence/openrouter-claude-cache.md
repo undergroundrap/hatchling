@@ -56,4 +56,21 @@ At this model's list price, the second call would have cost about $0.00058 witho
 
 The usage fields are OpenRouter's `prompt_tokens_details.cached_tokens` and `cache_write_tokens`, and its `cost`. Hatchling's usage meter counts tokens, not price. It reads `prompt_tokens`, which includes the cached ones, so the owner's limits and a run's budget count them as before.
 
+## The instructions, from one message to the next (2026-12-27)
+
+The mark at the conversation's end helps within one run. The next message is another run with another conversation, so nothing it sent was found in the cache: the instructions and the tools were paid for in full again. On Anthropic's own API they've had a mark of their own since WO-066.
+
+Now they have one through OpenRouter too. `mark_prompt` sends the system prompt as a text part with its own `cache_control`. An Anthropic model reads the tools before it, so that mark covers both. Every other model is sent what it was before.
+
+Four calls to `anthropic/claude-haiku-5.5` through OpenRouter, with the maintainer's yes, $0.0035 in all. Each pair is two conversations with the same instructions and 12 tools, and another question:
+
+| Marked | Conversation | Prompt tokens | Read from cache | Written to cache | Cost (USD) |
+|---|---|---|---|---|---|
+| The end only | 1 | 8,953 | 0 | 8,949 | 0.001121 |
+| The end only | 2 | 8,960 | 0 | 8,956 | 0.001130 |
+| The instructions too | 1 | 8,953 | 0 | 8,949 | 0.001121 |
+| The instructions too | 2 | 8,960 | 8,871 | 85 | 0.000110 |
+
+The requests were written by a script in the shape of Hatchling's, not sent by Hatchling. Each call had a session id of its own, as each of Hatchling's runs has, and the same host answered all four. OpenRouter may send another run to another host, which hasn't seen the prompt. The provider keeps a cached prompt for five minutes after its last use, so a message sent later than that pays for the instructions again.
+
 Part 2 of #996, sending reasoning back across tool calls, is still to come.

@@ -188,6 +188,43 @@ fn only_a_model_with_no_price_is_asked_about() {
     }
 }
 
+/// A message in parts, as one with its prompt marked to be cached is (#996),
+/// is written as Hatchling's own only when each part is text and no more.
+#[test]
+fn a_message_in_parts_is_ours_only_when_each_is_text() {
+    let marked = r#"{"type":"text","text":"You.","cache_control":{"type":"ephemeral"}}"#;
+    let file = r#"{"type":"file","file":{"file_data":"x"}}"#;
+    for (content, ours) in [
+        (format!("[{marked}]"), true),
+        (
+            format!(r#"[{marked},{{"type":"text","text":"It's 20:14."}}]"#),
+            true,
+        ),
+        (format!("[{marked},{file}]"), false),
+        (
+            String::from(r#"[{"type":"text","text":"hi","file_id":"x"}]"#),
+            false,
+        ),
+        (String::from(r#"[{"type":"text","text":["x"]}]"#), false),
+        (String::from(r#"[{"type":"image","text":"x"}]"#), false),
+        (String::from(r#"["x"]"#), false),
+        (String::from(marked), false),
+    ] {
+        let body = format!(
+            r#"{{"model":"anthropic/unlisted","messages":[{{"role":"system","content":{content}}},{{"role":"user","content":"hi"}}],"cache_control":{{"type":"ephemeral"}}}}"#
+        );
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("openrouter.ai:443"),
+            path: String::from("/api/v1/chat/completions"),
+            headers: Vec::new(),
+            body: body.into_bytes(),
+            surrogate_b64: String::new(),
+        };
+        assert_eq!(unpriced(&request).is_some(), ours, "{content}");
+    }
+}
+
 /// Asked through the path, and kept for this broker's other sessions.
 #[test]
 fn a_price_learned_serves_every_session() {
