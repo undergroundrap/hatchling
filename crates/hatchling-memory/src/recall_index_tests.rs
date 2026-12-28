@@ -1144,6 +1144,39 @@ fn topics_beside_another_chats_lines_leave_what_is_kept_back() {
     assert!(lines + subjects.sum::<usize>() + told + elsewhere.kept_back <= room);
 }
 
+/// The run's own that all fit the index stay in it, whatever the topics of
+/// another chat's would take; where they don't come first, the topics have
+/// their share (#1494).
+#[test]
+fn the_runs_own_that_all_fit_make_no_room_for_topics() {
+    let trip = "the chat “Trip”";
+    let entries: Vec<RecallEntry> = (10..25)
+        .map(|n| RecallEntry::of(&item(&format!("kept-{n}"), "Tea on the train.", 1)))
+        .collect();
+    let line = crate::prompt::index_line(entries.first().unwrap(), None).len() + 1;
+    let (own, room) = (12, 12 * line);
+    let shared = (room - room / SUBJECTS_SHARE) / line;
+    assert!(shared < own);
+    for (own_first, lines) in [(true, own), (false, shared)] {
+        let mut chats = vec![None; own];
+        chats.resize(entries.len(), Some(trip));
+        let elsewhere = Elsewhere {
+            chats,
+            own_first,
+            kept_back: 0,
+        };
+        let ordered = elsewhere.ordered(&entries, &[]);
+        assert_eq!(
+            elsewhere.listed(&ordered, room, false),
+            (lines, lines * line),
+            "{own_first}"
+        );
+        // One that doesn't fit, and the topics have their share.
+        let (fewer, _) = elsewhere.listed(&ordered, room - 1, false);
+        assert!(fewer < own, "{own_first}");
+    }
+}
+
 /// The room `entry` takes given whole, its label counted.
 fn whole_bytes(entry: &RecallEntry, chat: Option<&str>) -> usize {
     entry.body_bytes + crate::prompt::told_bytes(entry, chat)
