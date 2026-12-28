@@ -89,7 +89,8 @@ KEEPS = CONNECTED + """
     const GB = 1e9, keeps = window.__keeps = { files: [{ name: '0001-brief.pdf', bytes: 48200 }, { name: '0002-a_much_longer_name_than_a_card_is_wide_for_the_budget_2026.xlsx', bytes: 1048576 }], failed: null, items: 12, forgotten: 1, used: 1.2 * GB, asked: [], looked: [] };
     const read = app.adapter.setup.current;
     app.adapter.setup.current = () => ({ kind: 'read', setup: { ...read().setup, windowsSetup: true, lastBackup: 1760000000, roomDisk: { state: 'open', off: null, cap: 10 * GB, used: keeps.used, free: 10 * GB - keeps.used, onDisk: 10 * GB, hostFree: 90 * GB } } });
-    app.adapter.inbox = { takes: chatId => chatId === 'main', give() {}, sends: () => [], retry() {}, dismiss() {}, given: () => undefined, refresh: async () => {}, opened: async () => { keeps.looked.push('inbox'); }, current: () => keeps.failed === null ? { kind: 'read', files: keeps.files } : { kind: 'failed', detail: keeps.failed },
+    app.adapter.inbox = { takes: chatId => chatId === 'main', give() {}, sends: () => [], retry() {}, dismiss() {}, given: () => undefined, refresh: async () => {}, opened: async () => { keeps.looked.push('inbox'); },
+        waiting: () => keeps.waits ?? [], waitingUnread: () => keeps.waits ? 1 : 0, waitingFailed: () => false, held: id => (keeps.waits ?? []).find(file => file.id === id), answer: async () => ({ ok: true, message: 'It\u2019s in the agent\u2019s inbox now.' }), current: () => keeps.failed === null ? { kind: 'read', files: keeps.files } : { kind: 'failed', detail: keeps.failed },
         remove: async name => { keeps.asked.push(name); keeps.files = keeps.files.filter(file => file.name !== name); app.render(); return { ok: true, message: 'Removed from the agent\u2019s inbox.' }; } };
     app.adapter.agentFiles = { current: () => ({ kind: 'read', files: [], folders: [], unnamed: [], standing: { conversation: 1, given: 0, givenLimit: 16, read: 0, readLimit: 134217728, files: 5, fileLimit: 64, filesInAll: 5, filesInAllLimit: 4096, bytes: 2048, byteLimit: 268435456, off: false } }), refresh: async () => {}, chosen: () => new Set(), clearChosen() {}, downloading: () => false, downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
     app.adapter.memoryDetails = { newest: () => null, listed: () => 'read', of: () => undefined, mode: () => 'ask', loop: () => ({ kind: 'off' }), retry: async () => {}, opened: async () => {}, measure: async () => { keeps.looked.push('memory'); },
@@ -182,6 +183,10 @@ CALL = """
 """
 SECTIONS = ('general', 'security', 'connectors', 'wallet', 'secure', 'permissions', 'skills', 'channels', 'devices', 'data', 'help', 'legal')
 # Each page, and the main states of them: what's done to get there. What changes the demo's own state comes last.
+# Two files of one name that wait for the owner's yes, one of them answered with no word back yet.
+ASKED_FILES = """keeps.waits = [{ id: 'w-1', state: 'waits', answered: null }, { id: 'w-2', state: 'waits', answered: null }, { id: 'w-3', state: 'unsure', answered: true }]
+    .map((file, at) => ({ chatId: 'main', name: 'keys.txt', bytes: 2048, since: 1790000000 + at * 7200, answering: null, ...file }));
+"""
 STATES = {
     'chat': '',
     'main chat': "app.navigate('chat', 'main');",
@@ -320,6 +325,9 @@ STATES = {
     'connected, given to the agent, as a list': KEEPS + "app.ui.libraryLayout = 'list'; app.navigate('library', 'inbox');",
     'connected, given to the agent, a file\u2019s menu': KEEPS + "app.navigate('library', 'inbox'); document.querySelector('.artifact-card .menu > summary').click();",
     'connected, given to the agent, nothing yet': KEEPS + "keeps.files = []; app.navigate('library', 'inbox');",
+    'connected, files that wait for a yes': KEEPS + ASKED_FILES + "app.navigate('library', 'inbox');",
+    'connected, files that wait for a yes, as a list': KEEPS + ASKED_FILES + "app.ui.libraryLayout = 'list'; app.navigate('library', 'inbox');",
+    'connected, files that wait for a yes, in Notifications': KEEPS + ASKED_FILES + "app.navigate('notifications');",
     'connected, given to the agent, not read': KEEPS + "keeps.failed = 'Hatchling couldn\u2019t read the agent\u2019s inbox.'; app.navigate('library', 'inbox');",
     **{f'demo, {scenario}': f"return app.run({{ type: 'demo.scenario', scenario: '{scenario}' }}, true).then(() => {{ app.navigate('chat', 'main'); {then} }});" for scenario, then in (
         ('purchase', ''), ('interrupted', ''), ('stalled', ''), ('fix-ci', "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();"),

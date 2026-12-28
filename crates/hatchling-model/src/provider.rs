@@ -842,10 +842,11 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     ) -> Result<Value, Error> {
         let mut fields = serde_json::Map::with_capacity(3);
         fields.insert(String::from("model"), Value::from(self.model.clone()));
-        fields.insert(
-            String::from("messages"),
-            Value::Array(Self::request_messages(messages)?),
-        );
+        let mut sent = Self::request_messages(messages)?;
+        if self.marks_cache() {
+            mark_prompt(&mut sent, messages);
+        }
+        fields.insert(String::from("messages"), Value::Array(sent));
         if !tools.is_empty() {
             let defs: Vec<Value> = tools
                 .iter()
@@ -1102,6 +1103,38 @@ fn join(messages: &mut [Value], text: &str) {
         let before = content.as_str().unwrap_or_default();
         *content = Value::from(format!("{before}\n\n{text}"));
     }
+}
+
+/// Marks the system prompt that `messages` open with, in the messages
+/// `sent` made of them, to be cached. It's the same from run to run, and so
+/// are the tools, which an Anthropic model reads before it: a run reads both
+/// from what the last one wrote. The mark at the end of the conversation
+/// alone is of use only within a run, as the next one's differs. What
+/// follows the prompt, such as when the run started, changes: it's a part
+/// of its own, after the mark.
+fn mark_prompt(sent: &mut [Value], messages: &[Message]) {
+    let Some(Message::System(prompt)) = messages.first().filter(|first| !is_blank(first)) else {
+        return;
+    };
+    let Some(content) = sent.first_mut().and_then(|first| first.get_mut("content")) else {
+        return;
+    };
+    let after = content
+        .as_str()
+        .and_then(|whole| whole.strip_prefix(prompt.as_str()))
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| json!({"type": "text", "text": rest}));
+    let mut parts =
+        vec![json!({"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}})];
+    parts.extend(after);
+    *content = Value::Array(parts);
+}
+
+/// Whether `message` is a system prompt with no word in it: a part of one
+/// can't be marked.
+fn is_blank(message: &Message) -> bool {
+    matches!(message, Message::System(text) if text.trim().is_empty())
 }
 
 /// Closes the note that is the last of the `messages` to send in
@@ -1844,6 +1877,112 @@ B."}),
             .next_action(&[Message::User(String::from("hi"))], &no_tools())
             .unwrap();
         [mark(&provider), probe]
+    }
+
+    /// Beside the prompt's mark the conversation's end keeps its own, and a
+    /// secret in the prompt leaves neither way.
+    #[test]
+    fn a_marked_prompt_keeps_the_other_mark_and_no_secret() {
+        let redactor = Redactor::default();
+        redactor.register("private-canary");
+        let provider = ChatCompletionsProvider::new(
+            ProviderConfig {
+                endpoint: String::from("https://openrouter.ai/api/v1"),
+                model: String::from("anthropic/claude-haiku-5.5"),
+                bearer: Some(String::from("surrogate-token")),
+                context_window: None,
+            },
+            Canned::ok(&text_reply("done")),
+        )
+        .unwrap()
+        .with_redactor(redactor);
+        let messages = [
+            Message::System(String::from("You know private-canary.")),
+            Message::User(String::from("hi")),
+        ];
+        let _ = provider.next_action(&messages, &no_tools()).unwrap();
+        let sent = provider.transport.seen().unwrap().body;
+        let body: Value = serde_json::from_slice(&sent).unwrap();
+        let mark = json!({"type": "ephemeral"});
+        assert_eq!(body.get("cache_control"), Some(&mark));
+        assert_eq!(
+            body.pointer("/messages/0/content/0/cache_control"),
+            Some(&mark)
+        );
+        assert!(!String::from_utf8(sent).unwrap().contains("private-canary"));
+    }
+
+    /// Each run's call marks the system prompt too, through which the next
+    /// run's reads the cache: with the prompt's own words, and nothing else
+    /// written otherwise. Another model's prompt is sent as it was.
+    #[test]
+    fn the_prompt_is_marked_for_the_next_run_to_read() {
+        let sent = |model: &str, messages: &[Message]| {
+            let provider = ChatCompletionsProvider::new(
+                ProviderConfig {
+                    endpoint: String::from("https://openrouter.ai/api/v1"),
+                    model: String::from(model),
+                    bearer: Some(String::from("surrogate-token")),
+                    context_window: None,
+                },
+                Canned::ok(&text_reply("done")),
+            )
+            .unwrap();
+            let body = provider.request_body(messages, &no_tools()).unwrap();
+            body.get("messages").cloned().unwrap()
+        };
+        let system = Message::System(String::from("You are Hatchling."));
+        let hi = Message::User(String::from("hi"));
+        let user = json!({"role": "user", "content": "hi"});
+        assert_eq!(
+            sent("anthropic/claude-haiku-5.5", &[system.clone(), hi.clone()]),
+            json!([
+                {"role": "system", "content": [{
+                    "type": "text",
+                    "text": "You are Hatchling.",
+                    "cache_control": {"type": "ephemeral"},
+                }]},
+                user,
+            ])
+        );
+        // When the run started comes after the mark: another run's differs.
+        let started = Message::System(String::from("It's 20:14."));
+        let timed = [system.clone(), started, hi.clone()];
+        assert_eq!(
+            sent("anthropic/claude-haiku-5.5", &timed),
+            json!([
+                {"role": "system", "content": [
+                    {
+                        "type": "text",
+                        "text": "You are Hatchling.",
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {"type": "text", "text": "It's 20:14."},
+                ]},
+                user,
+            ])
+        );
+        assert_eq!(
+            sent("openai/gpt-5.5", &timed),
+            json!([{"role": "system", "content": "You are Hatchling.\n\nIt's 20:14."}, user])
+        );
+        let blank = Message::System(String::from(" "));
+        // Nothing after the prompt is no part: a part can't be empty.
+        let nothing = Message::System(String::new());
+        let alone = sent("anthropic/claude-haiku-5.5", &[system.clone(), nothing]);
+        let parts = alone.pointer("/0/content").and_then(Value::as_array);
+        assert_eq!(parts.map(Vec::len), Some(1));
+        assert_eq!(
+            sent("anthropic/claude-haiku-5.5", &[blank, hi.clone()]),
+            json!([{"role": "system", "content": " "}, user])
+        );
+        assert_eq!(
+            sent("openai/gpt-5.5", &[system, hi.clone()]),
+            json!([{"role": "system", "content": "You are Hatchling."}, user])
+        );
+        // No prompt of Hatchling's own at the start: nothing is marked.
+        assert_eq!(sent("anthropic/claude-haiku-5.5", &[hi]), json!([user]));
+        assert_eq!(sent("anthropic/claude-haiku-5.5", &[]), json!([]));
     }
 
     #[test]

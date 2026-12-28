@@ -84,19 +84,29 @@ fn unpriced(request: &EgressRequest) -> Option<String> {
     (!priced && plain(request)).then(|| model.to_owned())
 }
 
+/// Whether `part` is text and nothing else, marked to be cached or not.
+fn text_part(part: &Value) -> bool {
+    let keys = ["type", "text", "cache_control"];
+    part.get("type").and_then(Value::as_str) == Some("text")
+        && part.get("text").is_some_and(Value::is_string)
+        && part
+            .as_object()
+            .is_some_and(|part| part.keys().all(|key| keys.contains(&key.as_str())))
+}
+
 /// Whether `request` is a chat completion written as Hatchling's own are:
-/// with their keys and no other, each message's content text.
+/// with their keys and no other, each message's content text, whole or in
+/// parts.
 fn plain(request: &EgressRequest) -> bool {
     let path = hatchling_egress::policy::endpoint_path(&request.path);
     let body = serde_json::from_slice::<Value>(&request.body);
     let Ok(Value::Object(body)) = body else {
         return false;
     };
-    let text = |message: &Value| {
-        matches!(
-            message.get("content"),
-            None | Some(Value::Null | Value::String(_))
-        )
+    let text = |message: &Value| match message.get("content") {
+        None | Some(Value::Null | Value::String(_)) => true,
+        Some(Value::Array(parts)) => parts.iter().all(text_part),
+        Some(_) => false,
     };
     path.ends_with("/chat/completions")
         && body.keys().all(|key| OWN_KEYS.contains(&key.as_str()))
