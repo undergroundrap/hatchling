@@ -602,7 +602,9 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#inbox.observe(body);
                 return undefined;
             case 'file_held':
-                this.#chats.fileHeld(body, event.ts);
+                // Told again, one that's in keeps what the chat says of it.
+                if (this.#inbox.given(body.message_id) === undefined)
+                    this.#chats.fileHeld(body, event.ts);
                 this.#inbox.observeHeld(body);
                 return undefined;
             case 'file_offered':

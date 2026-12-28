@@ -184,6 +184,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::ReadFeed {}
         | UiAction::ManageRuns { .. }
         | UiAction::ListInbox {}
+        | UiAction::ListWaiting {}
         | UiAction::ListLibrary {}
         | UiAction::ListFolder { .. } => false,
         UiAction::InvokeSkill { op } => matches!(op, SkillOp::Invoke { .. }),

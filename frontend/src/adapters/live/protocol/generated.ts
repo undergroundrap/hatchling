@@ -444,7 +444,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'list_waiting' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -7936,6 +7936,8 @@ export type UiAction = {
 } | {
     readonly action: 'list_inbox';
 } | {
+    readonly action: 'list_waiting';
+} | {
     readonly action: 'remove_inbox_file';
     /**
      * Its name in the inbox.
@@ -8400,15 +8402,16 @@ export type UiActionResult = {
      */
     readonly files: readonly (InboxFile)[];
     readonly result: 'inbox';
+} | {
     /**
-     * The files that wait for the owner's yes (v50, #1525), the oldest
-     * first. None of them is in the inbox.
+     * Them, the oldest first.
      */
-    readonly waiting?: readonly (WaitingFile)[];
+    readonly files: readonly (WaitingFile)[];
+    readonly result: 'waiting_files';
     /**
      * How many more wait that can't be read now.
      */
-    readonly waiting_unread?: number;
+    readonly unread?: number;
 } | {
     /**
      * Its name, as it was.

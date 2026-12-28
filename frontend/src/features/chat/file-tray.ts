@@ -106,6 +106,8 @@ interface Batch {
     isNow: boolean;
     /** The files their yes was asked for. */
     owed: readonly string[];
+    /** The owner is asked for it now, and was told so: not while only what came of an answer is waited for. */
+    isYesAsked: boolean;
     /** The owner has it go without the files that wait for their yes. */
     isWithout: boolean;
     /** Sent while a choice of a model was on its way, which still is: it's meant for that model, however long it waits here. */
@@ -118,6 +120,8 @@ interface Kept {
     /** The owner was told that. */
     isLostSaid: boolean;
 }
+/** Whether what becomes of `file` isn't settled: it waits, or it isn't known yet what came of the owner's answer. */
+const isOpen = (file: WaitingFile): boolean => file.state === 'waits' || file.state === 'unsure';
 const isGoing = (send: FileSend): boolean => send.state === 'waiting' || send.state === 'sending';
 /** A file the owner's word is waited for on: by its message, or, not known to be in, by its send. With no file, any the app may have missed. */
 interface Held {
@@ -144,6 +148,8 @@ export class FileTray {
     readonly #stops = new Map<string, TrayStop>();
     /** The chats where what was stopped had words, not files alone. */
     readonly #wordy = new Set<string>();
+    /** Those where it was the owner's own no, said here, that the file wasn't given by. */
+    readonly #byNo = new Set<string>();
     #serial = 0;
     constructor(needs: TrayNeeds) {
         this.#needs = needs;
@@ -223,6 +229,10 @@ export class FileTray {
     awaiting(chatId: string): readonly WaitingFile[] {
         return this.stage(chatId) === 'yes' ? this.#own(chatId).filter(file => file.state === 'waits') : [];
     }
+    /** The files its message waits for Hatchling's word on: what came of the owner's answer isn't known yet. */
+    unsettled(chatId: string): readonly WaitingFile[] {
+        return this.stage(chatId) === 'yes' ? this.#own(chatId).filter(file => file.state === 'unsure') : [];
+    }
     /** Whether files are going with words. */
     withWords(chatId: string): boolean {
         return this.#batch?.chatId === chatId && this.#batch.text !== '';
@@ -232,14 +242,14 @@ export class FileTray {
         const stop = this.#stops.get(chatId) ?? null;
         return stop === 'failed' && !this.sends(chatId).some(send => !isGoing(send)) ? null : stop;
     }
-    /** The chats with words in their box that didn't go, for a reason the owner didn't give: a file wasn't given, or the connection was lost. */
+    /** The chats with words in their box that didn't go, for a reason the owner didn't give here: a file wasn't given, or it isn't known whether it was, or the connection was lost. */
     unsent(): readonly {
         readonly chatId: string;
-        readonly why: 'failed' | 'lost';
+        readonly why: 'failed' | 'lost' | 'ungiven' | 'unconfirmed';
     }[] {
         return this.#needs.chats().flatMap(chatId => {
             const why = this.stop(chatId);
-            return (why === 'failed' || why === 'lost') && this.#wordy.has(chatId) && this.#needs.draft(chatId) !== '' ? [{ chatId, why }] : [];
+            return (why === 'failed' || why === 'lost' || why === 'unconfirmed' || (why === 'ungiven' && !this.#byNo.has(chatId))) && this.#wordy.has(chatId) && this.#needs.draft(chatId) !== '' ? [{ chatId, why }] : [];
         });
     }
     /** The files the chat's message waits for the owner's word on: none unless it does. */
@@ -303,7 +313,7 @@ export class FileTray {
             this.#stopped(chatId, this.#batch.stage === 'secret' || this.#batch.stage === 'yes' ? 'asked' : 'blocked', text !== '');
             return true;
         }
-        this.#batch = { chatId, text, asker: 'message', written: this.#needs.writtenFor(chatId), ids: [], stage: 'connection', asked: [], isNow: false, owed: [], isWithout: false, isForChoice: this.#needs.choosing() };
+        this.#batch = { chatId, text, asker: 'message', written: this.#needs.writtenFor(chatId), ids: [], stage: 'connection', asked: [], isNow: false, owed: [], isYesAsked: false, isWithout: false, isForChoice: this.#needs.choosing() };
         this.step();
         this.#needs.changed();
         return true;
@@ -441,7 +451,7 @@ export class FileTray {
         return this.#needs.queued(chatId) || this.#needs.calling(chatId);
     }
     #question(chatId: string, asker: TrayAsker): void {
-        this.#batch = { chatId, text: '', asker, written: this.#needs.writtenFor(chatId), ids: [], stage: 'files', asked: [], isNow: false, owed: [], isWithout: false, isForChoice: false };
+        this.#batch = { chatId, text: '', asker, written: this.#needs.writtenFor(chatId), ids: [], stage: 'files', asked: [], isNow: false, owed: [], isYesAsked: false, isWithout: false, isForChoice: false };
         this.#ask(this.#batch);
     }
     #stepOther(batch: Batch): void {
@@ -452,22 +462,28 @@ export class FileTray {
         else
             this.#done();
     }
-    /** The files of the chat with no message after them that aren't in the inbox by the owner's yes, whether it's still waited for or not. */
+    /** The files of the chat with no message after them that aren't in the inbox by the owner's yes, as far as is known, whether it's still waited for or not. */
     #own(chatId: string): readonly WaitingFile[] {
         return [...this.#aside].flatMap(id => this.#needs.inbox.held(id) ?? []).filter(file => file.chatId === chatId);
     }
-    /** Waits for the owner's yes to those of `files` that wait. With each answered for, and one of them not given, the message isn't sent: it was about that one too. */
+    /** Waits for the owner's yes to those of `files` that wait, and for what came of it where that isn't known yet. With each settled, and one of them not given, the message isn't sent: it was about that one too. That it wasn't is said only where the broker said so of all of them. */
     #askYes(batch: Batch, files: readonly WaitingFile[]): void {
-        if (files.some(file => file.state === 'waits')) {
+        if (files.some(isOpen)) {
             batch.owed = [...new Set([...batch.owed, ...files.map(file => file.id)])];
-            const isNew = batch.stage !== 'yes';
             this.#at(batch, 'yes');
+            const isAsked = files.some(file => file.state === 'waits');
+            const isNew = isAsked && !batch.isYesAsked;
+            batch.isYesAsked = isAsked;
             if (isNew)
                 this.#needs.asks(batch.chatId);
             return;
         }
+        if (files.every(file => file.answered === false))
+            this.#byNo.add(batch.chatId);
+        else
+            this.#byNo.delete(batch.chatId);
         // Sent again, it goes: they're no longer what a new message is about (`#look`).
-        this.#end(files.some(file => file.state === 'unconfirmed') ? 'unconfirmed' : 'ungiven');
+        this.#end(files.every(file => file.state === 'let_go') ? 'ungiven' : 'unconfirmed');
     }
     /** The files with a secret the owner allowed, not yet told of, that the broker hasn't answered for: it takes that word before anything that starts a run. */
     #unanswered(chatId: string): readonly string[] {
@@ -528,11 +544,11 @@ export class FileTray {
             if (said !== undefined && this.#gave.delete(id) && inbox.held(said) !== undefined)
                 this.#aside.add(said);
         }
-        // One answered for before a message was about it stops none, and one that's in is no longer aside.
+        // One settled before a message was about it stops none, and one that's in is no longer aside.
         const about = [...this.#batch?.owed ?? [], ...this.#batch?.ids.map(id => inbox.placed(id)) ?? []];
         for (const id of [...this.#aside]) {
             const file = inbox.held(id);
-            if (file === undefined || (file.state !== 'waits' && !about.includes(id)))
+            if (file === undefined || file.state === 'given' || (!isOpen(file) && !about.includes(id)))
                 this.#aside.delete(id);
         }
         for (const chatId of this.#needs.chats()) {

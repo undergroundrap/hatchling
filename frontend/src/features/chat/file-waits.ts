@@ -1,14 +1,17 @@
 // A file the owner gave that holds a secret, or couldn't be checked for one,
 // and waits for their yes (#1525). Hatchling keeps it apart from the agent's
 // inbox, where no run can reach it, so what's said of it says that first, then
-// what a yes and a no each do. The chat, the note above its message box and
+// what a yes and a no each do. Where it isn't known what came of an answer,
+// that's what is said, with nothing to press. The chat, the note above its message box and
 // the Library all ask in these words, with these answers. The owner's name for
 // a file is untrusted text: shown only inert.
 import type { AppContext } from '../../app/context.js';
+import type { CommandResult } from '../../protocol/models.js';
 import type { InboxPort, WaitingFile } from '../../session/inbox.js';
 import { h } from '../../components/dom.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { button } from '../../components/ui.js';
+import { clock, dayWords } from '../../presentation/format.js';
 import { revealedText, revealedValue } from '../approvals/fields.js';
 import { sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
@@ -24,30 +27,61 @@ export function waitingWhy(count: number): string {
 function answeringWords(give: boolean): string {
     return give ? 'Giving it to the agent…' : 'Deleting Hatchling’s copy…';
 }
+/** When `file` was given, inside a sentence. */
+function givenAt(file: WaitingFile): string {
+    const at = new Date(file.since * 1000);
+    return `given ${dayWords(at, new Date())} at ${clock(at)}`;
+}
+/** What tells `file` from the others that wait by the same name, after that name: when it was given, and its place where that's the same too. Nothing where no other has it. */
+export function apart(port: InboxPort, file: WaitingFile): string {
+    const same = port.waiting().filter(other => other.name === file.name);
+    if (!same.some(other => other.id !== file.id))
+        return '';
+    const then = same.filter(other => givenAt(other) === givenAt(file));
+    const place = then.findIndex(other => other.id === file.id) + 1;
+    return ` (${givenAt(file)}${place > 0 && then.length > 1 ? `, ${place} of ${then.length}` : ''})`;
+}
+/** The owner's name for `file`, inert, told from others that wait by the same name. */
+function namedApart(port: InboxPort, file: WaitingFile): string {
+    return `${revealedText(file.name)}${apart(port, file)}`;
+}
+/** What the owner is told came of their answer for `files`: with several, each that didn't go as asked by its name. */
+function answeredWords(names: readonly string[], results: readonly CommandResult[]): string {
+    const failed = results.flatMap((result, at) => result.ok ? [] : [`${names[at] ?? ''}: ${result.message}`]);
+    const count = results.length - failed.length;
+    return [...failed, ...(count === 0 ? [] : [failed.length === 0 ? 'They’re in the agent’s inbox now.' : count === 1 ? 'The other is in the agent’s inbox now.' : 'The others are in the agent’s inbox now.'])].join(' ');
+}
+/** What's said where Hatchling hasn't said what came of the owner's answer, or whether the file waits still. */
+const UNSURE: ReadonlyMap<boolean | null, string> = new Map([
+    [true, 'You said yes, and Hatchling hasn’t said yet whether the agent got it.'],
+    [false, 'You said no, and Hatchling hasn’t said yet whether its copy is deleted.'],
+    [null, 'Hatchling hasn’t said yet whether it still waits for you.'],
+]);
 /** Says the owner's answer for `files`, and what came of it once. */
 function answer(ctx: AppContext, port: InboxPort, files: readonly WaitingFile[], give: boolean): void {
+    const names = files.map(file => namedApart(port, file));
+    // With no message that waits for it, the agent hears of it as of any file given without one.
+    const isAlone = give && !ctx.tray?.awaiting(ctx.tray.chatId ?? '').some(file => files.some(each => each.id === file.id));
     void Promise.all(files.map(file => port.answer(file.id, give))).then(results => {
-        const failed = results.find(result => !result.ok);
-        const said = failed ?? (results.length > 1 ? { ok: true, message: 'They’re in the agent’s inbox now.' } : results[0]);
-        if (said !== undefined)
-            ctx.toast(said.message, !said.ok);
+        const [only] = results;
+        if (only !== undefined)
+            ctx.toast(results.length > 1 ? answeredWords(names, results) : `${only.message}${only.ok && isAlone ? ' Hatchling is told of it with your next message.' : ''}`, results.some(result => !result.ok));
     });
     ctx.render();
 }
 /** The owner's answers for the `files` that wait, asked in `where`: one yes for all of them, and a no for each; with `more` presses that answer nothing. */
 export function waitingAnswers(ctx: AppContext, port: InboxPort, files: readonly WaitingFile[], where: string, more: readonly HTMLElement[] = []): HTMLElement {
     const [only] = files;
-    const press = (label: string, id: string, act: () => void): HTMLElement => {
+    const press = (label: string, about: readonly WaitingFile[], id: string, act: () => void): HTMLElement => {
         const node = button(label, act, { variant: 'link', id: `${id}-in-${where}` });
+        // Read out by itself, a button says which file it's for, where its words don't: those come first, as they're seen.
+        if (about.length > 0)
+            node.setAttribute('aria-label', `${label}: ${about.map(file => namedApart(port, file)).join('; ')}`);
         // Not on to another file's answer: the same key once more would give it.
         node.dataset['focusNext'] = where === 'chat' ? 'composer main' : 'main';
         return node;
     };
-    const row = h('div', { class: 'file-answers' }, press(files.length === 1 ? 'Give it to the agent' : 'Give them to the agent', files.length === 1 && only !== undefined ? `give-${only.id}` : 'give-all', () => answer(ctx, port, files, true)), ...files.map((file, at) => {
-        const same = files.filter(other => other.name === file.name);
-        const place = same.length > 1 ? `, ${same.indexOf(file) + 1} of ${same.length}` : '';
-        return press(files.length === 1 ? 'Don’t give it' : `Don’t give ${revealedText(file.name)}${place}`, `dont-give-${file.id}`, () => answer(ctx, port, files.slice(at, at + 1), false));
-    }), ...more);
+    const row = h('div', { class: 'file-answers' }, press(files.length === 1 ? 'Give it to the agent' : 'Give them to the agent', files, files.length === 1 && only !== undefined ? `give-${only.id}` : 'give-all', () => answer(ctx, port, files, true)), ...files.map((file, at) => press(files.length === 1 ? 'Don’t give it' : `Don’t give ${namedApart(port, file)}`, files.length === 1 ? [file] : [], `dont-give-${file.id}`, () => answer(ctx, port, files.slice(at, at + 1), false))), ...more);
     onlyWhenMeant(row, `files ${files.map(file => file.id).join(' ')} in ${where}`);
     return row;
 }
@@ -56,13 +90,19 @@ export function waitingCard(ctx: AppContext, port: InboxPort, file: WaitingFile,
     const type = extensionLabel(file.name);
     const said = (...words: (string | Node)[]): HTMLElement => h('p', { class: 'given-file-detail' }, ...words);
     const look = (): HTMLElement => button('Look in its inbox', () => ctx.navigate('library', 'inbox'), { variant: 'link' });
-    const card = h('article', { class: 'given-card given-in', id: `waiting-${file.id}-in-${where}`, tabindex: -1, 'aria-label': `${revealedText(file.name)}${file.state === 'waits' ? ', waiting for your yes' : ''}` }, h('div', { class: 'native-file-card attachment-card' }, h('div', { class: 'native-file-open' }, glyph(file.name), h('div', { class: 'row-copy' }, h('strong', {}, revealedValue(file.name)), h('span', { class: 'native-file-type' }, `${type === undefined ? '' : `${type} · `}${sizeWords(file.bytes)}`)))));
+    const card = h('article', { class: 'given-card given-in', id: `waiting-${file.id}-in-${where}`, tabindex: -1, 'aria-label': `${namedApart(port, file)}${file.state === 'waits' ? ', waiting for your yes' : ''}` }, h('div', { class: 'native-file-card attachment-card' }, h('div', { class: 'native-file-open' }, glyph(file.name), h('div', { class: 'row-copy' }, h('strong', {}, revealedValue(file.name)), h('span', { class: 'native-file-type' }, `${type === undefined ? '' : `${type} · `}${sizeWords(file.bytes)} · ${givenAt(file)}`)))));
     switch (file.state) {
         case 'waits':
             if (file.answering !== null)
                 card.append(said(answeringWords(file.answering)));
             else
                 card.append(said(`${WAITS}${why ? ` ${waitingWhy(1)}` : ''}`), waitingAnswers(ctx, port, [file], where));
+            break;
+        case 'unsure':
+            card.append(said(UNSURE.get(file.answered) ?? ''));
+            break;
+        case 'given':
+            card.append(said('It’s in the agent’s inbox. ', look()));
             break;
         case 'let_go':
             card.append(said('Not given to the agent. Hatchling’s copy is deleted.'));
@@ -87,6 +127,6 @@ export function otherWaiting(ctx: Pick<AppContext, 'inbox' | 'tray'>): readonly 
 /** The title of a file that waits, where the owner is told what needs them. */
 export const WAITING_TITLE = 'A file waits for your yes';
 /** What's said of it there: with the owner's name for it, untrusted text. */
-export function waitingDetail(file: WaitingFile): string {
-    return `${file.name}: the agent can’t reach it until you say yes. ${waitingWhy(1)}`;
+export function waitingDetail(ctx: Pick<AppContext, 'inbox'>, file: WaitingFile): string {
+    return `${file.name}${ctx.inbox === undefined ? '' : apart(ctx.inbox, file)}: the agent can’t reach it until you say yes. ${waitingWhy(1)}`;
 }

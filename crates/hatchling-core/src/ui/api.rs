@@ -159,6 +159,8 @@ pub enum ApiRequest {
     EndCall,
     /// [`UiAction::ListInbox`].
     ListInbox,
+    /// [`UiAction::ListWaiting`].
+    ListWaiting,
     /// [`UiAction::RemoveInboxFile`].
     RemoveInboxFile,
     /// [`UiAction::ListLibrary`].
@@ -242,6 +244,7 @@ impl ApiRequest {
             UiAction::StopSpeaking { .. } => Self::StopSpeaking,
             UiAction::EndCall { .. } => Self::EndCall,
             UiAction::ListInbox {} => Self::ListInbox,
+            UiAction::ListWaiting {} => Self::ListWaiting,
             UiAction::RemoveInboxFile { .. } => Self::RemoveInboxFile,
             UiAction::ListLibrary {} => Self::ListLibrary,
             UiAction::BeginFileOut { .. } => Self::BeginFileOut,
@@ -609,6 +612,7 @@ mod tests {
                 ApiRequest::AnswerFile,
             ),
             (action(UiAction::ListInbox {}), ApiRequest::ListInbox),
+            (action(UiAction::ListWaiting {}), ApiRequest::ListWaiting),
             (
                 action(UiAction::RemoveInboxFile { name: id() }),
                 ApiRequest::RemoveInboxFile,

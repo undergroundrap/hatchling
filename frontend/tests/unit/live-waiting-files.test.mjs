@@ -59,7 +59,9 @@ function app(answers = {}, waits = undefined) {
             case 'answer_file':
                 return settle(action);
             case 'list_inbox':
-                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })), ...(store.length === 0 ? {} : { waiting: store }) };
+                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+            case 'list_waiting':
+                return { result: 'waiting_files', files: store };
             default:
                 return { result: 'refused', reason: 'unavailable' };
         }
@@ -112,13 +114,13 @@ function app(answers = {}, waits = undefined) {
     };
 }
 const states = inbox => inbox.waiting().map(file => [file.id, file.name, file.answering]);
-const WORDS = 'You gave Hatchling a file. It waits for your yes, and the agent can’t reach it until then.';
+const WORDS = 'You gave Hatchling a file, and it asked for your yes before the agent gets it.';
 test('a file that waits is never shown as given, nor as one that didn’t arrive', async () => {
     const one = app();
     await flush();
     const send = await one.give();
     assert.deepEqual([one.inbox.sends('main'), one.inbox.placed(send), one.inbox.given(ID), one.inbox.untold('main')], [[], ID, undefined, []]);
-    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, state: 'waits', answering: null });
+    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, since: 1790000000, state: 'waits', answering: null, answered: null });
     assert.deepEqual([states(one.inbox), one.inbox.waitingUnread()], [[[ID, NAME, null]], 0]);
     assert.deepEqual(one.words(), [WORDS], 'its name isn’t in the app’s own words');
     assert.equal(one.inbox.held('file-2'), undefined);
@@ -159,6 +161,9 @@ test('a yes puts the file in: it’s the agent’s from then, is asked about no 
     assert.deepEqual([one.inbox.waiting(), one.inbox.held(ID), one.inbox.untold('main')], [[], undefined, [ID]]);
     assert.deepEqual(one.inbox.given(ID), { name: NAME, placedAs: '0001-key.txt', bytes: 3, holdsSecret: true, hasYes: true, removed: false });
     assert.deepEqual(one.words(), ['You gave Hatchling a file. It was put in its inbox as 0001-key.txt, 3 bytes.'], 'in the place of the one before');
+    // Told again from its start, as after a restart, the chat doesn't say of one that's in that it was asked about.
+    one.event(waiter(), 'waits');
+    assert.deepEqual(one.words(), ['You gave Hatchling a file. It was put in its inbox as 0001-key.txt, 3 bytes.']);
     // The next run is told of it, with nothing kept back.
     one.adapter.getSnapshot();
     one.putIn(waiter('file-7', 'other.txt'));
@@ -181,7 +186,7 @@ test('a no lets go of it, and it never reads as given', async () => {
 test('an answer that isn’t taken says why, and that the file still waits out of the agent’s reach', async () => {
     const still = 'The file still waits for your answer, and the agent can’t reach it.';
     for (const [result, message] of [
-        [refused({ refusal: 'refused', said: 'the inbox is full.' }), `the inbox is full. ${still}`],
+        [refused({ refusal: 'refused', said: 'the inbox is full.' }), `The inbox is full. ${still}`],
         [refused({ refusal: 'no_room' }), `The agent’s computer isn’t on, so it can’t take a file. ${still}`],
         [refused({ refusal: 'busy' }), `Another file is being given to Hatchling. Try again when it’s done. ${still}`],
         [refused({ refusal: 'too_large', limit: 3 }), `Hatchling answered with something else. ${still}`],
@@ -200,29 +205,29 @@ test('an answer that isn’t taken says why, and that the file still waits out o
 });
 test('where nobody knows what came of an answer, that’s said, and the list says whether it waits', async () => {
     const unheard = 'Not confirmed: Hatchling didn’t say what came of your answer. The Library, under Given to the agent, lists what waits and what the agent has.';
-    for (const [result, isKept, message] of [
-        [refused({ refusal: 'unknown' }), false, unheard],
-        [OTHER, true, unheard],
-        [{ result: 'file_answered', upload_id: 'file-2', give: true }, true, unheard],
-        [{ result: 'file_answered', upload_id: ID, give: false }, true, unheard],
-        [refused({ refusal: 'unknown_upload' }), false, 'That file no longer waits for you. The Library, under Given to the agent, lists what the agent has.'],
+    for (const [result, end, message] of [
+        [refused({ refusal: 'unknown' }), 'unconfirmed', unheard],
+        [OTHER, 'waits', unheard],
+        [{ result: 'file_answered', upload_id: 'file-2', give: true }, 'waits', unheard],
+        [{ result: 'file_answered', upload_id: ID, give: false }, 'waits', unheard],
+        [refused({ refusal: 'unknown_upload' }), 'over', 'That file no longer waits for you. The Library, under Given to the agent, lists what the agent has.'],
     ]) {
         const one = app({ answer_file: () => {
-                if (!isKept)
+                if (end !== 'waits')
                     one.store.length = 0;
                 return result;
             } });
         await one.give();
         assert.deepEqual(await one.inbox.answer(ID, true), { ok: false, message });
         await flush();
-        assert.equal(one.inbox.held(ID).state, isKept ? 'waits' : 'over', JSON.stringify(result));
+        assert.equal(one.inbox.held(ID).state, end, JSON.stringify(result));
     }
-    // Taken, with no word that it's in: neither here nor there.
+    // Done, by the broker's answer, though the file's own event never came: it's in.
     const taken = app({ answer_file: action => { taken.store.length = 0; return { result: 'file_answered', upload_id: action.upload_id, give: true }; } });
     await taken.give();
     assert.equal((await taken.inbox.answer(ID, true)).ok, true);
     await flush();
-    assert.deepEqual([taken.inbox.held(ID).state, taken.inbox.held(ID).answering, taken.inbox.waiting()], ['unconfirmed', null, []]);
+    assert.deepEqual([taken.inbox.held(ID).state, taken.inbox.held(ID).answering, taken.inbox.waiting()], ['given', null, []]);
     taken.putIn(waiter());
     assert.deepEqual([taken.inbox.held(ID), taken.inbox.given(ID).placedAs], [undefined, '0001-key.txt'], 'its own word holds, whenever it comes');
 });
@@ -234,14 +239,15 @@ test('a yes the connection took with it is no yes that’s known: the file waits
         await flush();
         one.drop();
         assert.equal((await said).message.slice(0, 13), 'Not confirmed');
-        assert.deepEqual(states(one.inbox), [[ID, NAME, null]]);
-        assert.deepEqual(await one.inbox.answer(ID, true), { ok: false, message: 'Not connected. The file still waits for your answer, and the agent can’t reach it.' });
+        // It may be in: nobody says the agent can't reach it, and nothing is asked, till the broker says.
+        assert.deepEqual([states(one.inbox), one.inbox.held(ID).state, one.inbox.held(ID).answered], [[], 'unsure', true]);
+        assert.deepEqual(await one.inbox.answer(ID, true), { ok: false, message: 'Hatchling hasn’t said yet what came of your answer.' });
         if (wasPut)
             one.store.length = 0;
-        // What was missed is still to come: till it's in, the list alone ends nothing.
+        // What was missed is still to come: till it's in, a list without it ends nothing.
         one.reconnect(wasPut ? seq + 1 : undefined);
         await flush();
-        assert.deepEqual(states(one.inbox), [[ID, NAME, null]]);
+        assert.equal(one.inbox.held(ID).state, wasPut ? 'unsure' : 'waits', 'the list has it: it’s asked again');
         if (wasPut)
             one.putIn(waiter());
         assert.deepEqual([one.inbox.waiting().length, one.inbox.given(ID)?.placedAs], wasPut ? [0, '0001-key.txt'] : [1, undefined]);
@@ -258,7 +264,7 @@ test('an answer that comes late is heard all the same', async () => {
     const one = app({ answer_file: () => null }, { step: 5, end: 5, list: 9 });
     await one.give();
     assert.equal((await one.inbox.answer(ID, true)).message.slice(0, 13), 'Not confirmed');
-    assert.deepEqual(states(one.inbox), [[ID, NAME, true]], 'it may be under way still');
+    assert.deepEqual([one.inbox.held(ID).answering, one.inbox.held(ID).answered], [null, true], 'it may be under way still');
     one.reply(one.held[0], { result: 'refused', reason: 'unavailable' });
     await flush();
     assert.deepEqual(states(one.inbox), [[ID, NAME, null]]);
@@ -291,7 +297,7 @@ test('several yeses go one at a time, as one file is put at a time; a no waits f
     assert.deepEqual((await Promise.all(all)).map(each => each.ok), [true, true, true]);
 });
 test('a page opened later knows what waits by the list, the oldest first, and how many can’t be read', async () => {
-    const one = app({ list_inbox: () => ({ result: 'inbox', files: [], waiting: [waiter('file-b', 'old.txt'), waiter('file-a', 'new.txt')], waiting_unread: 2 }) });
+    const one = app({ list_waiting: () => ({ result: 'waiting_files', files: [waiter('file-b', 'old.txt'), waiter('file-a', 'new.txt')], unread: 2 }) });
     await flush();
     assert.deepEqual([states(one.inbox), one.inbox.waitingUnread(), one.words()], [[['file-b', 'old.txt', null], ['file-a', 'new.txt', null]], 2, []]);
     // One heard of since the list was asked for comes after those in it.

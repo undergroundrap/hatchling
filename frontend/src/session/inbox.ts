@@ -62,14 +62,21 @@ export interface WaitingFile {
     /** The owner's name for it: untrusted text, shown inert. */
     readonly name: string;
     readonly bytes: number;
+    /** When it was given, in Unix seconds. */
+    readonly since: number;
     /**
-     * It waits; it was let go of, by a no or with no answer in time, and
-     * never got to the agent; a yes was said, and whether it went in isn't
-     * known; or it waits no longer, and nothing said why.
+     * By Hatchling's word: it waits (`waits`); it went in (`given`); or it was
+     * let go of, by a no or with no answer in time, and never got to the agent
+     * (`let_go`). Without that word: it isn't known yet what came of the
+     * owner's answer, or whether it waits still (`unsure`), till Hatchling says;
+     * a yes was said, it waits no longer, and whether it went in isn't known
+     * (`unconfirmed`); or it waits no longer, and nothing said why (`over`).
      */
-    readonly state: 'waits' | 'let_go' | 'unconfirmed' | 'over';
+    readonly state: 'waits' | 'unsure' | 'given' | 'let_go' | 'unconfirmed' | 'over';
     /** The owner's answer, on its way or being done: a yes, or a no. */
     readonly answering: boolean | null;
+    /** What the owner last answered for it from here, unless Hatchling said since that it waits all the same. */
+    readonly answered: boolean | null;
 }
 /** A file in the inbox, as the broker lists it. */
 export interface InboxEntry {
@@ -120,7 +127,9 @@ export interface InboxPort {
     waiting(): readonly WaitingFile[];
     /** How many more wait that can't be read now. */
     waitingUnread(): number;
-    /** The file the chat's message `messageId` showed as waiting, or that did: none once it's in the inbox. */
+    /** Whether the last try to read which files wait came to nothing: there may be others. */
+    waitingFailed(): boolean;
+    /** The file the chat's message `messageId` showed as waiting, or that did: none once the chat shows it's in the inbox. */
     held(messageId: string): WaitingFile | undefined;
     /** The owner's answer for a file that waits: `give`, it goes into the agent's inbox; else Hatchling's copy is deleted. */
     answer(messageId: string, give: boolean): Promise<CommandResult>;
@@ -135,7 +144,7 @@ export interface InboxPort {
     current(): InboxState;
     /** Whether that list was read on this connection: not since it was lost, until it's read again. */
     fresh(): boolean;
-    /** Reads the inbox's list again. */
+    /** Reads the inbox's list again, and which files wait: done once the inbox's is. */
     refresh(): Promise<void>;
     /** Reads it again for a page that shows it, as it opens or is looked at again: not before the app is connected, which reads it. */
     opened(): Promise<void>;

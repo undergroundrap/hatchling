@@ -134,7 +134,7 @@ function app(lists = { given: given(), inbox: inbox() }) {
         goals: { listed: () => lists.goals ?? 'read', fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('goals'); } },
         memoryDetails: { listed: () => lists.memory ?? 'read', fresh: () => ctx.fresh },
         agentFiles: { current: () => lists.given, fresh: () => ctx.fresh, downloading: () => false, downloadProgress: () => null, chosen: () => new Set(), look: () => undefined, closeLook() { }, clearChosen() { } },
-        inbox: { waiting: () => [], waitingUnread: () => 0, held: () => undefined, current: () => lists.inbox, fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('inbox'); } },
+        inbox: { waiting: () => [], waitingUnread: () => 0, waitingFailed: () => false, held: () => undefined, current: () => lists.inbox, fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('inbox'); } },
         render() { },
         navigate: (route, detail) => {
             went.push(detail === undefined ? route : `${route}/${detail}`);

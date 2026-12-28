@@ -1090,6 +1090,11 @@
           "type": "string"
         },
         {
+          "const": "list_waiting",
+          "description": "[`UiAction::ListWaiting`].",
+          "type": "string"
+        },
+        {
           "const": "remove_inbox_file",
           "description": "[`UiAction::RemoveInboxFile`].",
           "type": "string"
@@ -19200,6 +19205,19 @@
           "type": "object"
         },
         {
+          "description": "List the files that wait for the owner's yes (v50, #1525): the owner's\nalone. They're kept by Hatchling, so it answers with the agent's\ncomputer off too.",
+          "properties": {
+            "action": {
+              "const": "list_waiting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Remove a file from the Room's inbox (v5): the owner's alone.",
           "properties": {
             "action": {
@@ -20465,15 +20483,29 @@
             "result": {
               "const": "inbox",
               "type": "string"
-            },
-            "waiting": {
-              "description": "The files that wait for the owner's yes (v50, #1525), the oldest\nfirst. None of them is in the inbox.",
+            }
+          },
+          "required": [
+            "result",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The files that wait for the owner's yes (v50, #1525). None of them is\nin the inbox.",
+          "properties": {
+            "files": {
+              "description": "Them, the oldest first.",
               "items": {
                 "$ref": "#/$defs/WaitingFile"
               },
               "type": "array"
             },
-            "waiting_unread": {
+            "result": {
+              "const": "waiting_files",
+              "type": "string"
+            },
+            "unread": {
               "description": "How many more wait that can't be read now.",
               "format": "uint32",
               "minimum": 0,

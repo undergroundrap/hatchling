@@ -525,13 +525,10 @@ impl<'a> Ops<'a> {
                 digest,
                 decision,
                 keep,
-            } => self.decide(
-                owns,
-                confirmation_id,
-                (*revision, digest),
-                *decision,
-                keep.as_deref(),
-            ),
+            } => {
+                let card = (*revision, digest.as_str());
+                self.decide(owns, confirmation_id, card, *decision, keep.as_deref())
+            }
             UiAction::TakeControl { session_id } => self.browser(owns, OwnerAct::Take(session_id)),
             UiAction::ReturnControl {
                 session_id,
@@ -552,6 +549,7 @@ impl<'a> Ops<'a> {
             | UiAction::EndFileIn { .. }
             | UiAction::AnswerFile { .. }
             | UiAction::ListInbox {}
+            | UiAction::ListWaiting {}
             | UiAction::RemoveInboxFile { .. } => self.inbox(owns, action, replies),
             UiAction::StartCall { .. }
             | UiAction::CallSound { .. }
@@ -1942,6 +1940,17 @@ impl<'a> Ops<'a> {
             let reason = ActionRefusal::NotGranted;
             return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         }
+        // Kept here and not in the Room, so the Room isn't asked, on or off.
+        // None waits yet (#1525).
+        if matches!(action, UiAction::ListWaiting {}) {
+            return (
+                UiActionResult::WaitingFiles {
+                    files: Vec::new(),
+                    unread: 0,
+                },
+                ApiOutcome::Served,
+            );
+        }
         let inbox = SpawnedInbox {
             config: self.config,
             key: self.key,
@@ -2053,8 +2062,6 @@ impl<'a> Ops<'a> {
                         bytes: file.bytes,
                     })
                     .collect(),
-                waiting: Vec::new(),
-                waiting_unread: 0,
             }),
             Err(said) => not(FileInRefusal::Refused { said: plain(&said) }),
         }
@@ -8352,6 +8359,7 @@ mod tests {
             end_of("file-1"),
             tell_of("file-1"),
             UiAction::ListInbox {},
+            UiAction::ListWaiting {},
             UiAction::RemoveInboxFile {
                 name: String::from("0001-notes.txt"),
             },
@@ -8370,7 +8378,8 @@ mod tests {
             );
         }
         // The broker here has no Room, so the owner's file has nowhere to
-        // go, and nothing is on its way in.
+        // go, and nothing is on its way in. What waits for their yes is kept
+        // outside it, and is listed all the same (#1525).
         let refusal = |reason| (UiActionResult::FileInRefused { reason }, ApiOutcome::Served);
         let answers: Vec<_> = actions
             .iter()
@@ -8384,6 +8393,13 @@ mod tests {
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::NoRoom),
+                (
+                    UiActionResult::WaitingFiles {
+                        files: Vec::new(),
+                        unread: 0
+                    },
+                    ApiOutcome::Served
+                ),
                 refusal(FileInRefusal::NoRoom),
             ]
         );
@@ -8813,9 +8829,7 @@ mod tests {
                         name: String::from("0002-b.txt"),
                         bytes: 1
                     }
-                ],
-                waiting: Vec::new(),
-                waiting_unread: 0
+                ]
             }
         );
         let remove = |name: &str| UiAction::RemoveInboxFile {
@@ -8844,9 +8858,7 @@ mod tests {
                 files: vec![InboxFile {
                     name: String::from("0002-b.txt"),
                     bytes: 1
-                }],
-                waiting: Vec::new(),
-                waiting_unread: 0
+                }]
             }
         );
         let closed = Stand {
@@ -8891,9 +8903,7 @@ mod tests {
                 files: vec![InboxFile {
                     name: name.clone(),
                     bytes: 1
-                }],
-                waiting: Vec::new(),
-                waiting_unread: 0
+                }]
             }
         );
         assert_eq!(

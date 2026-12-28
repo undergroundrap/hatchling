@@ -817,6 +817,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "list_waiting",
+                "type": "string"
+            },
+            {
                 "const": "remove_inbox_file",
                 "type": "string"
             },
@@ -10062,6 +10066,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "list_waiting",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "remove_inbox_file",
                         "type": "string"
                     },
@@ -11170,14 +11186,27 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result": {
                         "const": "inbox",
                         "type": "string"
-                    },
-                    "waiting": {
+                    }
+                },
+                "required": [
+                    "result",
+                    "files"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "files": {
                         "items": {
                             "$ref": "#/$defs/WaitingFile"
                         },
                         "type": "array"
                     },
-                    "waiting_unread": {
+                    "result": {
+                        "const": "waiting_files",
+                        "type": "string"
+                    },
+                    "unread": {
                         "minimum": 0,
                         "type": "integer"
                     }

@@ -190,7 +190,7 @@ const [EVENTS, ANSWERS] = [kindsOf('UiEventBody', 'kind'), kindsOf('UiActionResu
 /** The answer to `action`: what it lists, or whatever its kind says, with a link in each string. */
 function answerTo(action) {
     const op = action.op?.op;
-    const kind = { list_library: 'library', list_inbox: 'inbox', list_decisions: 'decisions', list_covered: 'covered', open_artifact: 'artifact_opened' }[action.action] ?? action.action.replace(/^(?:manage|read)_/u, '');
+    const kind = { list_library: 'library', list_inbox: 'inbox', list_waiting: 'waiting_files', list_decisions: 'decisions', list_covered: 'covered', open_artifact: 'artifact_opened' }[action.action] ?? action.action.replace(/^(?:manage|read)_/u, '');
     if (!ANSWERS.has(kind))
         return { result: 'refused', reason: 'unavailable' };
     const schema = ANSWERS.get(kind);

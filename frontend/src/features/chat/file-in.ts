@@ -15,7 +15,7 @@ import { revealedText, revealedValue } from '../approvals/fields.js';
 import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
-import { waitingAnswers, waitingCard, yesWords } from './file-waits.js';
+import { apart, waitingAnswers, waitingCard, yesWords } from './file-waits.js';
 import { extensionLabel } from './message-actions.js';
 import { homeChat } from './side-chats.js';
 import { withCommands } from '../../components/commands.js';
@@ -106,6 +106,9 @@ function trayCard(ctx: AppContext, tray: FileTray, port: InboxPort, file: Staged
 }
 /** Why a message in its box didn't go when the connection was lost, and what to do. */
 const LOST = 'The connection was lost after a file went in, and if Hatchling restarted, it isn’t told of that file. It’s in the agent’s inbox, so name it in your message.';
+const UNGIVEN = 'The agent wasn’t given the file, so your message hasn’t been sent. It’s still in its box.';
+const UNCONFIRMED = 'It isn’t known whether the agent got the file, so your message hasn’t been sent.';
+const LISTED = 'The Library, under Given to the agent, lists what it has.';
 /** Why a message didn't go, in the owner's words. */
 const STOPPED: Readonly<Record<TrayStop, string>> = {
     failed: 'Your message hasn’t been sent: a file wasn’t given.',
@@ -114,8 +117,8 @@ const STOPPED: Readonly<Record<TrayStop, string>> = {
     removed: 'The file is out of the agent’s inbox. Your message hasn’t been sent.',
     dismissed: 'You took the file away, so your message hasn’t been sent. It’s still here.',
     asked: 'Your message hasn’t been sent, and is still here. Answer the question above the message box first.',
-    ungiven: 'The agent wasn’t given the file, so your message hasn’t been sent. It’s still here.',
-    unconfirmed: 'It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.',
+    ungiven: UNGIVEN,
+    unconfirmed: `${UNCONFIRMED} ${LISTED}`,
     blocked: 'Your message can’t be sent right now. It’s still here.',
 };
 /** How long the broker's word that the agent is at work may be behind its word that it took a message. */
@@ -232,7 +235,7 @@ function stageWords(tray: FileTray, chatId: string): string {
             // Asked for till each is answered; then said once.
             const awaited = tray.awaiting(chatId);
             const isGiving = awaited.some(file => file.answering === true);
-            return awaited.some(file => file.answering === null) ? '' : isGiving ? `Giving the agent your ${many(awaited.length, 'file', 'files')}. Your message goes after.` : 'Deleting Hatchling’s copy of your file.';
+            return awaited.some(file => file.answering === null) ? '' : isGiving ? `Giving the agent your ${many(awaited.length, 'file', 'files')}. Your message goes after.` : awaited.length > 0 ? 'Deleting Hatchling’s copy of your file.' : `Hatchling hasn’t said yet what came of your answer for your ${many(tray.unsettled(chatId).length, 'file', 'files')}. Your message waits until it does.`;
         }
         case 'answer':
             return `Your ${files} ${many(count, 'is', 'are')} in. Your message waits until Hatchling has finished what it’s doing, so it’s told of ${many(count, 'the file', 'the files')} with it. Sent now, it isn’t told until the message after.`;
@@ -275,11 +278,11 @@ export interface WaitingMessage {
     readonly detail: string;
 }
 /** What waits for the owner's word, if something does: for the pages that say what needs them. */
-export function waitingMessage(ctx: Pick<AppContext, 'tray'>): WaitingMessage | null {
+export function waitingMessage(ctx: Pick<AppContext, 'tray' | 'inbox'>): WaitingMessage | null {
     const chatId = ctx.tray?.chatId ?? null;
     const awaited = chatId === null ? [] : ctx.tray?.awaiting(chatId).filter(file => file.answering === null) ?? [];
     if (chatId !== null && awaited.length > 0)
-        return { id: `files-${chatId}`, chatId, title: YES_TITLE, detail: `${awaited.map(file => file.name).join(', ')} ${yesWords(awaited)}` };
+        return { id: `files-${chatId}`, chatId, title: YES_TITLE, detail: `${awaited.map(file => `${file.name}${ctx.inbox === undefined ? '' : apart(ctx.inbox, file)}`).join(', ')} ${yesWords(awaited)}` };
     const asker = chatId === null ? null : ctx.tray?.asker(chatId) ?? null;
     if (ctx.tray === undefined || chatId === null || asker === null)
         return null;
@@ -289,7 +292,7 @@ export function waitingMessage(ctx: Pick<AppContext, 'tray'>): WaitingMessage | 
 /** The messages still in their boxes that the owner may think were sent: none that they held back, or changed, themselves. */
 export function unsentMessages(ctx: Pick<AppContext, 'tray'>): readonly WaitingMessage[] {
     const tray = ctx.tray;
-    return tray?.unsent().map(({ chatId, why }) => ({ id: `unsent-${chatId}`, chatId, title: 'Your message hasn’t been sent', detail: why === 'lost' ? LOST : `A file wasn’t given. ${tray.hasFiles(chatId) ? SEND_AGAIN : 'Send your message to go on without it.'}` })) ?? [];
+    return tray?.unsent().map(({ chatId, why }) => ({ id: `unsent-${chatId}`, chatId, title: 'Your message hasn’t been sent', detail: why === 'lost' ? LOST : why === 'ungiven' ? UNGIVEN : why === 'unconfirmed' ? `${UNCONFIRMED} ${LISTED}` : `A file wasn’t given. ${tray.hasFiles(chatId) ? SEND_AGAIN : 'Send your message to go on without it.'}` })) ?? [];
 }
 /** What's to be said, to who hears the page, of files on their way: nothing once they've gone, or while the owner's word is waited for. */
 export function trayProgress(ctx: Pick<AppContext, 'tray'>): string {
@@ -345,9 +348,12 @@ function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement
             const awaited = tray.awaiting(chatId).filter(file => file.answering === null);
             if (awaited.length === 0) {
                 words = [stageWords(tray, chatId)];
+                // An answer that's on its way is done in a moment; one that got none may take till the app is connected again.
+                if (tray.awaiting(chatId).length === 0)
+                    press('Send without it', 'send-without', () => tray.without());
                 break;
             }
-            words = [...awaited.flatMap((file, at) => [at === 0 ? '' : ', ', named(file.name)]), ` ${yesWords(awaited)}`];
+            words = [...awaited.flatMap((file, at) => [at === 0 ? '' : ', ', named(file.name), apart(port, file)]), ` ${yesWords(awaited)}`];
             press('Send without it', 'send-without', () => tray.without());
             press('Don’t send yet', 'hold-message', () => tray.hold());
             answers = waitingAnswers(ctx, port, awaited, 'chat', presses.splice(0));

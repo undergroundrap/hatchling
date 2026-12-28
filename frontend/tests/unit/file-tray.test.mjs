@@ -96,7 +96,9 @@ function app(options = {}) {
                 inbox.splice(inbox.indexOf(action.name), 1);
                 return { result: 'inbox_file_removed', name: action.name };
             case 'list_inbox':
-                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })), ...(waits.length === 0 ? {} : { waiting: waits }) };
+                return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+            case 'list_waiting':
+                return { result: 'waiting_files', files: waits };
             case 'keep_going':
             case 'start_call':
                 order.push(action.action);
@@ -1847,15 +1849,81 @@ test('with a file not given the message stays in its box and says so; sent again
         await flush();
         assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.ui.draft, one.toasts.length], [null, stop, 'Read it', 1]);
         assert.ok(!one.order.includes('message Read it'));
+        assert.deepEqual(one.tray.unsent(), [{ chatId: 'main', why: stop }], 'nobody pressed No here');
         assert.equal(one.send('Read it'), false, 'asked nothing more');
-        assert.deepEqual(one.tray.unsent(), [], 'by the owner’s own doing');
+        assert.deepEqual(one.tray.unsent(), [], 'sent since');
     }
-    // One nobody knows the end of stops it too: it's in no list, and nothing said why.
+    // One nobody knows the end of stops it too: it's in no list, and nothing said why. Nor does the app say that it wasn't given.
     const gone = await sentWith(['waits-1.txt']);
     gone.waits.length = 0;
     await gone.inbox.refresh();
     await flush();
-    assert.deepEqual([gone.tray.stop('main'), gone.ui.draft], ['ungiven', 'Read it']);
+    assert.deepEqual([gone.tray.stop('main'), gone.ui.draft], ['unconfirmed', 'Read it']);
+});
+test('a message a file stopped is among what needs the owner till it’s sent, unless it was their own no, said here', async () => {
+    const own = await sentWith(['waits-1.txt', 'waits-2.txt']);
+    await own.inbox.answer('file-1', true);
+    await own.inbox.answer('file-2', false);
+    await flush();
+    assert.deepEqual([own.tray.stop('main'), own.tray.unsent()], ['ungiven', []]);
+    // The seven days are over, or it was a no in another window; the next one the owner's own no again.
+    const one = await sentWith(['waits-1.txt']);
+    one.settle(one.waits[0], false);
+    await flush();
+    assert.deepEqual(unsentMessages(one), [{ id: 'unsent-main', chatId: 'main', title: 'Your message hasn’t been sent', detail: 'The agent wasn’t given the file, so your message hasn’t been sent. It’s still in its box.' }]);
+    one.tray.add('main', [file('waits-2.txt')]);
+    one.send('Read it');
+    await flush();
+    await one.inbox.answer('file-2', false);
+    await flush();
+    assert.deepEqual([one.tray.stop('main'), one.tray.unsent()], ['ungiven', []]);
+    const lost = await sentWith(['waits-1.txt']);
+    lost.settle(lost.waits[0], false, 'unconfirmed');
+    await flush();
+    assert.equal(unsentMessages(lost)[0].detail, 'It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.');
+});
+test('a yes whose answer was lost: the message waits till Hatchling says, and never says that the agent wasn’t given the file', async () => {
+    for (const [now, ends] of [
+        [one => { one.files.push('0009-waits-1.txt'); one.waits.length = 0; }, one => assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.ui.draft, unsentMessages(one).length, one.toasts], [null, 'unconfirmed', 'Read it', 1, ['It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.']])],
+        [() => undefined, one => assert.deepEqual([one.tray.stage('main'), awaited(one), one.tray.unsettled('main'), one.tray.stop('main')], ['yes', ['waits-1.txt'], [], null])],
+    ]) {
+        const one = await sentWith(['waits-1.txt'], 'Read it', { isHeld: action => action.action === 'answer_file' });
+        const said = one.inbox.answer('file-1', true);
+        await flush();
+        now(one);
+        one.drop();
+        await said;
+        await flush();
+        assert.deepEqual([one.tray.stage('main'), awaited(one), one.tray.unsettled('main').map(each => each.name), one.tray.stop('main'), one.toasts], ['yes', [], ['waits-1.txt'], null, []]);
+        assert.equal(trayProgress(one), 'Hatchling hasn’t said yet what came of your answer for your file. Your message waits until it does.');
+        one.reconnect();
+        await flush();
+        ends(one);
+        // A loss after that changes nothing of it.
+        const was = [one.tray.stage('main'), one.tray.stop('main'), awaited(one)];
+        one.drop();
+        await flush();
+        assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), awaited(one)], was);
+    }
+});
+test('a file that waits again after an answer nobody heard of is asked about again, wherever the owner is', async () => {
+    const one = await sentWith(['waits-1.txt'], 'Read it', { isHeld: action => action.action === 'answer_file' });
+    const said = one.inbox.answer('file-1', true);
+    await flush();
+    one.ui.route = 'library';
+    one.drop();
+    await said;
+    await flush();
+    assert.deepEqual(one.toasts, [], 'nothing is asked while nobody knows');
+    one.reconnect();
+    await flush();
+    assert.deepEqual([one.toasts.length, one.toasts[0]?.startsWith(YES)], [1, true]);
+});
+test('a file the broker said it put is no longer waited for, though its own event never came', async () => {
+    const one = await sentWith(['waits-1.txt'], 'Read it', { word: () => { one.waits.length = 0; return { result: 'file_answered', upload_id: 'file-1', give: true }; } });
+    await one.inbox.answer('file-1', true);
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.order.at(-1)], [null, null, 'message Read it']);
 });
 test('while a file waits everything else goes on: a call, what’s pressed, and messages in other chats', async () => {
     const one = await sentWith(['waits-1.txt'], 'Read it', { side: 'chat-2' });

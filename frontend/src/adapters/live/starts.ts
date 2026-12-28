@@ -66,6 +66,7 @@ export const STARTS: Readonly<Record<UiAction['action'], 'starts' | 'sound' | 'n
     stop_speaking: 'no',
     end_call: 'no',
     list_inbox: 'no',
+    list_waiting: 'no',
     remove_inbox_file: 'no',
     list_library: 'no',
     begin_file_out: 'no',

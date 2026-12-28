@@ -57,9 +57,9 @@ export const BACK_ASK = 'Do you want the older one too? Bring it back, and both 
 export const BACK = 'Bring the older one back';
 /** How the offer to bring one back is named, after the notice it is under. */
 const BACK_SUFFIX = ':back';
-/** What the chat says of a file kept from the agent till the owner's yes, by what became of it. */
+/** What the chat says of a file kept from the agent till the owner's yes, by what became of it: what was so then, as the card beside it says what's so now. */
 const HELD_WORDS: Readonly<Record<FileHeld['state'], string>> = {
-    waits: 'You gave Hatchling a file. It waits for your yes, and the agent can’t reach it until then.',
+    waits: 'You gave Hatchling a file, and it asked for your yes before the agent gets it.',
     let_go: 'The agent wasn’t given a file of yours. Hatchling’s copy is deleted.',
     unconfirmed: 'You said yes to a file, and it isn’t known whether the agent got it. The Library, under Given to the agent, lists what it has.',
 };

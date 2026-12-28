@@ -25,7 +25,7 @@ export class WaitingCards {
         const waiting = [
             ...[...ctx.approvals.pending().map(item => ({ id: item.id, chatId: item.chatId, title: item.title, detail: item.description })), ...domainPending(ctx)].map(item => ({ id: item.id, chatId: item.chatId, words: `Task approval needed. ${sentence(item.title)} ${sentence(item.detail)}` })),
             ...(message === null ? [] : [{ id: message.id, chatId: message.chatId, words: `${sentence(message.title)} ${message.detail}` }]),
-            ...otherWaiting(ctx).map(file => ({ id: file.id, chatId: file.chatId, words: `${WAITING_TITLE}. ${waitingDetail(file)}` })),
+            ...otherWaiting(ctx).map(file => ({ id: file.id, chatId: file.chatId, words: `${WAITING_TITLE}. ${waitingDetail(ctx, file)}` })),
             ...(progress === '' ? [] : [{ id: 'files-progress', chatId: ctx.tray?.chatId ?? '', words: progress }]),
         ];
         for (const [id, { node }] of this.said)

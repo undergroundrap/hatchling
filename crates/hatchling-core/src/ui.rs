@@ -3721,6 +3721,10 @@ pub enum UiAction {
     },
     /// List the files in the Room's inbox (v5): the owner's alone.
     ListInbox {},
+    /// List the files that wait for the owner's yes (v50, #1525): the owner's
+    /// alone. They're kept by Hatchling, so it answers with the agent's
+    /// computer off too.
+    ListWaiting {},
     /// Remove a file from the Room's inbox (v5): the owner's alone.
     RemoveInboxFile {
         /// Its name in the inbox.
@@ -4099,13 +4103,15 @@ pub enum UiActionResult {
     Inbox {
         /// Its files.
         files: Vec<InboxFile>,
-        /// The files that wait for the owner's yes (v50, #1525), the oldest
-        /// first. None of them is in the inbox.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        waiting: Vec<WaitingFile>,
+    },
+    /// The files that wait for the owner's yes (v50, #1525). None of them is
+    /// in the inbox.
+    WaitingFiles {
+        /// Them, the oldest first.
+        files: Vec<WaitingFile>,
         /// How many more wait that can't be read now.
         #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
-        waiting_unread: u32,
+        unread: u32,
     },
     /// The file was taken out of the Room's inbox (v5).
     InboxFileRemoved {
@@ -6251,6 +6257,7 @@ mod tests {
                 json!({"action": "answer_file", "upload_id": "file-1", "give": false}),
             ),
             (UiAction::ListInbox {}, json!({"action": "list_inbox"})),
+            (UiAction::ListWaiting {}, json!({"action": "list_waiting"})),
             (
                 UiAction::RemoveInboxFile {
                     name: s("0001-notes.txt"),
@@ -6329,8 +6336,6 @@ mod tests {
                         name: s("0001-notes.txt"),
                         bytes: 3,
                     }],
-                    waiting: Vec::new(),
-                    waiting_unread: 0,
                 },
                 json!({"result": "inbox", "files": [{"name": "0001-notes.txt", "bytes": 3}]}),
             ),
@@ -6367,14 +6372,20 @@ mod tests {
         let shown = json!({"upload_id": "file-1", "name": "key.txt", "bytes": 3, "since": 5});
         let waits = UiActionResult::FileInWaits { file: file.clone() };
         pinned(&waits, &json!({"result": "file_in_waits", "file": shown}));
-        let listed = UiActionResult::Inbox {
-            files: Vec::new(),
-            waiting: vec![file],
-            waiting_unread: 2,
+        let listed = UiActionResult::WaitingFiles {
+            files: vec![file],
+            unread: 2,
         };
         pinned(
             &listed,
-            &json!({"result": "inbox", "files": [], "waiting": [shown], "waiting_unread": 2}),
+            &json!({"result": "waiting_files", "files": [shown], "unread": 2}),
+        );
+        pinned(
+            &UiActionResult::WaitingFiles {
+                files: Vec::new(),
+                unread: 0,
+            },
+            &json!({"result": "waiting_files", "files": []}),
         );
         for (state, word) in [
             (FileHeldState::Waits, "waits"),

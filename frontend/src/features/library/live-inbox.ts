@@ -20,13 +20,15 @@ function inboxFiles(state: Extract<InboxState, {
 }>): InboxEntry[] {
     return state.files.filter(file => isInboxName(file.name)).toReversed();
 }
-/** How many files wait for the owner's yes, kept apart from the inbox: nothing when none does. */
+/** How many files wait for the owner's yes, kept apart from the inbox, and how many more can't be read, which no answer is asked for: nothing when none does. */
 function waitingSummary(port: InboxPort): string {
     const [waiting, unread] = [port.waiting().length, port.waitingUnread()];
-    const count = waiting + unread;
-    if (count === 0)
-        return '';
-    return ` ${count === 1 ? '1 file waits' : `${count} files wait`} for your yes, out of the agent’s reach.`;
+    return `${waiting === 0 ? '' : ` ${waiting === 1 ? '1 file waits' : `${waiting} files wait`} for your yes, out of the agent’s reach.`}${unread === 0 ? '' : ` ${unreadWords(waiting, unread)}`}`;
+}
+/** What's said of the `unread` that Hatchling can't read now, beside `waiting` it can. */
+function unreadWords(waiting: number, unread: number): string {
+    const more = waiting === 0 ? '' : ' more';
+    return `${unread === 1 ? `One${more} file that waited` : `${unread}${more} files that waited`} for your yes can’t be read now. The agent can’t reach ${unread === 1 ? 'it' : 'them'}.`;
 }
 /** The inbox in a few words, here and in Settings: how many files and their size, or why it can't say, and how many wait for the owner's yes. */
 export function inboxSummary(port: InboxPort): string {
@@ -85,9 +87,11 @@ export function waitingId(id: string): string {
 function waitingFiles(ctx: AppContext, port: InboxPort): HTMLElement[] {
     const files = port.waiting();
     const unread = port.waitingUnread();
-    if (files.length + unread === 0)
+    const isFailed = isConnected(ctx) && port.waitingFailed();
+    if (files.length + unread === 0 && !isFailed)
         return [];
-    return [h('section', { class: 'waiting-files', 'aria-label': 'Files waiting for your yes' }, h('h2', {}, 'Waiting for your yes'), files.length === 0 ? null : h('p', { class: 'muted text-small' }, waitingWhy(files.length)), ...files.map(file => waitingCard(ctx, port, file, 'library', false)), unread === 0 ? null : h('p', { class: 'muted text-small' }, `${unread === 1 ? 'One more file waits' : `${unread} more files wait`} that Hatchling can’t read now. The agent can’t reach ${unread === 1 ? 'it' : 'them'} either.`))];
+    const again = unread === 0 && !isFailed ? null : h('p', { class: 'muted text-small' }, ...(unread === 0 ? [] : [`${unreadWords(files.length, unread)} You can give ${unread === 1 ? 'the file' : 'each'} again. `]), ...(isFailed ? [`Hatchling couldn’t say ${files.length + unread === 0 ? 'whether any file waits' : 'which files wait now'}. `] : []), button('Look again', () => { void port.refresh(); }, { variant: 'link', id: 'waiting-refresh' }));
+    return [h('section', { class: 'waiting-files', 'aria-label': 'Files waiting for your yes' }, h('h2', {}, 'Waiting for your yes'), files.length === 0 ? null : h('p', { class: 'muted text-small' }, waitingWhy(files.length)), ...files.map(file => waitingCard(ctx, port, file, 'library', false)), again)];
 }
 /** What the Library page shows of the files the owner gave: those that wait for their yes, then the inbox's. */
 export function liveInbox(ctx: AppContext, port: InboxPort): HTMLElement[] {
@@ -106,7 +110,7 @@ function inboxBlocks(ctx: AppContext, port: InboxPort): HTMLElement[] {
         h('p', { class: 'muted text-small given-standing' }, inboxCount(port), ' ', reread),
         h('p', { class: 'muted text-small given-provenance' }, 'The agent can read these, and can’t change them. It finds them in /workspace/inbox on its own computer.'),
     ];
-    if (files.length === 0 && port.waiting().length > 0)
+    if (files.length === 0 && port.waiting().length + port.waitingUnread() > 0)
         return blocks;
     if (files.length === 0) {
         const empty = emptyState('paperclip', 'Nothing yet.', 'Files you give Hatchling in the main chat show here.');

@@ -35,7 +35,8 @@ BROKER = """(() => {
     };
     const answer = action => {
         switch (action.action) {
-            case 'list_inbox': return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })), waiting: waits };
+            case 'list_inbox': return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+            case 'list_waiting': return { result: 'waiting_files', files: waits };
             case 'begin_file_in':
                 order.push(`begin ${action.name}`);
                 upload = { id: `file-${++uploads}`, name: action.name, bytes: action.bytes };
@@ -225,7 +226,7 @@ class FileTests(unittest.TestCase):
         expect(card).to_contain_text('at least seven days')
         self.page.locator('#message-input').press('Enter')
         self.assertEqual(self.order(), ['begin waits.txt'])
-        self.answer(note, 'Give it to the agent')
+        self.answer(note, 'Give it to the agent: waits.txt')
         expect(note).to_have_count(0)
         expect(self.page.locator('.message-row.user').last).to_contain_text('Read it')
         expect(self.page.locator('.given-card')).to_contain_text('In the agent’s inbox as 0009-waits.txt')
@@ -247,7 +248,7 @@ class FileTests(unittest.TestCase):
         self.give('waits.txt')
         self.send('Read it')
         card = self.page.locator('.given-card')
-        self.answer(card, 'Don’t give it')
+        self.answer(card, 'Don’t give it: waits.txt')
         expect(card).to_contain_text('Not given to the agent. Hatchling’s copy is deleted.')
         expect(card.locator('button')).to_have_count(0)
         expect(self.page.locator('#file-tray-note')).to_contain_text('The agent wasn’t given the file, so your message hasn’t been sent.')
@@ -273,7 +274,7 @@ class FileTests(unittest.TestCase):
             box = press.bounding_box()
             self.assertGreaterEqual(box['x'], 0)
             self.assertLessEqual(box['x'] + box['width'], 375)
-        self.answer(card, 'Give it to the agent')
+        self.answer(card, 'Give it to the agent: waits.txt')
         expect(card).to_have_count(0)
         expect(self.page.locator('[data-inbox="0009-waits.txt"]')).to_be_visible()
 

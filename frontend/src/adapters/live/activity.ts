@@ -512,6 +512,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     end_file_in: 'Finished sending a file to the agent',
     answer_file: 'Answered whether the agent gets a file',
     list_inbox: 'Listed the agent’s inbox',
+    list_waiting: 'Listed the files that wait for your yes',
     remove_inbox_file: 'Removed a file from the agent’s inbox',
     list_library: 'Listed the Library',
     begin_file_out: 'Began downloading from the Library',
