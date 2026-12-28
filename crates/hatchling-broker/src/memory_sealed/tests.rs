@@ -571,24 +571,25 @@ fn a_damaged_recall_index_is_made_again() {
             std::fs::write(chunk, b"no seal").unwrap();
         },
     ];
-    for (n, damage) in damages.into_iter().enumerate() {
+    let hows = ["cut", "grown", "no-head", "no-seal", "no-chunk"];
+    for (how, damage) in hows.into_iter().zip(damages) {
         damage();
         let seen = backing.get_index(&space);
         assert!(
             matches!(seen, Err(hatchling_memory::Error::Corrupt)),
-            "{n}: {:?}",
+            "{how}: {:?}",
             seen.err()
         );
-        let name = format!("next-{n}");
+        let name = format!("after-{how}");
         keeps(&name);
         let again = backing.get_index(&space).unwrap().unwrap();
         let again = String::from_utf8(again).unwrap();
         for id in ["first", name.as_str()] {
-            assert!(again.contains(id), "{n}: {id} isn't in it");
+            assert!(again.contains(id), "{how}: {id} isn't in it");
         }
-        assert_eq!(files().len(), whole, "{n}");
+        assert_eq!(files().len(), whole, "{how}");
         damage();
-        assert!(store.remove(&me, &user, &id(&name)).unwrap(), "{n}");
+        assert!(store.remove(&me, &user, &id(&name)).unwrap(), "{how}");
         assert!(store.recall(&me, &user, &id("first"), 2).unwrap().is_some());
     }
 }
