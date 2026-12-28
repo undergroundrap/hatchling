@@ -2129,6 +2129,19 @@ fn a_sentence_quoted_twice_counts_once() {
     assert_eq!(made, (Verdict::Wait(Waits::MaybeOpposite), true));
 }
 
+/// A quote may come with the spaces around it: the sentences next to it aren't
+/// quoted by those.
+#[test]
+fn a_sentence_next_to_a_quote_isnt_quoted() {
+    let message = "I never drive. We hire out a tent. Leo can't swim.";
+    let run = run_of(&[(4, message)]);
+    for quote in ["We hire out a tent. ", " We hire out a tent."] {
+        let claim = keep_of("They hire out a tent.", &[(4, quote)]);
+        let made = opposite_of(&claim, &run, &facts(&run));
+        assert_eq!(made, (Verdict::Apply, false), "{quote:?}");
+    }
+}
+
 /// One that waits takes no place in the day's.
 #[test]
 fn a_memory_that_looks_turned_takes_no_place_of_the_day() {
