@@ -65,7 +65,7 @@ function answer(ctx: AppContext, port: InboxPort, files: readonly WaitingFile[],
     void Promise.all(files.map(file => port.answer(file.id, give))).then(results => {
         const [only] = results;
         if (only !== undefined)
-            ctx.toast(results.length > 1 ? answeredWords(names, results) : `${only.message}${only.ok && isAlone ? ' Hatchling is told of it with your next message.' : ''}`, results.some(result => !result.ok));
+            ctx.toast(results.length > 1 ? answeredWords(names, results) : `${only.message}${only.ok && isAlone ? ' The agent is told of it when it next starts on a message of yours.' : ''}`, results.some(result => !result.ok));
     });
     ctx.render();
 }
@@ -102,7 +102,7 @@ export function waitingCard(ctx: AppContext, port: InboxPort, file: WaitingFile,
             card.append(said(UNSURE.get(file.answered) ?? ''));
             break;
         case 'given':
-            card.append(said('It’s in the agent’s inbox. ', look()));
+            card.append(said(file.removed ? 'It went into the agent’s inbox. ' : 'It’s in the agent’s inbox. ', look()));
             break;
         case 'let_go':
             card.append(said('Not given to the agent. Hatchling’s copy is deleted.'));

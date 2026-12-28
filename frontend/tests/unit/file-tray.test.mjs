@@ -347,7 +347,7 @@ test('unconnected, the files and the message wait; lost once a file is in, the m
     two.ui.draft = '';
     assert.deepEqual(unsent(), [], 'the owner let go of it');
     two.ui.draft = 'Read 0001-a.txt';
-    assert.equal(unsent().length, 1);
+    assert.deepEqual([unsent(), two.tray.stop('main')], [[], null], 'these words were never sent');
     two.send('Read 0001-a.txt');
     assert.deepEqual(unsent(), [], 'it’s on its way');
     // Lost while it waits for the agent, the same.
@@ -1882,6 +1882,38 @@ test('a message a file stopped is among what needs the owner till it’s sent, u
     await flush();
     assert.equal(unsentMessages(lost)[0].detail, 'It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.');
 });
+test('once the owner empties the box or changes its words, nothing is said of the message that was stopped', async () => {
+    const stopped = async (state) => {
+        const one = await sentWith(['waits-1.txt']);
+        one.settle(one.waits[0], false, state);
+        await flush();
+        assert.equal(unsentMessages(one).length, 1);
+        return one;
+    };
+    for (const state of ['let_go', 'unconfirmed'])
+        for (const words of ['', 'Something else']) {
+            const one = await stopped(state);
+            one.ui.draft = ' Read it ';
+            assert.notEqual(one.tray.stop('main'), null, 'the same words');
+            one.ui.draft = words;
+            assert.deepEqual([one.tray.stop('main'), unsentMessages(one)], [null, []]);
+            // Nor again, whatever is written next: seen by the page, or by a step alone.
+            one.ui.draft = 'Read it';
+            assert.deepEqual([one.tray.stop('main'), unsentMessages(one)], [null, []]);
+            const two = await stopped(state);
+            two.ui.draft = words;
+            two.tray.step();
+            two.ui.draft = 'Read it';
+            assert.equal(two.tray.stop('main'), null);
+        }
+    // A file that failed is still beside the box, and said to be: not that these words were sent.
+    const failed = app({ begin: () => FULL });
+    failed.tray.add('main', [file('a.txt')]);
+    failed.send('Read it');
+    await flush();
+    failed.ui.draft = 'Something else';
+    assert.deepEqual([failed.tray.stop('main'), unsentMessages(failed)], ['failed', []]);
+});
 test('a yes whose answer was lost: the message waits till Hatchling says, and never says that the agent wasn’t given the file', async () => {
     for (const [now, ends] of [
         [one => { one.files.push('0009-waits-1.txt'); one.waits.length = 0; }, one => assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.ui.draft, unsentMessages(one).length, one.toasts], [null, 'unconfirmed', 'Read it', 1, ['It isn’t known whether the agent got the file, so your message hasn’t been sent. The Library, under Given to the agent, lists what it has.']])],
@@ -1924,6 +1956,19 @@ test('a file the broker said it put is no longer waited for, though its own even
     await one.inbox.answer('file-1', true);
     await flush();
     assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.order.at(-1)], [null, null, 'message Read it']);
+});
+test('a file in by the answer alone has the message wait for the run that’s going, as its own event would', async () => {
+    const one = await sentWith(['waits-1.txt'], 'Read it', { word: () => { one.waits.length = 0; return { result: 'file_answered', upload_id: 'file-1', give: true }; } });
+    one.tell({ kind: 'agent_status', state: 'working', detail: '' });
+    await one.inbox.answer('file-1', true);
+    await flush();
+    assert.deepEqual([one.inbox.held('file-1').state, one.tray.stage('main'), one.order.includes('message Read it')], ['given', 'answer', false]);
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.order.at(-1)], [null, 'message Read it']);
+    // The run was told of it: the next message waits for nothing.
+    one.tell({ kind: 'agent_status', state: 'working', detail: '' });
+    assert.deepEqual([one.inbox.untold('main'), one.send('And now?')], [[], false]);
 });
 test('while a file waits everything else goes on: a call, what’s pressed, and messages in other chats', async () => {
     const one = await sentWith(['waits-1.txt'], 'Read it', { side: 'chat-2' });

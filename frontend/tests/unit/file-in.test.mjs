@@ -498,7 +498,7 @@ test('the chat’s card of a file that waits says first that it’s out of reach
     buttonNamed(card, 'Don’t give it').fire('click');
     await flush();
     assert.deepEqual(inbox.asked, [['answer', 'file-1', true], ['answer', 'file-1', false]]);
-    assert.deepEqual(ctx.shown.toasts, [['It’s in the agent’s inbox now. Hatchling is told of it with your next message.', false], ['The agent wasn’t given it. Hatchling’s copy is deleted.', false]]);
+    assert.deepEqual(ctx.shown.toasts, [['It’s in the agent’s inbox now. The agent is told of it when it next starts on a message of yours.', false], ['The agent wasn’t given it. Hatchling’s copy is deleted.', false]]);
     assert.equal(givenFileCard(ctx, { ...NOTICE, id: 'file-2' }), null);
 });
 test('its card says what became of it, and offers no answer once there’s nothing to answer', () => {
@@ -509,6 +509,7 @@ test('its card says what became of it, and offers no answer once there’s nothi
         [{ state: 'unsure', answered: false }, 'You said no, and Hatchling hasn’t said yet whether its copy is deleted.', []],
         [{ state: 'unsure' }, 'Hatchling hasn’t said yet whether it still waits for you.', []],
         [{ state: 'given' }, 'It’s in the agent’s inbox. Look in its inbox', ['Look in its inbox']],
+        [{ state: 'given', removed: true }, 'It went into the agent’s inbox. Look in its inbox', ['Look in its inbox']],
         [{ state: 'let_go' }, 'Not given to the agent. Hatchling’s copy is deleted.', []],
         [{ state: 'unconfirmed' }, 'You said yes, and it isn’t known whether the agent got it. Look in its inbox', ['Look in its inbox']],
         [{ state: 'over' }, 'It no longer waits for you, and what became of it isn’t known here. Look in its inbox', ['Look in its inbox']],

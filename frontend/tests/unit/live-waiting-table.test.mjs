@@ -83,6 +83,8 @@ async function app(waits = { step: 60000, end: 60000, list: LIST_WAIT }) {
 const listed = files => ({ result: 'waiting_files', files });
 const refused = refusal => ({ result: 'file_in_refused', reason: { refusal } });
 const done = give => ({ result: 'file_answered', upload_id: ID, give });
+/** Another file is put in, whose name in the inbox is known. */
+const deliverOther = one => one.inbox.observe({ kind: 'file_in', chat_id: 'local', message_id: 'file-8', name: 'other.txt', placed_as: '0001-other.txt', bytes: 3, holds_secret: false });
 /** Has the owner answer, and the broker say `result` to it, or nothing. */
 const answered = async (one, give, result = undefined) => {
     void one.inbox.answer(ID, give);
@@ -123,11 +125,16 @@ const THINGS = [
     ['the answer: the inbox is full', one => one.answer('answer_file', { result: 'file_in_refused', reason: { refusal: 'refused', said: 'the inbox is full' } }), only('waits')],
     ['the answer: none waits by that id', one => one.answer('answer_file', refused('unknown_upload')), only('over')],
     ['the answer: nobody knows', one => one.answer('answer_file', refused('unknown')), only('unsure')],
-    ['its event: it waits', one => one.event('waits'), SAME],
+    ['its event: it waits', one => one.event('waits'), SAME.map(was => ['unsure', 'unconfirmed', 'over'].includes(was) ? 'waits' : was)],
     ['its event: let go of', one => one.event('let_go'), all('let_go')],
     ['its event: not confirmed', one => one.event('unconfirmed'), all('unconfirmed')],
     ['its event: it’s in', one => one.putIn(), SAME.map(() => 'in')],
-    ['a list with it', one => one.list(listed([FILE])), SAME.map((was, at) => at === 1 || at === 2 ? was : 'waits')],
+    // Listed still as it's given or deleted, one it was said to be stays so.
+    ['a list with it', one => one.list(listed([FILE])), ['waits', 'yes…', 'no…', 'given', 'waits', 'waits', 'given', 'in', 'let_go', 'waits', 'waits']],
+    ['connected again, a list with it', async (one) => {
+            await again(one);
+            await one.list(listed([FILE]));
+        }, SAME.map(() => 'waits')],
     ['a list without it', one => one.list(listed([])), ['over', 'yes…', 'no…', 'given', 'unconfirmed', 'over', 'given', 'in', 'let_go', 'unconfirmed', 'over']],
     ['a list that can’t be read', one => one.list(refused('no_room')), SAME],
     ['a list that’s refused', one => one.list({ result: 'refused', reason: 'unavailable' }), SAME],
@@ -283,12 +290,92 @@ test('a file that was in and waits again, by the list, is told of and answered f
     await one.list(listed([FILE]));
     one.putIn();
     assert.deepEqual([one.inbox.given(ID).hasYes, one.inbox.untold('main')], [true, [ID]]);
-    // A list asked for before that says nothing of it.
+    await again(one);
     await one.list(listed([FILE]));
     assert.deepEqual([state(one), one.inbox.given(ID), one.inbox.untold('main')], ['waits', undefined, []]);
     await answered(one, true, done(true));
     one.putIn();
     assert.deepEqual([state(one), one.inbox.given(ID).hasYes, one.inbox.untold('main')], ['in', true, [ID]]);
+    // Put in from another window this time, with no answer sent from here: news again.
+    await again(one);
+    await one.list(listed([FILE]));
+    one.putIn();
+    assert.deepEqual([state(one), one.inbox.untold('main')], ['in', [ID]]);
+});
+test('a file put in from another window stays in, though the list has it still as it’s being given', async () => {
+    const one = await app();
+    one.event('waits');
+    await one.list(listed([FILE]));
+    one.putIn();
+    await one.list(listed([FILE]));
+    assert.deepEqual([state(one), one.inbox.waiting(), one.inbox.given(ID).hasYes, one.inbox.untold('main')], ['in', [], true, [ID]]);
+    await one.list(listed([]));
+    assert.deepEqual([state(one), one.inbox.untold('main')], ['in', [ID]]);
+});
+test('told again after a restart, how a file ended is no new word: the list that has it since is', async () => {
+    for (const [tells, end] of [[one => one.putIn(), 'in'], [one => one.event('let_go'), 'let_go']]) {
+        const one = await app();
+        one.event('waits');
+        tells(one);
+        await again(one, 1);
+        tells(one);
+        assert.equal(state(one), end);
+        await one.list(listed([FILE]));
+        assert.equal(state(one), 'waits');
+    }
+});
+test('one put in by the answer alone is untold of till a message starts a run, and waits as any where a later list has it', async () => {
+    const one = await app();
+    one.event('waits');
+    await answered(one, true, done(true));
+    await one.list(listed([]));
+    assert.deepEqual([state(one), one.inbox.untold('main')], ['given', [ID]]);
+    one.inbox.told('local', true);
+    assert.deepEqual(one.inbox.untold('main'), [ID], 'one that joins a run tells it of no file');
+    one.inbox.told('local', false);
+    assert.deepEqual(one.inbox.untold('main'), []);
+    const two = await app();
+    two.event('waits');
+    await answered(two, true, done(true));
+    await two.list(listed([]));
+    await again(two);
+    await two.list(listed([FILE]));
+    assert.deepEqual([state(two), two.inbox.untold('main')], ['waits', []]);
+    // A no, or a file whose own event came first, adds nothing.
+    const no = await app();
+    no.event('waits');
+    await answered(no, false, done(false));
+    assert.deepEqual([state(no), no.inbox.untold('main')], ['let_go', []]);
+});
+test('of one put in by the answer alone, whether the inbox still has it is by its size: no other file’s, and once it’s gone it stays so', async () => {
+    const inbox = files => ({ result: 'inbox', files });
+    const there = { name: '0009-key.txt', bytes: 3 };
+    for (const [files, removed] of [[[there], false], [[], true], [[{ ...there, bytes: 4 }], true], [[{ name: '0001-other.txt', bytes: 3 }], true]]) {
+        const one = await app();
+        one.event('waits');
+        deliverOther(one);
+        void one.inbox.refresh();
+        await one.answer('list_inbox', inbox([]));
+        assert.equal(one.inbox.held(ID).removed, false, 'it isn’t there while it waits');
+        void one.inbox.answer(ID, true);
+        await flush();
+        // One asked for before the answer says nothing of it.
+        void one.inbox.refresh();
+        await one.answerOnce('answer_file', done(true));
+        await one.answerOnce('list_inbox', inbox([]));
+        assert.equal(one.inbox.held(ID).removed, false);
+        await one.answer('list_inbox', inbox(files));
+        await one.list(listed([]));
+        assert.deepEqual([state(one), one.inbox.held(ID).removed], ['given', removed]);
+        void one.inbox.refresh();
+        await one.answer('list_inbox', inbox([]));
+        void one.inbox.refresh();
+        await one.answer('list_inbox', inbox([there]));
+        assert.equal(one.inbox.held(ID).removed, true);
+        await again(one);
+        await one.list(listed([FILE]));
+        assert.deepEqual([state(one), one.inbox.held(ID).removed], ['waits', false]);
+    }
 });
 test('a list asked for before the last word on a file says nothing against it', async () => {
     for (const [comes, end] of [[one => one.putIn(), 'in'], [one => one.event('let_go'), 'let_go'], [one => one.event('unconfirmed'), 'unconfirmed']]) {

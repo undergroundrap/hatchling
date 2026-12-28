@@ -77,6 +77,8 @@ export interface WaitingFile {
     readonly answering: boolean | null;
     /** What the owner last answered for it from here, unless Hatchling said since that it waits all the same. */
     readonly answered: boolean | null;
+    /** It went in, and the inbox listed since has no file that may be it: moved, changed or deleted there. */
+    readonly removed: boolean;
 }
 /** A file in the inbox, as the broker lists it. */
 export interface InboxEntry {

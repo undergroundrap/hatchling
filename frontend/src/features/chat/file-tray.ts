@@ -146,6 +146,8 @@ export class FileTray {
     /** The files given here that wait for the owner's yes, or did, with no message after them. */
     readonly #aside = new Set<string>();
     readonly #stops = new Map<string, TrayStop>();
+    /** What was in each of those chats' boxes as it was stopped. */
+    readonly #words = new Map<string, string>();
     /** The chats where what was stopped had words, not files alone. */
     readonly #wordy = new Set<string>();
     /** Those where it was the owner's own no, said here, that the file wasn't given by. */
@@ -239,8 +241,19 @@ export class FileTray {
     }
     /** Why the chat's message didn't go, while that still matters. */
     stop(chatId: string): TrayStop | null {
+        this.#letGo(chatId);
         const stop = this.#stops.get(chatId) ?? null;
         return stop === 'failed' && !this.sends(chatId).some(send => !isGoing(send)) ? null : stop;
+    }
+    /** The words in the chat's box are others than those that were stopped, or gone: nothing is said of these. Of files that failed it is, while they're beside the box. */
+    #letGo(chatId: string): void {
+        const words = this.#words.get(chatId);
+        if (words === undefined || this.#needs.draft(chatId) === words)
+            return;
+        this.#words.delete(chatId);
+        this.#wordy.delete(chatId);
+        if (['lost', 'ungiven', 'unconfirmed'].includes(this.#stops.get(chatId) ?? ''))
+            this.#stops.delete(chatId);
     }
     /** The chats with words in their box that didn't go, for a reason the owner didn't give here: a file wasn't given, or it isn't known whether it was, or the connection was lost. */
     unsent(): readonly {
@@ -384,6 +397,8 @@ export class FileTray {
     step(): void {
         this.#look();
         this.#tell();
+        for (const chatId of this.#stops.keys())
+            this.#letGo(chatId);
         const batch = this.#batch;
         if (batch?.asker === 'message')
             this.#step(batch);
@@ -563,7 +578,8 @@ export class FileTray {
             for (const [id, kept] of all) {
                 // After a loss the chat is told again from its start, so what follows the file there says nothing: only a message sent since does.
                 const isTold = kept.lostAt === null ? !untold.has(id) : taken > kept.lostAt;
-                if (isTold || inbox.given(id)?.removed !== false)
+                // By the broker's answer alone, as its own event is late or lost, it's in as well.
+                if (isTold || (inbox.given(id)?.removed !== false && inbox.held(id)?.state !== 'given'))
                     all.delete(id);
                 else if (!isConnected)
                     kept.lostAt ??= taken;
@@ -648,6 +664,7 @@ export class FileTray {
     }
     #stopped(chatId: string, why: TrayStop, hasWords: boolean): void {
         this.#stops.set(chatId, why);
+        this.#words.set(chatId, this.#needs.draft(chatId));
         if (hasWords)
             this.#wordy.add(chatId);
         else

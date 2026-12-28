@@ -120,7 +120,7 @@ test('a file that waits is never shown as given, nor as one that didn’t arrive
     await flush();
     const send = await one.give();
     assert.deepEqual([one.inbox.sends('main'), one.inbox.placed(send), one.inbox.given(ID), one.inbox.untold('main')], [[], ID, undefined, []]);
-    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, since: 1790000000, state: 'waits', answering: null, answered: null });
+    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, since: 1790000000, state: 'waits', answering: null, answered: null, removed: false });
     assert.deepEqual([states(one.inbox), one.inbox.waitingUnread()], [[[ID, NAME, null]], 0]);
     assert.deepEqual(one.words(), [WORDS], 'its name isn’t in the app’s own words');
     assert.equal(one.inbox.held('file-2'), undefined);
@@ -253,10 +253,14 @@ test('a yes the connection took with it is no yes that’s known: the file waits
         assert.deepEqual([one.inbox.waiting().length, one.inbox.given(ID)?.placedAs], wasPut ? [0, '0001-key.txt'] : [1, undefined]);
     }
 });
-test('a yes that was done while the list still has the file is no yes: it’s asked for again', async () => {
+test('a yes that was done holds though the list still has the file: only one of a later connection has it asked for again', async () => {
     const one = app({ answer_file: ({ upload_id, give }) => ({ result: 'file_answered', upload_id, give }) });
     await one.give();
     assert.equal((await one.inbox.answer(ID, true)).ok, true);
+    await flush();
+    assert.deepEqual([states(one.inbox), one.inbox.held(ID).state], [[], 'given']);
+    one.drop();
+    one.reconnect();
     await flush();
     assert.deepEqual([states(one.inbox), one.inbox.given(ID)], [[[ID, NAME, null]], undefined]);
 });
