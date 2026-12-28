@@ -634,9 +634,10 @@ fn what_is_kept_since_a_read_is_that_alone() {
         keep(&said, &new(STAYS));
     }
     let read = said.read().unwrap();
-    assert!(said.since(&read).unwrap().is_empty(), "none came");
+    let next = read.messages.last().unwrap().id + 1;
+    assert!(said.since(next).unwrap().is_empty(), "none came");
     let came = [keep(&said, &new(GOES)), keep(&said, &new(STAYS))];
-    let since = said.since(&read).unwrap();
+    let since = said.since(next).unwrap();
     let since: Vec<u64> = since.iter().map(|message| message.id).collect();
     assert_eq!(since, came);
 }
