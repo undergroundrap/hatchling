@@ -609,6 +609,24 @@ fn a_failure_that_may_pass_is_no_damage() {
     assert!(is_damaged(&Failure::Vault(cut)));
 }
 
+/// An index that couldn't be written, as on a full disk, stays what it was:
+/// only a damaged one is let go of for the new one.
+#[test]
+fn an_index_not_written_stays_as_it_was() {
+    use hatchling_vault::fault::{Step, fail_next, fail_no_more};
+    let (_scratch, key, root) = sealed("index-unwritten");
+    // Opened as the broker opens it, its root made.
+    let _store = open(Place::shared(&root), &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    backing.put_index(&space, b"the one before").unwrap();
+    fail_next(Step::TempWrite);
+    assert!(backing.put_index(&space, b"the next one").is_err());
+    assert!(fail_no_more(), "no write was tried");
+    let held = backing.get_index(&space).unwrap();
+    assert_eq!(held.as_deref(), Some(b"the one before".as_slice()));
+}
+
 /// The record of when items were given to runs is kept under a name of
 /// its own, a hash, apart from every other value the store keeps.
 #[test]
