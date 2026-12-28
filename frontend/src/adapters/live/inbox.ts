@@ -11,10 +11,10 @@
 // says that the agent was given it, wasn't given it, or can't reach it, only
 // on the broker's own word, and otherwise that it doesn't know. The broker's
 // word is its answer, the file's event on the stream, or the list of those
-// that wait, where it was asked for after what was last heard of the file. A
-// file is still listed while it's being given or deleted, so one the broker
-// said that of, or that it doesn't know, is undone only by its word on the
-// stream or a list of a later connection. No answer, a list that can't be read
+// that wait, where it was asked for after what was last heard of the file. The
+// list and the stream come apart, so one the broker said was given or deleted,
+// or that it doesn't know, is undone only by its word on the stream or a list of
+// a later connection. No answer, a list that can't be read
 // and a lost connection are no word: an answer sent off with none is `unsure`,
 // with nothing to press, till the broker says. What was concluded is kept with
 // the file, never worked out again as the page is drawn, and only the broker's
@@ -57,7 +57,7 @@ function sentence(said: string): string {
 function capital(said: string): string {
     return said.charAt(0).toUpperCase() + said.slice(1);
 }
-/** Why the inbox didn't take a file, and whether sending it again could work. */
+/** Why a file wasn't taken, by the inbox or to be kept till the owner's yes, and whether sending it again could work. */
 function refusal(reason: FileInRefusal): readonly [
     string,
     boolean
@@ -73,7 +73,7 @@ function refusal(reason: FileInRefusal): readonly [
         case 'out_of_step':
             return [NOT_ARRIVED, true];
         case 'refused':
-            return [`The agent’s inbox didn’t take it: ${sentence(reason.said)}. ${NOTHING_PUT}`, true];
+            return [`It wasn’t taken: ${sentence(reason.said)}. ${NOTHING_PUT}`, true];
         case 'unknown':
             return [NOT_CONFIRMED, false];
     }
@@ -390,6 +390,11 @@ export class LiveInbox implements InboxPort {
         if (result?.result === 'file_answered' && result.upload_id === messageId && result.give === give) {
             this.#did(messageId, give);
             return { ok: true, message: give ? 'It’s in the agent’s inbox now.' : 'The agent wasn’t given it. Hatchling’s copy is deleted.' };
+        }
+        // A no that couldn't be done whole: whether the file waits still, the list says, and the stream once its copy is deleted.
+        if (!give && reason?.refusal === 'refused') {
+            this.#lost(messageId, number);
+            return { ok: false, message: `${capital(sentence(reason.said))}.` };
         }
         const why = result?.result === 'refused' ? `${NOT_ANSWERED[result.reason]} ${STILL_WAITS}` : reason === null ? null : notAnswered(reason);
         if (why !== null) {

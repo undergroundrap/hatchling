@@ -31,7 +31,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_sys::{DirId, HeldLock, Removed};
 
@@ -465,10 +465,25 @@ fn start_in(
 /// Sweeps everything left behind, at once and then every [`SWEEP_EVERY`],
 /// for as long as the broker serves. On a thread of its own, so a long
 /// removal never holds up the owner's schedules.
-pub fn sweep_forever(config: &Config, redaction: Option<&RedactionConfig>) -> ! {
+///
+/// In between it looks each minute whether a sweep of the files that wait for
+/// the owner's yes is due, in the store `keys` open ([`crate::waiting_ops`]);
+/// what goes is told on `bus`.
+pub fn sweep_forever(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    keys: &dyn hatchling_vault::OpensStores,
+    bus: Option<&crate::api_stream::Bus>,
+) -> ! {
+    use crate::waiting_ops::{LOOK_EVERY, Rounds, unix_now};
+    let mut waiting = Rounds::after_start(Instant::now(), unix_now());
     loop {
         let _swept = sweep_in(config, redaction, &std::env::temp_dir());
-        std::thread::sleep(SWEEP_EVERY);
+        let swept = Instant::now();
+        while swept.elapsed() < SWEEP_EVERY {
+            std::thread::sleep(LOOK_EVERY);
+            waiting.look((config, keys), bus, Instant::now(), unix_now());
+        }
     }
 }
 

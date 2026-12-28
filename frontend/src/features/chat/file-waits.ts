@@ -20,7 +20,7 @@ import { extensionLabel } from './message-actions.js';
 const WAITS = 'Waiting for your yes. The agent can’t reach it until then.';
 /** Why files wait, and what each answer does. */
 export function waitingWhy(count: number): string {
-    const [it, holds, copy] = count === 1 ? ['it', 'It has one of your saved secrets in it', 'copy'] : ['them', 'Each has one of your saved secrets in it', 'copies'];
+    const [it, holds, copy] = count === 1 ? ['it', 'It, or its name, has one of your saved secrets in it', 'copy'] : ['them', 'Each, or its name, has one of your saved secrets in it', 'copies'];
     return `${holds}, or couldn’t be checked. Yes puts ${it} in the agent’s inbox, where the agent may read ${it}, and with a hosted model, so may the model’s provider. No deletes Hatchling’s ${copy}; your own ${count === 1 ? 'file stays as it is' : 'files stay as they are'}. With no answer, ${count === 1 ? 'it’s' : 'they’re'} kept for at least seven days.`;
 }
 /** What's said while the owner's answer is on its way. */

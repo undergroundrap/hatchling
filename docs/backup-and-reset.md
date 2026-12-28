@@ -53,8 +53,8 @@ Each level asks you to confirm, and takes a backup first:
 
 | Command | Clears | Keeps |
 | --- | --- | --- |
-| `reset conversation` | The main chat and every side chat, their names too, what a separate chat remembers for itself, everything you wrote in earlier conversations that the agent could still search, and the notes that go by the main chat's exchanges: when you last cleaned up your memory, and how far the nightly run read, with its last report; the agent's computer's room disk is closed, and keeps its files | Everything else |
-| `reset agent` | The main chat and every side chat, what you wrote in earlier conversations, memory, goals, schedules and what it made, its room disk and the files it handed you (the Library) included | Your API keys, sign-ins, security keys and backup codes |
+| `reset conversation` | The main chat and every side chat, their names too, what a separate chat remembers for itself, everything you wrote in earlier conversations that the agent could still search, and the notes that go by the main chat's exchanges: when you last cleaned up your memory, and how far the nightly run read, with its last report; the agent's computer's room disk is closed, and keeps its files | Everything else, a file that waits for your yes included |
+| `reset agent` | The main chat and every side chat, what you wrote in earlier conversations, memory, goals, schedules and what it made, its room disk, the files it handed you (the Library) and any file of yours that waits for your yes included | Your API keys, sign-ins, security keys and backup codes |
 | `reset everything` | All of that, your API keys and sign-ins, the sites you allowed and those you blocked for good, and the keyring | Your settings. Security keys aren't changed |
 
 Use `--yes` to skip the question in a script. Use `--no-backup` if you can't open the vault to back it up, which is what to do when your keys and codes are all gone.

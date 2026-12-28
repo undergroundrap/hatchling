@@ -334,6 +334,11 @@ pub mod vault_ops;
 pub mod version;
 pub mod voice;
 pub mod waiting_files;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the API's actions, its start and the sweeps share what's done with a file that waits"
+)]
+mod waiting_ops;
 pub mod web_ops;
 pub mod windows_seal;
 pub mod windows_setup;

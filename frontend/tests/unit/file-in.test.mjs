@@ -480,8 +480,8 @@ const givenAt = since => `given ${dayWords(new Date(since * 1000), new Date())} 
 const GIVEN_AT = givenAt(SINCE);
 /** What each button says to who hears it alone. */
 const heard = node => all(node, 'button').map(each => each.attributes.get('aria-label'));
-const WHY = 'It has one of your saved secrets in it, or couldn’t be checked. Yes puts it in the agent’s inbox, where the agent may read it, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copy; your own file stays as it is. With no answer, it’s kept for at least seven days.';
-const WHY_ALL = 'Each has one of your saved secrets in it, or couldn’t be checked. Yes puts them in the agent’s inbox, where the agent may read them, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copies; your own files stay as they are. With no answer, they’re kept for at least seven days.';
+const WHY = 'It, or its name, has one of your saved secrets in it, or couldn’t be checked. Yes puts it in the agent’s inbox, where the agent may read it, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copy; your own file stays as it is. With no answer, it’s kept for at least seven days.';
+const WHY_ALL = 'Each, or its name, has one of your saved secrets in it, or couldn’t be checked. Yes puts them in the agent’s inbox, where the agent may read them, and with a hosted model, so may the model’s provider. No deletes Hatchling’s copies; your own files stay as they are. With no answer, they’re kept for at least seven days.';
 const labels = node => all(node, 'button').map(text);
 const lines = node => all(node, 'p').map(text);
 const NOTICE = { id: 'file-1', kind: 'notice', role: 'agent', text: '' };
