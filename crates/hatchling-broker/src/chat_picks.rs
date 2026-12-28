@@ -34,7 +34,7 @@ use hatchling_memory::{Look, MemoryItem, MemoryScope, Tag};
 use hatchling_vault::OpensStores;
 
 use crate::api_ops::LOCAL_CHAT;
-use crate::config::{Config, MemoryConfig};
+use crate::config::{Config, MemoryConfig, OwnMemory};
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message, Said};
 use crate::conversation_store::side::{Listed, Refused, Titled};
@@ -216,6 +216,14 @@ pub struct Reads {
     sharing: BTreeSet<String>,
     /// Those something was found in, as the setting names them.
     found: BTreeSet<String>,
+    /// The chats whose answers were given ([`crate::said_answers`]), which
+    /// takes no pick: as the setting names them too.
+    answered: BTreeSet<String>,
+}
+
+/// The list of side chats, in the store that has the memory `own` of one.
+fn list_of(own: &OwnMemory, keys: &dyn OpensStores) -> Result<Vec<Listed>, String> {
+    ConversationStore::at(&own.conversation, keys).side_chats()
 }
 
 impl std::fmt::Debug for Reads {
@@ -232,10 +240,18 @@ impl Reads {
     /// there: what it needs of it, the chat's own run tells it.
     #[must_use]
     pub fn now(config: &Config, keys: &dyn OpensStores) -> Self {
+        Self::by_list(config, |own| list_of(own, keys))
+    }
+
+    /// [`Self::now`], as the list of side chats `list` reads says.
+    pub(crate) fn by_list(
+        config: &Config,
+        list: impl FnOnce(&OwnMemory) -> Result<Vec<Listed>, String>,
+    ) -> Self {
         if config.scheduler.subagent_depth > 0 {
             return Self::default();
         }
-        Self::of_chat(config, keys).unwrap_or_else(|error| {
+        Self::of_chat(config, list).unwrap_or_else(|error| {
             tracing::error!(%error, "what a separate chat may read can't be read: it reads nothing of another's");
             Self::default()
         })
@@ -247,12 +263,15 @@ impl Reads {
     /// # Errors
     ///
     /// Why the list can't be read.
-    fn of_chat(config: &Config, keys: &dyn OpensStores) -> Result<Self, String> {
+    fn of_chat(
+        config: &Config,
+        list: impl FnOnce(&OwnMemory) -> Result<Vec<Listed>, String>,
+    ) -> Result<Self, String> {
         let started = &config.scheduler.uses;
         if started.is_empty() {
             return Ok(Self::default());
         }
-        let mut reads = Self::listed(config, keys)?;
+        let mut reads = Self::listed(config, list)?;
         reads.places.retain(|(pick, _)| started.0.contains(pick));
         Ok(reads)
     }
@@ -262,11 +281,14 @@ impl Reads {
     /// # Errors
     ///
     /// Why the list can't be read.
-    fn listed(config: &Config, keys: &dyn OpensStores) -> Result<Self, String> {
+    fn listed(
+        config: &Config,
+        list: impl FnOnce(&OwnMemory) -> Result<Vec<Listed>, String>,
+    ) -> Result<Self, String> {
         let Some(own) = config.memory.own.as_ref() else {
             return Ok(Self::default());
         };
-        let listed = ConversationStore::at(&own.conversation, keys).side_chats()?;
+        let listed = list(own)?;
         let there = || listed.iter().filter(|chat| !chat.going);
         let mut chats: BTreeMap<String, String> = there()
             .map(|chat| (chat.id.clone(), called(&chat.title)))
@@ -287,7 +309,7 @@ impl Reads {
             places: places.collect(),
             chats,
             sharing,
-            found: BTreeSet::new(),
+            ..Self::default()
         })
     }
 
@@ -320,6 +342,18 @@ impl Reads {
     pub fn gave_of(&mut self, name: &str) {
         let of = |(pick, called): &(Pick, String)| (called == name).then(|| pick.word().to_owned());
         self.found.extend(self.places.iter().filter_map(of));
+    }
+
+    /// Notes that a piece of what was answered to `message` was given.
+    pub fn gave_answer(&mut self, message: &Message) {
+        let chat = Pick::Messages(message.chat.clone());
+        self.answered.insert(chat.word().to_owned());
+    }
+
+    /// The chats an answer was given of so far.
+    #[must_use]
+    pub const fn answered(&self) -> &BTreeSet<String> {
+        &self.answered
     }
 
     /// Where something was found so far, as the setting names it: never by
@@ -490,7 +524,8 @@ impl Still {
         words: &[String],
     ) -> Option<Self> {
         (!config.scheduler.uses.is_empty())
-            .then(|| Self::of(Reads::of_chat(config, keys), config, keys, Some(words)))
+            .then(|| Reads::of_chat(config, |own| list_of(own, keys)))
+            .map(|reads| Self::of(reads, config, keys, Some(words)))
     }
 
     /// The same, of a chat whose memory `config` has, for the owner, who
@@ -501,7 +536,8 @@ impl Still {
         keys: &dyn OpensStores,
         words: Option<&[String]>,
     ) -> Self {
-        Self::of(Reads::listed(config, keys), config, keys, words)
+        let reads = Reads::listed(config, |own| list_of(own, keys));
+        Self::of(reads, config, keys, words)
     }
 
     fn of(
@@ -579,7 +615,7 @@ pub(crate) fn shown(config: &Config, keys: &dyn OpensStores) -> Option<String> {
     if config.scheduler.uses.is_empty() {
         return before.then(|| format!("{NONE_NOW} {USED_BEFORE}"));
     }
-    let reads = Reads::of_chat(config, keys).unwrap_or_else(|error| {
+    let reads = Reads::of_chat(config, |own| list_of(own, keys)).unwrap_or_else(|error| {
         tracing::error!(%error, "what a separate chat may read can't be named on a card");
         Reads::default()
     });

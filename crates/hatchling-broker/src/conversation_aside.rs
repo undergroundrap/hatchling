@@ -150,6 +150,38 @@ pub(super) struct Goes<'a> {
     pub(super) forgotten: Option<&'a Says>,
 }
 
+impl Goes<'_> {
+    /// Whether the exchange that says `said`, on each side, goes. One that
+    /// doesn't read now may later, and may be it.
+    pub(super) fn with(self, [user, assistant]: &[Option<String>; 2]) -> bool {
+        let says =
+            |said: &Option<String>, by: &dyn Fn(&str) -> bool| said.as_deref().is_none_or(by);
+        says(user, &|said| {
+            self.deleted.is_some_and(|deleted| deleted(said))
+        }) || self
+            .forgotten
+            .is_some_and(|says_it| says(user, &**says_it) || says(assistant, &**says_it))
+    }
+}
+
+/// What a chat has of its exchanges ([`ConversationStore::exchanges`]).
+pub(super) struct Exchanges {
+    /// The number of the conversation open there: none when it isn't known.
+    pub(super) talk: Option<u64>,
+    /// Whether every exchange that one had is there: a message of it that's in
+    /// none wasn't answered.
+    pub(super) whole: bool,
+    pub(super) each: Vec<Kept>,
+}
+
+/// One of them.
+pub(super) struct Kept {
+    /// Whether it's surely of the conversation open now.
+    pub(super) is_open: bool,
+    /// What's said in it: none for a side that can't be read.
+    pub(super) sides: [Option<String>; 2],
+}
+
 /// What the list's entry held.
 enum Listed {
     /// The list: an empty one when there's no entry.
@@ -596,14 +628,67 @@ impl ConversationStore<'_> {
         done
     }
 
+    /// The exchanges the conversation holds or that are set aside: with `all`
+    /// every one, else only those passed over.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told which there are.
+    pub(super) fn exchanges(&self, vault: &Entries<'_>, all: bool) -> Result<Exchanges, String> {
+        let index = Self::index_unless_lost(vault)?.map_or_else(|| Self::new_index(vault), Ok)?;
+        let open = self.open_beside(vault, &index)?;
+        let passed = |number: u64| open.as_ref().is_some_and(|open| open.skips(number));
+        let talk = open.as_ref().and_then(|open| open.talk);
+        let from = talk.and_then(|talk| talk.from);
+        let aside = match Self::read_aside(vault)? {
+            Listed::Read(aside) => aside.held,
+            Listed::Corrupt(_) => Vec::new(),
+        };
+        let first = index.next.saturating_sub(index.kept);
+        let here = (first..index.next).map(|at| (at, true, Self::sides(slot(at, index.slots))));
+        let aside = aside.iter().map(|held| {
+            let is_open = from.is_some_and(|from| held.number >= from);
+            (held.number, is_open, Self::aside_sides(held.at()))
+        });
+        Ok(Exchanges {
+            talk: talk.map(|talk| talk.number),
+            whole: index.kept == 0 || first <= from.unwrap_or(0),
+            each: here
+                .chain(aside)
+                .filter(|(number, ..)| all || passed(*number))
+                .map(|(_, is_open, sides)| Kept {
+                    is_open,
+                    sides: Self::read_both(vault, &sides),
+                })
+                .collect(),
+        })
+    }
+
+    /// What the exchange with the sides `sides` says: none for one that can't
+    /// be read.
+    fn read_both(vault: &Entries<'_>, sides: &[String; 2]) -> [Option<String>; 2] {
+        sides
+            .each_ref()
+            .map(|side| Self::read_side(vault, side).ok())
+    }
+
     /// Whether the exchange with the sides `sides` goes, by what's said in it.
-    /// One that doesn't read now may later, and may be it.
-    fn goes_with(vault: &Entries<'_>, [user, assistant]: &[String; 2], goes: Goes<'_>) -> bool {
-        let forgotten = |said: &str| goes.forgotten.is_some_and(|says| says(said));
-        Self::read_side(vault, user).map_or(true, |said| {
-            forgotten(&said) || goes.deleted.is_some_and(|deleted| deleted(&said))
-        }) || (goes.forgotten.is_some()
-            && Self::read_side(vault, assistant).map_or(true, |said| forgotten(&said)))
+    fn goes_with(vault: &Entries<'_>, sides: &[String; 2], goes: Goes<'_>) -> bool {
+        goes.with(&Self::read_both(vault, sides))
+    }
+
+    /// What the owner said to the run at work, as far as its note says: nothing
+    /// of what it answers is kept yet.
+    pub(super) fn said_to_run(&self, vault: &Entries<'_>) -> Vec<String> {
+        let Some(run) = at_work::of(&self.run_slot()) else {
+            return Vec::new();
+        };
+        match Self::read_json::<Note>(vault, IN_FLIGHT) {
+            Ok(Some(Ok(note))) if note.run == run.id => {
+                std::iter::once(note.said).chain(note.given).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The memory loop never reads an exchange of which `goes` says so

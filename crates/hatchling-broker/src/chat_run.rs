@@ -1828,7 +1828,7 @@ fn answer_with<D: Delivery>(delivery: &D, answer: &str) -> Step {
 
 /// Whether a conversation going on after a restart counts as told of a
 /// skill (WO-069): a description is held, or what's held couldn't be read.
-fn resumes_told(held: Option<&[String]>) -> bool {
+pub(crate) fn resumes_told(held: Option<&[String]>) -> bool {
     held.is_none_or(|held| !held.is_empty())
 }
 
@@ -6725,6 +6725,37 @@ mod tests {
             let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
             assert_eq!(marked, !before, "{name}");
         }
+    }
+
+    /// What the app put in the chat box for an idea is held still when the owner
+    /// deletes an old message before they send it, though no message says whose
+    /// it is: after a restart it's marked as they send it.
+    #[test]
+    fn an_ideas_words_stay_held_past_a_deletion_before_its_sent() {
+        use conversation_store::said::{Before, Said};
+        let owner = crate::said::tests::Owner::new("chat-idea-deleted");
+        let store = || ConversationStore::of(&owner.config, &owner.key).unwrap();
+        owner.sends("1", "Where's the hall?");
+        let held = "A run plan: three runs a week.".to_owned();
+        store()
+            .start_new_with(|| owner.hub.new_conversation(), Before::Stays, &[held])
+            .unwrap();
+        let said = Said::of(&owner.config, &owner.key).unwrap();
+        let gone = said.forget(|message| message.text == "Where's the hall?");
+        assert_eq!(gone.unwrap().messages, 1);
+        assert_eq!(store().tainted(), Ok(false));
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let begun = resumes_held(Some(&store()), &hub).unwrap();
+        assert!(!begun && hub.held_words(0).len() == 1);
+        let keeps = SealedConversation::new(store(), &hub, &owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .begun(begun)
+                .with_follow_ups(&hub);
+        let launches = SpentSeen::default();
+        let launch = spent(None, "run-said-idea-after");
+        run_through(&mut chat, &launches, launch, "Get me fit for summer.", 0);
+        assert!(owner.kept().pop().is_some_and(|kept| kept.marked));
     }
 
     /// A run that fails is given no more either: what it took is gone

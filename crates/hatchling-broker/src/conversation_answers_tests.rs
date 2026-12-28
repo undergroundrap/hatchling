@@ -38,6 +38,11 @@ fn sent(said: &Said<'_>, chat: &str, text: &str) -> Message {
     said.get(&[id]).unwrap().pop().unwrap()
 }
 
+/// What tells whose an answer is, of every message kept now.
+fn of_all(store: &ConversationStore<'_>) -> Talks {
+    Talks::of(&store.said().read().unwrap(), |_| true)
+}
+
 /// What `store` says was answered to `message`: `it`, when that's `text`.
 fn gives(store: &ConversationStore<'_>, message: &Message, text: &str) -> &'static str {
     let read = store.said().read().unwrap();
@@ -51,7 +56,7 @@ fn gives_beside(
     read: &Read,
     text: &str,
 ) -> &'static str {
-    match store.answer_to(message, read) {
+    match store.answer_to(message, &Talks::of(read, |_| true)) {
         Ok(Some(answer)) if answer.text == text => "it",
         Ok(Some(_)) => "another",
         Ok(None) => "none",
@@ -73,7 +78,7 @@ fn an_answer_comes_with_where_its_from() {
     let both = format!("{ASKS}\n\nAnd where?");
     assert_eq!(gives(&store, &first, SAYS), "none", "not answered yet");
     answered(&store, &mut talk, (&both, SAYS), None);
-    let answer = store.answer_to(&first, &Read::default()).unwrap().unwrap();
+    let answer = store.answer_to(&first, &of_all(&store)).unwrap().unwrap();
     assert!(answer.number == 1 && answer.text == SAYS && !answer.tainted);
     assert_eq!(answer.server.as_deref(), Some(SERVER));
     let shown = format!("{answer:?}");
@@ -81,7 +86,7 @@ fn an_answer_comes_with_where_its_from() {
     assert_eq!(gives(&store, &more, SAYS), "it");
     store.taint_if(|| true).unwrap();
     let side = store.beside(Some(String::from("side")));
-    let from_there = side.answer_to(&first, &Read::default()).unwrap().unwrap();
+    let from_there = side.answer_to(&first, &of_all(&store)).unwrap().unwrap();
     assert!(from_there.tainted && from_there.text == SAYS);
     // One kept before servers were, or by a run that named none.
     talk.push(
@@ -93,7 +98,7 @@ fn an_answer_comes_with_where_its_from() {
     );
     store.keep_if(|| true, &talk, None, None, None).unwrap();
     let last = sent(&said, MAIN, STAYS);
-    let last = store.answer_to(&last, &Read::default()).unwrap().unwrap();
+    let last = store.answer_to(&last, &of_all(&store)).unwrap().unwrap();
     assert_eq!((last.number, last.server), (2, None));
 }
 
@@ -192,6 +197,70 @@ fn one_alike_that_a_search_didnt_have_is_known_of() {
     std::fs::remove_file(page(1)).unwrap();
     assert_eq!(beside(&early), "it");
     assert_eq!(beside(&late), "can't be told");
+    // It came since, and its page is gone, with one after it.
+    let whole = breaks(0);
+    sent(&said, MAIN, "Go on.");
+    breaks(1);
+    sent(&said, MAIN, STAYS);
+    std::fs::remove_file(page(1)).unwrap();
+    std::fs::write(page(0), whole).unwrap();
+    assert!(page(2).exists());
+    assert_eq!(beside(&early), "can't be told", "there's a gap");
+}
+
+/// With a page damaged for good, one that says the same may be on it. It can't
+/// when a message of an earlier conversation there comes after the page, or
+/// when the chat was opened later than the message after it was sent: not at
+/// the same second. Nor can it be told of a conversation the search didn't
+/// read.
+#[test]
+fn a_damaged_page_may_have_one_alike() {
+    let (config, _scratch, keys) = kept_running("answer-damaged-page");
+    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let id = SideChats::at_start(&config, &keys, &hub)
+        .open("a")
+        .unwrap()
+        .id;
+    let store = ConversationStore::of(&config, &keys).unwrap();
+    let said = Said::of(&config, &keys).unwrap();
+    let page = |number: u8| config.scheduler.conversation.join(format!("said-{number}"));
+    sent(&said, MAIN, STAYS);
+    store.start_new(|| {}).unwrap();
+    let whole = std::fs::read(page(0)).unwrap();
+    std::fs::write(page(0), b"broken").unwrap();
+    sent(&said, MAIN, ASKS);
+    std::fs::write(page(0), whole).unwrap();
+    std::fs::write(page(1), b"broken").unwrap();
+    let asked = sent(&said, MAIN, ASKS);
+    assert!(page(2).exists());
+    answered(&store, &mut Conversation::default(), (ASKS, SAYS), None);
+    let read = said.read().unwrap();
+    assert!(read.unread && read.messages.len() == 2);
+    assert_eq!(gives(&store, &asked, SAYS), "can't be told", "it's on it");
+
+    let side = store.beside(Some(id.clone()));
+    let first = sent(&said, &id, ASKS);
+    side.note_given(|| true, false, ASKS).unwrap();
+    answered(&side, &mut Conversation::default(), (ASKS, SAYS), None);
+    let opened = side.opened_at().unwrap().unwrap();
+    for (after, expected) in [(opened - 1, "it"), (opened, "can't be told")] {
+        let mut read = said.read().unwrap();
+        for message in &mut read.messages {
+            message.at = after;
+        }
+        assert_eq!(gives_beside(&store, &first, &read, SAYS), expected);
+    }
+
+    std::fs::remove_file(page(1)).unwrap();
+    let mut read = Read {
+        messages: said.read().unwrap().messages,
+        ..Read::default()
+    };
+    let beside = |read: &Read| gives_beside(&store, &asked, read, SAYS);
+    let mut later = asked.clone();
+    (later.id, later.conversation) = (first.id + 1, asked.conversation + 1);
+    read.messages.push(later);
+    assert_eq!(beside(&read), "can't be told", "not one it read");
 }
 
 /// The middle of a long message isn't kept, and may say what another does: an
@@ -335,10 +404,11 @@ fn what_cant_be_read_isnt_no_answer() {
     let asked = sent(&said, MAIN, ASKS);
     assert_eq!(gives(&store, &asked, SAYS), "none", "nothing's kept yet");
     answered(&store, &mut Conversation::default(), (ASKS, SAYS), None);
+    let talks = of_all(&store);
     let mut steps = 0;
     loop {
         fail_from(Step::Read, steps, 2);
-        let answer = store.answer_to(&asked, &Read::default());
+        let answer = store.answer_to(&asked, &talks);
         if !fail_no_more() {
             assert!(answer.unwrap().is_some());
             break;

@@ -997,7 +997,7 @@ fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     assert!(
         shown
             == "New { marked: false, bytes: 13, .. }\
-                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false }",
+                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false, lost: None }",
         "a debug form doesn't say which message it is"
     );
     let mut folders = vec![scratch.0.clone()];
@@ -1095,6 +1095,49 @@ fn a_page_deleted_since_it_was_listed_isnt_unread() {
     let deletes = DeletesFirst { key: &key, page };
     let read = Said::of(&config, &deletes).unwrap().read().unwrap();
     assert_eq!((ids(&read), read.unread), (vec![0, 1], false));
+}
+
+/// To tell whose words are held, and whether an exchange may be another
+/// message's, no more pages are read than it takes. One that can't be read may
+/// have the other message.
+#[test]
+fn a_deletion_reads_no_more_pages_than_it_takes() {
+    let message = |id, conversation, text: &str| Message {
+        id,
+        at: 1_000,
+        conversation,
+        chat: String::from(MAIN),
+        apart: false,
+        to: String::new(),
+        marked: false,
+        cut: None,
+        text: text.to_owned(),
+    };
+    let read = std::cell::Cell::new(0);
+    let counts = || read.set(read.get() + 1);
+    let one = message(3072, 1, "What's for dinner?");
+    let last = || Some(vec![message(3073, 1, STAYS), one.clone()]);
+    let before = || Some(vec![message(0, 0, "What's for dinner?")]);
+    let alike = || Some(vec![message(2048, 1, "What's for dinner?")]);
+    let between = || Some(vec![message(2048, 1, GOES)]);
+    for (pages, alone, most) in [
+        (vec![last(), between(), before(), before()], true, 3),
+        (vec![last(), alike(), before()], false, 2),
+        (vec![last(), None, before()], false, 2),
+        (vec![last(), between()], true, 2),
+    ] {
+        read.set(0);
+        let mut seen = Vec::new();
+        let mut pages = pages.into_iter().inspect(|_| counts());
+        let told = [(&one, one.text.clone())];
+        assert_eq!(are_alone(&told, &mut pages, &mut seen), alone);
+        assert_eq!(read.get(), most);
+    }
+    read.set(0);
+    let held = [GOES, STAYS].map(|words| (String::from(MAIN), words.to_owned()));
+    let pages = [last(), between(), before()].into_iter().flatten();
+    let left = of_none(held.to_vec(), pages.inspect(|_| counts()));
+    assert!(left.is_empty() && read.get() == 2);
 }
 
 /// What's read before a message is no more than was asked for: neither the

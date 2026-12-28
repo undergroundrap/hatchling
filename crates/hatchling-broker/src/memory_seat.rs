@@ -754,6 +754,10 @@ impl MemoryRun<'_, '_> {
         );
         let sent = store.as_ref().and_then(|store| self.sent(store));
         let wishes = self.wishes(sent, described.is_ok(), now);
+        // Where it can't be told, there are.
+        let holds_others = store
+            .as_ref()
+            .is_some_and(|store| store.held_words().map_or(true, |held| !held.is_empty()));
         let tainted = self.read_outside() || described.is_err();
         let described = described.unwrap_or_default();
         // So with the ideas of the agent's an owner's message may hold
@@ -801,6 +805,7 @@ impl MemoryRun<'_, '_> {
             curated_before: curated,
             read_before: late,
             described: &described,
+            holds_others,
             ideas: ideas.as_ref(),
             before,
             wishes: &wishes,

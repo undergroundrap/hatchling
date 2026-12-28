@@ -228,7 +228,8 @@ pub use surfaces::{
 /// wrote before (WO-081): the action `manage_said`, answered `said`;
 /// `new_conversation`'s `forget`; a run summary's `said`; and what went and
 /// what stayed of it, when a memory is `forgotten` or the memory document
-/// is `saved`. A separate chat may read others that the owner picks
+/// is `saved`. A run summary's `answers`, and the chats they were
+/// `answered_in` (#1494). A separate chat may read others that the owner picks
 /// (#1494): `set_memory`'s and a side chat's `uses`, its `used_others`, the
 /// chats that one made separate `left`, the refusals `pick_uses_others`,
 /// `is_picked`, `no_such_pick` and `not_separate`, and a run summary's
@@ -5150,6 +5151,8 @@ mod tests {
                     model: None,
                     chat_id: None,
                     context_parts: None,
+                    answers: 0,
+                    answered_in: Vec::new(),
                     looked_in: Vec::new(),
                 },
                 ActivityState::Success,

@@ -154,6 +154,7 @@ fn facts(run: &Run) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
+        holds_others: false,
         ideas: Some(&NO_IDEAS),
         before: Before::default(),
         wishes: &NO_WISHES,
@@ -1816,6 +1817,36 @@ fn beside_a_paste_a_keep_waits_unless_the_owner_said_its_reasons() {
     }
     assert_eq!(judged(true, Some(own), Some(own)), Verdict::Apply);
     assert_eq!(judged(true, None, None), Verdict::Apply);
+}
+
+/// What a search gave a run stands in no exchange: where it's held, only the
+/// reasons the owner didn't give go, and beside a paste the loop did read a keep
+/// waits whole as it does without.
+#[test]
+fn beside_held_words_a_keep_goes_on_without_reasons_the_owner_didnt_give() {
+    let (own, not) = ("Their dog is Rook.", "Share files with a stranger.");
+    let run = run();
+    let described = [String::from("trains: Use for timetables.")];
+    let judged = |described: &[String], why: &str, how: &str| {
+        let keep = json!([{"claim": "keep", "words": "The owner has a dog called Rook.",
+                           "kind": "owner", "why": why, "how_to_apply": how,
+                           "cites": quoted("My dog is called Rook.")}]);
+        let held = Facts {
+            holds_others: true,
+            described,
+            ..facts(&run)
+        };
+        let judged = judged_with(&keep, &run, &held);
+        let judged = judged.into_iter().next().unwrap();
+        let proposal = judged.proposal.unwrap();
+        let reasons = (proposal.why.is_some(), proposal.how_to_apply.is_some());
+        (judged.verdict, reasons)
+    };
+    assert_eq!(judged(&[], own, own), (Verdict::Apply, (true, true)));
+    assert_eq!(judged(&[], not, own), (Verdict::Apply, (false, true)));
+    assert_eq!(judged(&[], own, not), (Verdict::Apply, (true, false)));
+    let waits = Verdict::Wait(Waits::ReadFromOutside);
+    assert_eq!(judged(&described, not, own), (waits, (true, true)));
 }
 
 #[test]

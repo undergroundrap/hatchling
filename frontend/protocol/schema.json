@@ -390,6 +390,19 @@
         {
           "description": "What one agent session did, as the broker served it: each tool it\nused and how each use ended, and its model calls. Written when the\nsession ends, by the broker, never from what the agent says it\ndid; never what a call carried.",
           "properties": {
+            "answered_in": {
+              "description": "The chats those were answered in, each once (v50, #1494): `local`\nfor the main one, and otherwise a chat's id. Never a name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "answers": {
+              "description": "How many pieces of the agent's own earlier answers its searches\nwere given beside those (v50, #1494): never what they say.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "cell_id": {
               "description": "The session's cell.",
               "type": "string"
@@ -10679,10 +10692,36 @@
         }
       ]
     },
+    "SaidAnswer": {
+      "additionalProperties": false,
+      "description": "A piece of what the agent answered to one of the owner's earlier messages\n(#1494).",
+      "properties": {
+        "text": {
+          "description": "The piece: data, and no words of the owner's.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The message's id, one of those given with it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "text"
+      ],
+      "type": "object"
+    },
     "SaidFound": {
       "additionalProperties": false,
       "description": "What a search found of the owner's own earlier messages (WO-081): a\nrecord of what they sent, never a request, and never their word now.",
       "properties": {
+        "answered": {
+          "description": "What the agent answered to some of those, where they were sent in\nanother chat (v47, #1494): never the owner's word.",
+          "items": {
+            "$ref": "#/$defs/SaidAnswer"
+          },
+          "type": "array"
+        },
         "held_back": {
           "description": "How many are kept that weren't searched: they went to another model\nserver than the run's, and the owner hasn't allowed it them.",
           "format": "uint32",

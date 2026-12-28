@@ -39,6 +39,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
+        holds_others: false,
         ideas: Some(&NO_IDEAS),
         before: Before::default(),
         wishes: &NO_WISHES,
@@ -560,6 +561,16 @@ fn seat_verdicts(
     config: &Config,
     key: &hatchling_vault::MasterKey,
 ) -> Result<Vec<crate::memory_loop::Verdict>, String> {
+    let came = seat_came(config, key, &keep())?;
+    Ok(came.judged.iter().map(|judged| judged.verdict).collect())
+}
+
+/// What the seat makes of `output`, likewise.
+fn seat_came(
+    config: &Config,
+    key: &hatchling_vault::MasterKey,
+    output: &serde_json::Value,
+) -> Result<Came, String> {
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
         cell: None,
@@ -576,13 +587,7 @@ fn seat_verdicts(
         tally: None,
         applied: None,
     };
-    run.judge_said(&finished(&keep(), false), 1_800_000_000)
-        .map(|came| {
-            came.judged
-                .into_iter()
-                .map(|judged| judged.verdict)
-                .collect::<Vec<_>>()
-        })
+    run.judge_said(&finished(output, false), 1_800_000_000)
         .map_err(|came| came.to_string())
 }
 
@@ -622,6 +627,48 @@ fn the_seat_judges_with_the_descriptions_kept() {
     assert!(spoiled.described().is_err());
     assert_eq!(spoiled.tainted(), Ok(false), "the rest reads");
     assert_eq!(seat_verdicts(&config, &key), waits, "unreadable");
+}
+
+/// Where words that aren't the owner's own are held in the conversation, which
+/// no exchange says, a memory is kept without the reasons they didn't give
+/// (#1494), and so it is when that can't be told.
+#[test]
+fn a_reason_beside_words_a_search_gave_isnt_kept() {
+    let scratch = crate::api_auth::tests::scratch("seat-held");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut output = keep();
+    let claim = output.pointer_mut("/claims/0").unwrap();
+    let fields = claim.as_object_mut().unwrap();
+    fields.insert(String::from("why"), json!("Walk him by the canal."));
+    let own = "Their dog is Rook.";
+    fields.insert(String::from("how_to_apply"), json!(own));
+    let kept = || {
+        let came = seat_came(&config, &key, &output).unwrap();
+        let [judged] = came.judged.as_slice() else {
+            unreachable!("one claim is judged once");
+        };
+        assert_eq!(judged.verdict, crate::memory_loop::Verdict::Apply);
+        let proposal = judged.proposal.clone().unwrap();
+        (proposal.why.is_some(), proposal.how_to_apply)
+    };
+    assert_eq!(kept(), (true, Some(String::from(own))));
+    store.hold_if(|| true, "Walks go by the canal.").unwrap();
+    assert_eq!(kept(), (false, Some(String::from(own))));
+    let vault = hatchling_vault::SealedVault::open_in(
+        &config.scheduler.conversation,
+        &key,
+        hatchling_vault::Store::CONVERSATION,
+    );
+    let broken = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
+    let entry = "held-words".parse().unwrap();
+    vault.unwrap().store(&entry, &broken).unwrap();
+    assert_eq!(kept(), (false, Some(String::from(own))));
 }
 
 /// #806: a loop on a hosted server is given no message that went to a model
