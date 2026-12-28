@@ -389,6 +389,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "answered": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/FileAnswer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
                     "bytes": {
                         "minimum": 0,
                         "type": "integer"
@@ -401,6 +411,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "type": "string"
                     },
                     "name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "upload_id": {
                         "type": [
                             "string",
                             "null"
@@ -2137,6 +2153,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "agent",
+                "type": "string"
+            }
+        ]
+    },
+    "FileAnswer": {
+        "oneOf": [
+            {
+                "const": "yes",
+                "type": "string"
+            },
+            {
+                "const": "no",
+                "type": "string"
+            },
+            {
+                "const": "nobody",
                 "type": "string"
             }
         ]

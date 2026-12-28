@@ -702,3 +702,7 @@ fn a_copy_left_by_a_killed_spawner_is_gone() -> Result<(), Failed> {
     assert!(!home.copy().exists(), "the copy is still on the disk");
     home.close()
 }
+
+/// A file that waits for the owner's yes, and what's in the Room of it.
+#[path = "waiting.rs"]
+mod waiting;

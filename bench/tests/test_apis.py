@@ -27,6 +27,7 @@ import twin  # noqa: E402
 
 RECORDED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "hatchling-model", "src",
                         "fixtures")
+CORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "hatchling-core", "src", "ui.rs")
 OTHERS = [api for api in wire.APIS if api != "chat-completions"]
 
 
@@ -324,24 +325,64 @@ def usage(limits=None, cost=0, **more):
                                          "spent": {"cost_month_micro_usd": cost}, **more}}
 
 
+def pinned(test, state=""):
+    """What hatchling-core's own `test` pins of the wire, by the `result` or
+    the `kind` of each. Its `shown` is what it pins first, a file, and its
+    `word` is `state`."""
+    with open(CORE, encoding="utf-8") as source:
+        body = source.read().split(f"fn {test}()", 1)[1].split("\n    }\n", 1)[0]
+    names, found = {"word": json.dumps(state)}, {}
+    for text in re.findall(r"json!\((\{.*?\})\)", body, re.DOTALL):
+        for name, value in names.items():
+            text = re.sub(rf"(?<=[ \[]){name}(?=[\]}},])", value, text)
+        text = re.sub(r"(?<=\d)_(?=\d)", "", text)
+        names.setdefault("shown", text)
+        wire = json.loads(text)
+        found[wire.get("result") or wire.get("kind")] = wire
+    return found
+
+
+def but(wire, **changed):
+    """`wire` with fields it has `changed`: none is added."""
+    assert changed.keys() <= wire.keys(), (changed, wire)
+    return {**wire, **changed}
+
+
 class FilesIn(unittest.TestCase):
-    def put(self, holds_secret, *more):
-        api, asked = asking({"result": "file_in_begun", "upload_id": "file-7", "part_bytes": 4},
-                            {"result": "file_in_part_taken"},
-                            {"result": "file_in_placed", "upload_id": "file-7",
-                             "file": {"placed_as": "0007-key.txt", "holds_secret": holds_secret}}, *more)
+    IN = pinned("a_file_in_is_answered_as_the_wire_says")
+    HELD = pinned("a_file_that_waits_is_never_told_as_one_that_is_in", "waits")
+    PLACED, ANSWERED, WAITS = IN["file_in_placed"], IN["file_answered"], HELD["file_in_waits"]
+    ALLOW = {"action": "answer_file", "upload_id": "file-1", "give": True}
+
+    def put(self, ended, *more, events=()):
+        api, asked = asking(self.IN["file_in_begun"], self.IN["file_in_part_taken"], ended, *more)
+        api.events = list(events)
         try:
             return api.put_file("key.txt", b"key"), asked[3:]
         except ApiError as failed:
-            return str(failed), asked[3:]
+            return str(failed).split(":")[0], asked[3:]
 
-    def test_one_with_a_secret_is_allowed_as_its_owner_would(self):
-        tell = {"action": "answer_file", "upload_id": "file-7", "give": True}
-        told = {"result": "file_answered", "upload_id": "file-7", "give": True}
-        self.assertEqual(self.put(True, told), ("0007-key.txt", [tell]))
-        self.assertEqual(self.put(False), ("0007-key.txt", []))
-        why, asked = self.put(True, {"result": "refused", "reason": "not_granted"})
-        self.assertEqual((why.split(":")[0], asked), ("file not told of", [tell]))
+    def test_one_that_waits_is_given_a_yes_as_its_owner_would(self):
+        came = self.IN["file_in"]
+        events = [but(came, message_id="file-6", placed_as="0006-a.txt"), self.HELD["file_held"], came]
+        self.assertEqual(self.put(self.WAITS, self.ANSWERED, events=events), ("0001-notes.txt", [self.ALLOW]))
+        self.assertEqual(self.put(self.PLACED), ("0001-notes.txt", []))
+
+    def test_a_yes_that_isnt_done_or_isnt_said_stops_it(self):
+        self.assertEqual(self.put(self.WAITS, self.IN["file_in_refused"]),
+                         ("file not answered for", [self.ALLOW]))
+        self.assertEqual(self.put(self.WAITS, self.ANSWERED), ("nothing said where the file is", [self.ALLOW]))
+        self.assertEqual(self.put(self.IN["file_in_refused"]), ("file not placed", []))
+
+    def test_the_files_that_wait_are_listed_or_it_says_it_cant(self):
+        # The last pinned has none, and leaves out that all were read.
+        none, file = self.HELD["waiting_files"], self.WAITS["file"]
+        listed = but(none, files=[file, but(file, upload_id="file-9")])
+        api, asked = asking(listed, {**none, "unread": 1}, self.IN["file_in_refused"])
+        self.assertEqual((api.files_waiting(), asked), (["file-1", "file-9"], [{"action": "list_waiting"}]))
+        for _ in range(2):
+            with self.assertRaises(ApiError):
+                api.files_waiting()
 
 
 class Spend(unittest.TestCase):

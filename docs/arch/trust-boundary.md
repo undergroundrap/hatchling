@@ -678,12 +678,47 @@ starts, in that run's task alone and never kept as the owner's words:
 its place in the Room, its size, and that its name, made of the owner's
 in plain ASCII, and what it holds are untrusted data. Only the inbox's
 own refusals reach the owner word for word; anything else the spawner
-said goes to the broker's log. The keeper checks the file for
-a held secret; a hit, or a check that couldn't be made, warns the owner
-and the file is put all the same. No run is told of that one until the
-owner allows it, in their own session: the broker holds its line back.
-That keeps the broker from pointing a run at it, and isn't a wall: the
-file is in the inbox, and a run that lists the folder can read it.
+said goes to the broker's log. The keeper checks the file and its name,
+whole as the owner gave it and as the inbox will have it, for a held
+secret before it's put.
+
+A file that holds one, itself or its name, or that couldn't be checked,
+isn't put. It waits for the owner's yes with the broker (#1525), and no
+cell can reach it: it's sealed in the Library's store, which no cell is
+given, and nothing of it is in the Room, whether a chat, a schedule or
+an approved script looks. A root test looks through a real Room for it
+before and after the answer. Only a caller with every grant the owner
+holds can answer. On a yes the broker reads the file back, holds it to
+the SHA-256 of what was checked, writes the yes, and only then has the
+spawner put it, once. Once the inbox confirmed the file, that's written
+too. Cut short, it's never put again: the owner is told that it's in
+where that was written, and otherwise that it isn't known whether it is.
+Where only Activity could be written, that alone says that it's in.
+On a no, or with no answer in at least seven days, the broker's copy is
+deleted before anyone is told that it is. Where the broker can't keep
+such a file (the Library is off, its store can't be written, 20 files
+wait already, or more than 64 MiB would be kept with it) it's refused
+with the reason, and never put. Activity says by whose word each ended.
+Every caller of the API reads it, so it has no name of a file whose
+name, as the owner or the inbox has it, held a secret when it was given
+or couldn't be checked then.
+
+What this doesn't do. The check knows the secrets the vault and the
+sign-ins keep, as they are or in hex or base64: one it has never seen
+isn't found, nor one encoded another way, split up, or inside an archive
+or a picture, nor one under 8 bytes unless it's all of the file, but for
+the space around it, or of the name, and that file is put at once. After
+a yes the file is any run's to read, and a no later takes back nothing a
+run has read. The broker holds the store's key, so one that's taken over
+can read what waits, as it can the Library. A yes comes from the owner's
+session, which isn't proof of a press. A backup holds what waited as it
+was made, and one put back can ask again about a file answered since.
+The days are counted by the broker's own running time and by the clock,
+a day at most at a time: a clock that's wrong once can't end a wait
+early. One that gets further ahead from start to start, by more than a
+day in all, can; and one that was far ahead once can have a file wait
+until Hatchling has run for eight days in all.
+
 The owner lists the inbox and removes a file through the spawner too,
 under the same turn: the spawner takes a name of the inbox's own grammar,
 never a path. Activity keeps one line for each file, once it ended: the

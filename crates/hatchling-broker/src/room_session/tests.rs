@@ -254,8 +254,26 @@ fn found_of(text: &[u8]) -> Found {
 
 fn ask_inbox(door: &Door, op: InboxOp) -> Receiver<InboxReply> {
     let (reply, answer) = mpsc::channel();
-    assert!(door.send(Message::Inbox { op, reply }).is_ok());
+    let taken = Arc::default();
+    assert!(door.send(Message::Inbox { op, taken, reply }).is_ok());
     answer
+}
+
+/// Asks for `op`, and waits till the session says that it took it, which it
+/// has to before it's done: nothing is, while this holds what `puts` counts by.
+fn taken_before_it_is_done(door: &Door, puts: &Puts, op: InboxOp) {
+    let (reply, answer) = mpsc::channel();
+    let taken = Arc::new(AtomicBool::new(false));
+    let mark = Arc::clone(&taken);
+    let held = puts.lock().unwrap();
+    assert!(door.send(Message::Inbox { op, taken, reply }).is_ok());
+    let asked = Instant::now();
+    while !mark.load(Atomic::SeqCst) {
+        assert!(asked.elapsed() < LONG, "it doesn't say that it took it");
+        std::thread::yield_now();
+    }
+    drop(held);
+    assert!(wait(&answer).is_ok());
 }
 
 /// A put of `bytes` named for `stem`.
@@ -2401,8 +2419,7 @@ fn closing_or_wiping_the_disk_ends_the_session_first() {
                 wait(&put),
                 Ok(InboxAnswer::Placed(String::from("0001-notes.txt")))
             );
-            let listed = ask_inbox(&rig.door, InboxOp::List);
-            assert_eq!(wait(&listed), Ok(InboxAnswer::Listed(Vec::new())));
+            taken_before_it_is_done(&rig.door, &rig.puts, InboxOp::List);
             let removed = ask_inbox(
                 &rig.door,
                 InboxOp::Remove {
@@ -2678,6 +2695,7 @@ fn a_session_that_cannot_be_cleared_stays_held_and_says_so() {
             wait(&put),
             Ok(InboxAnswer::Placed(String::from("0001-held")))
         );
+        taken_before_it_is_done(&rig.door, &rig.puts, InboxOp::List);
         let before = cleanup.tries();
         std::thread::sleep(Duration::from_millis(450));
         assert!(
@@ -2689,7 +2707,8 @@ fn a_session_that_cannot_be_cleared_stays_held_and_says_so() {
         settled.join().unwrap();
     });
     assert_eq!(*rig.ops.lock().unwrap(), [RoomDiskOp::Status]);
-    assert_eq!(*rig.puts.lock().unwrap(), [put_op("held", b"x")]);
+    let done = [put_op("held", b"x"), InboxOp::List];
+    assert_eq!(*rig.puts.lock().unwrap(), done);
 }
 
 /// A close or a wipe asked of a held session is a reason to try again at
@@ -2943,8 +2962,16 @@ fn stand_in(generation: usize, seat: &Seat) {
             Message::Disk { op, reply } => {
                 let _ = reply.send(Err(format!("session {generation} {op:?}")));
             }
-            Message::Inbox { op, reply } => {
-                let _ = reply.send(Err(format!("session {generation} {}", op_said(&op))));
+            Message::Inbox { op, taken, reply } => {
+                let said = op_said(&op);
+                if said.contains("vanish") {
+                    return;
+                }
+                taken.store(true, Atomic::SeqCst);
+                if said.contains("in-hand") {
+                    return;
+                }
+                let _ = reply.send(Err(format!("session {generation} {said}")));
             }
             Message::End { .. } => return,
         }
@@ -3179,6 +3206,47 @@ fn the_disk_and_the_check_go_through_a_live_session_only() {
     });
     assert_eq!(done, Err(String::from("direct Close")));
     assert_eq!(started.load(Atomic::SeqCst), 1);
+}
+
+/// What `op` comes to by a live session, and how often it was done directly,
+/// where that says `then`.
+fn done_by_a_live_one(op: &InboxOp, then: InboxReply) -> (InboxReply, usize) {
+    let (sessions, _started, _ended) = stand_ins();
+    assert_eq!(run(&sessions, "a"), Ok(stood_in(1, "a")));
+    let direct = AtomicUsize::new(0);
+    let said = sessions.inbox(op, |_| {
+        direct.fetch_add(1, Atomic::SeqCst);
+        then
+    });
+    (said, direct.into_inner())
+}
+
+/// A session that was ending dropped the file unread: it's put as if there
+/// had been none, once, and a refusal is a refusal, word for word.
+#[test]
+fn a_put_dropped_unread_is_asked_again_and_that_answer_is_passed_on() {
+    let put = put_op("vanish", b"abc");
+    let full = || Err(String::from("the inbox is full"));
+    assert_eq!(done_by_a_live_one(&put, full()), (full(), 1));
+    let placed = || Ok(InboxAnswer::Placed(String::from("0001-vanish")));
+    assert_eq!(done_by_a_live_one(&put, placed()), (placed(), 1));
+}
+
+/// One it had in hand as it ended may be in the inbox: nobody knows, and it's
+/// never put a second time. Taking a file out has nothing to be unsure of, and
+/// is asked for again.
+#[test]
+fn a_put_dropped_in_hand_is_unheard_of_and_never_put_again() {
+    let placed = Ok(InboxAnswer::Placed(String::from("0001-in-hand")));
+    let (answer, direct) = done_by_a_live_one(&put_op("in-hand", b"abc"), placed);
+    let why = answer.unwrap_err();
+    assert!(why.starts_with(crate::spawner::INBOX_UNHEARD), "{why}");
+    assert_eq!(direct, 0, "it was put again");
+    let out = InboxOp::Remove {
+        name: String::from("0001-in-hand"),
+    };
+    let gone = || Err(String::from("no file of that name is in the Room's inbox"));
+    assert_eq!(done_by_a_live_one(&out, gone()), (gone(), 1));
 }
 
 /// When the broker goes the session is ended and seen out, and nothing

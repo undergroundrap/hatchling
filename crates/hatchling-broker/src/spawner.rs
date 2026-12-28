@@ -838,6 +838,20 @@ pub fn install(spawner: Spawner) -> Result<(), Error> {
     })
 }
 
+/// [`install`], for a test's own process whose spawner has a Room: whether
+/// that can start here is looked at too, as a broker does when it starts.
+///
+/// # Errors
+///
+/// As [`install`].
+pub fn install_with_a_room(spawner: Spawner) -> Result<&'static Spawner, Error> {
+    crate::room_launch::remember_start(crate::room_launch::missing_here(true));
+    install(spawner)?;
+    SPAWNER.get().ok_or_else(|| Error::Spawner {
+        reason: String::from("no spawner is running"),
+    })
+}
+
 impl Spawner {
     /// Starts the spawner as `program`, the broker's binary with its
     /// environment, given its subcommand and its end of a new pair, and
@@ -1100,7 +1114,8 @@ impl Spawner {
     ///
     /// Why not: a file past the inbox's bound (refused before anything is
     /// sent), the inbox's refusal, a disk that isn't open, or a spawner
-    /// that can't be reached.
+    /// that can't be reached. One that starts as `INBOX_UNHEARD` does says
+    /// that the file may be there.
     pub fn room_inbox_put(&self, stem: &str, bytes: &[u8]) -> Result<String, String> {
         if bytes.len() > INBOX_FILE_BYTES {
             return Err(inbox_too_large());
@@ -1115,9 +1130,10 @@ impl Spawner {
             write_frame(&stream, chunk).map_err(|error| gone(error).to_string())?;
         }
         // Once the whole file is sent, the spawner may have put it: no
-        // answer is never taken for no file, and a caller doesn't put it
-        // again.
-        let answer = receive(&stream).map_err(|error| format!("{INBOX_UNHEARD}: {error}"))?;
+        // answer, or one that's none to this, is never taken for no file,
+        // and a caller doesn't put it again.
+        let unheard = |why: &dyn std::fmt::Display| format!("{INBOX_UNHEARD}: {why}");
+        let answer = receive(&stream).map_err(|error| unheard(&error))?;
         match answer {
             Reply::RoomPlaced { name } => Ok(name),
             Reply::Refused { reason } => Err(reason),
@@ -1133,7 +1149,7 @@ impl Spawner {
             | Reply::RoomChanged { .. }
             | Reply::RoomListed { .. }
             | Reply::RoomTook { .. }
-            | Reply::RoomSkills { .. } => Err(String::from("the spawner answered out of step")),
+            | Reply::RoomSkills { .. } => Err(unheard(&"the spawner answered out of step")),
         }
     }
 
@@ -2845,9 +2861,10 @@ fn read_skill(
 /// The largest file the Room's inbox takes.
 const INBOX_FILE_BYTES: usize = hatchling_sys::room_inbox::FILE_BYTES;
 
-/// What a file sent for the Room's inbox, and never answered, is.
+/// What the error of a put starts with whose file may be in the Room's inbox:
+/// it was sent and never answered, or it couldn't be taken out again.
 pub(crate) const INBOX_UNHEARD: &str =
-    "the spawner didn't answer: it isn't known whether the file was put in the Room's inbox";
+    "it isn't known whether the file was put in the Room's inbox";
 
 /// Why a file is refused the Room's inbox for its size.
 fn inbox_too_large() -> String {
@@ -3543,6 +3560,31 @@ pub(crate) mod tests {
             silent.join().unwrap(),
             (String::from("notes"), b"abc".to_vec())
         );
+    }
+
+    /// A file sent whole for the inbox, and answered with something that's no
+    /// answer to it: it may be there, so that's what is said. A refusal is
+    /// passed on as it is.
+    #[test]
+    fn a_put_answered_out_of_step_isnt_known_either_way() {
+        for (reply, is_known) in [
+            (Reply::Done, false),
+            (Reply::RoomInbox { files: Vec::new() }, false),
+            (done_or_refused(Err(String::from("full"))), true),
+        ] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let odd = std::thread::spawn(move || {
+                let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+                read_frame(&stream).unwrap();
+                read_sized(&stream, 3, INBOX_FILE_BYTES, inbox_too_large).unwrap();
+                send(&stream, &reply).unwrap();
+            });
+            let spawner = Spawner::over(ours);
+            let said = spawner.room_inbox_put("notes", b"abc").unwrap_err();
+            odd.join().unwrap();
+            assert_eq!(said.starts_with(INBOX_UNHEARD), !is_known, "{said}");
+            assert_eq!(said == "full", is_known, "{said}");
+        }
     }
 
     /// The inbox's list and a removal are asked as one request each, and

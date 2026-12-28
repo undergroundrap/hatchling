@@ -74,7 +74,7 @@ pub use peer::{PeerCredentials, peer_credentials};
 pub use secret::{MAX_SECRET_BYTES, decode as decode_secret, encode as encode_secret};
 pub use subagent::{
     ActivityEvent, ChildEnvelope, ChildFailure, ChildOutcome, ChildReport, ChildVerdict,
-    FileInEnded, FileOutEnded, SubagentEvent, SubagentOp, SubagentRefusal, SubagentResult,
-    ToolRefusal, ToolTally, ToolUse, grant_label, parse_grant_label,
+    FileAnswer, FileInEnded, FileOutEnded, SubagentEvent, SubagentOp, SubagentRefusal,
+    SubagentResult, ToolRefusal, ToolTally, ToolUse, grant_label, parse_grant_label,
 };
 pub use types::{CapabilityName, CellId, PeerPid, PeerUid, SecretName, SocketPath};
