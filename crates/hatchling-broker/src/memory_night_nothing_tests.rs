@@ -148,7 +148,7 @@ fn a_run_stopped_or_deleted_from_is_not_noted() {
     let model = crate::model_choice::server(&config.scheduler);
     let mut run = begun(&config, owner.key, &model).unwrap();
     let said = Said::of(&owner.config, owner.key).unwrap();
-    said.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
+    said.forget_what_says(|_| false, |said| said.contains("Rook"), &|_| true)
         .unwrap();
     let outcome = ends(&mut run, "nothing-deleted", &no_change());
     assert_eq!(outcome, Outcome::Stopped);
