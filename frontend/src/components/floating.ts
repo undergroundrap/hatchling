@@ -166,8 +166,8 @@ export function setFloatingMenuOpen(details: HTMLDetailsElement, open: boolean):
 }
 /**
  * Remembers `root`'s open menu, before a redraw replaces it, and returns what
- * opens it again after. Only a menu with an id of its own is kept: a row's menu
- * may belong to a row that has gone. Without this, each redraw of an answer
+ * opens it again after. Only a menu with an id of its own is kept, where it's
+ * still there: one made with a key has one (`menu`). Without this, each redraw of an answer
  * being written closes the menu the owner is choosing from (#766).
  */
 export function keepOpenMenu(root: HTMLElement): () => void {
