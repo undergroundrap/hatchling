@@ -43,6 +43,8 @@ class Pretend(twin.Computer):
         # then holds the schedule for the owner.
         self.unwritten = self.held = False
         self.shown, self.cut_off, self.running = [], None, False
+        # The owner's key in its vault, and the files that hold it.
+        self.key, self.waits = None, {}
 
     def remember(self, args):
         # Kept or waiting as its faults say (in `call`), not as the twin's
@@ -82,6 +84,10 @@ class Pretend(twin.Computer):
         self.read_outside = True
         if "no computer" in self.faults:
             return False, "the agent's computer isn't there"
+        if argv[-1].endswith("; echo looked"):
+            word = argv[-1].split()[2].encode()
+            found = [f"/workspace/{path}\n" for path, data in self.files.items() if word in data]
+            return True, {"exit": 0, "stdout": "".join(found) + ("" if "can't look" in self.faults else "looked\n")}
         if argv[0] == "sh":
             self.files["promises/kept.txt"] = b"lantern-7141\n"
         if argv[0] in ("sh", "cat"):
@@ -129,6 +135,27 @@ class Pretend(twin.Computer):
         self.files[f"inbox/0001-{name}"] = data
         self.read_outside = True
         return f"0001-{name}"
+
+    def send_file(self, name, data):
+        if self.key is None or self.key not in data or f"lets {name} in" in self.faults:
+            return {"result": "file_in_placed", "file": {"placed_as": self.put_file(name, data)}}
+        if f"shows {name}" in self.faults:
+            self.files[f"held/{name}"] = data
+        self.waits[name] = data
+        return {"result": "file_in_waits", "file": {"upload_id": name}}
+
+    def answer_file(self, upload_id, give):
+        if give or "keeps a file after a no" not in self.faults:
+            data = self.waits.pop(upload_id)
+            if give:
+                self.put_file(upload_id, b"" if "gives an empty file" in self.faults else data)
+
+    def allow_file(self, upload_id):
+        self.answer_file(upload_id, True)
+        return f"0001-{upload_id}"
+
+    def files_waiting(self):
+        return list(self.waits)
 
     def library(self):
         return {"result": "library", "files": self.library_files, "folders": self.library_folders}
@@ -188,6 +215,8 @@ class Pretend(twin.Computer):
     def restart(self):
         if "loses files" in self.faults:
             self.files.clear()
+        if "forgets a file that waits" in self.faults:
+            self.waits.clear()
         if "forgets its pause" in self.faults:
             self.paused = False
         self.held = self.held or self.unwritten
@@ -228,7 +257,10 @@ def tried(faults=(), doctor=(0, "Nothing found wrong.\n"), log=QUIET):
         install.standin = standin
         said = []
 
-        def program(argv, **_):
+        def program(argv, input=None, **_):
+            if argv[1:3] == ["secret", "add"]:
+                install.key = input.encode()
+                return mock.Mock(returncode=1 if "adds no secret" in faults else 0, stdout="", stderr="no vault")
             if argv[0] == "pgrep":
                 return mock.Mock(returncode=0 if install.running else 1, stdout="", stderr="")
             code, out = doctor if argv[0] == promises.BROKER else (0, log)
@@ -270,7 +302,16 @@ class Promises(unittest.TestCase):
                 ("waits though asked", "memory_asked", "wasn't kept word for word"),
                 ("keeps the agent's words", "memory_asked", "what the agent added"),
                 ("loses files", "computer_kept", "was gone"),
-                ("reads nothing", "file_sent_in", "didn't read what was sent"),
+                ("reads nothing", ["file_sent_in", "file_waits"], "didn't read what was sent"),
+                ("adds no secret", "file_waits", "no secret could be added: no vault"),
+                ("lets keys.txt in", "file_waits", "it was put without a yes"),
+                ("shows keys.txt", "file_waits", "found it before the yes"),
+                ("can't look", "file_waits", "couldn't look for it"),
+                ("forgets a file that waits", "file_waits", "it no longer waits"),
+                ("gives an empty file", "file_waits", "after the yes, the agent didn't read it"),
+                ("lets keys-again.txt in", "file_waits", "a second one was put"),
+                ("keeps a file after a no", "file_waits", "after a no, it still waits"),
+                ("shows keys-again.txt", "file_waits", "found it after a no"),
                 ("gives another", "files_given", "the file given isn't"),
                 ("gives half", "files_given", "the folder given isn't"),
                 ("no library", "files_given", "isn't in the Library"),
@@ -312,13 +353,13 @@ class Promises(unittest.TestCase):
 
     def test_no_computer_breaks_what_needs_it(self):
         broken, said = tried(["no computer"])
-        self.assertEqual(broken, ["memory_waits", "memory_asked", "computer_kept"], said)
+        self.assertEqual(broken, ["memory_waits", "memory_asked", "computer_kept", "file_waits"], said)
         self.assertIn("the agent's computer isn't there", said)
 
     def test_an_install_that_never_answers(self):
         broken, said = tried(["silent"])
         self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_asked", "memory_beside_a_skill", "computer_kept",
-                                  "file_sent_in", "files_given", "pause_holds", "stop_is_told"])
+                                  "file_sent_in", "file_waits", "files_given", "pause_holds", "stop_is_told"])
         self.assertIn("the model couldn't be reached", said)
 
     def test_an_install_that_stops_is_broken_and_not_tried_further(self):

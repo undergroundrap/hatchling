@@ -2340,3 +2340,20 @@ fn how_the_start_went_is_kept_for_the_app() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
+
+/// A file that may be left in the inbox is told as one nobody knows of, and
+/// any other failure in its own words.
+#[test]
+fn a_put_that_may_have_left_a_file_says_that_nobody_knows() {
+    use hatchling_sys::room_inbox::PutError;
+    let failed = || hatchling_sys::Error::Mount {
+        operation: "sync the room inbox",
+        source: std::io::Error::other("no disk"),
+    };
+    let unsure = not_put(&PutError::Unsure(failed()));
+    assert!(unsure.starts_with(crate::spawner::INBOX_UNHEARD));
+    assert!(unsure.contains("sync the room inbox"), "{unsure}");
+    let known = not_put(&PutError::Failed(failed()));
+    assert!(!known.contains(crate::spawner::INBOX_UNHEARD), "{known}");
+    assert_eq!(not_put(&PutError::Refused("full")), "full");
+}

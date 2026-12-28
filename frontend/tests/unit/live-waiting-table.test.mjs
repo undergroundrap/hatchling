@@ -120,7 +120,8 @@ const only = (yes, no = yes) => SAME.map((_, at) => at === 1 ? yes : at === 2 ? 
 const THINGS = [
     ['nothing', () => undefined, SAME],
     ['the answer: done', (one, give) => one.answer('answer_file', done(give)), only('yes…', 'let_go')],
-    ['the answer: the inbox is full', one => one.answer('answer_file', { result: 'file_in_refused', reason: { refusal: 'refused', said: 'the inbox is full' } }), only('waits')],
+    // A no that's refused may be written down and not done yet: the list says whether it waits.
+    ['the answer: the inbox is full, or a no isn’t done yet', one => one.answer('answer_file', { result: 'file_in_refused', reason: { refusal: 'refused', said: 'the inbox is full' } }), only('waits', 'unsure')],
     ['the answer: none waits by that id', one => one.answer('answer_file', refused('unknown_upload')), only('over')],
     ['the answer: nobody knows', one => one.answer('answer_file', refused('unknown')), only('unsure')],
     ['its event: it waits', one => one.event('waits'), SAME.map(was => ['unsure', 'unconfirmed', 'over'].includes(was) ? 'waits' : was)],

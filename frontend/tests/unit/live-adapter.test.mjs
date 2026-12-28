@@ -624,7 +624,7 @@ test('files sent into the agent\'s inbox are a thread of their own: a row per fi
     ]);
     const [first, refused] = files.lanes[0].rows;
     assert.equal(first.report, '0001-notes.txt, 512 bytes. The agent can read it there, and can change none of it. The agent reads it at /workspace/inbox/0001-notes.txt.');
-    assert.equal(refused.report, 'A file of 2 KB. The inbox didn’t take it, and nothing was put. Hatchling said why when it was sent.');
+    assert.equal(refused.report, 'A file of 2 KB. It wasn’t taken, and nothing was put. Hatchling said why when it was sent.');
     assert.deepEqual([first.id, first.laneId, first.startedAt, first.endedAt, first.durationMs], ['api-1', 'api:files', sampleTime(1), sampleTime(1), null]);
     for (const row of files.lanes[0].rows)
         for (const words of [row.title, row.subtitle, row.report])

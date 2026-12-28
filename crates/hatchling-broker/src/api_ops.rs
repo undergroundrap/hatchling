@@ -1941,15 +1941,8 @@ impl<'a> Ops<'a> {
             return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         }
         // Kept here and not in the Room, so the Room isn't asked, on or off.
-        // None waits yet (#1525).
         if matches!(action, UiAction::ListWaiting {}) {
-            return (
-                UiActionResult::WaitingFiles {
-                    files: Vec::new(),
-                    unread: 0,
-                },
-                ApiOutcome::Served,
-            );
+            return (self.waits().list(), ApiOutcome::Served);
         }
         let inbox = SpawnedInbox {
             config: self.config,
@@ -2022,15 +2015,13 @@ impl<'a> Ops<'a> {
         }
         if let UiAction::AnswerFile { upload_id, give } = action {
             // Named by the broker's own id for that one file: a name may be
-            // another file's later. No file waits to be let go of yet, and one
-            // that's in is taken out by its name (#1525).
-            if *give && self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
-                return served(UiActionResult::FileAnswered {
-                    upload_id: upload_id.clone(),
-                    give: true,
-                });
-            }
-            return not(FileInRefusal::UnknownUpload);
+            // another file's later.
+            let waits = self.waits();
+            return served(if *give {
+                waits.give(upload_id, inbox)
+            } else {
+                waits.let_go(upload_id)
+            });
         }
         if let UiAction::RemoveInboxFile { name } = action {
             if !inbox.open() {
@@ -2278,12 +2269,32 @@ impl<'a> Ops<'a> {
         }
     }
 
+    /// The files that wait for the owner's yes (#1525).
+    const fn waits(&self) -> crate::waiting_ops::Waits<'_> {
+        crate::waiting_ops::Waits {
+            config: self.config,
+            keys: self.key,
+            hub: self.hub,
+            bus: &self.bus,
+        }
+    }
+
     /// Puts a file that is in, whole, in the inbox: the chat and the model
     /// are told of it, and Activity keeps how it ended. Its turn is let go
-    /// once it is put.
+    /// once it is put. One that holds a secret, itself or its name, or that
+    /// couldn't be checked for one, never goes there from here: it's kept to
+    /// wait for the owner's yes, or it's refused (#1525).
     fn put_in(&self, ready: Ready, sending: &mut Sending, inbox: &dyn Inbox) -> UiActionResult {
         let bytes = u64::try_from(ready.bytes.len()).unwrap_or(u64::MAX);
-        let holds_secret = inbox.holds_secret(&ready.bytes);
+        let hits = ready.looked_through(|text| inbox.holds_secret(text));
+        if hits.in_bytes || hits.in_name {
+            let result = self.waits().keep(&ready, !hits.in_name);
+            // Of one that waits, Activity has a line once it's settled.
+            if !matches!(result, UiActionResult::FileInWaits { .. }) {
+                sending.crossed(crate::file_in::crossing(None, bytes, FileInEnded::Refused));
+            }
+            return result;
+        }
         let put = inbox.put(&ready.stem, &ready.bytes);
         let (ended, name, result) = match put {
             Ok(placed_as) if placed(&placed_as, &ready.stem) => {
@@ -2293,17 +2304,10 @@ impl<'a> Ops<'a> {
                     name: ready.name.clone(),
                     placed_as: placed_as.clone(),
                     bytes,
-                    holds_secret,
+                    holds_secret: false,
                 };
                 if let Some(hub) = self.hub {
-                    let line = crate::file_in::note(&placed_as, bytes);
-                    // A message under way, or already queued, starts a run
-                    // before the owner can say a word of it (#612).
-                    if holds_secret {
-                        hub.hold_note(ready.upload_id.clone(), placed_as.clone(), line);
-                    } else {
-                        hub.note(placed_as.clone(), line);
-                    }
+                    hub.note(placed_as.clone(), crate::file_in::note(&placed_as, bytes));
                 }
                 self.bus.push(
                     Timestamp::now().to_string(),
@@ -2348,7 +2352,7 @@ impl<'a> Ops<'a> {
 }
 
 /// Whether `placed_as` is a name the inbox gives a file of `stem`.
-fn placed(placed_as: &str, stem: &str) -> bool {
+pub(crate) fn placed(placed_as: &str, stem: &str) -> bool {
     hatchling_sys::room_inbox::is_name(placed_as)
         && placed_as
             .split_once('-')
@@ -2358,7 +2362,7 @@ fn placed(placed_as: &str, stem: &str) -> bool {
 /// What the owner is told of the inbox's refusal `said`: its own words,
 /// when they are one of its refusals; otherwise a sentence of the
 /// broker's, and what was said goes to the broker's log.
-fn plain(said: &str) -> String {
+pub(crate) fn plain(said: &str) -> String {
     if hatchling_sys::room_inbox::is_refusal(said) {
         return said.to_owned();
     }
@@ -2775,6 +2779,10 @@ fn control_answer(
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "waiting_flow_tests.rs"]
+mod waiting_flow;
 
 #[cfg(test)]
 mod tests {
@@ -8522,7 +8530,7 @@ mod tests {
             bytes: 11,
             holds_secret: false,
         };
-        assert!(file.message_id.starts_with("file-"), "{file:?}");
+        assert!(file.message_id.starts_with("file-"));
         assert_eq!(
             placed,
             UiActionResult::FileInPlaced {
@@ -8545,7 +8553,9 @@ mod tests {
             Some(SubagentEvent::FileIn {
                 name: Some(String::from(placed_as)),
                 bytes: 11,
-                ended: FileInEnded::Placed
+                ended: FileInEnded::Placed,
+                answered: None,
+                upload_id: None,
             })
         );
         assert!(!inbox.turn.is_held(), "a put file kept the turn");
@@ -8575,7 +8585,7 @@ mod tests {
     /// A file the inbox refuses, or whose put isn't known, is said so; the
     /// model isn't told of it, Activity keeps how it ended, and the turn
     /// is let go. Only the inbox's own refusals reach the owner word for
-    /// word. One holding a secret is put, and the owner warned.
+    /// word.
     #[test]
     fn a_file_in_refused_or_unknown_is_said_and_never_noted() {
         let config = owner_config(Some("/srv/hatchling/schedules"));
@@ -8618,7 +8628,9 @@ mod tests {
                 Some(SubagentEvent::FileIn {
                     name: None,
                     bytes: 3,
-                    ended
+                    ended,
+                    answered: None,
+                    upload_id: None,
                 })
             );
             assert!(!inbox.turn.is_held());
@@ -8640,78 +8652,6 @@ mod tests {
             Some(crate::file_in::crossing(None, 3, FileInEnded::Unknown))
         );
         assert!(hub.take_notes().is_empty(), "the model was told");
-        let secret = Stand {
-            secret: true,
-            ..Stand::new()
-        };
-        let placed = send_in(&ops, &mut Sending::default(), &secret, "key.txt", b"k", 1);
-        assert!(
-            matches!(&placed, UiActionResult::FileInPlaced { file, .. } if file.holds_secret),
-            "{placed:?}"
-        );
-        assert_eq!(secret.names().len(), 1);
-    }
-
-    /// A file that holds a secret is told of once the owner allows that one
-    /// file, by the broker's id for it (#612): not by its name, not twice,
-    /// not once it's taken out, and not after a restart.
-    #[test]
-    fn a_file_with_a_secret_is_told_of_only_once_the_owner_allows_it() {
-        let config = owner_config(Some("/srv/hatchling/schedules"));
-        let key = MasterKey::generate().unwrap();
-        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let bus = || Arc::new(Bus::starting_at(1));
-        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus());
-        let secret = Stand {
-            secret: true,
-            ..Stand::new()
-        };
-        let mut sending = Sending::default();
-        let mut put = || {
-            let placed = send_in(&ops, &mut sending, &secret, "key.txt", b"k", 1);
-            let UiActionResult::FileInPlaced { upload_id, file } = placed else {
-                return None;
-            };
-            Some((upload_id, file.placed_as))
-        };
-        let (first, first_name) = put().unwrap();
-        let (second, second_name) = put().unwrap();
-        let answer = |ops: &Ops<'_>, action: UiAction| {
-            ops.files(&action, &mut Sending::default(), &secret).0
-        };
-        let unknown = UiActionResult::FileInRefused {
-            reason: FileInRefusal::UnknownUpload,
-        };
-        assert!(hub.take_notes().is_empty(), "told before the owner's word");
-        assert_eq!(answer(&ops, tell_of(&first_name)), unknown);
-        // A no is for a file that waits, and none does: this one is in.
-        let no = UiAction::AnswerFile {
-            upload_id: first.clone(),
-            give: false,
-        };
-        assert_eq!(answer(&ops, no), unknown);
-        assert!(hub.take_notes().is_empty(), "a no told a run");
-        assert_eq!(
-            answer(&ops, tell_of(&first)),
-            UiActionResult::FileAnswered {
-                upload_id: first.clone(),
-                give: true,
-            }
-        );
-        let line = crate::file_in::note(&first_name, 1);
-        assert_eq!(hub.take_notes(), [(first_name, line)]);
-        assert_eq!(answer(&ops, tell_of(&first)), unknown, "allowed twice");
-        // Taken out, it can't be allowed any more.
-        let removed = answer(&ops, UiAction::RemoveInboxFile { name: second_name });
-        assert!(matches!(removed, UiActionResult::InboxFileRemoved { .. }));
-        assert_eq!(answer(&ops, tell_of(&second)), unknown);
-        // Nor after a restart, whose hub is new.
-        let (third, _) = put().unwrap();
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus());
-        assert_eq!(answer(&ops, tell_of(&third)), unknown);
-        assert!(hub.take_notes().is_empty());
     }
 
     /// A name is the inbox's only when it is in its grammar and ends with

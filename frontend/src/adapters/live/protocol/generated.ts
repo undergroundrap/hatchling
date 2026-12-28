@@ -335,19 +335,31 @@ export type ActivityEvent = {
     readonly tools: readonly (ToolTally)[];
 } | {
     /**
+     * Who said so, of a file that waited for the owner's yes (v50): none
+     * for one that never waited.
+     */
+    readonly answered?: FileAnswer | null;
+    /**
      * Its size.
      */
     readonly bytes: number;
     /**
-     * How it ended.
+     * How it ended. One that waited for the owner's yes and wasn't given
+     * is `abandoned`: nothing was put.
      */
     readonly ended: FileInEnded;
     readonly event: 'file_in';
     /**
-     * Its name in the inbox: none when it wasn't put, or it isn't
-     * known whether it was.
+     * Its name in the inbox: none when it wasn't put, it isn't known
+     * whether it was, or that name holds a secret or couldn't be
+     * checked for one.
      */
     readonly name?: string | null;
+    /**
+     * The broker's id for it, where it waited (v50): so one told twice is
+     * known for the same.
+     */
+    readonly upload_id?: string | null;
 } | {
     /**
      * Its size: 0 when it was never read out.
@@ -1869,6 +1881,13 @@ export type FeedSpec = {
  */
 export type FieldSource = 'broker' | 'agent';
 /**
+ * Whose word a file that waited for the owner's yes ended by.
+ *
+ * A field beside [`FileInEnded`] and no new ending of it: a Hatchling that
+ * doesn't know it passes over the field, and still reads the line.
+ */
+export type FileAnswer = 'yes' | 'no' | 'nobody';
+/**
  * A file the user adds from their device.
  */
 export type FileContent = {
@@ -1935,8 +1954,8 @@ export type FileIn = {
      */
     readonly chat_id: string;
     /**
-     * Whether it holds a secret the broker keeps: the owner is warned.
-     * It was put all the same: it is the owner's.
+     * Whether it holds a secret the broker keeps, or couldn't be checked for
+     * one: it waited for the owner's yes, and was put once they gave it (v50).
      */
     readonly holds_secret: boolean;
     /**
@@ -8444,7 +8463,7 @@ export type UiActionResult = {
     readonly upload_id: string;
 } | {
     /**
-     * It, as the inbox's list has it too.
+     * It, as the list of those that wait has it too.
      */
     readonly file: WaitingFile;
     readonly result: 'file_in_waits';

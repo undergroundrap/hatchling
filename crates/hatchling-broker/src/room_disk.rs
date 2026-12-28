@@ -1460,6 +1460,15 @@ pub(crate) fn inbox_held(disk: &RoomDisk, op: &InboxOp) -> Result<InboxAnswer, S
     inbox_at(&mount, &device, op)
 }
 
+/// Why a put failed, as its asker is told. Of a file that may be there all the
+/// same, it's told that nobody knows ([`crate::spawner::INBOX_UNHEARD`]).
+fn not_put(error: &hatchling_sys::room_inbox::PutError) -> String {
+    if matches!(error, hatchling_sys::room_inbox::PutError::Unsure(_)) {
+        return format!("{}: {error}", crate::spawner::INBOX_UNHEARD);
+    }
+    error.to_string()
+}
+
 /// Does `op` on the inbox of the volume mounted at `mount` from `device`,
 /// pinned for it.
 fn inbox_at(mount: &Path, device: &str, op: &InboxOp) -> Result<InboxAnswer, String> {
@@ -1470,7 +1479,7 @@ fn inbox_at(mount: &Path, device: &str, op: &InboxOp) -> Result<InboxAnswer, Str
     match op {
         InboxOp::Put { stem, bytes } => room_inbox::put(volume.as_fd(), stem, bytes)
             .map(InboxAnswer::Placed)
-            .map_err(|error| said(&error)),
+            .map_err(|error| not_put(&error)),
         InboxOp::List => room_inbox::list(volume.as_fd())
             .map(|files| {
                 InboxAnswer::Listed(
