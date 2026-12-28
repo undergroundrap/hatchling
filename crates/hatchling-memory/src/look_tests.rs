@@ -1,7 +1,7 @@
 //! A recall that reads other chats' memories beside its own (#1494): named
 //! and under one budget, with nothing written where it only looks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,11 +16,15 @@ use crate::record::MemoryKind;
 /// What a backing for these tests has: shared with the test, which counts
 /// what's written, and can have it refuse to be read.
 #[derive(Debug, Default)]
-struct Shelf {
-    items: Mutex<BTreeMap<String, Vec<u8>>>,
-    index: Mutex<Option<Vec<u8>>>,
-    writes: AtomicUsize,
+pub(super) struct Shelf {
+    pub(super) items: Mutex<BTreeMap<String, Vec<u8>>>,
+    pub(super) index: Mutex<Option<Vec<u8>>>,
+    pub(super) writes: AtomicUsize,
     broken: AtomicBool,
+    /// The items that can't be read.
+    pub(super) unread: Mutex<BTreeSet<String>>,
+    /// The item the shelf fails at.
+    pub(super) failing: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -42,6 +46,13 @@ impl OnShelf {
 impl Backing for OnShelf {
     fn get(&self, _: &Space, id: &MemoryId) -> Result<Option<Vec<u8>>, Error> {
         self.readable()?;
+        if self.0.failing.lock().unwrap().as_deref() == Some(id.as_str()) {
+            let source = std::io::Error::other("the shelf fails");
+            return Err(Error::Io { source });
+        }
+        if self.0.unread.lock().unwrap().contains(id.as_str()) {
+            return Err(Error::Corrupt);
+        }
         Ok(self.0.items.lock().unwrap().get(id.as_str()).cloned())
     }
 
@@ -65,7 +76,7 @@ impl Backing for OnShelf {
     }
 
     fn spaces(&self) -> Result<Vec<Space>, Error> {
-        Ok(Vec::new())
+        Ok(vec![MemoryStore::space(&principal(), &MemoryScope::User)])
     }
 
     fn get_index(&self, _: &Space) -> Result<Option<Vec<u8>>, Error> {
@@ -81,7 +92,7 @@ impl Backing for OnShelf {
 }
 
 /// A place of its own for one test's stores.
-fn root(name: &str) -> PathBuf {
+pub(super) fn root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "hatchling-memory-look-{name}-{}",
         std::process::id()
@@ -90,20 +101,24 @@ fn root(name: &str) -> PathBuf {
     root
 }
 
-fn principal() -> MemoryPrincipal {
+pub(super) fn principal() -> MemoryPrincipal {
     MemoryPrincipal {
         peer_uid: 7,
         session_id: SessionId::from_str("sess-look").unwrap(),
     }
 }
 
-fn recall_tag() -> Tag {
+pub(super) fn recall_tag() -> Tag {
     Tag::from_str("recall").unwrap()
 }
 
 /// A store that has `kept`, each an id and its words, guidance when `rules`,
 /// and its shelf with nothing counted yet.
-fn holding(root: &Path, kept: &[(&str, &str)], rules: bool) -> (MemoryStore, Arc<Shelf>) {
+pub(super) fn holding(
+    root: &Path,
+    kept: &[(&str, &str)],
+    rules: bool,
+) -> (MemoryStore, Arc<Shelf>) {
     let backing = OnShelf::default();
     let shelf = Arc::clone(&backing.0);
     let store = MemoryStore::with_backing(root, Box::new(backing)).unwrap();
@@ -122,12 +137,17 @@ fn holding(root: &Path, kept: &[(&str, &str)], rules: bool) -> (MemoryStore, Arc
     (store, shelf)
 }
 
-fn look(root: &Path, chat: &str, kept: &[(&str, &str)], rules: bool) -> (Look, Arc<Shelf>) {
+pub(super) fn look(
+    root: &Path,
+    chat: &str,
+    kept: &[(&str, &str)],
+    rules: bool,
+) -> (Look, Arc<Shelf>) {
     let (store, shelf) = holding(root, kept, rules);
     (Look::new(store, chat.to_owned()), shelf)
 }
 
-const fn ask<'a>(
+pub(super) const fn ask<'a>(
     query: &'a [String],
     only: Option<&'a MemoryId>,
     index_bytes: usize,
@@ -140,7 +160,7 @@ const fn ask<'a>(
     }
 }
 
-fn recalled(store: &MemoryStore, beside: &Beside<'_>, ask: &RecallAsk<'_>) -> Recalled {
+pub(super) fn recalled(store: &MemoryStore, beside: &Beside<'_>, ask: &RecallAsk<'_>) -> Recalled {
     store
         .recall_beside(
             beside,
@@ -158,6 +178,12 @@ fn listed(recalled: &Recalled) -> Vec<&str> {
         .iter()
         .map(|entry| entry.id.as_str())
         .collect()
+}
+
+/// What a run is given, whole and then listed.
+pub(super) fn given(recalled: &Recalled) -> Vec<&str> {
+    let whole = recalled.items.iter().map(|item| item.id.as_str());
+    whole.chain(listed(recalled)).collect()
 }
 
 /// What another chat has is ranked with the run's own, and names its chat in
@@ -178,7 +204,7 @@ fn a_memory_from_another_chat_names_it() {
         ..Beside::default()
     };
     let found = recalled(&own, &beside, &ask(&[], None, 4096));
-    assert_eq!(listed(&found).len(), 2);
+    assert_eq!((found.items.len(), found.index.len()), (2, 0));
     let from: Vec<(&str, &str)> = found
         .from
         .iter()
@@ -186,9 +212,9 @@ fn a_memory_from_another_chat_names_it() {
         .collect();
     assert_eq!(from, [("kept-trip", "the chat “Trip”")]);
     let block = render_recalled(&found);
-    assert!(block.contains("- id kept-trip; FROM the chat “Trip”; kept"));
     assert!(block.contains(" bytes; FROM the chat “Trip”; kept"));
-    assert!(block.contains("- id kept-own; kept"));
+    assert!(block.contains("; id kept-trip):\nTea on the train."));
+    assert!(block.contains(" bytes; kept 1970-01-01, approved by the owner; id kept-own):"));
     assert_eq!(block.matches(FOUND_IN_TOLD).count(), 1);
     let alone = render_recalled(&recalled(&own, &Beside::default(), &ask(&[], None, 4096)));
     assert!(!alone.contains("FROM"));
@@ -216,6 +242,9 @@ fn a_memory_that_is_only_listed_names_its_chat() {
     assert!(found.items.is_empty());
     let from: Vec<&str> = found.from.iter().map(|from| from.id.as_str()).collect();
     assert_eq!(from, ["kept-trip"]);
+    let block = render_recalled(&found);
+    assert!(block.contains("- id kept-trip; FROM the chat “Trip”; kept"));
+    assert!(block.contains("- id kept-own; kept"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -270,8 +299,8 @@ fn looking_at_another_chat_writes_nothing_there() {
         };
         for only in [None, Some(&past)] {
             let found = recalled(&own, &beside, &ask(&[], only, 4096));
-            assert!(!listed(&found).contains(&"kept-past"));
-            assert_eq!(listed(&found).len(), usize::from(only.is_none()));
+            assert!(!given(&found).contains(&"kept-past"));
+            assert_eq!(given(&found).len(), usize::from(only.is_none()));
         }
         let asked = (&principal(), [MemoryScope::User].as_slice());
         let items = looks
@@ -302,7 +331,7 @@ fn another_chat_that_cant_be_read_costs_the_run_nothing_of_its_own() {
         ..Beside::default()
     };
     let found = recalled(&own, &beside, &ask(&[], None, 4096));
-    assert_eq!(listed(&found), ["kept-b", "kept-own"]);
+    assert_eq!(given(&found), ["kept-b", "kept-own"]);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -351,7 +380,11 @@ fn a_topic_of_another_chat_names_it() {
         kept_back: 0,
     };
     for room in [900, 1000, 1200, 2048, 3072, 4096] {
-        let found = recalled(&own, &beside, &ask(&[], None, room));
+        let listing = RecallAsk {
+            full_bytes: 0,
+            ..ask(&[], None, room)
+        };
+        let found = recalled(&own, &beside, &listing);
         let own = found.index.len();
         assert!(own < 60 && found.from.is_empty(), "{room}");
         let is_from = |about: &&crate::Subject| about.chat.is_some();
@@ -489,7 +522,8 @@ fn a_full_memory_elsewhere_pushes_out_nothing_of_the_runs_own() {
 }
 
 /// What's added from elsewhere stays within the one budget, less what's kept
-/// back for its corrections, and none of it is given whole that isn't listed.
+/// back for its corrections, and none of it is given whole that an index of
+/// everything wouldn't list.
 #[test]
 fn what_is_elsewhere_has_only_what_is_left_of_the_one_room() {
     let root = root("one-room");
@@ -515,7 +549,7 @@ fn what_is_elsewhere_has_only_what_is_left_of_the_one_room() {
                 FOUND_IN_TOLD.len()
             }
     };
-    let mut listed_with = Vec::new();
+    let mut given_with = Vec::new();
     for (own_first, kept_back) in [(true, 0), (true, 600), (false, 0)] {
         let beside = Beside {
             looks: &looks,
@@ -524,14 +558,20 @@ fn what_is_elsewhere_has_only_what_is_left_of_the_one_room() {
         };
         let found = recalled(&own, &beside, &ask(&[], None, 2048));
         assert!(bytes(&found) + kept_back <= 2048);
-        assert_eq!(found.left_out + found.index.len(), 205);
+        assert_eq!(given(&found).len() + found.left_out, 205);
+        let listing = RecallAsk {
+            full_bytes: 0,
+            ..ask(&[], None, 2048)
+        };
+        let all = recalled(&own, &beside, &listing);
         if own_first {
-            let is_listed = |item: &MemoryItem| listed(&found).contains(&item.id.as_str());
-            assert!(found.items.iter().all(is_listed));
+            let would_be = |item: &MemoryItem| listed(&all).contains(&item.id.as_str());
+            assert!(found.items.iter().all(would_be));
         }
-        listed_with.push(found.index.len());
+        assert!(found.items.len() > 5);
+        given_with.push(given(&found).len());
     }
-    let few = listed_with.get(1).unwrap();
-    assert!(listed_with.first().unwrap() > few && *few > 5);
+    let few = given_with.get(1).unwrap();
+    assert!(given_with.first().unwrap() > few && *few > 5);
     let _ = std::fs::remove_dir_all(&root);
 }

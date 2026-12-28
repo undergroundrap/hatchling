@@ -3386,7 +3386,7 @@ export type MemoryResult = {
      */
     readonly items_json: readonly (string)[];
     /**
-     * How many recalled items the index had no room for.
+     * How many recalled items are neither given whole nor listed.
      */
     readonly left_out: number;
     readonly result: 'recalled';
@@ -3397,7 +3397,7 @@ export type MemoryResult = {
      */
     readonly said?: SaidFound | null;
     /**
-     * What the memories the index had no room for are about (v44,
+     * What the memories that are in neither are about (v44,
      * #1108), each JSON-encoded `{"words", "count"}`: the words their
      * lines begin with, and how many begin with them, the most first,
      * as many as fit the index's room. One of a chat that the owner lets
@@ -3514,8 +3514,7 @@ export type MemoryUsage = {
     readonly scopes: readonly (UsageByScope)[];
     /**
      * How many a run can be shown at once, asked for nothing in
-     * particular: each as a line of its memory index, given whole, or both,
-     * counted once.
+     * particular: each as a line of its memory index or given whole.
      */
     readonly shown: number;
     /**

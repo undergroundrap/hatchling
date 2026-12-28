@@ -358,9 +358,21 @@ fn told(failure: Failure) -> hatchling_memory::Error {
     }
 }
 
-/// Whether `failure` says that what's kept can't be read as it is now, and
-/// won't be later: it doesn't parse, its seal doesn't open, is cut short or
-/// was grown, or it has none. A seal of an older kind isn't damage.
+/// [`told`] of one value that was read: damage to it is said as that, so what
+/// else the store keeps is still read (#1538).
+fn told_of_one(failure: Failure) -> hatchling_memory::Error {
+    if is_damaged(&failure) {
+        hatchling_memory::Error::Corrupt
+    } else {
+        told(failure)
+    }
+}
+
+/// Whether `failure` says that what's kept can't be read as it is now: it
+/// doesn't parse, its seal doesn't open, is cut short or was grown, or it has
+/// none. A seal of an older kind isn't damage. A seal that doesn't open may
+/// yet: a `rekey-vault` cut short leaves some under the next key, and run
+/// again it finishes.
 const fn is_damaged(failure: &Failure) -> bool {
     use hatchling_vault::Error::{DecryptFailed, Malformed, NotSealed, TooLarge};
     matches!(
@@ -433,7 +445,7 @@ impl Backing for SealedMemory {
     ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
         let _held = lock();
         let vault = self.vault().map_err(told)?;
-        vault.read(&item_key(space, id)).map_err(told)
+        vault.read(&item_key(space, id)).map_err(told_of_one)
     }
 
     fn put(
@@ -470,13 +482,7 @@ impl Backing for SealedMemory {
     fn get_index(&self, space: &Space) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
         let _held = lock();
         let vault = self.vault().map_err(told)?;
-        vault.read(&recall_index_key(space)).map_err(|failure| {
-            if is_damaged(&failure) {
-                hatchling_memory::Error::Corrupt
-            } else {
-                told(failure)
-            }
-        })
+        vault.read(&recall_index_key(space)).map_err(told_of_one)
     }
 
     fn put_index(&self, space: &Space, bytes: &[u8]) -> Result<(), hatchling_memory::Error> {

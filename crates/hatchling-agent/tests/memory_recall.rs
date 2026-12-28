@@ -285,20 +285,16 @@ fn a_contradicted_memory_is_corrected_by_the_id_it_is_recalled_with() {
         )
         .unwrap();
     let block = recalled_block(&result.history).expect("the memory is recalled");
-    // The budgeted recall (v38): the index, then the item whole.
+    // The budgeted recall (v38): the item whole, and no index line of it.
     assert!(
-        block.contains("The index of what's kept, 1 listed, by id;"),
-        "the index lists the one memory"
+        !block.contains("The index of") && !block.contains("- id "),
+        "the index has nothing to list"
     );
     assert!(
         block.contains(
-            "- id kept-plan; where something lives; kept 1970-01-01: The plan is in docs/plan.md.\n"
+            "; where something lives; kept 1970-01-01, approved by the owner; id kept-plan):\nThe plan is in docs/plan.md.\n"
         ),
-        "its line there gives its id, its kind and its day"
-    );
-    assert!(
-        block.contains("; id kept-plan):\nThe plan is in docs/plan.md.\n"),
-        "and it's given whole"
+        "it's given whole, with its kind, its day, on whose word, and its id"
     );
     let said: Vec<String> = result
         .history

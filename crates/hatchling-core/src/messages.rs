@@ -246,14 +246,14 @@ pub enum MemoryResult {
         index_json: Vec<String>,
         /// The items given whole, each JSON-encoded, in the order given.
         items_json: Vec<String>,
-        /// How many recalled items the index had no room for.
+        /// How many recalled items are neither given whole nor listed.
         left_out: u32,
         /// The corrections of what's given that wait for the owner's
         /// approval (v41, WO-068), each JSON-encoded: the memory it would
         /// replace, and its words only when they came from the owner's own
         /// chat.
         waiting_json: Vec<String>,
-        /// What the memories the index had no room for are about (v44,
+        /// What the memories that are in neither are about (v44,
         /// #1108), each JSON-encoded `{"words", "count"}`: the words their
         /// lines begin with, and how many begin with them, the most first,
         /// as many as fit the index's room. One of a chat that the owner lets

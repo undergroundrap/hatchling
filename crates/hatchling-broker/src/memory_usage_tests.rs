@@ -145,8 +145,8 @@ fn the_map_counts_whats_kept_by_where_it_came_from() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A run is shown a memory as a line of its index, whole, or both, and the
-/// map counts each once: here more than the index has room for, all of them
+/// A run is shown a memory whole or as a line of its index, and the map
+/// counts both: here more than the index has room for, all of them
 /// given whole (#914).
 #[test]
 fn what_a_run_is_shown_counts_the_memories_given_whole() {
@@ -172,7 +172,7 @@ fn what_a_run_is_shown_counts_the_memories_given_whole() {
                     query: &[],
                     only: None,
                     index_bytes: usize::try_from(crate::memory_ops::MAX_INDEX_BYTES).unwrap(),
-                    full_bytes: usize::try_from(crate::memory_ops::MAX_FULL_BYTES).unwrap(),
+                    full_bytes: 0,
                 },
             )
             .unwrap();

@@ -61,6 +61,7 @@ pub mod recall_index;
 pub mod record;
 pub mod said;
 pub mod session;
+pub mod short_ids;
 pub mod store;
 
 pub use backing::{Backing, Files, Space};
@@ -81,7 +82,11 @@ pub use session::{
     ConfirmationRecord, SessionRecord, SessionStatus, SessionStore, TaskRecord, ToolCallOutcome,
     ToolCallRecord,
 };
+pub use short_ids::ShortIds;
 pub use store::{Beside, Look, MemoryStore, Rewrite};
+
+#[cfg(test)]
+mod block_tests;
 
 #[cfg(test)]
 mod frame_bound_tests {

@@ -40,6 +40,13 @@ pub const MAX_SUBJECT_WORD_CHARS: usize = 24;
 /// what those it leaves out are about (#1108): one part in this many.
 pub const SUBJECTS_SHARE: usize = 6;
 
+/// The room the labels of the memories given whole have besides what their
+/// words may take, in bytes (#1538).
+///
+/// Room the words leave is theirs too. With the 5 KiB of words an agent asks
+/// for, that's 16 KiB for both.
+pub const LABELS_BYTES: usize = 11_264;
+
 /// Words a memory's line begins with that don't say what it's about: who
 /// it's for, and how a description is asked.
 const NOT_SUBJECTS: [&str; 10] = [
@@ -91,6 +98,9 @@ pub struct RecallEntry {
     pub apply_terms: Vec<String>,
     /// The size of its words as a run is given them whole.
     pub body_bytes: usize,
+    /// The size of what a run is told of it besides, given it whole (#1538).
+    #[serde(default)]
+    pub label_bytes: usize,
 }
 
 impl RecallEntry {
@@ -98,6 +108,7 @@ impl RecallEntry {
     #[must_use]
     pub fn of(item: &MemoryItem) -> Self {
         let record = item.record.as_ref();
+        let body = crate::prompt::framed_body(item);
         Self {
             id: item.id.clone(),
             tags: item.tags.clone(),
@@ -109,11 +120,7 @@ impl RecallEntry {
             updated_at_secs: item.updated_at_secs,
             expires_at_secs: crate::item::expires_at(item),
             title: title_of(&item.content),
-            // One past its bound, which a proposal is checked to, isn't shown.
-            description: record
-                .and_then(|record| record.description.as_deref())
-                .map(one_line)
-                .filter(|line| !line.is_empty() && line.len() <= MAX_DESCRIPTION_BYTES),
+            description: described(item),
             terms: terms_of(item),
             apply_terms: gather(
                 record
@@ -121,8 +128,19 @@ impl RecallEntry {
                     .into_iter(),
                 MAX_TERMS / 2,
             ),
-            body_bytes: crate::prompt::framed_body(item).len(),
+            body_bytes: body.len(),
+            label_bytes: crate::prompt::label_bytes(item, &body),
         }
+    }
+
+    /// The entry as a recall's answer has it: what its line says, without what
+    /// it's only found by, which the run has no use for.
+    #[must_use]
+    pub fn line(mut self) -> Self {
+        self.tags.clear();
+        self.terms.clear();
+        self.apply_terms.clear();
+        self
     }
 
     /// Whether it carries `tag` and hasn't expired at `now_secs`.
@@ -133,6 +151,14 @@ impl RecallEntry {
                 .expires_at_secs
                 .is_none_or(|deadline| now_secs < deadline)
     }
+}
+
+/// What the agent described `item` as being about, on one line: none for
+/// one past its bound, which a proposal is checked to.
+pub(crate) fn described(item: &MemoryItem) -> Option<String> {
+    let record = item.record.as_ref()?;
+    let line = record.description.as_deref().map(one_line)?;
+    (!line.is_empty() && line.len() <= MAX_DESCRIPTION_BYTES).then_some(line)
 }
 
 /// The first words of `content`: its first line, cut at a word near
@@ -429,20 +455,23 @@ pub struct RecallAsk<'a> {
     pub only: Option<&'a MemoryId>,
     /// The most the index's lines may take, in bytes.
     pub index_bytes: usize,
-    /// The most the items given whole may take, in bytes.
+    /// The most the words of the items given whole may take, in bytes: their
+    /// labels have [`LABELS_BYTES`] more (#1538).
     pub full_bytes: usize,
 }
 
 /// What a budgeted recall gives a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recalled {
-    /// The index lines' entries, in the order given.
+    /// The index lines' entries, in the order given: none is of an item
+    /// that's given whole.
     pub index: Vec<RecallEntry>,
     /// The items given whole, in the order given.
     pub items: Vec<MemoryItem>,
-    /// How many recalled items the index had no room for.
+    /// How many recalled items are neither given whole nor listed, for want
+    /// of room or as they can't be read (#1538).
     pub left_out: usize,
-    /// What those it had no room for are about, as many as fit (#1108).
+    /// What those are about, as many as fit (#1108).
     pub subjects: Vec<Subject>,
     /// The corrections of what's given that wait for the owner's approval
     /// (WO-068), as the broker found them.
@@ -476,7 +505,7 @@ pub struct WaitingCorrection {
     pub words: Option<String>,
 }
 
-/// What some of the memories an index had no room for are about (#1108):
+/// What some of the memories that are neither given whole nor listed are about (#1108):
 /// the words their lines begin with, and how many begin with them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -519,11 +548,11 @@ pub fn subject_of(entry: &RecallEntry) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-/// The subjects of `left`, those an index had no room for, in the order
+/// The subjects of `left`, those there was no room for, in the order
 /// they're named ([`subject_of`]).
 ///
-/// What the index's own lines don't already show comes first, then what
-/// does. Of each, those with a memory of the owner's (approved, or kept from
+/// What the run isn't already shown comes first, then what it is, in the
+/// index's lines or whole. Of each, those with a memory of the owner's (approved, or kept from
 /// what they said) come before a run's alone, then by their best-ranked
 /// memory. How many memories a subject has doesn't order it, so a run can't
 /// put one first by keeping many. Each of `left` comes with the chat it's in,
@@ -581,18 +610,19 @@ fn fitting(subjects: Vec<Subject>, mut room: usize, mut told_from: bool) -> Vec<
         .collect()
 }
 
-/// Chooses, from `entries`, what a run is given: the index within
-/// `index_bytes`, and the items to give whole within `full_bytes`.
+/// Chooses, from `entries`, what a run is given: the items to give whole
+/// within `full_bytes`, and the index of others within `index_bytes`.
 ///
 /// Guidance comes first, then the best match for `query` ([`scores`]),
-/// then the most recently changed, then by id. The index lists as many
-/// entries as fit. When that isn't all of them, it lists as many as fit in
-/// all but a [`SUBJECTS_SHARE`] of its room, and what's left names what the
-/// rest are about ([`Subject`], #1108), in [`subjects_of`]'s order, each
-/// that fits. The share is kept even when no subject fits: chosen again
-/// with less room, a recall then never lists more than it did. The whole
-/// items are those whose words fit what's left of `full_bytes`, in the same
-/// order, a large one skipped for smaller ones after it.
+/// then the most recently changed, then by id. The whole items are those
+/// whose words fit what's left of `full_bytes`, and whose words and label fit
+/// what's left of that and [`LABELS_BYTES`], in that order, a large one skipped
+/// for smaller ones after it. The index lists the others, in the
+/// same order: as many as fit. When that isn't all of them, it lists as
+/// many as fit in all but a [`SUBJECTS_SHARE`] of its room, and what's left
+/// names what the rest are about ([`Subject`], #1108), in [`subjects_of`]'s
+/// order, each that fits. The share is kept even when no subject fits:
+/// chosen again with less room, a recall then never gives more than it did.
 #[must_use]
 pub fn choose(
     entries: &[RecallEntry],
@@ -673,22 +703,64 @@ impl Elsewhere<'_> {
         ordered
     }
 
+    /// Whether any of `some` is of another chat than the run's.
+    fn has_others(&self, some: &[(usize, &RecallEntry)]) -> bool {
+        some.iter().any(|(at, _)| self.chat(*at).is_some())
+    }
+
+    /// How many of `ordered` an index of `index_bytes` lists, and the bytes
+    /// they take: all, or as many as fit when a share names what the rest are
+    /// about, the run's own that all fit by themselves staying.
+    ///
+    /// `told_from`: whether the run is told of other chats' memories already,
+    /// which takes its room too.
+    fn listed(
+        &self,
+        ordered: &[(usize, &RecallEntry)],
+        index_bytes: usize,
+        told_from: bool,
+    ) -> (usize, usize) {
+        let all = ordered.len();
+        let most = self.fits(ordered, all, index_bytes, told_from);
+        if most.0 == all {
+            return most;
+        }
+        let own = ordered
+            .iter()
+            .take_while(|(position, _)| self.own_first && !self.after(*position))
+            .count();
+        let keeps = if most.0 >= own { own } else { 0 };
+        let shared = index_bytes - index_bytes / SUBJECTS_SHARE;
+        self.fits(ordered, all, shared, told_from).max(self.fits(
+            ordered,
+            keeps,
+            index_bytes,
+            told_from,
+        ))
+    }
+
     /// How many of `ordered`, at most `most`, an index of `room` bytes lists,
     /// and the bytes they take.
-    fn listed(
+    fn fits(
         &self,
         ordered: &[(usize, &RecallEntry)],
         most: usize,
         room: usize,
+        mut told_from: bool,
     ) -> (usize, usize) {
-        let (mut count, mut used) = (0, 0);
-        let (mut told, mut told_from) = (false, false);
+        let mut count = 0;
+        let mut used = if told_from {
+            crate::prompt::FOUND_IN_TOLD.len()
+        } else {
+            0
+        };
+        let mut told = false;
         for &(position, entry) in ordered.iter().take(most) {
             let chat = self.chat(position);
             let described = entry.description.is_some();
             // The first described line brings what a run is told about them,
             // and so does the first from another chat.
-            let mut line = crate::prompt::index_line(entry, chat).len() + 1;
+            let mut line = crate::prompt::index_line_bytes(entry, chat);
             if described && !told {
                 line += crate::prompt::DESCRIBED_TOLD.len();
             }
@@ -713,7 +785,8 @@ impl Elsewhere<'_> {
 /// second.
 ///
 /// Where the run's own come first, one of another chat is given whole only
-/// when the index lists it, so what's said of it always has its room.
+/// when an index of everything would list it, so what's said of it always has
+/// its room.
 #[must_use]
 pub fn choose_beside(
     entries: &[RecallEntry],
@@ -722,31 +795,33 @@ pub fn choose_beside(
     (index_bytes, full_bytes): (usize, usize),
 ) -> Chosen {
     let ordered = elsewhere.ordered(entries, query);
-    let own = ordered
-        .iter()
-        .take_while(|(position, _)| elsewhere.own_first && !elsewhere.after(*position))
-        .count();
-    let (mut listed, _) = elsewhere.listed(&ordered, ordered.len(), index_bytes);
+    let (reached, _) = elsewhere.listed(&ordered, index_bytes, false);
+    let (mut whole, mut others) = (Vec::new(), Vec::new());
+    let mut words = full_bytes;
+    let mut room = full_bytes.saturating_add(LABELS_BYTES);
+    for (rank, &(position, entry)) in ordered.iter().enumerate() {
+        let given = !elsewhere.after(position) || rank < reached;
+        let label = crate::prompt::told_bytes(entry, elsewhere.chat(position));
+        let takes = entry.body_bytes.saturating_add(label);
+        if given && entry.body_bytes <= words && takes <= room {
+            words -= entry.body_bytes;
+            room -= takes;
+            whole.push((position, entry));
+        } else {
+            others.push((position, entry));
+        }
+    }
+    let from_whole = elsewhere.has_others(&whole);
+    let (listed, used) = elsewhere.listed(&others, index_bytes, from_whole);
+    let (index, left) = others.split_at(listed.min(others.len()));
     let mut subjects = Vec::new();
-    if listed < ordered.len() {
-        // The run's own that all fit by themselves stay.
-        let keeps = if listed >= own { own } else { 0 };
-        let used;
-        (listed, used) = elsewhere
-            .listed(
-                &ordered,
-                ordered.len(),
-                index_bytes - index_bytes / SUBJECTS_SHARE,
-            )
-            .max(elsewhere.listed(&ordered, keeps, index_bytes));
-        let (listed_now, left) = ordered.split_at(listed.min(ordered.len()));
-        let shown: std::collections::HashSet<About<'_>> = listed_now
+    if !left.is_empty() {
+        let shown: std::collections::HashSet<About<'_>> = whole
             .iter()
+            .chain(index)
             .filter_map(|&(position, entry)| Some((elsewhere.chat(position), subject_of(entry)?)))
             .collect();
-        let has_others = listed_now
-            .iter()
-            .any(|(position, _)| elsewhere.chat(*position).is_some());
+        let has_others = from_whole || elsewhere.has_others(index);
         let kept_back = if has_others { elsewhere.kept_back } else { 0 };
         if let Some(room) =
             index_bytes.checked_sub(used + kept_back + crate::prompt::SUBJECTS_TOLD_BYTES)
@@ -757,25 +832,11 @@ pub fn choose_beside(
             subjects = fitting(subjects_of(left, &shown), room, has_others);
         }
     }
-    let index: Vec<usize> = ordered
-        .iter()
-        .take(listed)
-        .map(|(position, _)| *position)
-        .collect();
-    let left_out = ordered.len() - index.len();
-    let mut whole = Vec::new();
-    let mut room = full_bytes;
-    for &(position, entry) in &ordered {
-        let given = !elsewhere.after(position) || index.contains(&position);
-        if given && entry.body_bytes <= room {
-            room -= entry.body_bytes;
-            whole.push(position);
-        }
-    }
+    let positions = |some: &[(usize, &RecallEntry)]| some.iter().map(|(at, _)| *at).collect();
     Chosen {
-        index,
-        whole,
-        left_out,
+        index: positions(index),
+        whole: positions(&whole),
+        left_out: left.len(),
         subjects,
     }
 }
@@ -783,13 +844,13 @@ pub fn choose_beside(
 /// What [`choose`] chose, by position in the entries it was given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chosen {
-    /// The entries the index lists, in order.
+    /// The entries the index lists, in order: none that's given whole.
     pub index: Vec<usize>,
     /// The entries given whole, in order.
     pub whole: Vec<usize>,
-    /// How many the index had no room for.
+    /// How many are neither given whole nor listed.
     pub left_out: usize,
-    /// What those it had no room for are about, as many as fit.
+    /// What those are about, as many as fit.
     pub subjects: Vec<Subject>,
 }
 

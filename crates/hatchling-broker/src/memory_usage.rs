@@ -168,9 +168,8 @@ fn measure(
 }
 
 /// How many memories a run is shown at once, asked for nothing in
-/// particular, within the broker's own recall budgets: each as a line of
-/// its index, given whole, or both, counted once (#914); and how many of
-/// them are given whole. Read from the store directly, so it isn't counted
+/// particular, within the broker's own recall budgets: each given whole or
+/// as a line of its index (#914); and how many of them are given whole. Read from the store directly, so it isn't counted
 /// as a recall.
 pub(crate) fn shown(
     store: &MemoryStore,

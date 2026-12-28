@@ -8529,10 +8529,10 @@ pub(crate) mod recall_ask_tests {
             matches!(
                 then.as_slice(),
                 [
-                    SessionResponse::Memory(MemoryResult::Recalled { index_json, .. }),
+                    SessionResponse::Memory(MemoryResult::Recalled { items_json, .. }),
                     SessionResponse::Memory(MemoryResult::Forgotten),
                     SessionResponse::Memory(MemoryResult::Unasked { reason }),
-                ] if index_json.len() == 1 && reason == crate::memory_forget::NONE_KEPT
+                ] if items_json.len() == 1 && reason == crate::memory_forget::NONE_KEPT
             ),
             "{then:?}"
         );

@@ -267,6 +267,7 @@ pub struct Loop<'t, 'r, 'm> {
     system_prompt: String,
     now: Option<String>,
     memory_provider: Option<Box<dyn MemoryProvider + 'm>>,
+    short_ids: Option<Arc<hatchling_memory::ShortIds>>,
     ledger: Option<Arc<StepLedger>>,
     prior_turns: Vec<(String, String)>,
     earlier: Option<String>,
@@ -290,6 +291,7 @@ impl std::fmt::Debug for Loop<'_, '_, '_> {
             .field("system_prompt", &self.system_prompt)
             .field("now", &self.now)
             .field("memory_provider", &self.memory_provider.is_some())
+            .field("short_ids", &self.short_ids.is_some())
             .field("prior_turns", &self.prior_turns.len())
             .field("earlier", &self.earlier.is_some())
             .field("schedules_said", &self.schedules_said.is_some())
@@ -321,6 +323,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             system_prompt: hatchling_prompt::system_prompt_for(kind),
             now: None,
             memory_provider: None,
+            short_ids: None,
             ledger: None,
             prior_turns: Vec::new(),
             earlier: None,
@@ -751,6 +754,37 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         self
     }
 
+    /// Name memories to the model by short ids, which `ids` keeps for the
+    /// run (#1538).
+    ///
+    /// What's recalled as it starts is shown by them. Whatever leaves the
+    /// run has the ids in full: the arguments a tool is given, and the run's
+    /// answer. The history has them as the model wrote them.
+    #[must_use]
+    pub fn with_short_ids(mut self, ids: Arc<hatchling_memory::ShortIds>) -> Self {
+        self.short_ids = Some(ids);
+        self
+    }
+
+    /// Runs `call`, its tool given ids in full.
+    fn call(&self, call: &ToolCall) -> Result<ToolOutput, Error> {
+        let Some(ids) = &self.short_ids else {
+            return self.tools.call(call);
+        };
+        self.tools.call(&ToolCall {
+            name: call.name.clone(),
+            arguments: ids.full_value(call.arguments.clone()),
+        })
+    }
+
+    /// A run's result, its answer naming ids in full.
+    fn in_full(&self, mut result: LoopResult) -> LoopResult {
+        if let Some(ids) = &self.short_ids {
+            result.answer = ids.full(&result.answer).into_owned();
+        }
+        result
+    }
+
     /// Why `answer` isn't the run's answer yet, in words for its model, if
     /// it isn't: what the run left, said up to [`ANSWER_HOLDS`] times as
     /// `holds` counts, then what's wrong with what it says, once for each
@@ -894,6 +928,10 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         if let Some(provider) = &self.memory_provider {
             match provider.recall_budgeted() {
                 Ok(recalled) => {
+                    let recalled = match &self.short_ids {
+                        Some(ids) => ids.shown_recalled(recalled),
+                        None => recalled,
+                    };
                     if !recalled.items.is_empty() || !recalled.index.is_empty() {
                         let block = hatchling_memory::render_recalled(&recalled);
                         history.push(Message::RecalledMemory(block));
@@ -928,6 +966,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                     limit,
                 })
             })
+            .map(|result| self.in_full(result))
     }
 
     /// The run's turns, from its opening `history` to its answer. The last
@@ -1016,7 +1055,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                         // Unknown names and schema violations stop the
                         // loop here: the model violated the contract.
                         // Execution failures feed back instead.
-                        outputs.push(match self.tools.call(call) {
+                        outputs.push(match self.call(call) {
                             Ok(out) => out,
                             Err(e @ (Error::UnknownTool(_) | Error::InvalidArguments { .. })) => {
                                 return Err(e);
@@ -1095,6 +1134,7 @@ mod tests {
         );
         assert!(bare.starts_with("Loop {"), "{bare}");
         assert!(bare.contains("memory_provider: false"), "{bare}");
+        assert!(bare.contains("short_ids: false"), "{bare}");
         let provider = MockProvider {
             items: vec![test_item("a secret the debug output must not show")],
             fail: false,
@@ -1142,6 +1182,86 @@ mod tests {
         };
         assert!(block.contains("the user prefers tea"));
         assert!(block.contains("RECALLED-MEMORY"));
+    }
+
+    /// Says what it was given.
+    struct Echo(Arc<Mutex<Vec<serde_json::Value>>>);
+
+    impl crate::tool::Tool for Echo {
+        fn name(&self) -> &'static str {
+            "echo"
+        }
+
+        fn description(&self) -> &'static str {
+            "Says what it was given."
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {"id": {"type": "string"}}})
+        }
+
+        fn execute(&self, arguments: serde_json::Value) -> Result<ToolOutput, Error> {
+            self.0.lock().unwrap().push(arguments.clone());
+            Ok(ToolOutput::Ok(arguments))
+        }
+    }
+
+    /// The model reads a memory's short id and names it by that, a tool is
+    /// given the id in full, and so is whoever reads the run's answer, one
+    /// that was held back too (#1538). Without short ids all of it is as it is.
+    #[test]
+    fn a_memorys_id_is_short_inside_the_run_and_whole_outside_it() {
+        let whole = format!("kept-0123abcd{}", "e".repeat(56));
+        for (short, holds) in [(true, false), (true, true), (false, false)] {
+            let mut item = test_item("the user prefers tea");
+            item.id = whole.parse().unwrap();
+            let provider = MockProvider {
+                items: vec![item],
+                fail: false,
+                log: Arc::default(),
+            };
+            let given = Arc::new(Mutex::new(Vec::new()));
+            let mut registry = ToolRegistry::new();
+            registry.register(Box::new(Echo(Arc::clone(&given))));
+            let mut agent_loop = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_memory_provider(Box::new(provider));
+            if short {
+                agent_loop = agent_loop.with_short_ids(Arc::default());
+            }
+            if holds {
+                agent_loop = agent_loop
+                    .with_budget(LoopBudget { max_steps: 2 })
+                    .with_answer_check(Box::new(|_| Some(String::from("Look again."))));
+            }
+            let named = if short {
+                "kept-0123abcd"
+            } else {
+                whole.as_str()
+            };
+            let call = ToolCall {
+                name: String::from("echo"),
+                arguments: serde_json::json!({"id": named}),
+            };
+            let model = FakeModel::new(vec![
+                ModelAction::ToolCalls(vec![call.clone()]),
+                ModelAction::Text(format!("Kept as {named}.")),
+            ]);
+            let result = agent_loop.run(&model, "hello".to_owned()).unwrap();
+            assert_eq!(result.answer, format!("Kept as {whole}."));
+            let given = given.lock().unwrap().clone();
+            assert_eq!(given, [serde_json::json!({"id": whole})]);
+            let seen = model.seen_histories();
+            let shown = seen.last().unwrap();
+            let Some(Message::RecalledMemory(block)) = shown.get(2) else {
+                unreachable!("a recalled block")
+            };
+            assert!(block.contains(&format!("; id {named}):")), "{block}");
+            let Some(Message::ToolUse { calls, .. }) = shown.get(3) else {
+                unreachable!("its call")
+            };
+            let written = calls.first().map(|call| call.arguments.clone());
+            assert_eq!(written, Some(call.arguments), "as the model wrote it");
+        }
     }
 
     #[test]

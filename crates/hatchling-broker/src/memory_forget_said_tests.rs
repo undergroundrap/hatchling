@@ -746,7 +746,7 @@ fn record_of(owner: &Owner, kept: &MemoryResult) -> hatchling_memory::KeptRecord
     };
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
     let item = crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000);
-    item.unwrap().record.unwrap()
+    item.unwrap().unwrap().record.unwrap()
 }
 
 /// The agent looks up what it corrects first, and the search may find a
