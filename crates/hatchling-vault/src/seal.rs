@@ -88,8 +88,9 @@ const DOMAIN_V2: &[u8] = b"hatchling vault envelope v2";
 pub const STORE_KEY_FILE: &str = ".store-key";
 
 /// A rotation's next store key, wrapped under the new master key, until
-/// every file is sealed under it ([`rekey`]).
-const STORE_KEY_NEXT: &str = ".store-key.next";
+/// every file is sealed under it ([`rekey`]). While it's there, some entries
+/// may be under it, and don't open under the key in force.
+pub const STORE_KEY_NEXT: &str = ".store-key.next";
 
 /// A wrapped store key's magic: hatchling store key, v1.
 const STORE_KEY_MAGIC: &[u8; 4] = b"HSK1";

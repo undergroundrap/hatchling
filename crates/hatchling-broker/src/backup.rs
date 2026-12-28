@@ -1592,6 +1592,53 @@ pub(crate) mod tests {
         assert_eq!(served.len(), 2);
     }
 
+    /// A file that waits for the owner's yes (#1525) goes and comes with the
+    /// agent's mind, as the Library does: `reset conversation` leaves it,
+    /// each reset above it clears it, and a backup brings it back whole.
+    #[test]
+    fn a_file_that_waits_is_kept_cleared_and_brought_back_as_the_library_is() {
+        use crate::waiting_files::{Given, NewFile, Swept, WaitingFiles};
+        let (mut config, scratch, key) = crate::conversation_store::tests::kept("file-waits");
+        let keys = (key, b"ring".to_vec());
+        let key = &keys.0;
+        config.vault.root = scratch.0.join("vault");
+        fs::create_dir_all(&config.vault.root).unwrap();
+        config.scheduler.library = scratch.0.join("library");
+        let id = format!("file-{:064x}", 7);
+        let bytes = vec![b'x'; 40_000];
+        let new = NewFile {
+            id: &id,
+            name: "key.txt",
+            stem: "key.txt",
+            bytes: &bytes,
+        };
+        let waiting = || WaitingFiles::of(&config, key).unwrap();
+        let never = &mut |_: &Swept| Err(String::new());
+        waiting().keep(&new, 100, never).unwrap().unwrap();
+        let before = waiting().list().unwrap();
+        assert_eq!(before.files.len(), 1);
+        let file = scratch.0.join("made.backup");
+        make_backup(&config, &keys, Some(&file)).unwrap();
+        clear_for(&config, Level::Conversation).unwrap();
+        assert_eq!(waiting().list().unwrap(), before);
+        for level in [Level::Agent, Level::Everything] {
+            clear_for(&config, level).unwrap();
+            let left = fs::read_dir(&config.scheduler.library).unwrap();
+            let left = left.map(|entry| entry.unwrap().file_name());
+            assert!(
+                left.into_iter()
+                    .all(|name| !name.to_string_lossy().contains("waiting")),
+                "something of the file is left"
+            );
+            assert!(waiting().list().unwrap().files.is_empty());
+            brings_back(&config, &scratch.0, key, &file);
+            assert_eq!(waiting().list().unwrap(), before);
+        }
+        let waiting = waiting();
+        let given = waiting.give(&id).unwrap();
+        assert!(matches!(given, Given::Now(giving) if giving.bytes() == bytes));
+    }
+
     /// From where on a run that shares is given a side chat, and which records
     /// are of runs kept apart, come back with a backup (WO-082): no more is
     /// given for it.
