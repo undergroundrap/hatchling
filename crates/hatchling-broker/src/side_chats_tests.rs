@@ -1298,3 +1298,16 @@ fn what_a_line_says_it_uses_costs_no_chat_whatever_it_is() {
     };
     assert_eq!(words(&again.list().unwrap()), words(&listed));
 }
+
+/// A refusal that names a chat may end up in a log, and what the owner calls
+/// it is theirs.
+#[test]
+fn a_refusal_shows_no_title_in_a_log() {
+    let shown = |refused: Refused| format!("{refused:?}");
+    let divorce = titled("Divorce lawyer");
+    assert_eq!(
+        shown(Refused::PickUsesOthers(divorce.clone())),
+        "PickUsesOthers(Titled(..))"
+    );
+    assert_eq!(shown(Refused::IsPicked(divorce)), "IsPicked(Titled(..))");
+}

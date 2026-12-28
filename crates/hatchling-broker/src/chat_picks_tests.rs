@@ -1272,6 +1272,63 @@ fn only_a_separate_chats_own_run_reads_them() {
     }
 }
 
+/// A correction that waits for the owner is told of to a separate chat's run
+/// only when what it would replace is among what that chat reads.
+#[test]
+fn a_waiting_correction_is_told_of_where_its_memory_is_read() {
+    let (owner, [_, taxes, _, shop]) = every_kind("waiting");
+    let main = owner.runs(None, "Hello.");
+    let old = main.keeps("The owner lives in Bath.");
+    let answer = main.proposes("The owner lives in Bristol.", Some(&old));
+    assert!(matches!(answer, MemoryResult::Proposed));
+    for (pick, told) in [(USES_SHARED, 1), (taxes.as_str(), 0)] {
+        owner.uses(&shop, &[pick]);
+        let run = owner.runs(Some(&shop), "Hello.");
+        let reads = Reads::now(&run.config, keys());
+        assert_eq!(reads.places.len(), 1);
+        let waiting = crate::memory_keep::waiting_corrections(&run.config, keys(), &reads);
+        assert_eq!(waiting.len(), told);
+    }
+}
+
+/// Only what the sharing chats remember counts as theirs, and only where it's
+/// read.
+#[test]
+fn what_another_chat_has_doesnt_count_as_shared() {
+    let (owner, [_, taxes, _, shop]) = every_kind("is-shared");
+    for (picks, is) in [
+        (&[USES_SHARED, taxes.as_str()][..], true),
+        (&[taxes.as_str()], false),
+    ] {
+        owner.uses(&shop, picks);
+        let reads = Reads::now(&owner.runs(Some(&shop), "Hello.").config, keys());
+        assert_eq!(reads.is_shared(SHARED_CALLED), is);
+        assert!(!reads.is_shared(TAXES));
+    }
+}
+
+/// One of the shared memories, asked for by its id, doesn't bring what waits
+/// to correct another.
+#[test]
+fn a_correction_comes_only_with_the_memory_it_is_of() {
+    let (owner, [_, _, _, shop]) = every_kind("waiting-of");
+    let main = owner.runs(None, "Hello.");
+    let old = main.keeps("The owner lives in Bath.");
+    let another = main.keeps("The owner has two cats.");
+    let answer = main.proposes("The owner lives in Bristol.", Some(&old));
+    assert!(matches!(answer, MemoryResult::Proposed));
+    owner.uses(&shop, &[USES_SHARED]);
+    let run = owner.runs(Some(&shop), "Hello.");
+    for (id, told) in [(&old, 1), (&another, 0)] {
+        let got = run.gets(&recall_op(None, Some(id)));
+        assert!(got.looked_in.contains(USES_SHARED));
+        let MemoryResult::Recalled { waiting_json, .. } = got.result else {
+            unreachable!("it wasn't given any");
+        };
+        assert_eq!(waiting_json.len(), told);
+    }
+}
+
 /// A card says what a run can read of others: each pick by its chat's name,
 /// what of it that is, and where they can't be named, that there are some.
 #[test]
