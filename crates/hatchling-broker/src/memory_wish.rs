@@ -511,6 +511,7 @@ pub fn judge(
         said_at: Some(said_at(found, number, &facts.wishes.sent)),
         stead: found.replaces.clone(),
         its_run: its_run(found, facts),
+        opposite: false,
     }
 }
 

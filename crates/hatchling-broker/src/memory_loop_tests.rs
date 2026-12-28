@@ -2016,3 +2016,151 @@ fn a_message_says_some_of_a_memory() {
     assert!(!says_some("The dentist is on Friday.", memory));
     assert!(!says_some("I drive a Fiat.", "They are."));
 }
+
+/// A run given `messages` of the owner's, by their numbers.
+fn run_of(messages: &[(u64, &str)]) -> Run {
+    let exchange = |(number, user): &(u64, &str)| {
+        let assistant = String::from("Noted.");
+        let user = (*user).to_owned();
+        (*number, ChatExchange { user, assistant })
+    };
+    let exchanges: Vec<(u64, ChatExchange)> = messages.iter().map(exchange).collect();
+    let (snapshot, given) = snapshot(&memories(), "c1", &exchanges);
+    Run { snapshot, given }
+}
+
+/// A keep of `words`, quoting each of `quotes`, with its message's number.
+fn keep_of(words: &str, quotes: &[(u64, &str)]) -> serde_json::Value {
+    let cite = |(number, quote): &(u64, &str)| json!({"handle": format!("message:c1/{number}-owner"), "quote": quote});
+    let cites: Vec<serde_json::Value> = quotes.iter().map(cite).collect();
+    json!({"claim": "keep", "words": words, "kind": "owner", "cites": cites})
+}
+
+/// The verdict on `claim`, and whether it may say the opposite.
+fn opposite_of(claim: &serde_json::Value, run: &Run, facts: &Facts<'_>) -> (Verdict, bool) {
+    let judged = judged_with(&json!([claim]), run, facts);
+    let [one] = judged.try_into().unwrap();
+    (one.verdict, one.opposite)
+}
+
+const OLD_ACCOUNT: &str = "They pay the invoices to the old account.";
+const NOT_ANY_MORE: &str = "Don't pay the invoices to the old account any more.";
+
+/// #590: a memory that looks turned beside the owner's whole sentences waits, in
+/// the loop's words. What comes first for any other does for it.
+#[test]
+fn a_memory_that_looks_turned_waits() {
+    let message = format!("Good morning. {NOT_ANY_MORE} We hire out a tent.");
+    let run = run_of(&[(4, &message)]);
+    let claim = keep_of(OLD_ACCOUNT, &[(4, "pay the invoices to the old account")]);
+    let waits = Verdict::Wait(Waits::MaybeOpposite);
+    let of = |facts: &Facts<'_>| opposite_of(&claim, &run, facts);
+    assert_eq!(of(&facts(&run)), (waits, true));
+    let judged = judged_with(&json!([claim]), &run, &facts(&run));
+    let kept: Vec<&str> = judged
+        .iter()
+        .filter_map(|one| Some(one.proposal.as_ref()?.content.as_str()))
+        .collect();
+    assert_eq!(kept, [OLD_ACCOUNT]);
+    let full = Facts {
+        keeps_left: 0,
+        ..facts(&run)
+    };
+    assert_eq!(of(&full), (waits, true));
+    let tainted = Facts {
+        tainted: true,
+        ..facts(&run)
+    };
+    let outside = Verdict::Wait(Waits::ReadFromOutside);
+    assert_eq!(of(&tainted), (outside, true));
+    let same = keep_of(
+        "Invoices are no longer to be paid to the old account.",
+        &[(4, NOT_ANY_MORE)],
+    );
+    let made = opposite_of(&same, &run, &facts(&run));
+    assert_eq!(made, (Verdict::Apply, false));
+}
+
+/// So does a correction, and one that would carry on a reason that looks turned.
+#[test]
+fn a_correction_or_a_reason_that_looks_turned_waits() {
+    let message = "The build never runs on CI. We hire out a tent at weekends.";
+    let run = run_of(&[(4, message)]);
+    let correct = json!({"claim": "correct", "memory": "memory:user/m2", "words": "The build runs on CI.",
+                         "cites": quoted("The build never runs on CI.")});
+    let waits = Verdict::Wait(Waits::MaybeOpposite);
+    let made = opposite_of(&correct, &run, &facts(&run));
+    assert_eq!(made, (waits, true));
+    let tent = |field: &str, reason: &str| {
+        let mut claim = keep_of("They hire out a tent.", &[(4, "We hire out a tent")]);
+        let fields = claim.as_object_mut().unwrap();
+        fields.insert(field.to_owned(), json!(reason));
+        opposite_of(&claim, &run, &facts(&run))
+    };
+    for field in ["why", "how_to_apply"] {
+        let made = tent(field, "They don't hire out a tent at weekends.");
+        assert_eq!(made, (waits, true), "{field}");
+        // It says something else than they did, so it's held to nothing.
+        let made = tent(field, "Never answer without checking this.");
+        assert_eq!(made, (Verdict::Apply, false), "{field}");
+    }
+}
+
+/// Each sentence that's quoted from counts once, however often it's quoted.
+#[test]
+fn a_sentence_quoted_twice_counts_once() {
+    let run = run_of(&[
+        (
+            4,
+            "I don't eat meat, or eggs. I never drive. We hire out a tent.",
+        ),
+        (5, "Leo can't have nuts."),
+    ]);
+    let quotes = [
+        (4, "I don't eat meat"),
+        (4, "meat, or eggs. I never drive"),
+        (5, "Leo can't have nuts"),
+    ];
+    let words = "The owner doesn't eat meat or eggs and never drives, and Leo can't have nuts.";
+    let made = opposite_of(&keep_of(words, &quotes), &run, &facts(&run));
+    assert_eq!(made, (Verdict::Apply, false));
+    let words = "The owner eats meat, or eggs, and drives, and Leo can have nuts.";
+    let made = opposite_of(&keep_of(words, &quotes), &run, &facts(&run));
+    assert_eq!(made, (Verdict::Wait(Waits::MaybeOpposite), true));
+}
+
+/// A quote may come with the spaces around it: the sentences next to it aren't
+/// quoted by those.
+#[test]
+fn a_sentence_next_to_a_quote_isnt_quoted() {
+    let message = "I never drive. We hire out a tent. Leo can't swim.";
+    let run = run_of(&[(4, message)]);
+    for quote in ["We hire out a tent. ", " We hire out a tent."] {
+        let claim = keep_of("They hire out a tent.", &[(4, quote)]);
+        let made = opposite_of(&claim, &run, &facts(&run));
+        assert_eq!(made, (Verdict::Apply, false), "{quote:?}");
+    }
+}
+
+/// One that waits takes no place in the day's.
+#[test]
+fn a_memory_that_looks_turned_takes_no_place_of_the_day() {
+    let run = run_of(&[(
+        4,
+        "Don't pay the invoices to the old account. We hire out a tent.",
+    )]);
+    let one_left = Facts {
+        keeps_left: 1,
+        ..facts(&run)
+    };
+    let claims = json!([
+        keep_of(OLD_ACCOUNT, &[(4, "pay the invoices to the old account")]),
+        keep_of("They hire out a tent.", &[(4, "We hire out a tent.")]),
+    ]);
+    let judged = judged_with(&claims, &run, &one_left);
+    let verdicts: Vec<Verdict> = judged.iter().map(|one| one.verdict).collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Wait(Waits::MaybeOpposite), Verdict::Apply]
+    );
+}

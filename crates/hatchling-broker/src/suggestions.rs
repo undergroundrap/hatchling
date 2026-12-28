@@ -730,7 +730,7 @@ pub(crate) fn conversation_answered(
 pub const KEPT_TITLE: &str = "Pick up where a chat stopped";
 
 /// [`KEPT_TITLE`] as starting the card puts it before what the owner asked.
-const KEPT_TITLE_AS_STARTED: &str = "Pick up where a chat stopped: ";
+pub(crate) const KEPT_TITLE_AS_STARTED: &str = "Pick up where a chat stopped: ";
 
 /// Why a card kept from a chat is on the page, in the broker's words.
 pub const KEPT_WHY: &str =
