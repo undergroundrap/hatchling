@@ -1,0 +1,1 @@
+- **The agent searches before it says it has no record of something** ([#1533](https://github.com/undergroundrap/hatchling/issues/1533)). When its answer says that it doesn't know something you may have told it, and it hasn't looked, it's told once to search what you've said and to answer again.
