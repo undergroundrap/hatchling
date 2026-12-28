@@ -120,7 +120,7 @@ test('a file that waits is never shown as given, nor as one that didn’t arrive
     await flush();
     const send = await one.give();
     assert.deepEqual([one.inbox.sends('main'), one.inbox.placed(send), one.inbox.given(ID), one.inbox.untold('main')], [[], ID, undefined, []]);
-    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, since: 1790000000, state: 'waits', answering: null, answered: null, removed: false });
+    assert.deepEqual(one.inbox.held(ID), { id: ID, chatId: 'main', name: NAME, bytes: 3, since: 1790000000, state: 'waits', answering: null, answered: null });
     assert.deepEqual([states(one.inbox), one.inbox.waitingUnread()], [[[ID, NAME, null]], 0]);
     assert.deepEqual(one.words(), [WORDS], 'its name isn’t in the app’s own words');
     assert.equal(one.inbox.held('file-2'), undefined);

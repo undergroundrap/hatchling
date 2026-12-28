@@ -102,7 +102,7 @@ export function waitingCard(ctx: AppContext, port: InboxPort, file: WaitingFile,
             card.append(said(UNSURE.get(file.answered) ?? ''));
             break;
         case 'given':
-            card.append(said(file.removed ? 'It went into the agent’s inbox. ' : 'It’s in the agent’s inbox. ', look()));
+            card.append(said('It went into the agent’s inbox. ', look()));
             break;
         case 'let_go':
             card.append(said('Not given to the agent. Hatchling’s copy is deleted.'));

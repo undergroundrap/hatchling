@@ -12,11 +12,13 @@
 // on the broker's own word, and otherwise that it doesn't know. The broker's
 // word is its answer, the file's event on the stream, or the list of those
 // that wait, where it was asked for after what was last heard of the file. A
-// file is still listed while it's being given or deleted, so one it was said
-// to be is undone only by a list of a later connection. No answer, a list that can't be read and a lost connection are no word: an
-// answer sent off with none is `unsure`, with nothing to press, till the
-// broker says. What was concluded is kept with the file, never worked out
-// again as the page is drawn, and only the broker's next word changes it.
+// file is still listed while it's being given or deleted, so one the broker
+// said that of, or that it doesn't know, is undone only by its word on the
+// stream or a list of a later connection. No answer, a list that can't be read
+// and a lost connection are no word: an answer sent off with none is `unsure`,
+// with nothing to press, till the broker says. What was concluded is kept with
+// the file, never worked out again as the page is drawn, and only the broker's
+// next word changes it.
 // `tests/unit/live-waiting-table.test.mjs` has it as a table.
 import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
@@ -433,7 +435,7 @@ export class LiveInbox implements InboxPort {
     /** The file waits, as far as is known: what became of it since, if anything did, is kept. */
     #hold(file: Pick<WaitingFile, 'id' | 'chatId' | 'name' | 'bytes' | 'since'>, isRetold = false): void {
         if (!this.#waiters.has(file.id) && !this.#given.has(file.id))
-            this.#waiters.set(file.id, { shown: { ...file, state: isRetold ? 'unsure' : 'waits', answering: null, answered: null, removed: false }, isDone: false, isRetold, asked: 0, after: this.#reads, opened: this.#opened });
+            this.#waiters.set(file.id, { shown: { ...file, state: isRetold ? 'unsure' : 'waits', answering: null, answered: null }, isDone: false, isRetold, asked: 0, after: this.#reads, opened: this.#opened });
     }
     /** The stream's word that a file waits for the owner's yes, or no longer does and isn't in: a send not confirmed is settled by it. */
     observeHeld(event: FileHeld): void {
@@ -452,9 +454,10 @@ export class LiveInbox implements InboxPort {
     /**
      * Keeps what the last list of those that wait says of each file, where it
      * was asked for after what was last heard of it. One it has waits, but for
-     * one the broker said on the same connection it gave or let go of. One it
-     * hasn't no longer does, once what was missed is in: before, the file's own
-     * word may still come. Whether anything is another for it.
+     * one the broker said on the same connection it gave, let go of, or doesn't
+     * know the end of. One it hasn't no longer does, once what was missed is in:
+     * before, the file's own word may still come. Whether anything is another
+     * for it.
      */
     #conclude(): boolean {
         const before = [...this.#waiters.values()];
@@ -463,7 +466,7 @@ export class LiveInbox implements InboxPort {
             // An answer on its way: what the list says was so before it.
             const isOpen = shown.answering !== null && !isDone;
             const isPast = shown.state !== 'waits' && shown.state !== 'unsure';
-            const isSaid = isDone || shown.state === 'given' || shown.state === 'let_go';
+            const isSaid = isDone || ['given', 'let_go', 'unconfirmed'].includes(shown.state);
             if (isListed && !isOpen && this.#listing.includes(id) && (!isSaid || this.#waitingOpened > opened)) {
                 this.#set(id, 'waits', null);
                 this.#untold.delete(id);
@@ -482,7 +485,7 @@ export class LiveInbox implements InboxPort {
     #set(id: string, state: WaitingFile['state'], answered: boolean | null): void {
         const known = this.#waiters.get(id);
         if (known !== undefined && (known.shown.state !== state || known.isDone || known.isRetold))
-            this.#waiters.set(id, { ...known, shown: { ...known.shown, state, answering: null, answered, removed: state !== 'waits' && known.shown.removed }, isDone: false, isRetold: false, asked: 0 });
+            this.#waiters.set(id, { ...known, shown: { ...known.shown, state, answering: null, answered }, isDone: false, isRetold: false, asked: 0 });
     }
     /** The send of the file `messageId` is over: that message says what came of it. */
     #settle(messageId: string): void {
@@ -592,11 +595,6 @@ export class LiveInbox implements InboxPort {
             for (const [id, file] of this.#given)
                 if (read > file.after)
                     this.#given.set(id, { ...file, removed: file.removed || !files.some(each => each.name === file.placedAs) });
-            // The broker's answer didn't say the name one has there: any of its size that's no other's may be it.
-            const names = new Set([...this.#given.values()].map(file => file.placedAs));
-            for (const [id, kept] of this.#waiters)
-                if (read > kept.after && (kept.isDone || kept.shown.state === 'given') && !files.some(each => each.bytes === kept.shown.bytes && !names.has(each.name)))
-                    this.#waiters.set(id, { ...kept, shown: { ...kept.shown, removed: true } });
         }
         else if (reply.result.result === 'file_in_refused' && reply.result.reason.refusal === 'no_room')
             this.#state = { kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' };
