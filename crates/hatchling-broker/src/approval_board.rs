@@ -1514,7 +1514,7 @@ impl Board {
     /// local channel, whose replies the app shows as the agent's, and which
     /// has no one to deliver to until the owner sends a message.
     pub fn tell_owner(&self, text: &str) {
-        let _ = self.tell(None, text, (None, None), false);
+        let _ = self.tell(None, text, (None, None), None);
     }
 
     /// Tells the owner, in the main chat, of a memory every chat shares that
@@ -1530,7 +1530,22 @@ impl Board {
         brings_back: Option<String>,
     ) -> bool {
         let of = (Some(remembered.to_owned()), brings_back);
-        self.tell(None, text, of, true)
+        self.tell(None, text, of, Some(remembered.to_owned()))
+    }
+
+    /// [`Self::tell_owner`], held on the stream until an app was sent it, and
+    /// then known by `notice` to whoever is told of that
+    /// ([`Bus::tells_of_memories`]): it's of no memory. Whether it's on the
+    /// stream.
+    #[must_use]
+    pub(crate) fn tell_owner_once_sent(&self, text: &str, notice: &str) -> bool {
+        self.tell(None, text, (None, None), Some(notice.to_owned()))
+    }
+
+    /// Takes back what [`Self::tell_owner_once_sent`] put on the stream as
+    /// `notice`, if no app was sent it.
+    pub(crate) fn take_back(&self, notice: &str) {
+        self.on_stream(|bus| bus.take_back(notice));
     }
 
     /// Tells the owner `text`, what came of the request `id` they approved, in
@@ -1552,7 +1567,7 @@ impl Board {
     /// came of the owner's own decisions; what a run says of itself is
     /// [`Self::tell_from_run`]'s.
     pub fn tell_in(&self, chat: Option<&str>, text: &str) {
-        let _ = self.tell(chat, text, (None, None), false);
+        let _ = self.tell(chat, text, (None, None), None);
     }
 
     /// Tells the owner `text`, what a run of the chat `chat` did or asked, in
@@ -1562,27 +1577,26 @@ impl Board {
     /// to forget it.
     pub fn tell_from_run(&self, chat: Option<&str>, text: &str, remembered: Option<String>) {
         if !self.is_deleted(chat) {
-            let _ = self.tell(chat, text, (remembered, None), false);
+            let _ = self.tell(chat, text, (remembered, None), None);
         }
     }
 
     /// Tells the owner `text` in the side chat `chat`, or in the main one when
     /// it's none that's there, naming the memory it says was kept, and the one
-    /// that brings back, and whether it's `untold` until an app was sent it:
-    /// whether it's on the stream.
+    /// that brings back, and, when it's `untold` until an app was sent it, what
+    /// that's known by: whether it's on the stream.
     fn tell(
         &self,
         chat: Option<&str>,
         text: &str,
         (remembered, brings_back): (Option<String>, Option<String>),
-        untold: bool,
+        untold: Option<String>,
     ) -> bool {
         let chat = chat.filter(|chat| self.chats().live.contains(*chat));
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             tracing::warn!("an approval's outcome was not told: no entropy for its id");
             return false;
         };
-        let untold = remembered.clone().filter(|_| untold);
         let body = UiEventBody::ChatMessage(ChatMessage {
             chat_id: String::from(chat.unwrap_or(crate::api_ops::LOCAL_CHAT)),
             message_id,

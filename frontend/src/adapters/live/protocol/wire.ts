@@ -4579,6 +4579,28 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         },
         "type": "object"
     },
+    "LoopFailed": {
+        "properties": {
+            "again": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
+            "at": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "why": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "at",
+            "why"
+        ],
+        "type": "object"
+    },
     "LoopLeft": {
         "properties": {
             "at": {
@@ -4660,6 +4682,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": [
                     "integer",
                     "null"
+                ]
+            },
+            "failed": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/LoopFailed"
+                    },
+                    {
+                        "type": "null"
+                    }
                 ]
             },
             "kept": {

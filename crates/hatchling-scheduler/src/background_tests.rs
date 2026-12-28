@@ -592,6 +592,7 @@ fn a_run_an_earlier_broker_left_is_noted_and_not_rerun_early() {
         .tick(at(T0 + HOUR + 60), open(), &*rig.store, &rig.starts)
         .unwrap();
     assert_eq!(report.interrupted, Some(String::from("memory")));
+    assert_eq!(report.interrupted_from, Some(T0 + HOUR));
     assert_eq!(report.started, None);
     let kept = &rig.kept("memory");
     assert_eq!(kept.outcome, Some(Outcome::Interrupted));

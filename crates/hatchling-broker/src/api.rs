@@ -239,6 +239,8 @@ impl Api {
         if let Some(resumed) = resumed {
             crate::conversation_store::show(&self.bus, resumed);
         }
+        // Kept that the owner was told, by one that has the key to it.
+        let (nights_told, nights) = std::sync::mpsc::channel();
         on_the_stream(config, &self.bus, sides, || {
             // A conversation the chat doesn't resume is a new one to the
             // Library too, so what was handed over before isn't grouped with it
@@ -262,9 +264,16 @@ impl Api {
             // A lasting wish kept at night that no app was sent before the broker
             // stopped is told now (WO-081).
             let memories = config.clone();
-            self.bus
-                .tells_of_memories(Box::new(move |id| crate::memory_told::told(&memories, id)));
+            self.bus.tells_of_memories(Box::new(move |id| {
+                if id == crate::memory_nothing::NOTICE {
+                    let _ = nights_told.send(());
+                } else {
+                    crate::memory_told::told(&memories, id);
+                }
+            }));
             crate::memory_told::tell(config);
+            // So are nights of the memory loop that came to nothing (#1539).
+            crate::memory_nothing::tell_at_start(config, key);
             // So do the agent's browsers, for the owner to watch and stop
             // (WO-029).
             crate::browser_board::board(config).attach(Arc::clone(&self.bus));
@@ -278,6 +287,11 @@ impl Api {
         follower.poll(&self.bus);
         std::thread::scope(|scope| {
             scope.spawn(|| follower.follow(&self.bus, FOLLOW_POLL));
+            scope.spawn(move || {
+                for () in nights {
+                    crate::memory_nothing::told(config, key);
+                }
+            });
             for door in std::iter::once(&self.local).chain(self.ui.as_ref()) {
                 let ops = &ops;
                 scope.spawn(move || {
@@ -2131,6 +2145,68 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(untold(), 0, "sent, it's told");
+        drop(dir);
+    }
+
+    /// Three nights of the memory loop that came to nothing, of which no app was
+    /// sent the notice, are told as the broker starts; and that they were is
+    /// kept once an app was sent it (#1539).
+    #[test]
+    fn the_served_api_tells_of_nights_that_came_to_nothing() {
+        use hatchling_core::ui::LoopNothing;
+        let (mut config, dir, key) = crate::conversation_store::tests::kept("serve-nights");
+        config.vault.root = dir.0.join("vault");
+        config.memory.root = dir.0.join("memory");
+        let config: &'static Config = Box::leak(Box::new(config));
+        let key: &'static MasterKey = Box::leak(Box::new(key));
+        let nothing = [0, 86_400, 172_800].iter().fold(None, |before, at| {
+            let came = (LoopNothing::Unfinished, true);
+            let at = 1_798_000_000 + at;
+            Some(crate::memory_nothing::Nothing::after(before, came, at))
+        });
+        let state = crate::memory_apply::LoopState {
+            nothing,
+            ..crate::memory_apply::LoopState::default()
+        };
+        crate::memory_apply::keep_state(&config.scheduler, key, &state).unwrap();
+        let owed = || {
+            let state = crate::memory_apply::state(&config.scheduler, key).unwrap();
+            state.nothing.unwrap().is_owed()
+        };
+        assert!(owed());
+        let skills: &'static Skills =
+            Box::leak(Box::new(Skills::load(&SkillConfig::disabled()).unwrap()));
+        let socket = socket_path("serve-nights");
+        let _ = std::fs::remove_file(socket.as_path());
+        let _guard = TestSocket::new(socket.as_path().to_string_lossy());
+        let settings = ApiConfig {
+            socket: Some(socket.clone()),
+            ui_socket: None,
+            grants: crate::schedule_ops::held_grants(config),
+        };
+        let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
+        let client = UnixStream::connect(socket.as_path()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        write(&client, &hello(None));
+        assert!(matches!(read(&client), UiResponse::Welcome { .. }));
+        write(&client, &UiRequest::Subscribe { after_seq: None });
+        // Reading fails once nothing more comes: then it wasn't told.
+        loop {
+            if let UiResponse::Event(event) = read(&client) {
+                if matches!(event.body, UiEventBody::ChatMessage(message) if message.text.contains("The last three times"))
+                {
+                    break;
+                }
+            }
+        }
+        let by = Instant::now() + Duration::from_secs(5);
+        while owed() && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!owed(), "sent, it's told");
         drop(dir);
     }
 

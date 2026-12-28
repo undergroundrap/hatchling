@@ -185,6 +185,7 @@ pub mod memory_lasting;
 pub mod memory_loop;
 pub mod memory_loop_report;
 pub mod memory_mode;
+pub mod memory_nothing;
 pub mod memory_once;
 pub mod memory_ops;
 pub mod memory_proposal;
