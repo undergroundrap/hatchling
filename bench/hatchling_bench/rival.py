@@ -181,6 +181,10 @@ class ClaudeCode:
             # No hooks: what a run left in the account's settings doesn't
             # run in the next.
             "disableAllHooks": True,
+            # Nor the skills and plugins its account has at claude.ai: a new
+            # user has none, and fetching them changes what runs start with.
+            "syncClaudeAiSkills": False,
+            "syncClaudeAiPlugins": False,
             "autoMemoryEnabled": True,
             "autoMemoryDirectory": memory,
             "permissions": {

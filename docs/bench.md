@@ -349,7 +349,7 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 **When a life is lost, stop.** A script that goes on after the first exit code 1 can end an honest round within the hour: on a free model's daily limit every life begun after it is lost too, and the fourth lost life ends the round. A life takes about 135 calls, so at 1,000 a day plan six or seven, and wait for the limit to turn.
 
-`weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it.
+`weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it. Its sync of the skills and plugins that an account has at claude.ai is off.
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
 

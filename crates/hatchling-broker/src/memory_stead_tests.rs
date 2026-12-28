@@ -316,14 +316,21 @@ fn forgetting_the_newer_one_loses_no_older_one() {
     assert_eq!(given(&config), BTreeSet::from([first, second]));
 }
 
-/// The page's forget fails somewhere. While the newer one is still there, what it
-/// took the place of isn't listed as forgotten. Once it's gone they are, as
-/// nothing else has them, unless they couldn't be read to be listed.
+/// The page's forget fails somewhere. Then the newer one is always still there,
+/// to be forgotten again, and what it took the place of isn't listed as
+/// forgotten (#803). Once it's gone they are, as nothing else has them, unless
+/// they couldn't be read to be listed.
 #[test]
-fn a_forget_that_fails_lists_the_older_ones_only_when_the_newer_is_gone() {
+fn a_forget_that_fails_leaves_the_newer_and_lists_no_older_one() {
     use hatchling_vault::fault::{Step, fail_from, fail_no_more};
-    let (mut there, mut gone) = (0, 0);
-    for step in [Step::Remove, Step::TempWrite, Step::Read] {
+    let mut there = 0;
+    for step in [
+        Step::Remove,
+        Step::TempWrite,
+        Step::Rename,
+        Step::DirSync,
+        Step::Read,
+    ] {
         for nth in 0.. {
             let (config, _scratch) = install(&format!("stead-forget-fails-{step:?}-{nth}"));
             let first = wishes(&config, OLDER, SAID, None, true);
@@ -340,20 +347,22 @@ fn a_forget_that_fails_lists_the_older_ones_only_when_the_newer_is_gone() {
                 assert_eq!(forgot, KeptResult::Failed);
                 assert!(listed.is_empty(), "none was forgotten: {step:?} {nth}");
                 there += 1;
-            } else if !hit || step != Step::Read {
-                let mut both = vec![first, second];
-                both.sort();
-                assert_eq!(listed, both, "each can be restored: {step:?} {nth}");
-                gone += usize::from(forgot == KeptResult::Failed);
+            } else {
+                assert_eq!(forgot, KeptResult::FORGOTTEN, "it's gone: {step:?} {nth}");
+                if !hit || step != Step::Read {
+                    let mut both = vec![first, second];
+                    both.sort();
+                    assert_eq!(listed, both, "each can be restored: {step:?} {nth}");
+                }
             }
             if !hit {
-                assert_eq!(forgot, KeptResult::FORGOTTEN);
+                assert!(!is_there);
                 break;
             }
             assert!(nth < 100, "it never ends");
         }
     }
-    assert!(there > 0 && gone > 0, "it failed before and after");
+    assert!(there > 0, "it failed with the memory there");
 }
 
 /// The page shows the day a wish was said, and none when that isn't known.

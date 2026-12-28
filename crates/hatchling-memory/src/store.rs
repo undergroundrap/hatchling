@@ -556,12 +556,18 @@ impl MemoryStore {
         self.index_held(space)
     }
 
-    /// The recall index `space` keeps, if it can be read and is of this
-    /// version: one of another is built again from the items.
+    /// The recall index `space` keeps, if it's whole and of this version. One
+    /// that's damaged or of another is none: it's built again from the items,
+    /// and keeps none of them from being removed.
     fn kept_index(&self, space: &Space) -> Result<Option<Vec<RecallEntry>>, Error> {
-        Ok(self
-            .backing
-            .get_index(space)?
+        let bytes = match self.backing.get_index(space) {
+            Err(Error::Corrupt) => {
+                tracing::warn!("a recall index is damaged: it's built again from the memories");
+                None
+            }
+            read => read?,
+        };
+        Ok(bytes
             .and_then(|bytes| serde_json::from_slice::<KeptIndex>(&bytes).ok())
             .filter(|kept| kept.version == INDEX_VERSION)
             .map(|kept| kept.entries))
@@ -620,6 +626,19 @@ impl MemoryStore {
         entries.retain(|kept| kept.id != *id);
         entries.extend(entry);
         self.put_index(space, &mut entries)
+    }
+
+    /// Names `entry` in the index of `space` again, if it isn't: its item
+    /// couldn't be removed after all.
+    fn name_again(&self, space: &Space, entry: RecallEntry) {
+        let id = entry.id.clone();
+        let kept = self.kept_index(space).ok().flatten().unwrap_or_default();
+        if kept.iter().any(|kept| kept.id == id) {
+            return;
+        }
+        if let Err(error) = self.reindex(space, &id, Some(entry)) {
+            tracing::error!(%error, memory_id = %id, "a memory not removed is out of the recall index");
+        }
     }
 
     /// What a run is given of the items carrying `tag` in `scopes`, at
@@ -861,7 +880,8 @@ impl MemoryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Io`] on failure.
+    /// Returns [`Error::Io`] on failure: the item is still there then, unless
+    /// the store failed at being asked for it again too.
     pub fn remove(
         &self,
         principal: &MemoryPrincipal,
@@ -870,14 +890,30 @@ impl MemoryStore {
     ) -> Result<bool, Error> {
         let space = Self::space(principal, scope);
         let _changing = changing();
+        // Out of the index first, as in `remove_as_read`: when it can't be
+        // written, the item is still there. No index kept, or a damaged one,
+        // there's nothing to take it out of: the next is built from what's
+        // there then, and so an item that can't be read is still removed.
+        let named = self
+            .kept_index(&space)?
+            .and_then(|entries| entries.into_iter().find(|entry| entry.id == *id));
+        if let Some(entry) = &named {
+            if let Err(error) = self.reindex(&space, id, None) {
+                // It may be written all the same.
+                self.name_again(&space, entry.clone());
+                return Err(error);
+            }
+        }
         let removed = match self.backing.remove(&space, id) {
             Ok(removed) => removed,
             Err(error) if gone_after(self.backing.as_ref(), &space, id, &error) => true,
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Some(entry) = named {
+                    self.name_again(&space, entry);
+                }
+                return Err(error);
+            }
         };
-        if removed {
-            self.reindex(&space, id, None)?;
-        }
         if removed {
             tracing::info!(memory_id = %id, "removed memory item");
         }
@@ -909,9 +945,12 @@ impl MemoryStore {
             return Ok(Rewrite::Changed);
         }
         // Out of the index first, as a recall's index lines are read from
-        // it: removed or not, it's never named there without its item, and
-        // an error says nothing was removed.
-        self.reindex(&space, id, None)?;
+        // it: removed or not, it's never named there without its item.
+        if let Err(error) = self.reindex(&space, id, None) {
+            // It may be written all the same.
+            self.name_again(&space, RecallEntry::of(&item));
+            return Err(error);
+        }
         match self.backing.remove(&space, id) {
             Ok(true) => {
                 tracing::info!(memory_id = %id, "removed memory item as read");
@@ -922,9 +961,7 @@ impl MemoryStore {
                 Ok(Rewrite::Done)
             }
             Err(error) => {
-                if let Err(index) = self.reindex(&space, id, Some(RecallEntry::of(&item))) {
-                    tracing::error!(error = %index, memory_id = %id, "a memory not removed is out of the recall index");
-                }
+                self.name_again(&space, RecallEntry::of(&item));
                 Err(error)
             }
         }
@@ -1106,7 +1143,13 @@ mod tests {
         /// Fails each remove after taking the item out.
         torn: std::sync::atomic::AtomicBool,
         /// Fails each remove before taking anything out.
-        refusing: std::sync::atomic::AtomicBool,
+        refusing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Fails each write of an index.
+        full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Fails the next write of an index after it's written.
+        late: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The index is damaged, until one is written.
+        damaged: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Backing for Counted {
@@ -1170,14 +1213,29 @@ mod tests {
             self.counts
                 .index_reads
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.damaged.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Corrupt);
+            }
             Ok(self.index.lock().unwrap().get(space.segments()).cloned())
         }
 
         fn put_index(&self, space: &Space, bytes: &[u8]) -> Result<(), Error> {
+            if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("full"),
+                });
+            }
             self.index
                 .lock()
                 .unwrap()
                 .insert(space.segments().to_vec(), bytes.to_vec());
+            self.damaged
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if self.late.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("late"),
+                });
+            }
             Ok(())
         }
     }
@@ -1267,6 +1325,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An index that can't be written: the remove fails with the item still
+    /// there, so whoever is told so can ask again (#803). One that isn't
+    /// there keeps no item, readable or not, from being removed.
+    #[test]
+    fn an_item_stays_when_the_index_cant_be_written() {
+        let root = test_root("full");
+        let backing = Counted::default();
+        let full = std::sync::Arc::clone(&backing.full);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-full");
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let recall = Tag::from_str("recall").unwrap();
+        let [a, b, c] = ["kept-a", "kept-b", "kept-c"].map(|raw| MemoryId::from_str(raw).unwrap());
+        for id in [&a, &b] {
+            let from = KeptRecord::agent_words(None, None, None, 1);
+            let tags = std::slice::from_ref(&recall);
+            store
+                .keep(&p, &MemoryScope::User, id, "x", tags, from)
+                .unwrap();
+        }
+        let named = || {
+            let entries = store.index_of(&space).unwrap();
+            entries
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        full.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(store.remove(&p, &MemoryScope::User, &a).is_err());
+        assert!(
+            store
+                .recall(&p, &MemoryScope::User, &a, 5)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(named(), [a.clone(), b.clone()]);
+        // Nothing of it in the index, there's none to write.
+        assert!(!store.remove(&p, &MemoryScope::User, &c).unwrap());
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(store.remove(&p, &MemoryScope::User, &a).unwrap());
+        assert_eq!(named(), std::slice::from_ref(&b));
+        // An index of no known version, and an item that can't be read.
+        store.backing.put_index(&space, b"{}").unwrap();
+        store.backing.put(&space, &c, b"not an item").unwrap();
+        assert!(store.remove(&p, &MemoryScope::User, &c).unwrap());
+        assert_eq!(named(), [b]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A backing that fails before taking an item out: neither remove says
     /// it's removed, and it's kept, and named in the index, as it was.
     #[test]
@@ -1317,6 +1424,78 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Keeps "x" under each of `ids`, for recall.
+    fn keep_each(store: &MemoryStore, p: &MemoryPrincipal, ids: &[&MemoryId]) {
+        let recall = Tag::from_str("recall").unwrap();
+        for id in ids {
+            let from = KeptRecord::agent_words(None, None, None, 1);
+            let tags = std::slice::from_ref(&recall);
+            store
+                .keep(p, &MemoryScope::User, id, "x", tags, from)
+                .unwrap();
+        }
+    }
+
+    /// The ids the index names of what `p` has for every run.
+    fn named_in(store: &MemoryStore, p: &MemoryPrincipal) -> Vec<MemoryId> {
+        let space = MemoryStore::space(p, &MemoryScope::User);
+        let entries = store.index_of(&space).unwrap();
+        entries.into_iter().map(|entry| entry.id).collect()
+    }
+
+    /// One that couldn't be removed is named in the index again at once:
+    /// whether the store failed on the item, or on the index after writing it.
+    #[test]
+    fn an_item_that_couldnt_be_removed_is_named_in_the_index_again() {
+        let root = test_root("named-again");
+        let backing = Counted::default();
+        let refusing = std::sync::Arc::clone(&backing.refusing);
+        let late = std::sync::Arc::clone(&backing.late);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-named-again");
+        let [a, b] = ["kept-a", "kept-b"].map(|raw| MemoryId::from_str(raw).unwrap());
+        keep_each(&store, &p, &[&a, &b]);
+        let user = MemoryScope::User;
+        let item = store.recall(&p, &user, &a, 5).unwrap().unwrap();
+        for fails in [&refusing, &late] {
+            fails.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(store.remove(&p, &user, &a).is_err());
+            assert_eq!(named_in(&store, &p), [a.clone(), b.clone()]);
+            fails.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(store.remove_as_read(&p, &user, &item).is_err());
+            assert_eq!(named_in(&store, &p), [a.clone(), b.clone()]);
+            fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        assert!(store.remove(&p, &user, &a).unwrap());
+        assert_eq!(named_in(&store, &p), [b]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A damaged index keeps nothing from being removed, kept or found: it's
+    /// built again from the items.
+    #[test]
+    fn a_damaged_index_is_built_again() {
+        let root = test_root("damaged");
+        let backing = Counted::default();
+        let damaged = std::sync::Arc::clone(&backing.damaged);
+        let full = std::sync::Arc::clone(&backing.full);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-damaged");
+        let ids = ["kept-a", "kept-b", "kept-c"].map(|raw| MemoryId::from_str(raw).unwrap());
+        let [a, b, c] = &ids;
+        keep_each(&store, &p, &[a, b]);
+        damaged.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Nor when no other can be written in its place.
+        full.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(store.remove(&p, &MemoryScope::User, a).unwrap());
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(named_in(&store, &p), std::slice::from_ref(b));
+        damaged.store(true, std::sync::atomic::Ordering::SeqCst);
+        keep_each(&store, &p, &[c]);
+        assert_eq!(named_in(&store, &p), [b.clone(), c.clone()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
