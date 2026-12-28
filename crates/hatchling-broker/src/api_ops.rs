@@ -8530,7 +8530,7 @@ mod tests {
             bytes: 11,
             holds_secret: false,
         };
-        assert!(file.message_id.starts_with("file-"), "{file:?}");
+        assert!(file.message_id.starts_with("file-"));
         assert_eq!(
             placed,
             UiActionResult::FileInPlaced {
