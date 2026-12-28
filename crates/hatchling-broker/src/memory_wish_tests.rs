@@ -1078,18 +1078,34 @@ fn beside_a_correction(
     text: &str,
     corrected: (&str, &str),
     wish: &str,
+    known: (Option<&str>, usize),
+) -> Vec<Verdict> {
+    beside_one(text, corrected, &found(10, wish), known, |_| ())
+}
+
+/// [`beside_a_correction`], with the wish as the run found it, and the record
+/// of the memory as `is` makes it.
+fn beside_one(
+    text: &str,
+    corrected: (&str, &str),
+    wish: &Found,
     (approved, left): (Option<&str>, usize),
+    is: fn(&mut KeptRecord),
 ) -> Vec<Verdict> {
     let mut said = said(&[text]);
     let mut record = KeptRecord::automatic(None, None, 100);
     record.why = Some(String::from("They said so."));
     record.how_to_apply = Some(String::from("In what it writes."));
-    let dollars = guidance("The owner wants prices in dollars.", record);
+    is(&mut record);
     let handle = "memory:user/kept-1";
-    said.given.memories.insert(
-        handle.parse().unwrap(),
-        (String::from("user/kept-1"), dollars),
-    );
+    // Two of a kind, so that one can be taken for the other.
+    for id in ["user/kept-1", "user/kept-2"] {
+        let dollars = guidance("The owner wants prices in dollars.", record.clone());
+        said.given.memories.insert(
+            format!("memory:{id}").parse().unwrap(),
+            (id.to_owned(), dollars),
+        );
+    }
     said.wishes.guidance = Some(approved.map(approved_guidance).into_iter().collect());
     let facts = Facts {
         tainted: false,
@@ -1109,7 +1125,8 @@ fn beside_a_correction(
         outside_only: Vec::new(),
         no_change: false,
     };
-    let judged = crate::memory_loop::judge(checked, &[found(10, wish)], &said.snapshot, &facts);
+    let judged =
+        crate::memory_loop::judge(checked, std::slice::from_ref(wish), &said.snapshot, &facts);
     judged.into_iter().map(|each| each.verdict).collect()
 }
 
@@ -1138,6 +1155,248 @@ fn a_correction_waits_with_the_wish_of_its_message() {
     let judged = beside_a_correction(&text(good), unsaid, good, (None, 20));
     let contested = Verdict::Wait(Waits::Contested);
     assert_eq!(judged, [Verdict::Drop(Dropped::Unsupported), contested]);
+}
+
+/// "From today on" may start a wish and not a correction. A run that says one
+/// thing as both has the wish stand: it isn't put to the owner for the
+/// correction's wording.
+#[test]
+fn a_wish_said_as_a_correction_too_stands_by_itself() {
+    let wish = "From today on, always write prices in euros.";
+    let older = |id: &str| Found {
+        replaces: Some(format!("memory:user/{id}").parse().unwrap()),
+        ..found(10, wish)
+    };
+    let a_wish: fn(&mut KeptRecord) = |record| record.said_at_secs = Some(1_794_000_000);
+    let of = |words, found: &Found, known| beside_one(wish, (words, wish), found, known, a_wish);
+    let kept = Verdict::Drop(Dropped::AlreadyKept);
+    let unfit = Verdict::Drop(Dropped::Unfit);
+    let contested = Verdict::Wait(Waits::Contested);
+    let first = older("kept-1");
+    assert_eq!(of(wish, &first, (None, 20)), [kept, Verdict::Apply]);
+    // It's still held to all that a wish is.
+    let sign = Some("Never write prices with the sign.");
+    let against = Verdict::Wait(Waits::AgainstGuidance);
+    assert_eq!(of(wish, &first, (sign, 20)), [kept, against]);
+    let full = Verdict::Wait(Waits::DayFull);
+    assert_eq!(of(wish, &first, (None, 0)), [kept, full]);
+    // In the place of another memory, or of none, or in other words, it isn't
+    // the same thing.
+    for other in [older("kept-2"), found(10, wish)] {
+        assert_eq!(of(wish, &other, (None, 20)), [unfit, contested]);
+    }
+    let reworded = "From today on, always write prices.";
+    assert_eq!(of(reworded, &first, (None, 20)), [unfit, contested]);
+    // Nor is one that's dropped for more than its wording.
+    let text = format!("Thanks. {wish}");
+    let judged = beside_one(&text, (wish, "Thanks."), &first, (None, 20), a_wish);
+    assert_eq!(judged, [Verdict::Drop(Dropped::Unsupported), contested]);
+}
+
+/// A wish that's dropped too stands for nothing: what else the run would keep
+/// of its message waits, another wish as well, as beside any correction that's
+/// dropped (#852).
+#[test]
+fn a_dropped_wish_leaves_its_message_contested() {
+    let (likes, wish) = (
+        "I like euros for prices.",
+        "From today on, always write prices in euros.",
+    );
+    let totals = "Always show the total at the top.";
+    let mut said = said(&[&format!("{likes} {wish} {totals}")]);
+    let mut record = KeptRecord::automatic(None, None, 100);
+    record.said_at_secs = Some(1_794_000_000);
+    said.given.memories.insert(
+        "memory:user/kept-1".parse().unwrap(),
+        (
+            String::from("user/kept-1"),
+            guidance("Always write prices in dollars.", record),
+        ),
+    );
+    let cites = |quote: &str| {
+        vec![Cited {
+            handle: String::from("message:chat/10-owner"),
+            quote: Some(quote.to_owned()),
+        }]
+    };
+    let found = Found {
+        replaces: Some("memory:user/kept-1".parse().unwrap()),
+        ..found(10, wish)
+    };
+    let wishes = [found, self::found(10, totals)];
+    let judged = |refused: &dyn Fn(&Checked) -> bool| -> Vec<Verdict> {
+        let checked = hatchling_core::seat::Checked {
+            grounded: vec![
+                LoopClaim::Correct {
+                    memory: String::from("memory:user/kept-1"),
+                    words: wish.to_owned(),
+                    cites: cites(wish),
+                },
+                LoopClaim::Keep {
+                    words: String::from("The owner has a liking for euros."),
+                    kind: Kind::Owner,
+                    why: None,
+                    how_to_apply: None,
+                    cites: cites(likes),
+                },
+            ],
+            outside_only: Vec::new(),
+            no_change: false,
+        };
+        let facts = Facts {
+            tainted: false,
+            refused,
+            ..said.facts()
+        };
+        let judged = crate::memory_loop::judge(checked, &wishes, &said.snapshot, &facts);
+        judged.into_iter().map(|each| each.verdict).collect()
+    };
+    let kept = Verdict::Drop(Dropped::AlreadyKept);
+    let all = [kept, Verdict::Apply, Verdict::Apply, Verdict::Apply];
+    assert_eq!(judged(&not_refused), all);
+    assert_eq!(
+        judged(&|checked: &Checked| checked.content == wish),
+        [
+            Verdict::Drop(Dropped::Unfit),
+            Verdict::Drop(Dropped::Refused),
+            Verdict::Wait(Waits::Contested),
+            Verdict::Wait(Waits::Contested)
+        ]
+    );
+}
+
+/// A wish said in two messages is kept once, as the first says it. The second,
+/// which says what it takes the place of, may be dropped with that: its message
+/// stays contested.
+#[test]
+fn a_wish_said_twice_leaves_its_correction_contested() {
+    let wish = "From today on, always write prices in euros.";
+    let totals = "Always show the total at the top.";
+    let mut said = said(&[wish, &format!("{wish} {totals}")]);
+    let mut record = KeptRecord::automatic(None, None, 100);
+    record.said_at_secs = Some(1_794_000_000);
+    said.given.memories.insert(
+        "memory:user/kept-1".parse().unwrap(),
+        (
+            String::from("user/kept-1"),
+            guidance("Always write prices in dollars.", record),
+        ),
+    );
+    let checked = hatchling_core::seat::Checked {
+        grounded: vec![LoopClaim::Correct {
+            memory: String::from("memory:user/kept-1"),
+            words: wish.to_owned(),
+            cites: vec![Cited {
+                handle: String::from("message:chat/11-owner"),
+                quote: Some(wish.to_owned()),
+            }],
+        }],
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let second = Found {
+        replaces: Some("memory:user/kept-1".parse().unwrap()),
+        ..found(11, wish)
+    };
+    let wishes = [found(10, wish), second, found(11, totals)];
+    let judged = crate::memory_loop::judge(checked, &wishes, &said.snapshot, &said.facts());
+    let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
+    assert_eq!(
+        verdicts,
+        [
+            Verdict::Drop(Dropped::Unfit),
+            Verdict::Apply,
+            Verdict::Drop(Dropped::SaidTwice),
+            Verdict::Wait(Waits::Contested)
+        ]
+    );
+}
+
+/// What the run changes some other way as well may be gone when the wish would
+/// take its place: then the correction's message stays contested.
+#[test]
+fn a_wish_for_a_memory_that_is_merged_too_waits() {
+    let wish = "From today on, always write prices in euros.";
+    let older = |id: &str| format!("memory:user/{id}");
+    let cites = || {
+        vec![Cited {
+            handle: String::from("message:chat/10-owner"),
+            quote: Some(wish.to_owned()),
+        }]
+    };
+    let last = |merged: Vec<LoopClaim>, others: Vec<Found>| {
+        let mut said = said(&[wish]);
+        for id in ["kept-1", "kept-2"] {
+            let mut record = KeptRecord::automatic(None, None, 100);
+            record.said_at_secs = Some(1_794_000_000);
+            said.given.memories.insert(
+                older(id).parse().unwrap(),
+                (
+                    format!("user/{id}"),
+                    guidance("Always write prices in dollars.", record),
+                ),
+            );
+        }
+        let its_correction = LoopClaim::Correct {
+            memory: older("kept-1"),
+            words: wish.to_owned(),
+            cites: cites(),
+        };
+        let checked = hatchling_core::seat::Checked {
+            grounded: merged.into_iter().chain([its_correction]).collect(),
+            outside_only: Vec::new(),
+            no_change: false,
+        };
+        let its_wish = Found {
+            replaces: Some(older("kept-1").parse().unwrap()),
+            ..found(10, wish)
+        };
+        let wishes: Vec<Found> = others.into_iter().chain([its_wish]).collect();
+        let judged = crate::memory_loop::judge(checked, &wishes, &said.snapshot, &said.facts());
+        judged.last().map(|each| each.verdict)
+    };
+    let merge = LoopClaim::Merge {
+        memories: vec![older("kept-1"), older("kept-2")],
+        keep: older("kept-2"),
+        cites: cites(),
+    };
+    let another = Found {
+        replaces: Some(older("kept-1").parse().unwrap()),
+        ..found(10, "From today on, write prices small.")
+    };
+    let waits = Some(Verdict::Wait(Waits::Contested));
+    assert_eq!(last(Vec::new(), Vec::new()), Some(Verdict::Apply));
+    assert_eq!(last(vec![merge], Vec::new()), waits);
+    assert_eq!(last(Vec::new(), vec![another]), waits);
+}
+
+/// Kept unasked, the wish of [`a_wish_said_as_a_correction_too_stands_by_itself`]
+/// would sit beside what it goes against (#852) when it may not take its place:
+/// words of the agent's own, what the owner confirmed, one they weren't told of.
+#[test]
+fn a_wish_that_may_not_replace_still_waits_for_its_correction() {
+    let wish = "From today on, always write prices in euros.";
+    let found = Found {
+        replaces: Some("memory:user/kept-1".parse().unwrap()),
+        ..found(10, wish)
+    };
+    let confirmed: fn(&mut KeptRecord) = |record| {
+        record.said_at_secs = Some(1_794_000_000);
+        record.confirmed_at_secs = record.kept_at_secs + 1;
+    };
+    let untold: fn(&mut KeptRecord) = |record| {
+        record.said_at_secs = Some(1_794_000_000);
+        record.untold = true;
+    };
+    for is in [|_: &mut KeptRecord| (), confirmed, untold] {
+        assert_eq!(
+            beside_one(wish, (wish, wish), &found, (None, 20), is),
+            [
+                Verdict::Drop(Dropped::Unfit),
+                Verdict::Wait(Waits::Contested)
+            ]
+        );
+    }
 }
 
 /// A wish is shown by where it stands, as in a log, never by what it says.

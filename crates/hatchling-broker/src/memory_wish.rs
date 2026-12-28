@@ -630,6 +630,17 @@ fn said_at(found: &Found, number: Option<u64>, sent: &Sent) -> u64 {
         .unwrap_or_default()
 }
 
+/// Whether `found` isn't dropped, and kept without asking may take the place of
+/// the memory the run says it does ([`crate::memory_stead::may_replace`]).
+pub(crate) fn may_take_its_place(found: &Found, facts: &Facts<'_>) -> bool {
+    let older = found.replaces.as_ref();
+    let said = said_at(found, exchange_of(&found.message), &facts.wishes.sent);
+    older
+        .and_then(|older| facts.given.memories.get(older))
+        .is_some_and(|(_, older)| crate::memory_stead::may_replace(older, &found.words, said))
+        && proposed(found, facts).is_ok()
+}
+
 /// What keeping `found` would keep, and whether it names a day.
 fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped> {
     // A question isn't a wish, whatever it's taken for.

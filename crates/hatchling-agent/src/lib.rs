@@ -49,6 +49,7 @@ mod test_socket;
 pub mod tools;
 pub mod try_breaks;
 pub mod unrun;
+pub mod unsearched;
 pub mod weaker_tests;
 pub mod web;
 
