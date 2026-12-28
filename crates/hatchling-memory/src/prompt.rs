@@ -1231,7 +1231,7 @@ auto
                 "item 1 ({} bytes; the owner's guidance on how to work; kept 2026-11-26, approved by the owner; id test-item):\n{body}\n",
                 body.len()
             )),
-            "{block}"
+            "guidance isn't told as it was kept"
         );
         for (kind, words) in [
             (crate::MemoryKind::Owner, "about the owner; kept"),
@@ -1246,7 +1246,7 @@ auto
             let block = render_recalled_block(&[one]);
             assert!(
                 block.contains(&format!("item 1 (1 bytes; {words} 1970-01-01")),
-                "{block}"
+                "it isn't said to be {words}"
             );
         }
         // Its reasons can't break out of the block either.

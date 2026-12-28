@@ -548,12 +548,12 @@ fn words_kept_already_beside_a_damaged_memory_are_kept_once() {
         told(&bus).last().map(String::as_str),
         Some("Already remembered: “They live in Bath.” It's kept once.")
     );
-    assert_eq!(readable(&config), [words]);
+    assert_eq!(words_that_open(&config), [words]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What the memories that can be read say.
-fn readable(config: &Config) -> Vec<String> {
+fn words_that_open(config: &Config) -> Vec<String> {
     let (principal, store) = crate::memory_keep::open(config).unwrap();
     let tag = RECALL_TAG.parse().unwrap();
     let asked = (&principal, &[MemoryScope::User][..]);
@@ -585,7 +585,7 @@ fn a_store_that_cant_be_opened_has_nothing_kept_already() {
         "{told:?}"
     );
     config.memory.root = root;
-    assert_eq!(readable(&config), [words]);
+    assert_eq!(words_that_open(&config), [words]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -610,7 +610,7 @@ fn words_kept_already_say_they_couldnt_replace_a_damaged_memory() {
             "Already remembered: “They moved to Leeds.” It couldn't be put in place of what it corrects, so the agent may still be given that too. The broker's log says why."
         )
     );
-    assert_eq!(readable(&config), ["They moved to Leeds."]);
+    assert_eq!(words_that_open(&config), ["They moved to Leeds."]);
     assert!(!crate::memory_keep::is_gone(&config, bath));
     let _ = std::fs::remove_dir_all(&dir);
 }
