@@ -6805,6 +6805,35 @@ mod run_record_tests {
         );
     }
 
+    /// What a run asks while it runs is answered. What it asks once it's
+    /// over, for a held secret it sent or its owner's Stop, is refused unread.
+    #[test]
+    fn what_a_run_asks_once_its_over_is_refused_unread() {
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let hits: [fn(&HeldHit); 2] = [
+            |hit| hit.record(hatchling_scheduler::SentTo::Website),
+            HeldHit::stop,
+        ];
+        for (run, ends) in ["run-over-for-a-secret", "run-over-by-its-owner"]
+            .into_iter()
+            .zip(hits)
+        {
+            let dir = crate::api_auth::tests::scratch(run);
+            let config = chat_run_config(&dir.0);
+            let hit = HeldHit::default();
+            with_session((&config, &key, &hub), run, &hit, |agent| {
+                let op = SessionRequest::Skill(hatchling_core::SkillOp::List);
+                let asked = serde_json::to_vec(&op).unwrap();
+                write_frame(agent, &asked).unwrap();
+                assert!(matches!(read_frame_or_eof(agent), Ok(Some(_))), "{run}");
+                ends(&hit);
+                write_frame(agent, &asked).unwrap();
+                assert!(matches!(read_frame_or_eof(agent), Ok(None)), "{run}");
+            });
+        }
+    }
+
     /// No session op writes the journal (WO-053): an op of every kind, sent
     /// by a run, leaves in its record the effect it had and nothing else.
     /// Here none of them does anything, so what's left is at most that the
