@@ -211,7 +211,7 @@ fn the_report_says_what_waits_for_another_server() {
     };
     crate::memory_apply::keep_state(&config.scheduler, &key, &all).unwrap();
     let kept = crate::conversation_store::said::Said::of(&config, &key).unwrap();
-    kept.forget_what_says(|_| false, &|said| said.contains("Rook"), &|_| true)
+    kept.forget_what_says(|_| false, |said| said.contains("Rook"), &|_| true)
         .unwrap();
     assert_eq!(said(&config, &KeptOp::Loop), (Some(1), hosted(), false));
     // Only one of the install's servers may be given more.

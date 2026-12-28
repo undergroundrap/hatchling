@@ -507,6 +507,55 @@ fn an_answer_that_cant_be_kept_is_told_of_in_its_own_chat() {
     assert_eq!(said_where(&bus), told);
 }
 
+/// An answer in a side chat that isn't kept, as from where on its runs are
+/// given it can't be noted, is told of there as any other is, and so is that
+/// they're kept again.
+#[test]
+fn an_answer_whose_place_cant_be_noted_is_told_of_as_not_kept() {
+    use conversation_store::{KEPT_AGAIN, UNKEPT_ANSWER};
+    const T0: i64 = 1_798_034_700;
+    let (config, _scratch, key) = kept("sides-unnoted");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let echoes = Echoes::from(0x1494_7000);
+    let mut broker = Broker::started(&config, &key);
+    let one = broker.open("one");
+    let mut turns = |sent: &str, at: i64| {
+        if !sent.is_empty() {
+            sends(&one.hub, sent);
+        }
+        let now = Timestamp::from_second(T0 + at).unwrap();
+        while broker.turn_at(&echoes, now) != Step::Idle {}
+        let kept = broker.store(Some(&one.id)).resume().unwrap().exchanges;
+        kept.len()
+    };
+    let told = |said: &[&str]| {
+        let said = said.iter().map(|text| (one.id.clone(), (*text).to_owned()));
+        said_where(&bus) == said.collect::<Vec<_>>()
+    };
+    assert_eq!(turns("The hall is free.", 0), 1);
+    assert!(told(&[]));
+    // A folder in its place: it's neither read nor written.
+    let dir = std::fs::read_dir(&config.scheduler.conversation).unwrap();
+    let mut noted = dir.map(|entry| entry.unwrap().path()).filter(|path| {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        name.ends_with("given-from")
+    });
+    let noted = noted.next().unwrap();
+    let was = std::fs::read(&noted).unwrap();
+    std::fs::remove_file(&noted).unwrap();
+    std::fs::create_dir(&noted).unwrap();
+    assert_eq!(turns("The car is a Fiat.", 1), 1, "it isn't kept");
+    assert!(told(&[UNKEPT_ANSWER]));
+    std::fs::remove_dir(&noted).unwrap();
+    std::fs::write(&noted, was).unwrap();
+    assert!(turns("The dentist is on Friday.", 2) > 1);
+    turns("", 3_601);
+    assert!(told(&[UNKEPT_ANSWER]), "too soon");
+    turns("", 3_602);
+    assert!(told(&[UNKEPT_ANSWER, KEPT_AGAIN]));
+}
+
 /// A run cut short is its own chat's at the next start, and what waited is
 /// too: the next run there is given what it did, and no other chat's is.
 #[test]

@@ -597,8 +597,9 @@ impl ConversationStore<'_> {
         Ok(number)
     }
 
-    /// What no app was sent yet. One that can't be read is let go, and
-    /// counted as lost, until an app was sent the notice that says so.
+    /// What no app was sent yet. One that never will read is let go, and
+    /// counted as lost, until an app was sent the notice that says so. One
+    /// that can't be read now stays, for the next time.
     ///
     /// # Errors
     ///
@@ -613,17 +614,21 @@ impl ConversationStore<'_> {
             told: Vec::new(),
         };
         list.kept.retain(|(number, slot)| {
-            let read = Self::read_whole(&vault, &entry(*slot))
-                .and_then(|said| said.ok_or_else(|| String::from("its entry isn't there")));
+            let read = Self::read_json(&vault, &entry(*slot))
+                .map(|said| said.unwrap_or_else(|| Err(String::from("its entry isn't there"))));
             match read {
-                Ok(said) => {
+                Ok(Ok(said)) => {
                     unseen.said.push((*number, said));
                     true
                 }
-                Err(error) => {
-                    tracing::warn!(%error, number, "a message no app was sent can't be read");
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, number, "a message no app was sent never will read: it's let go");
                     unseen.lost = unseen.lost.saturating_add(1);
                     false
+                }
+                Err(error) => {
+                    tracing::warn!(%error, number, "a message no app was sent can't be read now");
+                    true
                 }
             }
         });
@@ -635,7 +640,7 @@ impl ConversationStore<'_> {
                 tracing::warn!(%error, "what's lost of what no app was sent can't be noted");
             }
         }
-        let numbers: Vec<u64> = unseen.said.iter().map(|(number, _)| *number).collect();
+        let numbers: Vec<u64> = list.kept.iter().map(|(number, _)| *number).collect();
         unseen.told = Self::told_before(&vault, &numbers, Timestamp::now())
             .inspect_err(|error| tracing::warn!(%error, "what an app was sent can't be read"))
             .unwrap_or_default();

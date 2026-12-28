@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Whose run it is: where the conversation store is, and which of its chats
 /// ([`super::said::MAIN`] for the main one), since each answers by itself.
@@ -31,8 +31,11 @@ impl At {
 /// message at a time.
 static AT_WORK: Mutex<BTreeMap<At, Run>> = Mutex::new(BTreeMap::new());
 
+/// Whether a text says a memory the owner forgot.
+pub(super) type Says = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A run at work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(super) struct Run {
     /// Its token (`run-…`).
     pub(super) id: String,
@@ -41,6 +44,9 @@ pub(super) struct Run {
     pub(super) untold: bool,
     /// Whether all the owner wrote was to go since it began.
     pub(super) deleted: bool,
+    /// What the owner forgot since it began. It may have been given that, and
+    /// what it answers is known only as its exchange is kept.
+    forgotten: Vec<Says>,
 }
 
 impl Run {
@@ -49,7 +55,13 @@ impl Run {
             id: id.to_owned(),
             untold: false,
             deleted: false,
+            forgotten: Vec::new(),
         }
+    }
+
+    /// Whether `text` says something the owner forgot since it began.
+    pub(super) fn says_forgotten(&self, text: &str) -> bool {
+        self.forgotten.iter().any(|says| says(text))
     }
 }
 
@@ -87,6 +99,13 @@ pub(super) fn untold(at: &At, run: &str) {
 pub(super) fn all_deleted(at: &At) {
     if let Some(at_work) = runs().get_mut(at) {
         at_work.deleted = true;
+    }
+}
+
+/// The owner forgot a memory, which `says` tells of a text.
+pub(super) fn forgets(at: &At, says: &Says) {
+    if let Some(at_work) = runs().get_mut(at) {
+        at_work.forgotten.push(Arc::clone(says));
     }
 }
 
