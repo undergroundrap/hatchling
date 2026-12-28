@@ -697,6 +697,22 @@ fn whats_set_aside_is_given_to_no_run_and_that_is_said_once() {
     assert!(!store.sets_said_aside().unwrap(), "neither could be");
 }
 
+/// Of what no app was sent yet, a schedule's answer counts as one a run could
+/// have been given, and a notice of Hatchling's own doesn't.
+#[test]
+fn an_answer_not_sent_yet_counts_and_a_notice_doesnt() {
+    for (notice, counts) in [(false, true), (true, false)] {
+        let (dir, key) = fresh(&format!("aside-unseen-{notice}"));
+        let store = ConversationStore::at(&dir.0, &key);
+        let said = Said {
+            notice,
+            ..answer("rain", 7)
+        };
+        store.hold_unseen(&said).unwrap();
+        assert_eq!(store.sets_said_aside().unwrap(), counts);
+    }
+}
+
 /// How many entries of those told are on the disk, by their names, whichever
 /// slots there are.
 fn told_files(dir: &std::path::Path) -> usize {
