@@ -291,10 +291,16 @@ class FileTests(unittest.TestCase):
         card = self.page.locator('#waiting-file-1-in-library')
         expect(card).to_be_focused()
         self.assertLessEqual(self.page.evaluate('() => document.documentElement.scrollWidth'), 375)
-        for press in card.locator('.file-answers button').all():
-            box = press.bounding_box()
-            self.assertGreaterEqual(box['x'], 0)
-            self.assertLessEqual(box['x'] + box['width'], 375)
+        # All at once: the page may be drawn anew between two questions, and a button of the old one has no place.
+        places = self.page.evaluate("""() => [...document.querySelectorAll('#waiting-file-1-in-library .file-answers button')].map(button => {
+            const { left, right, width } = button.getBoundingClientRect();
+            return { left, right, width };
+        })""")
+        self.assertGreater(len(places), 0)
+        for place in places:
+            self.assertGreater(place['width'], 0)
+            self.assertGreaterEqual(place['left'], 0)
+            self.assertLessEqual(place['right'], 375)
         self.answer(card, 'Give it to the agent: waits.txt')
         expect(card).to_have_count(0)
         expect(self.page.locator('[data-inbox="0009-waits.txt"]')).to_be_visible()
