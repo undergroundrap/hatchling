@@ -44,6 +44,13 @@ const LOOP_NOW = {
 } as const;
 /** After "Tidy now", how often the report is asked for again, in milliseconds, and how many times: ten minutes. The broker tells of no run that kept nothing. */
 const LOOK_EVERY = 20000, MOST_LOOKS = 30;
+/** What's told, to who hears the page, when "Tidy now" is no longer waited for and no run has ended (#1539). */
+const NOT_TIDIED_YET = 'There’s no news of your memory being tidied yet. Open the Memory page again later to see.';
+/** Whether `report` is of a later try of the memory loop than `last` is: one that applied, or one that came to nothing (#1539). While a run goes, the broker may say an older one came to nothing: that isn't what's waited for. */
+function isOfALaterTry(report: LoopReport, last: LoopReport): boolean {
+    const failed = report.failed ?? null;
+    return report.last_run !== last.last_run || (failed !== null && failed.at > (last.failed?.at ?? 0));
+}
 /** How long ago `then` was, at `now`, both Unix seconds: "2 hours ago". */
 export function since(then: number, now: number): string {
     const secs = Math.max(0, now - then);
@@ -88,6 +95,35 @@ function passedOver(report: LoopReport): string {
     const count = (n: number): string => n === 1 ? '1 message' : `${n} messages`;
     return `${again === 0 ? '' : ` It passed over ${count(again)}, and reads ${again === 1 ? 'it' : 'them'} once more the next night.`}${unanswered === 0 ? '' : ` It passed over ${count(unanswered)} twice, and doesn’t read ${unanswered === 1 ? 'it' : 'them'} again.`}${pasted === 0 ? '' : ` ${pasted === 1 ? '1 message was' : `${pasted} messages were`} long, or in three or more parts, so ${pasted === 1 ? 'it' : 'they'} may be pasted text, and ${pasted === 1 ? 'wasn’t' : 'weren’t'} read as your own words.`}`;
 }
+/** Why the memory loop's last try came to nothing (#1539), in the page's words, by the broker's word for it. One that isn't here, of a later version say, is said without a reason. */
+const NOTHING_CAME: ReadonlyMap<string, string> = new Map([
+    ['stopped', 'it broke off before it was done'],
+    ['unfinished', 'it ended without handing anything back'],
+    ['refused', 'what came of it didn’t pass Hatchling’s checks, so none of it was used'],
+    ['unreadable', 'Hatchling couldn’t read what it needed for it'],
+    ['not_started', 'it couldn’t be started'],
+    ['not_kept', 'what it found couldn’t be kept'],
+    ['too_small', 'the model in use then couldn’t take in enough at once for it'],
+    ['key_refused', 'the model’s provider refused Hatchling’s key'],
+    ['calls_used_up', 'the model’s calls were used up'],
+    ['interrupted', 'Hatchling was stopped in the middle of it'],
+]);
+/** When the memory loop is tried again, in the page's words, by the broker's word for it. */
+const TRIED_AGAIN: ReadonlyMap<string, string> = new Map([
+    ['after_next_chat', 'It’s tried again an hour after you next chat.'],
+    ['after_last_chat', 'It’s tried again an hour after your last chat.'],
+    ['soon', 'It’s tried again as soon as it can be.'],
+]);
+/** That the memory loop's last try came to nothing, when, why and when it's tried again (#1539), as far as each is known: null when it didn't. */
+export function nothingCameSaid(report: LoopReport, now: number): string | null {
+    const failed = report.failed ?? null;
+    if (failed === null)
+        return null;
+    const why = NOTHING_CAME.get(failed.why), again = TRIED_AGAIN.get(failed.again ?? '');
+    // What the runs before it left of a night was still to be read.
+    const which = report.more === true ? 'The try at the rest' : 'The last try';
+    return `${which} came to nothing, ${since(failed.at, now)}${why === undefined ? '' : `: ${why}`}.${again === undefined ? '' : ` ${again}`}`;
+}
 /**
  * What the memory loop last did, in the page's words (WO-058): "Tidied 2
  * hours ago: merged 2, corrected 1." Only its counts, never what it read.
@@ -95,6 +131,9 @@ function passedOver(report: LoopReport): string {
 export function loopSaid(report: LoopReport, now: number): string {
     const lead = report.on ? '' : 'The memory loop is off. ';
     const last = report.last_run ?? null;
+    // It has run, and never yet done anything (#1539).
+    if (last === null && (report.failed ?? null) !== null)
+        return `${lead}Your memory hasn’t been tidied yet.`;
     if (last === null)
         return report.on ? 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.' : `${lead}It hasn’t run yet.`;
     const parts = [
@@ -460,7 +499,7 @@ export class LiveMemory implements MemoryDetailsPort {
         const name = serverNamed(server);
         return { ok: true, message: on ? `${name} may be given all your messages now: by the memory loop, and when the agent searches what you’ve said.` : `${name} is given only the messages you sent it: by the memory loop, and when the agent searches what you’ve said.` };
     }
-    async runLoop(): Promise<CommandResult> {
+    async runLoop(ended: (words: string) => void): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'run_loop' });
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
@@ -471,25 +510,33 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#presses++;
         if (!outcome.report.on)
             return { ok: false, message: LOOP_NOW.off };
-        this.#lookAgain(this.#presses, outcome.report.last_run, MOST_LOOKS);
+        this.#lookAgain({ press: this.#presses, ended }, outcome.report, MOST_LOOKS);
         return { ok: true, message: LOOP_NOW.on };
     }
-    /** Asks for the report, `left` times at most, until it's of a later run than `last` that read everything: the page the owner pressed on says what that did, and shows what's kept now. One that left something is followed by another. */
-    #lookAgain(press: number, last: LoopReport['last_run'], left: number): void {
+    /** Asks for the report, `left` times at most, until it's of a later try than `last`'s that read everything: the page the owner pressed on says what that did, or that it came to nothing (#1539), and shows what's kept now. One that left something is followed by another, and so is a failed one that's tried again at once. Then `ended` is told how it did, once: by `seen`, the last such report, or that none came. */
+    #lookAgain(by: {
+        readonly press: number;
+        readonly ended: (words: string) => void;
+    }, last: LoopReport, left: number, seen?: LoopReport): void {
         setTimeout(() => {
-            if (press !== this.#presses)
+            if (by.press !== this.#presses)
                 return;
             void this.#ask({ op: 'loop' }).then(outcome => {
-                if (press !== this.#presses)
+                if (by.press !== this.#presses)
                     return;
-                const report = outcome?.result === 'loop' && outcome.report.last_run !== last ? outcome.report : undefined;
+                const report = outcome?.result === 'loop' && isOfALaterTry(outcome.report, last) ? outcome.report : undefined;
                 if (report !== undefined) {
                     this.#loop = this.#loopOf(report);
                     this.#changed();
                     void this.#moved();
                 }
-                if (left > 1 && (report === undefined || report.more === true))
-                    this.#lookAgain(press, report?.last_run ?? last, left - 1);
+                const failed = report?.failed ?? null;
+                const goesOn = failed === null ? report === undefined || report.more === true : failed.again === 'soon';
+                const newest = report ?? seen;
+                if (left > 1 && goesOn)
+                    this.#lookAgain(by, report ?? last, left - 1, newest);
+                else
+                    by.ended(newest === undefined ? NOT_TIDIED_YET : nothingCameSaid(newest, this.#now()) ?? loopSaid(newest, this.#now()));
             });
         }, LOOK_EVERY);
     }
@@ -546,7 +593,7 @@ export class LiveMemory implements MemoryDetailsPort {
             message: each.message ?? null,
             words: null,
         }));
-        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), elsewhere, left, reads };
+        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), nothing: nothingCameSaid(report, this.#now()), elsewhere, left, reads };
     }
     async showLeft(id: string): Promise<CommandResult> {
         return await this.#said.show(id);

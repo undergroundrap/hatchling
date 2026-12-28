@@ -3237,6 +3237,27 @@ export type LoopDropped = {
     readonly unsaid?: number;
 };
 /**
+ * The memory loop's last try, when it came to nothing (v50, #1539).
+ *
+ * Its words are sent as they are, so that an app reads one it doesn't know as
+ * no reason given.
+ */
+export type LoopFailed = {
+    /**
+     * When it's tried again, as a [`LoopAgain`] is written: none when that
+     * isn't known.
+     */
+    readonly again?: string | null;
+    /**
+     * When it ended, Unix seconds.
+     */
+    readonly at: number;
+    /**
+     * Why, as a [`LoopNothing`] is written.
+     */
+    readonly why: string;
+};
+/**
  * Something the owner said that the memory loop left out (v50, WO-081): when
  * and why, never what it says.
  */
@@ -3287,6 +3308,11 @@ export type LoopReport = {
      * be counted.
      */
     readonly elsewhere?: number | null;
+    /**
+     * Its last try, when that came to nothing (v50, #1539): what the rest
+     * says is of the last run that applied.
+     */
+    readonly failed?: LoopFailed | null;
     /**
      * Memories it kept.
      */

@@ -2,6 +2,8 @@
 //! what its last run that applied did, the owner's switch for it, and what
 //! it may read (#806).
 //!
+//! And that its last try came to nothing ([`crate::memory_nothing`], #1539).
+//!
 //! Both are kept in the sealed schedule store, so answering needs its key:
 //! the loop's state ([`crate::memory_apply::state`]) and the background
 //! clock's ([`crate::background_ops`]). Never what the loop read or wrote,
@@ -195,6 +197,7 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
             dropped: ran.applied.reasons,
             more: ran.more,
             answers: ran.applied.answers,
+            failed: crate::memory_nothing::said(config, key, &ran, &clock),
             left: ran.left,
         }),
     }

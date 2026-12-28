@@ -232,7 +232,8 @@ pub use surfaces::{
 /// (#1494): `set_memory`'s and a side chat's `uses`, its `used_others`, the
 /// chats that one made separate `left`, the refusals `pick_uses_others`,
 /// `is_picked`, `no_such_pick` and `not_separate`, and a run summary's
-/// `looked_in`.
+/// `looked_in`. The memory loop's report says when its last try came to
+/// nothing, and why, `failed` (#1539).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -2747,6 +2748,67 @@ pub struct LoopLeft {
     pub message: Option<String>,
 }
 
+/// Why the memory loop's last try came to nothing (v50, #1539): one of these,
+/// never a word of what it read or wrote.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopNothing {
+    /// It broke off before it was done.
+    Stopped,
+    /// It ended without handing anything back.
+    Unfinished,
+    /// What came of it was refused by Hatchling's checks.
+    Refused,
+    /// What it reads, or what it's checked against, couldn't be read.
+    Unreadable,
+    /// It couldn't be started.
+    NotStarted,
+    /// What it found couldn't be kept.
+    NotKept,
+    /// The model in use then couldn't take in enough at once for it.
+    TooSmall,
+    /// The model's provider refused Hatchling's key.
+    KeyRefused,
+    /// The model's calls were used up.
+    CallsUsedUp,
+    /// Hatchling was stopped in the middle of it.
+    Interrupted,
+    /// It isn't known, or a later version's reason.
+    #[serde(other)]
+    Unknown,
+}
+
+/// When the memory loop is tried again (v50, #1539).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopAgain {
+    /// An hour after the owner's next chat.
+    AfterNextChat,
+    /// An hour after their last one, which was since.
+    AfterLastChat,
+    /// As soon as nothing holds it.
+    Soon,
+}
+
+/// The memory loop's last try, when it came to nothing (v50, #1539).
+///
+/// Its words are sent as they are, so that an app reads one it doesn't know as
+/// no reason given.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LoopFailed {
+    /// When it ended, Unix seconds.
+    pub at: u64,
+    /// Why, as a [`LoopNothing`] is written.
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub why: LoopNothing,
+    /// When it's tried again, as a [`LoopAgain`] is written: none when that
+    /// isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
+    pub again: Option<LoopAgain>,
+}
+
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
 /// counts of its last run that applied, with those it followed, never what
 /// it read or wrote.
@@ -2793,6 +2855,10 @@ pub struct LoopReport {
     /// What it left out, the oldest first: the newest 40 (v50, WO-081).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LoopLeft>,
+    /// Its last try, when that came to nothing (v50, #1539): what the rest
+    /// says is of the last run that applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<LoopFailed>,
 }
 
 /// Where a memory listed without it came from.
@@ -7973,6 +8039,11 @@ mod tests {
                                 message: None,
                             },
                         ],
+                        failed: Some(LoopFailed {
+                            at: 1_797_600_000,
+                            why: LoopNothing::NotStarted,
+                            again: Some(LoopAgain::AfterNextChat),
+                        }),
                     }),
                 },
             },
@@ -7986,7 +8057,8 @@ mod tests {
                 "answers": {"found": 1, "already_kept": 2, "only_that_day": 3, "guess": 4,
                             "not_theirs": 5, "nothing": 6, "again": 7, "unanswered": 8, "pasted": 9},
                 "left": [{"why": "only_that_day", "at": 1_797_595_200_u64, "message": "said/1025"},
-                         {"why": "not_theirs"}]
+                         {"why": "not_theirs"}],
+                "failed": {"at": 1_797_600_000_u64, "why": "not_started", "again": "after_next_chat"}
             }}}),
         );
     }

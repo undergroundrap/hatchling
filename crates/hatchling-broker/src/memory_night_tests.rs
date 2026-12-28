@@ -1813,3 +1813,6 @@ fn a_cleared_store_forgets_the_window_that_was_refused() {
 
 #[path = "memory_night_wishes_tests.rs"]
 mod wishes;
+
+#[path = "memory_night_nothing_tests.rs"]
+mod nothing;

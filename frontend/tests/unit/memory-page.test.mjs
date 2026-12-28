@@ -53,6 +53,7 @@ const ASK_INTRO = /kept only once you approve the words/;
 function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined, filter = 'all' } = {}) {
     const asked = [];
     const toasts = [];
+    const ends = [], heard = [];
     const port = {
         mode: () => mode,
         listed: () => listed,
@@ -63,7 +64,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
         setLoopReads: (server, on) => { asked.push(`set_loop_reads ${server} ${on}`); return Promise.resolve({ ok: true, message: 'reads' }); },
         showLeft: id => { asked.push(`show_left ${id}`); return Promise.resolve({ ok: id !== 'said/9', message: 'gone' }); },
-        runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
+        runLoop: ended => { asked.push('run_loop'); ends.push(ended); return Promise.resolve({ ok: true, message: 'soon' }); },
         of: (id) => details[id],
         retry: () => { asked.push('retry'); return Promise.resolve(); },
         opened: () => Promise.resolve(),
@@ -77,10 +78,11 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         review,
         render: () => { },
         toast: (message, failed) => { toasts.push([message, failed]); },
+        hear: words => { heard.push(words); },
         dialogs: { confirm: (title, body, yes, options) => { asked.push(`confirm ${title} ${options?.label ?? ''}`); yes(); }, open: () => ({ close() { } }) },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };
-    return { root: renderMemory(ctx), asked, toasts, ctx };
+    return { root: renderMemory(ctx), asked, toasts, ctx, ends, heard };
 }
 test('read and empty, it says nothing is kept, in the mode the broker said', () => {
     const automatic = text(page().root);
@@ -180,7 +182,7 @@ test('a memory due says who asked: the owner, or the memory loop and its reason 
 });
 test('the memory loop says what it last did, and the owner switches it', async () => {
     const said = 'Tidied 2 hours ago: merged 2, corrected 1.';
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said, elsewhere: null, left: [], reads: null } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said, nothing: null, elsewhere: null, left: [], reads: null } });
     const text_ = text(root);
     assert.match(text_, /Tidied 2 hours ago: merged 2, corrected 1\./);
     assert.match(text_, /Tidy memory in the background/);
@@ -193,7 +195,7 @@ test('the memory loop says what it last did, and the owner switches it', async (
     assert.deepEqual(toasts, [['off', false]]);
 });
 test('what the memory loop passes over is said, with the owner’s say over it (#806)', async () => {
-    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: 'It hasn’t read 2 messages.', left: [], reads: { server: 'a.example:443', name: 'a.example', on: false } };
+    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', nothing: null, elsewhere: 'It hasn’t read 2 messages.', left: [], reads: { server: 'a.example:443', name: 'a.example', on: false } };
     const { root, asked, toasts } = page({ loop });
     assert.match(text(root), /It hasn’t read 2 messages\./);
     const label = 'Read all my messages with a.example';
@@ -208,8 +210,31 @@ test('what the memory loop passes over is said, with the owner’s say over it (
     const none = page({ loop: { ...loop, elsewhere: null, left: [], reads: null } });
     assert.doesNotMatch(text(none.root), /hasn’t read|Read all my messages/);
 });
+test('a try of the memory loop that came to nothing has a line of its own, and none otherwise (#1539)', () => {
+    const loop = { kind: 'read', on: true, said: 'Tidied 1 day ago: kept 1.', nothing: null, elsewhere: null, left: [], reads: null };
+    const line = node => findAll(node, element => element.getAttribute('id') === 'memory-loop-nothing');
+    const nothing = 'The last try came to nothing, 2 hours ago: it couldn’t be started.';
+    const { root } = page({ loop: { ...loop, nothing } });
+    assert.deepEqual(line(root).map(text), [nothing]);
+    assert.match(text(root), /Tidied 1 day ago: kept 1\./, 'what the last one that worked did stays');
+    assert.ok(buttonNamed(root, 'Tidy now'));
+    assert.deepEqual(line(page({ loop }).root), []);
+});
+test('how a pressed "Tidy now" ended is said to who hears the page, once, and not as the page is drawn (#1539)', () => {
+    const nothing = 'The last try came to nothing, just now.';
+    const loop = { kind: 'read', on: true, said: 'Tidied 1 day ago: kept 1.', nothing, elsewhere: null, left: [], reads: null };
+    const { root, ctx, ends, heard } = page({ loop });
+    renderMemory(ctx);
+    assert.deepEqual(heard, []);
+    buttonNamed(root, 'Tidy now').fire('click');
+    // The words of the last end go first: the same again are read out too.
+    assert.deepEqual(heard, ['']);
+    ends[0](nothing);
+    renderMemory(ctx);
+    assert.deepEqual(heard, ['', nothing]);
+});
 test('what the memory loop left out is listed with its day and why, and a message is shown when asked (WO-081)', async () => {
-    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: null, reads: null };
+    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', nothing: null, elsewhere: null, reads: null };
     const left = [
         { why: 'It mattered that day.', day: 'Nov 3, 2026', message: 'said/7', words: null },
         { why: 'It mattered that day.', day: 'Nov 3, 2026', message: 'said/9', words: null },
@@ -334,13 +359,13 @@ test('a waiting tidy\'s box is read aloud with its words\' hidden characters as 
     assert.deepEqual(labels, ['Forget: bus⟨U+200B⟩']);
 });
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, left: [], reads: null } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', nothing: null, elsewhere: null, left: [], reads: null } });
     buttonNamed(root, 'Tidy now').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(asked, ['run_loop']);
     assert.deepEqual(toasts, [['soon', false]]);
     // Off, there's nothing to run now: no button.
-    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, left: [], reads: null } });
+    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', nothing: null, elsewhere: null, left: [], reads: null } });
     assert.equal(buttonNamed(off.root, 'Tidy now'), undefined);
 });
 test('the memory map shows the bar by source in words, a row per scope, and how much the agent can be shown (WO-062)', () => {

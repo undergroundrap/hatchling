@@ -80,6 +80,8 @@ export type MemoryLoopView = {
     readonly on: boolean;
     /** What it last did, in the page's words. */
     readonly said: string;
+    /** That its last try came to nothing, when, why and when it's tried again (#1539), in the page's words: null when it didn't. */
+    readonly nothing: string | null;
     /**
      * The owner's messages it hasn't read because they went to another model
      * server than the one in use (#806), in the page's words: null when none.
@@ -343,8 +345,8 @@ export interface MemoryDetailsPort {
     setLoopReads(server: string, on: boolean): Promise<CommandResult>;
     /** Show what the owner's message `id`, that the memory loop left something of out, says (WO-081). */
     showLeft(id: string): Promise<CommandResult>;
-    /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. */
-    runLoop(): Promise<CommandResult>;
+    /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. How it `ended` is told once, in words, when it's no longer waited for: never of a press before the last, or once the loop is off. */
+    runLoop(ended: (words: string) => void): Promise<CommandResult>;
     /** The owner's memory as one document (WO-059), as last read. */
     memoryDocument(): MemoryDocumentView;
     /** Read the owner's memory as one document, now: what it is once read, or why not. */

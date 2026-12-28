@@ -7765,6 +7765,33 @@
       },
       "type": "object"
     },
+    "LoopFailed": {
+      "description": "The memory loop's last try, when it came to nothing (v50, #1539).\n\nIts words are sent as they are, so that an app reads one it doesn't know as\nno reason given.",
+      "properties": {
+        "again": {
+          "description": "When it's tried again, as a [`LoopAgain`] is written: none when that\nisn't known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When it ended, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "why": {
+          "description": "Why, as a [`LoopNothing`] is written.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "why"
+      ],
+      "type": "object"
+    },
     "LoopLeft": {
       "description": "Something the owner said that the memory loop left out (v50, WO-081): when\nand why, never what it says.",
       "properties": {
@@ -7870,6 +7897,17 @@
             "integer",
             "null"
           ]
+        },
+        "failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopFailed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its last try, when that came to nothing (v50, #1539): what the rest\nsays is of the last run that applied."
         },
         "kept": {
           "description": "Memories it kept.",

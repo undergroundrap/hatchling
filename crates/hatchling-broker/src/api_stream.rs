@@ -165,7 +165,7 @@ enum For {
     /// chat, or, with none, of the main one: each numbers its own (#1494).
     Message(Option<String>, u64),
     /// That the owner has yet to be told of the memory listed as this
-    /// (WO-081).
+    /// (WO-081), or a notice known by this ([`crate::memory_nothing`]).
     Memory(String),
 }
 
@@ -671,6 +671,25 @@ impl Bus {
     /// client was sent it, [`Self::tells_of_memories`]'s is given `id`.
     pub fn push_untold(&self, ts: String, body: UiEventBody, id: String) -> u64 {
         self.push_for(ts, body, Some(For::Memory(id)))
+    }
+
+    /// Takes back what [`Self::push_untold`] put here as `id`, if no client was
+    /// sent it: it isn't so any more.
+    pub(crate) fn take_back(&self, id: &str) {
+        let mut state = self.state();
+        let of = For::Memory(id.to_owned());
+        let held: Vec<u64> = state
+            .held
+            .iter()
+            .filter(|(_, held)| **held == of)
+            .map(|(seq, _)| *seq)
+            .collect();
+        for seq in held {
+            let its = |kept: &Kept| kept.event.seq == seq;
+            if let Some(at) = state.events.iter().position(its) {
+                state.let_go(at);
+            }
+        }
     }
 
     /// [`Self::push`], the event standing for `held` until a client was sent
