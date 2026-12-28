@@ -6190,6 +6190,38 @@ pub(crate) mod tests {
         assert!(looks.has_searched());
     }
 
+    /// As a run has them, by short ids or whole: a read and a search each take
+    /// from the one bound, and none is left to either once it's used.
+    #[test]
+    fn a_runs_memory_tools_take_from_one_bound() {
+        for by_short_ids in [true, false] {
+            let (a, b) = socket_pair();
+            bounded(&a);
+            drop(b);
+            let (noted, looks) = (Arc::default(), Arc::new(MemoryLooks::default()));
+            let mut tools = hatchling_loop::ToolRegistry::new();
+            if by_short_ids {
+                register_memory_naming(&mut tools, &a, (&noted, &looks), &Arc::default());
+            } else {
+                register_memory_noting(&mut tools, &a, noted, Arc::clone(&looks));
+            }
+            let read = || {
+                tools
+                    .get("memory_read")
+                    .unwrap()
+                    .execute(json!({"id": "a"}))
+            };
+            let search = tools.get("memory_search").unwrap();
+            let search = || search.execute(json!({"query": "mooring"}));
+            // Nobody answers, and each is a look all the same.
+            drop((read(), search()));
+            let left = std::iter::from_fn(|| looks.take().then_some(1_u32));
+            assert_eq!(left.sum::<u32>(), MEMORY_LOOKS - 2, "{by_short_ids}");
+            assert_eq!(read().unwrap(), no_looks_left());
+            assert_eq!(search().unwrap(), no_looks_left());
+        }
+    }
+
     #[test]
     fn memory_read_gives_one_item_whole_and_both_share_their_bound() {
         let looks = Arc::new(MemoryLooks::default());
