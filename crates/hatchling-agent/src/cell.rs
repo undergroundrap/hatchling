@@ -880,6 +880,48 @@ mod tests {
         );
     }
 
+    /// A run is told of each skill the owner enabled, of one with files only
+    /// where it has a computer for them, and of none with skills off.
+    #[test]
+    fn a_run_is_told_of_the_skills_the_owner_enabled() {
+        use hatchling_core::framing::write_frame;
+        use hatchling_core::run_tools::ToolGroup;
+        let entry = |name: &str, files| hatchling_core::SkillEntry {
+            name: name.to_owned(),
+            version: String::from("1"),
+            description: String::from("Use when asked."),
+            playbook: true,
+            capabilities: Vec::new(),
+            files,
+        };
+        let listed = hatchling_core::SessionResponse::Skill(hatchling_core::SkillResult::Listed {
+            skills: vec![entry("letters", false), entry("charts", true)],
+            more: 0,
+        });
+        let reply = serde_json::to_vec(&listed).unwrap();
+        let note = |on: Option<Vec<ToolGroup>>| {
+            let (broker, agent) = UnixStream::pair().unwrap();
+            write_frame(&broker, &reply).unwrap();
+            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+            config.run_tools = on.map(|on| on.into_iter().collect());
+            let cell = Cell::<Ready> {
+                config,
+                broker: Some(agent),
+                state: PhantomData,
+            };
+            cell.skills_note()
+        };
+        let names = |note: Option<String>| {
+            let note = note.unwrap();
+            ["letters", "charts"].map(|name| note.contains(name))
+        };
+        assert_eq!(names(note(None)), [true, true]);
+        let room = Some(vec![ToolGroup::Skills, ToolGroup::Room]);
+        assert_eq!(names(note(room)), [true, true]);
+        assert_eq!(names(note(Some(vec![ToolGroup::Skills]))), [true, false]);
+        assert_eq!(note(Some(vec![ToolGroup::Room])), None);
+    }
+
     /// WO-026: a chat turn's loop gives the model the conversation it was
     /// given, before its message: what the owner said earlier, then each
     /// exchange's sides in their own roles.

@@ -1258,8 +1258,9 @@ struct Judging<'a> {
     /// The owner's messages a dropped correction cited (#852), worked out before
     /// anything is judged ([`contested`]).
     contested: std::collections::BTreeSet<String>,
-    /// The run's lasting wishes, as it found them.
-    wishes: &'a [crate::memory_wish::Found],
+    /// The memories whose correction is one of the run's wishes too, which
+    /// takes their place itself ([`is_a_wish_too`]).
+    by_wish: std::collections::BTreeSet<String>,
     /// The lasting wishes that aren't dropped (WO-081).
     wished: Vec<String>,
     /// Those that wait, and why.
@@ -1293,8 +1294,8 @@ impl Judging<'_> {
                 }
                 verdict = Verdict::Drop(Dropped::AlreadyKept);
             }
-            (LoopClaim::Correct { .. }, Verdict::Drop(Dropped::Unfit))
-                if is_a_wish_too(&claim, self.wishes, facts) =>
+            (LoopClaim::Correct { memory, .. }, Verdict::Drop(Dropped::Unfit))
+                if self.by_wish.contains(memory) =>
             {
                 verdict = Verdict::Drop(Dropped::AlreadyKept);
             }
@@ -1441,12 +1442,16 @@ impl Judging<'_> {
     }
 }
 
-/// Whether `claim`, a correction, is one of `wishes` said once more: of the
-/// same message alone, in the same words, in the place of the same memory, and
-/// one that the wish may take the place of without asking. Not one of a wish
-/// that's dropped: that stands for nothing.
+/// Whether `claim`, a correction among `claims`, is one of `wishes` said once
+/// more.
+///
+/// So it is when it's of the same message alone, in the same words, in the place
+/// of the same memory, and the wish may take that place without asking. Not when
+/// the wish may come to nothing: it's dropped, or may be as said twice, or more
+/// of the run changes that memory.
 fn is_a_wish_too(
     claim: &LoopClaim,
+    claims: &[LoopClaim],
     wishes: &[crate::memory_wish::Found],
     facts: &Facts<'_>,
 ) -> bool {
@@ -1458,14 +1463,28 @@ fn is_a_wish_too(
     else {
         return false;
     };
-    wishes.iter().any(|wish| {
-        let message = wish.message.to_string();
+    // Of two that say it, one may be dropped as said twice.
+    let mut so_said = wishes
+        .iter()
+        .filter(|wish| crate::memory_once::same(&wish.words, words));
+    let (Some(wish), None) = (so_said.next(), so_said.next()) else {
+        return false;
+    };
+    let message = wish.message.to_string();
+    let replaces = |wish: &crate::memory_wish::Found| {
         let older = wish.replaces.as_ref().map(ToString::to_string);
         older.as_ref() == Some(memory)
-            && messages(cites).all(|cited| cited == message)
-            && crate::memory_once::same(&wish.words, words)
-            && crate::memory_wish::may_take_its_place(wish, facts)
-    })
+    };
+    let changes = |claim: &&LoopClaim| match claim {
+        LoopClaim::Merge { memories, .. } => memories.contains(memory),
+        LoopClaim::Correct { memory: other, .. } => other == memory,
+        LoopClaim::Check { .. } | LoopClaim::Keep { .. } => false,
+    };
+    replaces(wish)
+        && wishes.iter().filter(|wish| replaces(wish)).count() == 1
+        && claims.iter().filter(changes).count() == 1
+        && messages(cites).all(|cited| cited == message)
+        && crate::memory_wish::may_take_its_place(wish, facts)
 }
 
 /// The owner's messages that a correction among `claims` cites and that's
@@ -1473,14 +1492,18 @@ fn is_a_wish_too(
 ///
 /// Not one that's a wish of the run's too, and dropped as unfit: a wish may
 /// start "from today on", where a correction may not. The wish takes the older
-/// one's place itself.
+/// one's place itself: the second set names those older ones.
 fn contested(
     claims: &[LoopClaim],
     wishes: &[crate::memory_wish::Found],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
-) -> std::collections::BTreeSet<String> {
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     let mut contested = std::collections::BTreeSet::new();
+    let mut by_wish = std::collections::BTreeSet::new();
     for claim in claims {
         if let LoopClaim::Correct {
             memory: said,
@@ -1489,14 +1512,16 @@ fn contested(
         } = claim
         {
             let (verdict, _) = judge_correct(said, words, cites, snapshot, facts, &mut 0);
-            let its_wish_stands =
-                verdict == Verdict::Drop(Dropped::Unfit) && is_a_wish_too(claim, wishes, facts);
-            if matches!(verdict, Verdict::Drop(_)) && !its_wish_stands {
+            let its_wish_stands = verdict == Verdict::Drop(Dropped::Unfit)
+                && is_a_wish_too(claim, claims, wishes, facts);
+            if its_wish_stands {
+                by_wish.insert(said.clone());
+            } else if matches!(verdict, Verdict::Drop(_)) {
                 contested.extend(messages(cites));
             }
         }
     }
-    contested
+    (contested, by_wish)
 }
 
 /// The rule for each claim in `checked` and each lasting wish of `wishes`.
@@ -1521,14 +1546,15 @@ pub fn judge(
     let mut grounded = checked.grounded;
     grounded.sort_by_key(order);
     let after = grounded.split_off(grounded.partition_point(|claim| order(claim) < 2));
+    let (contested, by_wish) = contested(&grounded, wishes, snapshot, facts);
     let mut judging = Judging {
         snapshot,
         facts,
         keeps_left: facts.keeps_left,
         merges: facts.before.merged,
         checks: facts.before.asked,
-        contested: contested(&grounded, wishes, snapshot, facts),
-        wishes,
+        contested,
+        by_wish,
         wished: Vec::new(),
         waiting: Vec::new(),
         unswayed: !wishes.is_empty() && crate::memory_wish::unswayed(snapshot, facts),

@@ -75,7 +75,7 @@ fn plain(said: &str) -> String {
         ("couldn't ", "can't "),
         ("could not ", "can't "),
         ("you have never ", "you've never "),
-        // Their words aren't clear, which no search helps with.
+        // Their words aren't clear: asking them does more than a search.
         ("what you mean", "what it means"),
         ("actually ", ""),
         ("currently ", ""),

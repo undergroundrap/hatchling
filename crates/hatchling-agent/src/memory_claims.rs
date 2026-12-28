@@ -84,14 +84,11 @@ const NOT: [&str; 9] = [
 ];
 
 /// Words that say memory was looked through and has none of it (#1533).
-const FOUND_NOTHING: [&str; 6] = [
-    "nothing about",
-    "nothing on",
-    "nothing in",
-    "no record",
-    "no mention",
-    "found no",
-];
+const FOUND_NOTHING: [&str; 4] = ["nothing", "no record", "no mention", "found no"];
+
+/// Words that put something in memory, beside [`SAVES`] and "note": with one of
+/// them, that there was nothing doesn't say that nothing was kept.
+const PUTS: [&str; 4] = ["noted", "noting", "added", "adding"];
 
 /// Words that save, in a file as much as in memory.
 const SAVES: [&str; 6] = ["save", "saved", "saving", "recorded", "recording", "logged"];
@@ -174,9 +171,11 @@ fn first_person_memory(sentence: &str) -> bool {
         .any(|word| MEMORY_WORDS.contains(word) && !(filed && SAVES.contains(word)))
         || notes(&words);
     // "I saved it, as there was no record of it" is still a claim.
-    let looked = !words
-        .iter()
-        .any(|word| SAVES.contains(word) || *word == "noted")
+    let puts = notes(&words)
+        || words
+            .iter()
+            .any(|word| SAVES.contains(word) || PUTS.contains(word));
+    let looked = !puts
         && (FOUND_NOTHING.iter().any(|none| sentence.contains(none))
             || crate::unsearched::says_nothing_is_known(sentence));
     let not =
@@ -222,6 +221,18 @@ pub fn note(answer: &str, asked: bool, memory_on: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// "Memory" in an answer that has none of it says nothing was kept (#1533).
+    #[test]
+    fn having_no_memory_of_something_is_no_claim_to_have_kept_it() {
+        for said in [
+            "I have no memory of a choir.",
+            "I looked, and that isn't in my memory.",
+        ] {
+            assert!(!says_remembered(said), "{said}");
+        }
+        assert!(says_remembered("I have put that in my memory."));
+    }
+
     /// The trials' own answers are caught; answers that claim nothing,
     /// or say what memory can't do, aren't.
     #[test]
@@ -264,6 +275,9 @@ mod tests {
             "I've saved your site, example.com.",
             // Nothing found beside it doesn't hide a claim (#1533).
             "I saved your address, as there was no record of it.",
+            "I'll note your address, as I have no record of it.",
+            "You haven't mentioned a deadline, so I'll note Friday.",
+            "I had nothing on your allergy, so I've added it to my memory.",
             "I saved that, so there's nothing more for you to do.",
             "You haven't told me your budget. I saved your address.",
         ] {
@@ -296,6 +310,8 @@ mod tests {
             // Nothing found isn't something kept (#1533).
             "I searched my memory and there's nothing about it.",
             "I searched my memory and found no record of a mooring.",
+            "I searched my memory and found nothing.",
+            "I checked my memory, but nothing came up.",
             "Nothing I remember says so.",
             // The conversation test's stand-in model, quoting the owner.
             "Turns before this: 2. Earlier you said: Remember the word heron. | Which word did I ask you to remember?",
