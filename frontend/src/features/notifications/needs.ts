@@ -9,7 +9,9 @@ import { attentionId } from '../context/schedules.js';
 import { domainPending } from '../approvals/domain.js';
 import { doubts, reviewInChat, waits } from '../approvals/surfaces.js';
 import { TRAY_NOTE_ID, unsentMessages, waitingMessage, type WaitingMessage } from '../chat/file-in.js';
+import { WAITING_TITLE, otherWaiting, waitingDetail } from '../chat/file-waits.js';
 import { chatName, isSideChat } from '../chat/side-chats.js';
+import { waitingId } from '../library/live-inbox.js';
 import { reviewId } from '../memory/memory.js';
 export interface Need {
     /** Its id on the page. */
@@ -38,6 +40,11 @@ function openWaiting(ctx: AppContext, message: WaitingMessage): void {
     }
     (document.getElementById(TRAY_NOTE_ID) ?? document.getElementById('main'))?.focus();
 }
+/** Takes the owner to a file that waits for their yes, on the Library page. Not on to an answer. */
+function openFile(ctx: AppContext, id: string): void {
+    ctx.navigate('library', 'inbox');
+    (document.getElementById(waitingId(id)) ?? document.getElementById('main'))?.focus();
+}
 /** All that waits, the work that stands still for it first. */
 export function needsYou(ctx: AppContext): readonly Need[] {
     const waiting = waitingMessage(ctx);
@@ -46,6 +53,7 @@ export function needsYou(ctx: AppContext): readonly Need[] {
     return [
         ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: `${doubts(request) ?? waits(request)}${isSideChat(ctx, request.chatId) ? ` In ${chatName(ctx, request.chatId)}.` : ''}`, asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
         ...messages.map((message): Need => ({ id: `need-${message.id}`, icon: 'file', title: message.title, detail: message.detail, asked: '', when: '', open: () => openWaiting(ctx, message) })),
+        ...otherWaiting(ctx).map((file): Need => ({ id: `need-${file.id}`, icon: 'file', title: WAITING_TITLE, detail: waitingDetail(ctx, file), asked: '', when: '', open: () => openFile(ctx, file.id) })),
         ...domainPending(ctx).map((item): Need => ({ id: `need-${item.id}`, icon: 'shield', title: item.title, detail: item.detail, asked: '', when: '', open: () => ctx.navigate('chat', item.chatId) })),
         ...ctx.state.browserTasks.flatMap((task): Need[] => task.codeRequest === undefined ? [] : [{ id: `need-${task.codeRequest.id}`, icon: 'key', title: 'A site asks for a one-time code', detail: task.codeRequest.origin, asked: '', when: '', open: () => ctx.openBrowser(task.id) }]),
         ...(ctx.attention?.items() ?? []).map((item): Need => ({ id: `need-${item.id}`, icon: 'clock', title: item.title, detail: item.detail, asked: '', when: item.when === '' ? '' : `Due ${item.when}`, open: () => lead(ctx, 'schedule', attentionId(item.id)) })),

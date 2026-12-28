@@ -131,11 +131,13 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
         (
-            UiAction::TellOfFile {
+            UiAction::AnswerFile {
                 upload_id: String::from("file-1"),
+                give: true,
             },
             true,
         ),
+        (UiAction::ListWaiting {}, false),
         (UiAction::ReadSetup {}, false),
         (UiAction::ReadModel {}, false),
         (UiAction::ReadUsage {}, false),

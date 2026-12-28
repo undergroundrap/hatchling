@@ -525,13 +525,10 @@ impl<'a> Ops<'a> {
                 digest,
                 decision,
                 keep,
-            } => self.decide(
-                owns,
-                confirmation_id,
-                (*revision, digest),
-                *decision,
-                keep.as_deref(),
-            ),
+            } => {
+                let card = (*revision, digest.as_str());
+                self.decide(owns, confirmation_id, card, *decision, keep.as_deref())
+            }
             UiAction::TakeControl { session_id } => self.browser(owns, OwnerAct::Take(session_id)),
             UiAction::ReturnControl {
                 session_id,
@@ -550,8 +547,9 @@ impl<'a> Ops<'a> {
             UiAction::BeginFileIn { .. }
             | UiAction::FileInPart { .. }
             | UiAction::EndFileIn { .. }
-            | UiAction::TellOfFile { .. }
+            | UiAction::AnswerFile { .. }
             | UiAction::ListInbox {}
+            | UiAction::ListWaiting {}
             | UiAction::RemoveInboxFile { .. } => self.inbox(owns, action, replies),
             UiAction::StartCall { .. }
             | UiAction::CallSound { .. }
@@ -1942,6 +1940,17 @@ impl<'a> Ops<'a> {
             let reason = ActionRefusal::NotGranted;
             return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         }
+        // Kept here and not in the Room, so the Room isn't asked, on or off.
+        // None waits yet (#1525).
+        if matches!(action, UiAction::ListWaiting {}) {
+            return (
+                UiActionResult::WaitingFiles {
+                    files: Vec::new(),
+                    unread: 0,
+                },
+                ApiOutcome::Served,
+            );
+        }
         let inbox = SpawnedInbox {
             config: self.config,
             key: self.key,
@@ -2011,12 +2020,15 @@ impl<'a> Ops<'a> {
                 Err(reason) => not(reason),
             };
         }
-        if let UiAction::TellOfFile { upload_id } = action {
+        if let UiAction::AnswerFile { upload_id, give } = action {
             // Named by the broker's own id for that one file: a name may be
-            // another file's later.
-            if self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
-                let upload_id = upload_id.clone();
-                return served(UiActionResult::ToldOfFile { upload_id });
+            // another file's later. No file waits to be let go of yet, and one
+            // that's in is taken out by its name (#1525).
+            if *give && self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
+                return served(UiActionResult::FileAnswered {
+                    upload_id: upload_id.clone(),
+                    give: true,
+                });
             }
             return not(FileInRefusal::UnknownUpload);
         }
@@ -8274,8 +8286,9 @@ mod tests {
     }
 
     fn tell_of(upload_id: &str) -> UiAction {
-        UiAction::TellOfFile {
+        UiAction::AnswerFile {
             upload_id: upload_id.to_owned(),
+            give: true,
         }
     }
 
@@ -8346,6 +8359,7 @@ mod tests {
             end_of("file-1"),
             tell_of("file-1"),
             UiAction::ListInbox {},
+            UiAction::ListWaiting {},
             UiAction::RemoveInboxFile {
                 name: String::from("0001-notes.txt"),
             },
@@ -8364,7 +8378,8 @@ mod tests {
             );
         }
         // The broker here has no Room, so the owner's file has nowhere to
-        // go, and nothing is on its way in.
+        // go, and nothing is on its way in. What waits for their yes is kept
+        // outside it, and is listed all the same (#1525).
         let refusal = |reason| (UiActionResult::FileInRefused { reason }, ApiOutcome::Served);
         let answers: Vec<_> = actions
             .iter()
@@ -8378,6 +8393,13 @@ mod tests {
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::NoRoom),
+                (
+                    UiActionResult::WaitingFiles {
+                        files: Vec::new(),
+                        unread: 0
+                    },
+                    ApiOutcome::Served
+                ),
                 refusal(FileInRefusal::NoRoom),
             ]
         );
@@ -8663,10 +8685,18 @@ mod tests {
         };
         assert!(hub.take_notes().is_empty(), "told before the owner's word");
         assert_eq!(answer(&ops, tell_of(&first_name)), unknown);
+        // A no is for a file that waits, and none does: this one is in.
+        let no = UiAction::AnswerFile {
+            upload_id: first.clone(),
+            give: false,
+        };
+        assert_eq!(answer(&ops, no), unknown);
+        assert!(hub.take_notes().is_empty(), "a no told a run");
         assert_eq!(
             answer(&ops, tell_of(&first)),
-            UiActionResult::ToldOfFile {
-                upload_id: first.clone()
+            UiActionResult::FileAnswered {
+                upload_id: first.clone(),
+                give: true,
             }
         );
         let line = crate::file_in::note(&first_name, 1);

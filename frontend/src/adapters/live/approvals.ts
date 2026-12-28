@@ -361,9 +361,11 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'file_in_begun':
             case 'file_in_part_taken':
             case 'file_in_placed':
-            case 'told_of_file':
+            case 'file_in_waits':
+            case 'file_answered':
             case 'file_in_refused':
             case 'inbox':
+            case 'waiting_files':
             case 'inbox_file_removed':
             case 'library':
             case 'file_out_begun':

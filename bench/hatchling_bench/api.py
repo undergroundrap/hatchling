@@ -341,8 +341,8 @@ class Api:
         if placed.get("result") != "file_in_placed":
             raise ApiError(f"file not placed: {placed}")
         if placed["file"]["holds_secret"]:
-            told = self.ask({"action": "tell_of_file", "upload_id": begun["upload_id"]})
-            if told.get("result") != "told_of_file":
+            told = self.ask({"action": "answer_file", "upload_id": begun["upload_id"], "give": True})
+            if told.get("result") != "file_answered":
                 raise ApiError(f"file not told of: {told}")
         return placed["file"]["placed_as"]
 

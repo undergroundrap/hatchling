@@ -505,6 +505,7 @@ fn names(body: &UiEventBody) -> (Option<&str>, Option<&str>) {
         UiEventBody::ChatMessage(message) => (Some(message.chat_id.as_str()), None),
         UiEventBody::Attachment { chat_id, .. } => (Some(chat_id.as_str()), None),
         UiEventBody::FileIn(file) => (Some(file.chat_id.as_str()), None),
+        UiEventBody::FileHeld(file) => (Some(file.chat_id.as_str()), None),
         UiEventBody::FileOffered(file) => (Some(file.chat_id.as_str()), None),
         UiEventBody::FileWithheld(file) => (Some(file.chat_id.as_str()), None),
         UiEventBody::FolderOffered(folder) => (Some(folder.chat_id.as_str()), None),
@@ -1412,6 +1413,17 @@ mod tests {
         }
     }
 
+    fn waits_in(chat_id: &str) -> UiEventBody {
+        UiEventBody::FileHeld(hatchling_core::ui::FileHeld {
+            chat_id: chat_id.to_owned(),
+            message_id: String::from("file-1"),
+            name: String::from("key.txt"),
+            bytes: 1,
+            since: 1,
+            state: hatchling_core::ui::FileHeldState::Waits,
+        })
+    }
+
     /// Everything said, done or asked in `chat`, or in the main one, whose
     /// cards go by either of its names.
     fn all_of(chat: Option<&str>, main: &str) -> Vec<UiEventBody> {
@@ -1440,6 +1452,7 @@ mod tests {
             card(&format!("card-{tag}"), Some(tag)),
             decided(&format!("card-{tag}")),
             closed(&format!("card-{tag}")),
+            waits_in(tag),
         ];
         all.extend(browser(&format!("web-{tag}"), Some(tag)));
         all
@@ -1461,13 +1474,13 @@ mod tests {
             let told = bus.wait_told(None, Duration::ZERO);
             told.iter().map(|told| told.side).collect()
         };
-        assert_eq!(sides(&bus), [false; 23]);
+        assert_eq!(sides(&bus), [false; 25]);
         let bus = Bus::starting_at(1);
         for body in all_of(Some("chat-1"), "local") {
             bus.push(String::new(), body);
         }
         bus.push(String::new(), UiEventBody::ChatsChanged {});
-        assert_eq!(sides(&bus), [true; 12]);
+        assert_eq!(sides(&bus), [true; 13]);
     }
 
     /// A deleted chat's events go, those that name only its card or its
@@ -1483,12 +1496,12 @@ mod tests {
             }
         }
         let before = bus.after(None);
-        assert_eq!(before.len(), 33);
+        assert_eq!(before.len(), 36);
         bus.forget_chat("chat-1");
         let kept = bus.after(None);
         let rest: Vec<UiEvent> = before
             .into_iter()
-            .filter(|event| !(12..=22).contains(&event.seq))
+            .filter(|event| !(13..=24).contains(&event.seq))
             .collect();
         assert_eq!(kept, rest);
         for body in all_of(Some("chat-1"), "local") {

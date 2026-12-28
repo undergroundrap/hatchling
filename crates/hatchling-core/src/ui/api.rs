@@ -147,8 +147,8 @@ pub enum ApiRequest {
     FileInPart,
     /// [`UiAction::EndFileIn`].
     EndFileIn,
-    /// [`UiAction::TellOfFile`].
-    TellOfFile,
+    /// [`UiAction::AnswerFile`].
+    AnswerFile,
     /// [`UiAction::StartCall`].
     StartCall,
     /// [`UiAction::CallSound`].
@@ -159,6 +159,8 @@ pub enum ApiRequest {
     EndCall,
     /// [`UiAction::ListInbox`].
     ListInbox,
+    /// [`UiAction::ListWaiting`].
+    ListWaiting,
     /// [`UiAction::RemoveInboxFile`].
     RemoveInboxFile,
     /// [`UiAction::ListLibrary`].
@@ -236,12 +238,13 @@ impl ApiRequest {
             UiAction::BeginFileIn { .. } => Self::BeginFileIn,
             UiAction::FileInPart { .. } => Self::FileInPart,
             UiAction::EndFileIn { .. } => Self::EndFileIn,
-            UiAction::TellOfFile { .. } => Self::TellOfFile,
+            UiAction::AnswerFile { .. } => Self::AnswerFile,
             UiAction::StartCall { .. } => Self::StartCall,
             UiAction::CallSound { .. } => Self::CallSound,
             UiAction::StopSpeaking { .. } => Self::StopSpeaking,
             UiAction::EndCall { .. } => Self::EndCall,
             UiAction::ListInbox {} => Self::ListInbox,
+            UiAction::ListWaiting {} => Self::ListWaiting,
             UiAction::RemoveInboxFile { .. } => Self::RemoveInboxFile,
             UiAction::ListLibrary {} => Self::ListLibrary,
             UiAction::BeginFileOut { .. } => Self::BeginFileOut,
@@ -602,10 +605,14 @@ mod tests {
                 ApiRequest::EndCall,
             ),
             (
-                action(UiAction::TellOfFile { upload_id: id() }),
-                ApiRequest::TellOfFile,
+                action(UiAction::AnswerFile {
+                    upload_id: id(),
+                    give: true,
+                }),
+                ApiRequest::AnswerFile,
             ),
             (action(UiAction::ListInbox {}), ApiRequest::ListInbox),
+            (action(UiAction::ListWaiting {}), ApiRequest::ListWaiting),
             (
                 action(UiAction::RemoveInboxFile { name: id() }),
                 ApiRequest::RemoveInboxFile,

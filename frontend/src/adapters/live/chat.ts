@@ -14,7 +14,7 @@ import { MAIN_CHAT, appChat } from './chat-id.js';
 export type Attachment = Extract<UiEventBody, {
     readonly kind: 'attachment';
 }>;
-import type { FileIn } from './inbox.js';
+import type { FileHeld, FileIn } from './inbox.js';
 import { NEW_CONVERSATION, STARTS_AFRESH } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isLibraryName, sizeWords } from '../../session/inbox.js';
 import { clockTime } from './text.js';
@@ -57,6 +57,12 @@ export const BACK_ASK = 'Do you want the older one too? Bring it back, and both 
 export const BACK = 'Bring the older one back';
 /** How the offer to bring one back is named, after the notice it is under. */
 const BACK_SUFFIX = ':back';
+/** What the chat says of a file kept from the agent till the owner's yes, by what became of it: what was so then, as the card beside it says what's so now. */
+const HELD_WORDS: Readonly<Record<FileHeld['state'], string>> = {
+    waits: 'You gave Hatchling a file, and it asked for your yes before the agent gets it.',
+    let_go: 'The agent wasn’t given a file of yours. Hatchling’s copy is deleted.',
+    unconfirmed: 'You said yes to a file, and it isn’t known whether the agent got it. The Library, under Given to the agent, lists what it has.',
+};
 /** What the owner is told of a file given that holds a secret Hatchling keeps. */
 /** Why a file the agent tried to give was withheld. */
 export const WITHHELD = 'it holds a secret Hatchling keeps. Giving files is off for this conversation; a new conversation turns it back on.';
@@ -87,6 +93,8 @@ export class ChatBook {
     /** The chats where something was said that the owner hasn't seen. */
     readonly #unread = new Set<string>();
     readonly #messages = new Map<string, Message>();
+    /** The files that waited for the owner's yes, by their message. */
+    readonly #waited = new Set<string>();
     /** The run that wrote each answer, by its cell id, as the broker said. */
     readonly #runs = new Map<string, string>();
     /** Each run's record, by its cell id. */
@@ -247,7 +255,8 @@ export class ChatBook {
      * in the app's words, by the inbox's name for it, which is plain ASCII.
      * The owner's own name for it is never in the text: the chat shows it
      * beside the notice, inert. One holding a secret Hatchling keeps, or that
-     * couldn't be checked, is followed by a warning.
+     * couldn't be checked, is followed by a warning, unless it waited for the
+     * owner's yes: they were told before it went in.
      */
     fileIn(entry: FileIn, at: string): void {
         const chatId = appChat(entry.chat_id);
@@ -255,8 +264,18 @@ export class ChatBook {
         this.#updated.set(chatId, at);
         const where = isInboxName(entry.placed_as) ? ` It was put in its inbox as ${entry.placed_as}, ${sizeWords(entry.bytes)}.` : '';
         this.#messages.set(entry.message_id, { id: entry.message_id, chatId, time, source: null, reaction: null, kind: 'notice', role: 'agent', text: `You gave Hatchling a file.${where}`, evidenceId: null });
-        if (entry.holds_secret)
+        if (entry.holds_secret && !this.#waited.has(entry.message_id))
             this.#messages.set(`${entry.message_id}${SECRET_SUFFIX}`, { id: `${entry.message_id}${SECRET_SUFFIX}`, chatId, time, source: null, reaction: null, kind: 'error', role: 'agent', text: HOLDS_SECRET, evidenceId: null });
+    }
+    /**
+     * A file the owner gave that waits for their yes, or no longer does and
+     * isn't in (#1525): a notice in the place the file's own takes once it is.
+     */
+    fileHeld(entry: FileHeld, at: string): void {
+        const chatId = appChat(entry.chat_id);
+        this.#updated.set(chatId, at);
+        this.#waited.add(entry.message_id);
+        this.#messages.set(entry.message_id, { id: entry.message_id, chatId, time: clockTime(at), source: null, reaction: null, kind: 'notice', role: 'agent', text: HELD_WORDS[entry.state], evidenceId: null });
     }
     /**
      * The broker's word that the agent gave the owner a file (WO-041): a

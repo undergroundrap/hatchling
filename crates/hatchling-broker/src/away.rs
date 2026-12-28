@@ -163,7 +163,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::BeginFileIn { .. }
         | UiAction::FileInPart { .. }
         | UiAction::EndFileIn { .. }
-        | UiAction::TellOfFile { .. }
+        | UiAction::AnswerFile { .. }
         | UiAction::RemoveInboxFile { .. }
         | UiAction::BeginFileOut { .. }
         | UiAction::FileOutPart { .. }
@@ -184,6 +184,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::ReadFeed {}
         | UiAction::ManageRuns { .. }
         | UiAction::ListInbox {}
+        | UiAction::ListWaiting {}
         | UiAction::ListLibrary {}
         | UiAction::ListFolder { .. } => false,
         UiAction::InvokeSkill { op } => matches!(op, SkillOp::Invoke { .. }),

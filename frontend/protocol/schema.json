@@ -1067,8 +1067,8 @@
           "type": "string"
         },
         {
-          "const": "tell_of_file",
-          "description": "[`UiAction::TellOfFile`].",
+          "const": "answer_file",
+          "description": "[`UiAction::AnswerFile`].",
           "type": "string"
         },
         {
@@ -1094,6 +1094,11 @@
         {
           "const": "list_inbox",
           "description": "[`UiAction::ListInbox`].",
+          "type": "string"
+        },
+        {
+          "const": "list_waiting",
+          "description": "[`UiAction::ListWaiting`].",
           "type": "string"
         },
         {
@@ -4480,6 +4485,68 @@
         {
           "const": "spreadsheet",
           "description": "A spreadsheet.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileHeld": {
+      "description": "A file that waits for the owner's yes, or did (v50, #1525), as the chat\nshows it.\n\nAfter a yes the file comes as a [`FileIn`] with the same `message_id`. It's\nan event of its own, with no name in an inbox: nothing can take it for a\nfile that's in.",
+      "properties": {
+        "bytes": {
+          "description": "Its size.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chat_id": {
+          "description": "The chat it was sent in.",
+          "type": "string"
+        },
+        "message_id": {
+          "description": "Its place in the chat: the broker's id for it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The owner's name for it. Untrusted text.",
+          "type": "string"
+        },
+        "since": {
+          "description": "When it was given, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/FileHeldState",
+          "description": "Whether it waits."
+        }
+      },
+      "required": [
+        "chat_id",
+        "message_id",
+        "name",
+        "bytes",
+        "since",
+        "state"
+      ],
+      "type": "object"
+    },
+    "FileHeldState": {
+      "description": "What a file that waited for the owner's yes has come to (v50).",
+      "oneOf": [
+        {
+          "const": "waits",
+          "description": "It waits.",
+          "type": "string"
+        },
+        {
+          "const": "let_go",
+          "description": "Hatchling's copy is deleted, and it was never put: the owner said no,\nnobody answered in time, or it couldn't be read back.",
+          "type": "string"
+        },
+        {
+          "const": "unconfirmed",
+          "description": "The owner said yes, and it isn't known whether it was put: the inbox's\nlist says. Hatchling's copy is deleted, and it isn't put again.",
           "type": "string"
         }
       ]
@@ -19124,11 +19191,15 @@
           "type": "object"
         },
         {
-          "description": "Have the agent told of a file that's in and holds a secret, or\ncouldn't be checked (v50): the owner's alone. Until then no run is\ntold of it. It's in the inbox all the same, where a run may find it.",
+          "description": "The owner's answer for a file that holds a secret, or couldn't be\nchecked (v50): theirs alone. With a yes, a file that waits is put in\nthe inbox, and the next run that answers the owner is told of it; one\nthat's in already is told of. With a no, one that waits is deleted.",
           "properties": {
             "action": {
-              "const": "tell_of_file",
+              "const": "answer_file",
               "type": "string"
+            },
+            "give": {
+              "description": "Whether the agent gets it.",
+              "type": "boolean"
             },
             "upload_id": {
               "description": "The file, as its beginning answered: never its name.",
@@ -19137,7 +19208,8 @@
           },
           "required": [
             "action",
-            "upload_id"
+            "upload_id",
+            "give"
           ],
           "type": "object"
         },
@@ -19237,6 +19309,19 @@
           "properties": {
             "action": {
               "const": "list_inbox",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List the files that wait for the owner's yes (v50, #1525): the owner's\nalone. They're kept by Hatchling, so it answers with the agent's\ncomputer off too.",
+          "properties": {
+            "action": {
+              "const": "list_waiting",
               "type": "string"
             }
           },
@@ -20440,10 +20525,32 @@
           "type": "object"
         },
         {
-          "description": "The next run that answers the owner is told of the file (v50).",
+          "description": "The file is whole, and waits for the owner's yes (v50, #1525): it\nisn't in the inbox.",
           "properties": {
+            "file": {
+              "$ref": "#/$defs/WaitingFile",
+              "description": "It, as the inbox's list has it too."
+            },
             "result": {
-              "const": "told_of_file",
+              "const": "file_in_waits",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The owner's answer was done as they said (v50): with a yes the file is\nin the inbox, and the next run that answers them is told of it; with a\nno Hatchling's copy is deleted.",
+          "properties": {
+            "give": {
+              "description": "Their answer.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "file_answered",
               "type": "string"
             },
             "upload_id": {
@@ -20453,7 +20560,8 @@
           },
           "required": [
             "result",
-            "upload_id"
+            "upload_id",
+            "give"
           ],
           "type": "object"
         },
@@ -20488,6 +20596,33 @@
             "result": {
               "const": "inbox",
               "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The files that wait for the owner's yes (v50, #1525). None of them is\nin the inbox.",
+          "properties": {
+            "files": {
+              "description": "Them, the oldest first.",
+              "items": {
+                "$ref": "#/$defs/WaitingFile"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "waiting_files",
+              "type": "string"
+            },
+            "unread": {
+              "description": "How many more wait that can't be read now.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -21107,6 +21242,20 @@
           "properties": {
             "kind": {
               "const": "file_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FileHeld",
+          "description": "A file of the owner's waits for their yes, or no longer does (v50,\n#1525).",
+          "properties": {
+            "kind": {
+              "const": "file_held",
               "type": "string"
             }
           },
@@ -21946,6 +22095,38 @@
           "type": "string"
         }
       ]
+    },
+    "WaitingFile": {
+      "description": "A file that Hatchling keeps, sealed, till the owner says whether the agent\ngets it (v50, #1525).\n\nIt holds a secret the broker keeps, or couldn't be checked. It isn't in the\ninbox, and no cell can reach it.",
+      "properties": {
+        "bytes": {
+          "description": "Its size.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The owner's name for it, as [`FileIn::name`] is. Untrusted text.",
+          "type": "string"
+        },
+        "since": {
+          "description": "When it was given, in Unix seconds. With no answer it's kept for at\nleast seven days from then, and deleted after.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upload_id": {
+          "description": "The broker's id for it, as its beginning answered.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id",
+        "name",
+        "bytes",
+        "since"
+      ],
+      "type": "object"
     },
     "WebHit": {
       "description": "One search result: the provider's words about a page, untrusted.",

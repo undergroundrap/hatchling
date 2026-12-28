@@ -45,8 +45,38 @@ export interface GivenFile {
     readonly bytes: number;
     /** It holds a secret Hatchling keeps, or couldn't be checked. */
     readonly holdsSecret: boolean;
+    /** The owner has said yes to it already: it isn’t asked about again. What the agent gets is the broker’s to say. */
+    readonly hasYes?: boolean;
     /** Taken out of the inbox since. */
     readonly removed: boolean;
+}
+/**
+ * A file the owner gave that holds a secret, or couldn't be checked for one:
+ * Hatchling keeps it apart from the inbox, where no run can reach it, till the
+ * owner says yes (#1525).
+ */
+export interface WaitingFile {
+    /** Its message in the chat, and what an answer names. */
+    readonly id: string;
+    readonly chatId: string;
+    /** The owner's name for it: untrusted text, shown inert. */
+    readonly name: string;
+    readonly bytes: number;
+    /** When it was given, in Unix seconds. */
+    readonly since: number;
+    /**
+     * By Hatchling's word: it waits (`waits`); it went in (`given`); or it was
+     * let go of, by a no or with no answer in time, and never got to the agent
+     * (`let_go`). Without that word: it isn't known yet what came of the
+     * owner's answer, or whether it waits still (`unsure`), till Hatchling says;
+     * a yes was said, it waits no longer, and whether it went in isn't known
+     * (`unconfirmed`); or it waits no longer, and nothing said why (`over`).
+     */
+    readonly state: 'waits' | 'unsure' | 'given' | 'let_go' | 'unconfirmed' | 'over';
+    /** The owner's answer, on its way or being done: a yes, or a no. */
+    readonly answering: boolean | null;
+    /** What the owner last answered for it from here, unless Hatchling said since that it waits all the same. */
+    readonly answered: boolean | null;
 }
 /** A file in the inbox, as the broker lists it. */
 export interface InboxEntry {
@@ -79,7 +109,7 @@ export interface InboxPort {
     give(chatId: string, file: File): string;
     /** Takes back the file of a send, which is then no send: none once its end was asked for, as it may be put since. */
     takeBack(id: string): File | undefined;
-    /** The chat's message that says the file of the send `id` was put, once it was. */
+    /** The chat's message that says the file of the send `id` was put, or waits for the owner's yes, once it is. */
     placed(id: string): string | undefined;
     /** The files being sent in `chatId`, or that ended without being put, oldest first. */
     sends(chatId: string): readonly FileSend[];
@@ -93,6 +123,16 @@ export interface InboxPort {
     untold(chatId: string): readonly string[];
     /** Has the agent told of the file the chat's message `messageId` showed as put, which holds a secret: the broker tells no run of it before. Where it hasn't said in time, `settled` hears what it says after all. */
     tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord>;
+    /** The files that wait for the owner's yes, the oldest first. */
+    waiting(): readonly WaitingFile[];
+    /** How many more wait that can't be read now. */
+    waitingUnread(): number;
+    /** Whether the last try to read which files wait came to nothing: there may be others. */
+    waitingFailed(): boolean;
+    /** The file the chat's message `messageId` showed as waiting, or that did: none once the chat shows it's in the inbox. */
+    held(messageId: string): WaitingFile | undefined;
+    /** The owner's answer for a file that waits: `give`, it goes into the agent's inbox; else Hatchling's copy is deleted. */
+    answer(messageId: string, give: boolean): Promise<CommandResult>;
     /** Whether the agent may be at work: it is, or was when the connection was lost, and nothing is heard of it since. */
     mayWork(): boolean;
     /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */
@@ -104,7 +144,7 @@ export interface InboxPort {
     current(): InboxState;
     /** Whether that list was read on this connection: not since it was lost, until it's read again. */
     fresh(): boolean;
-    /** Reads the inbox's list again. */
+    /** Reads the inbox's list again, and which files wait: done once the inbox's is. */
     refresh(): Promise<void>;
     /** Reads it again for a page that shows it, as it opens or is looked at again: not before the app is connected, which reads it. */
     opened(): Promise<void>;

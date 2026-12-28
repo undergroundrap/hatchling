@@ -81,6 +81,63 @@ pub struct FileIn {
     pub holds_secret: bool,
 }
 
+/// A file that Hatchling keeps, sealed, till the owner says whether the agent
+/// gets it (v50, #1525).
+///
+/// It holds a secret the broker keeps, or couldn't be checked. It isn't in the
+/// inbox, and no cell can reach it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WaitingFile {
+    /// The broker's id for it, as its beginning answered.
+    pub upload_id: String,
+    /// The owner's name for it, as [`FileIn::name`] is. Untrusted text.
+    pub name: String,
+    /// Its size.
+    pub bytes: u64,
+    /// When it was given, in Unix seconds. With no answer it's kept for at
+    /// least seven days from then, and deleted after.
+    pub since: u64,
+}
+
+/// What a file that waited for the owner's yes has come to (v50).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FileHeldState {
+    /// It waits.
+    Waits,
+    /// Hatchling's copy is deleted, and it was never put: the owner said no,
+    /// nobody answered in time, or it couldn't be read back.
+    LetGo,
+    /// The owner said yes, and it isn't known whether it was put: the inbox's
+    /// list says. Hatchling's copy is deleted, and it isn't put again.
+    Unconfirmed,
+}
+
+/// A file that waits for the owner's yes, or did (v50, #1525), as the chat
+/// shows it.
+///
+/// After a yes the file comes as a [`FileIn`] with the same `message_id`. It's
+/// an event of its own, with no name in an inbox: nothing can take it for a
+/// file that's in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FileHeld {
+    /// The chat it was sent in.
+    pub chat_id: String,
+    /// Its place in the chat: the broker's id for it.
+    pub message_id: String,
+    /// The owner's name for it. Untrusted text.
+    pub name: String,
+    /// Its size.
+    pub bytes: u64,
+    /// When it was given, in Unix seconds.
+    pub since: u64,
+    /// Whether it waits.
+    pub state: FileHeldState,
+}
+
 /// A file the agent handed the owner (WO-041), as the Library keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

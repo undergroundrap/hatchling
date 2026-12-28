@@ -156,8 +156,8 @@ fn a_vault_request_ends_the_session_and_leaves_the_vault_as_it_was() {
 #[test]
 fn a_cell_that_allows_a_file_has_its_session_ended() {
     for (index, frame) in [
-        br#"{"action":"tell_of_file","upload_id":"file-1"}"#.as_slice(),
-        br#"{"kind":"tell_of_file","upload_id":"file-1"}"#,
+        br#"{"action":"answer_file","upload_id":"file-1","give":true}"#.as_slice(),
+        br#"{"kind":"answer_file","upload_id":"file-1","give":true}"#,
     ]
     .into_iter()
     .enumerate()

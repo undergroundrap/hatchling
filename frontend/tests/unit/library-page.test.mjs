@@ -454,7 +454,7 @@ test('Go to All artifacts is offered only once it\'s known what there is, and gi
     }
 });
 test('while a search is on, the page says what it shows, and Clear shows everything again; on every page of the Library', () => {
-    const inbox = { current: () => ({ kind: 'read', files: [{ name: '0001-budget.pdf', bytes: 1 }] }) };
+    const inbox = { waiting: () => [], waitingUnread: () => 0, waitingFailed: () => false, held: () => undefined, current: () => ({ kind: 'read', files: [{ name: '0001-budget.pdf', bytes: 1 }] }) };
     for (const filter of ['all', 'documents', 'images', 'inbox']) {
         const { ctx, port } = shownAs(filter, files('budget.pdf', 'other.pdf'), { ui: { navSearch: ' budget ' } });
         const root = renderLibrary({ ...ctx, inbox, agentFiles: port });
@@ -503,7 +503,7 @@ test('Settings says the Library in a few words', () => {
 });
 test('what the owner gave the agent is a page of its own, opened whole and read again (#526)', () => {
     let reads = 0;
-    const inbox = { current: () => ({ kind: 'read', files: [{ name: '0001-brief.pdf', bytes: 2048 }] }), opened: () => { reads++; return Promise.resolve(); } };
+    const inbox = { waiting: () => [], waitingUnread: () => 0, waitingFailed: () => false, held: () => undefined, current: () => ({ kind: 'read', files: [{ name: '0001-brief.pdf', bytes: 2048 }] }), opened: () => { reads++; return Promise.resolve(); } };
     const ctx = { ...context(stand(), { navSearch: 'budget', libraryFilter: 'all', selectedArtifacts: new Set() }), inbox };
     openLibrary(ctx.ui, inbox, 'inbox');
     assert.deepEqual([ctx.ui.libraryFilter, ctx.ui.navSearch, reads], ['inbox', '', 1]);

@@ -336,8 +336,9 @@ class FilesIn(unittest.TestCase):
             return str(failed), asked[3:]
 
     def test_one_with_a_secret_is_allowed_as_its_owner_would(self):
-        tell = {"action": "tell_of_file", "upload_id": "file-7"}
-        self.assertEqual(self.put(True, {"result": "told_of_file", "upload_id": "file-7"}), ("0007-key.txt", [tell]))
+        tell = {"action": "answer_file", "upload_id": "file-7", "give": True}
+        told = {"result": "file_answered", "upload_id": "file-7", "give": True}
+        self.assertEqual(self.put(True, told), ("0007-key.txt", [tell]))
         self.assertEqual(self.put(False), ("0007-key.txt", []))
         why, asked = self.put(True, {"result": "refused", "reason": "not_granted"})
         self.assertEqual((why.split(":")[0], asked), ("file not told of", [tell]))

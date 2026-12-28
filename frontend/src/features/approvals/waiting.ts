@@ -2,13 +2,14 @@
 // sees it (#1086). The page is drawn anew at every change, so what's said is
 // kept outside it: a card's words are put there once, and stay as they are
 // until it's answered, whatever chat is opened meanwhile. So is a message that
-// waits for the owner's word on a file with a secret, and where files on
-// their way with a message are (#612).
+// waits for the owner's word on a file with a secret, a file that waits for
+// their yes (#1525), and where files on their way with a message are (#612).
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { domainPending } from './domain.js';
 import { revealedText } from './fields.js';
 import { trayProgress, waitingMessage } from '../chat/file-in.js';
+import { WAITING_TITLE, otherWaiting, waitingDetail } from '../chat/file-waits.js';
 interface Said {
     readonly words: string;
     readonly node: HTMLElement;
@@ -24,6 +25,7 @@ export class WaitingCards {
         const waiting = [
             ...[...ctx.approvals.pending().map(item => ({ id: item.id, chatId: item.chatId, title: item.title, detail: item.description })), ...domainPending(ctx)].map(item => ({ id: item.id, chatId: item.chatId, words: `Task approval needed. ${sentence(item.title)} ${sentence(item.detail)}` })),
             ...(message === null ? [] : [{ id: message.id, chatId: message.chatId, words: `${sentence(message.title)} ${message.detail}` }]),
+            ...otherWaiting(ctx).map(file => ({ id: file.id, chatId: file.chatId, words: `${WAITING_TITLE}. ${waitingDetail(ctx, file)}` })),
             ...(progress === '' ? [] : [{ id: 'files-progress', chatId: ctx.tray?.chatId ?? '', words: progress }]),
         ];
         for (const [id, { node }] of this.said)

@@ -14,31 +14,52 @@ DIST = Path(__file__).resolve().parents[2] / 'dist'
 TOKEN = '0123456789abcdef' * 2
 # The welcome is the one the unit tests use, so it's this version's.
 WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME"
-# Takes files, messages and a call. A file named secret.txt holds a secret, and stuck.txt is never read.
+# Takes files, messages and a call. A file named secret.txt holds a secret, stuck.txt is never read, and waits.txt is kept outside the inbox till the owner's yes.
 BROKER = """(() => {
-    const welcome = WELCOME_HERE, order = [], inbox = [];
+    const welcome = WELCOME_HERE, order = [], inbox = [], waits = [];
     let socket, seq = 0, uploads = 0, upload;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: '2026-12-23T09:00:00Z', body });
     const chat = (id, author, text) => tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author, text });
+    const held = (file, state) => tell({ kind: 'file_held', chat_id: 'local', message_id: file.upload_id, name: file.name, bytes: file.bytes, since: file.since, state });
+    const settle = (file, give) => {
+        waits.splice(waits.indexOf(file), 1);
+        order.push(`${give ? 'puts' : 'drops'} ${file.name}`);
+        if (give) {
+            inbox.push(`0009-${file.name}`);
+            tell({ kind: 'file_in', chat_id: 'local', message_id: file.upload_id, name: file.name, placed_as: `0009-${file.name}`, bytes: file.bytes, holds_secret: true });
+        }
+        else
+            held(file, 'let_go');
+        return { result: 'file_answered', upload_id: file.upload_id, give };
+    };
     const answer = action => {
         switch (action.action) {
             case 'list_inbox': return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+            case 'list_waiting': return { result: 'waiting_files', files: waits };
             case 'begin_file_in':
                 order.push(`begin ${action.name}`);
                 upload = { id: `file-${++uploads}`, name: action.name, bytes: action.bytes };
                 return { result: 'file_in_begun', upload_id: upload.id, part_bytes: 1024 };
             case 'file_in_part': return { result: 'file_in_part_taken', upload_id: action.upload_id, seq: action.seq };
             case 'end_file_in': {
+                if (upload.name === 'waits.txt') {
+                    const file = { upload_id: upload.id, name: upload.name, bytes: upload.bytes, since: 1790000000 };
+                    waits.push(file);
+                    held(file, 'waits');
+                    return { result: 'file_in_waits', file };
+                }
                 const file = { chat_id: 'local', message_id: upload.id, name: upload.name, placed_as: `000${uploads}-${upload.name}`, bytes: upload.bytes, holds_secret: upload.name === 'secret.txt' };
                 order.push(`placed ${upload.name}`);
                 inbox.push(file.placed_as);
                 tell({ kind: 'file_in', ...file });
                 return { result: 'file_in_placed', upload_id: upload.id, file };
             }
-            case 'tell_of_file':
+            case 'answer_file':
+                if (waits.some(file => file.upload_id === action.upload_id))
+                    return settle(waits.find(file => file.upload_id === action.upload_id), action.give);
                 order.push(`tell of ${action.upload_id}`);
-                return { result: 'told_of_file', upload_id: action.upload_id };
+                return { result: 'file_answered', upload_id: action.upload_id, give: true };
             case 'send_message': {
                 const id = `msg-${order.push(`message ${action.text}`)}`;
                 chat(id, 'user', action.text);
@@ -183,6 +204,79 @@ class FileTests(unittest.TestCase):
         expect(note).to_have_count(0)
         expect(self.page.locator('.call-words')).to_contain_text('Listening')
         self.assertEqual(self.order(), ['begin secret.txt', 'placed secret.txt', 'tell of file-1'])
+
+    def answer(self, where, name):
+        # An answer counts once it has stood where it is for half a second.
+        press = where.get_by_role('button', name=name, exact=True)
+        expect(press).to_be_visible()
+        self.page.wait_for_timeout(700)
+        press.click()
+
+    def test_a_file_that_waits_goes_in_by_the_yes_above_the_message_box(self):
+        self.give('waits.txt')
+        self.send('Read it')
+        note = self.page.locator('#file-tray-note')
+        expect(note).to_contain_text('waits.txt waits for your yes, and so does your message. The agent can’t reach it until then.')
+        expect(note).to_contain_text('at least seven days')
+        card = self.page.locator('.given-card')
+        expect(card).to_contain_text('Waiting for your yes.')
+        # What the answers do is said once: above the message box, and on the card once the message is held back.
+        self.assertNotIn('seven days', card.text_content())
+        self.answer(note, 'Don’t send yet')
+        expect(card).to_contain_text('at least seven days')
+        self.page.locator('#message-input').press('Enter')
+        self.assertEqual(self.order(), ['begin waits.txt'])
+        self.answer(note, 'Give it to the agent: waits.txt')
+        expect(note).to_have_count(0)
+        expect(self.page.locator('.message-row.user').last).to_contain_text('Read it')
+        expect(self.page.locator('.given-card')).to_contain_text('In the agent’s inbox as 0009-waits.txt')
+        self.assertEqual(self.order(), ['begin waits.txt', 'puts waits.txt', 'message Read it'])
+
+    def test_a_press_as_the_answers_come_up_gives_nothing(self):
+        self.page.evaluate("""() => new MutationObserver((_, seen) => {
+            const give = document.querySelector('[id^="give-"][id$="-in-chat"]');
+            if (give) { seen.disconnect(); window.__pressed = true; give.click(); }
+        }).observe(document.body, { subtree: true, childList: true })""")
+        self.give('waits.txt')
+        self.send('Read it')
+        self.page.wait_for_function('() => window.__pressed === true')
+        note = self.page.locator('#file-tray-note')
+        self.answer(note, 'Don’t send yet')
+        self.assertEqual(self.order(), ['begin waits.txt'])
+
+    def test_a_no_on_the_chats_card_keeps_the_message(self):
+        self.give('waits.txt')
+        self.send('Read it')
+        card = self.page.locator('.given-card')
+        self.answer(card, 'Don’t give it: waits.txt')
+        expect(card).to_contain_text('Not given to the agent. Hatchling’s copy is deleted.')
+        expect(card.locator('button')).to_have_count(0)
+        expect(self.page.locator('#file-tray-note')).to_contain_text('The agent wasn’t given the file, so your message hasn’t been sent.')
+        expect(self.page.locator('#message-input')).to_have_value('Read it')
+        self.assertEqual(self.order(), ['begin waits.txt', 'drops waits.txt'])
+
+    def test_notifications_leads_to_a_file_that_waits_and_its_answers_fit_a_phone(self):
+        self.give('waits.txt')
+        self.send('Read it')
+        note = self.page.locator('#file-tray-note')
+        self.answer(note, 'Send without it')
+        expect(note).to_have_count(0)
+        self.assertEqual(self.order()[-1], 'message Read it')
+        self.page.goto(f'{self.page.url.split("#")[0]}#notifications')
+        need = self.page.locator('#need-file-1')
+        expect(need).to_contain_text('A file waits for your yes')
+        self.page.set_viewport_size({'width': 375, 'height': 812})
+        need.click()
+        card = self.page.locator('#waiting-file-1-in-library')
+        expect(card).to_be_focused()
+        self.assertLessEqual(self.page.evaluate('() => document.documentElement.scrollWidth'), 375)
+        for press in card.locator('.file-answers button').all():
+            box = press.bounding_box()
+            self.assertGreaterEqual(box['x'], 0)
+            self.assertLessEqual(box['x'] + box['width'], 375)
+        self.answer(card, 'Give it to the agent: waits.txt')
+        expect(card).to_have_count(0)
+        expect(self.page.locator('[data-inbox="0009-waits.txt"]')).to_be_visible()
 
 
 if __name__ == '__main__':
