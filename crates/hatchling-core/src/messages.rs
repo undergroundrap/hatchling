@@ -6323,6 +6323,7 @@ mod room_tests {
         );
         let shown = format!("{:?}", found(&["Tea."]));
         assert!(!shown.contains("Tea"));
+        assert!(shown.contains(r#"SaidAnswer { to: "said/7", bytes: 4, .. }"#));
     }
 
     /// v47 (WO-079): a chat may name a script with the work it proposes. One
