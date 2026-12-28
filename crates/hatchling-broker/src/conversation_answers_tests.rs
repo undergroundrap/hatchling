@@ -97,6 +97,24 @@ fn an_answer_comes_with_where_its_from() {
     assert_eq!((last.number, last.server), (2, None));
 }
 
+/// What's shown of an answer says which it is, by its number and its length,
+/// and never a word of it.
+#[test]
+fn an_answer_is_shown_by_its_number_and_length() {
+    let answer = Answer {
+        number: 7,
+        text: SAYS.to_owned(),
+        tainted: true,
+        server: None,
+    };
+    let line = format!("{answer:?}");
+    let expected = format!(
+        "Answer {{ number: 7, tainted: true, bytes: {}, .. }}",
+        SAYS.len()
+    );
+    assert!(line == expected, "it's shown another way");
+}
+
 /// A conversation the owner left has no answer, and the same words sent in the
 /// next one don't bring that one's.
 #[test]
