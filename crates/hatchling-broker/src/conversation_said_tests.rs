@@ -251,7 +251,7 @@ fn a_message_deleted_never_reaches_the_memory_loop() {
         // Not kept as a message, as one that held a secret isn't.
         (
             |said| {
-                said.forget_what_says(|_| false, &|said| said.contains(GOES), &|_| true)
+                said.forget_what_says(|_| false, |said| said.contains(GOES), &|_| true)
                     .map(drop)
             },
             &[STAYS],

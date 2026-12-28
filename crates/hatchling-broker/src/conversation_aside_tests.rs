@@ -680,7 +680,47 @@ fn one_that_goes_keeps_no_other_from_waiting() {
     let _ = keep(&store, Conversation::default(), 1..2);
     store.release(1, &[0, 1]).unwrap();
     let vault = vault(&config, &key);
-    ConversationStore::let_go_aside(&vault, |held, _| held.number() == 0).unwrap();
+    ConversationStore::let_go_aside(&vault, |held| held.number() == 0).unwrap();
     store.start_new(|| {}).unwrap();
     assert_eq!(read(&store), numbers(1, 2, false));
+}
+
+/// Which run answered an exchange set aside isn't forgotten as another is set
+/// aside and a read fails in passing.
+#[test]
+fn a_read_that_fails_in_passing_forgets_no_run() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let run = "run-0123456789abcdef01234567";
+    let exchange = |user: &str| ChatExchange {
+        user: user.to_owned(),
+        assistant: String::from("Yes."),
+    };
+    let talk = |user| Conversation {
+        exchanges: vec![exchange(user)],
+        ..Conversation::default()
+    };
+    let mut nth = 0;
+    loop {
+        let (config, _scratch, key) = kept(&format!("aside-passing-{nth}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        for user in ["one", "two"] {
+            let kept = store.keep_if(|| true, &talk(user), Some(run), None, None);
+            assert!(kept.unwrap());
+            if user == "two" {
+                fail_from(Step::Read, nth, 2);
+            }
+            drop(store.start_new(|| {}));
+        }
+        let came = fail_no_more();
+        let read = store.for_loop().unwrap();
+        let first = read
+            .first()
+            .map(|(number, read)| (*number, read.run.as_deref()));
+        assert_eq!(first, Some((0, Some(run))), "{nth}");
+        if !came {
+            break;
+        }
+        nth += 1;
+    }
+    assert!(nth > 5, "{nth} reads");
 }

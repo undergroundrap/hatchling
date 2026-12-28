@@ -4992,6 +4992,7 @@ mod tests {
         web.before(Before::Read {
             earlier: false,
             files: false,
+            answers: false,
             kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
         });
         let answer = handle_browser_op(
@@ -5094,6 +5095,7 @@ mod tests {
         web.before(Before::Read {
             earlier: false,
             files: false,
+            answers: false,
             kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
         });
         let again = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
@@ -5185,6 +5187,7 @@ mod tests {
         web.before(Before::Read {
             earlier: false,
             files: false,
+            answers: false,
             kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
         });
         let after = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
@@ -5614,6 +5617,7 @@ mod tests {
         let read = || Before::Read {
             earlier: false,
             files: false,
+            answers: false,
             kinds: vec![hatchling_core::subagent::ToolUse::Browser],
         };
         let url = "https://a.example/";

@@ -415,7 +415,7 @@ pub fn hold(config: &Config, keys: &dyn OpensStores, cell: &str, words: &str) {
 
 /// Whether the conversation `sent_in` is still the one open in the chat `hub`
 /// is of, which wasn't deleted: nothing is written of one that was.
-fn is_open(hub: &LocalHub, sent_in: u64) -> bool {
+pub(crate) fn is_open(hub: &LocalHub, sent_in: u64) -> bool {
     hub.conversation() == sent_in && !hub.is_closed()
 }
 
@@ -878,7 +878,7 @@ pub fn forget_messages(
         }
         false
     };
-    let gone = store.forget_what_says(goes, &says, &|chat| finds.has_chat(chat));
+    let gone = store.forget_what_says(goes, says_all_of(words), &|chat| finds.has_chat(chat));
     tell_healed(config, &store);
     match gone {
         Ok(gone) => {
@@ -926,6 +926,16 @@ pub(crate) fn says_or_nearly(words: &[String]) -> impl Fn(&str) -> bool + '_ {
 fn says_near(looked: &[Looked<'_>], text: &str) -> bool {
     let folded = folded(text);
     looked.iter().any(|looked| looked.near(text, &folded))
+}
+
+/// Whether a text says one of `words`, all of it, for as long as a run is at
+/// work.
+fn says_all_of(words: &[String]) -> impl Fn(&str) -> bool + Send + Sync + 'static {
+    let words = words.to_vec();
+    move |text| {
+        let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+        says_one(&looked, text)
+    }
 }
 
 /// Whether `text` says one of `looked`, all of it.
