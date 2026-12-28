@@ -20,6 +20,7 @@ fn watched() -> (Board, Arc<Bus>) {
         cards: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         decisions: std::sync::Mutex::new(None),
         chats: std::sync::Mutex::new(super::Chats::new()),
+        told: crate::schedule_told::Told::new(),
     };
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));

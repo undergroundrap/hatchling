@@ -61,6 +61,10 @@ impl Runs {
         }
     }
 
+    fn is_known(&self, cell: &str) -> bool {
+        self.0.iter().any(|run| run.cell == cell)
+    }
+
     fn what(&self, cell: &str) -> (bool, Option<String>) {
         self.0
             .iter()
@@ -98,6 +102,12 @@ pub fn began(cell: &str, request: &RunRequest) {
 /// isn't known here: it counts as one that did.
 pub fn read(cell: &str) {
     runs().read(cell);
+}
+
+/// Whether `cell`'s is a run that's known here.
+#[must_use]
+pub fn is_known(cell: &str) -> bool {
+    runs().is_known(cell)
 }
 
 /// Whether what the run in `cell` says may hold words from outside, and what

@@ -277,6 +277,7 @@ pub mod limits_cli;
 pub mod schedule_cli;
 pub mod schedule_ops;
 pub mod schedule_proposals;
+pub mod schedule_told;
 pub mod script_proposal;
 pub mod script_run;
 pub mod sealed_blobs;

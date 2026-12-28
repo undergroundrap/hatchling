@@ -1607,16 +1607,19 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     |_| one.at.clone(),
                     hatchling_scheduler::clock::machine_stamp,
                 );
+                // Hatchling's own is a note for runs: no other is given.
                 ScheduleSaid::new(at, one.asked.as_deref(), &one.text)
+                    .noted(one.notice)
+                    .of_a_no(one.is_a_no())
             })
             .collect();
         // The rest is never given, so it says nothing of the conversation.
-        let given = schedule_said::fitted(&all, schedule_said::MOST_OF_ALL);
+        let chosen = schedule_said::chosen(&all, schedule_said::MOST_OF_ALL);
         let from_outside = said
             .iter()
-            .rev()
-            .take(given.len())
-            .any(|one| one.from_outside);
+            .zip(&chosen)
+            .any(|(one, is_given)| *is_given && one.from_outside);
+        let given = schedule_said::fitted(&all, schedule_said::MOST_OF_ALL);
         if !given.is_empty() && resumes_told(crate::conversation_taint::held_described().as_deref())
         {
             self.skills_told = true;
@@ -4089,6 +4092,51 @@ mod tests {
         fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
         fn schedules_said(&self, _: u64) -> Vec<Said> {
             self.said.clone()
+        }
+    }
+
+    /// #1494: what a chat run is given marks its conversation, and nothing
+    /// that it isn't: also when a note is given past newer words that aren't.
+    #[test]
+    fn a_note_given_past_others_marks_as_itself() {
+        let said = |notice, from_outside| Said {
+            at: String::from("2026-12-27T13:00:00Z"),
+            notice,
+            run: None,
+            text: String::from("It rained."),
+            asked: None,
+            from_outside,
+            aside: false,
+        };
+        for (cell, note, passed) in [
+            ("run-14940000000000000000000000000021", true, false),
+            ("run-14940000000000000000000000000022", false, true),
+        ] {
+            let mut all = vec![said(true, note), said(false, passed)];
+            all.extend((1..schedule_said::MOST).map(|_| said(false, false)));
+            let heard = Heard {
+                said: all,
+                ..Heard::default()
+            };
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let mut chat = Chat::<Spent, _>::resuming(
+                vec![send_local()],
+                hub.conversation(),
+                Conversation::default(),
+                Some(&heard),
+            )
+            .with_follow_ups(&hub);
+            let launches = SpentSeen::default();
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let answers = Answers::default();
+            let next = || Some((message("Which one?"), 0));
+            let step = chat.step(next, 0, &launches, &answers, Timestamp::now());
+            assert_eq!(step, Step::Started);
+            let requests = launches.requests.borrow();
+            let given = &requests.first().unwrap().schedules_said;
+            assert_eq!(given.len(), schedule_said::MOST);
+            assert!(given.first().unwrap().note, "the note is given");
+            assert_eq!(heard.tainted.get(), usize::from(note), "{cell}");
         }
     }
 

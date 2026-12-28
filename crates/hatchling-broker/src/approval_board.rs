@@ -34,8 +34,9 @@ use hatchling_artifact::PinnedRequest;
 use hatchling_channel::LocalHub;
 use hatchling_core::subagent::ToolUse;
 use hatchling_core::ui::{
-    ChatAuthor, ChatMessage, ConfirmationField, ConfirmationItem, ConfirmationRequest, Decision,
-    DecisionRecord, DecisionRejection, FieldSource, GrantScope, UiEventBody,
+    ChatAuthor, ChatMessage, ConfirmationClosure, ConfirmationField, ConfirmationItem,
+    ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, FieldSource, GrantScope,
+    UiEventBody,
 };
 use hatchling_core::{ActivationProposal, ApprovalRefusal, ArtifactResult};
 use hatchling_scheduler::{AskedIn, Timestamp};
@@ -50,6 +51,7 @@ use crate::approvals::{
 };
 use crate::config::OwnMemory;
 use crate::schedule_ops::SideAsk;
+use crate::schedule_told::{AskedBy, Became};
 
 /// What an approved activation runs: the broker's own record of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,9 @@ pub struct ScheduleCreate {
     /// The script it runs in place of an agent, when it's that (WO-079): the
     /// one copy the owner was shown. `task` is only what it's called.
     pub script: Option<crate::approved_script::ProposedScript>,
+    /// The run that asked for it: how the chat's next runs are told what
+    /// became of it.
+    pub by: AskedBy,
 }
 
 /// A script the agent asks to have run on a schedule (WO-079), as the owner
@@ -393,6 +398,8 @@ pub struct Board {
     decisions: Mutex<Option<std::path::PathBuf>>,
     /// The side chats requests are asked in (WO-078).
     chats: Mutex<Chats>,
+    /// What the chats' next runs are told of the schedules asked for (#1494).
+    pub(crate) told: crate::schedule_told::Told,
 }
 
 /// The boards, by the vault root of the broker each belongs to.
@@ -415,6 +422,7 @@ pub fn board(config: &Config) -> Arc<Board> {
                     cards: Mutex::new(BTreeMap::new()),
                     decisions: Mutex::new(None),
                     chats: Mutex::new(Chats::new()),
+                    told: crate::schedule_told::Told::new(),
                 })
             }),
     )
@@ -452,7 +460,10 @@ pub fn decide_as_owner(
     now: i64,
 ) -> Result<OwnerDecision, DecisionRejection> {
     let board = board(config);
-    let decided = board.decide_items(id, revision, digest, decision, keep, now)?;
+    let decided = board.decide_items(id, revision, digest, decision, keep, now);
+    // Before they're answered: a run they start next knows of a no.
+    board.tell_runs(config, keys);
+    let decided = decided?;
     // A memory card's words the owner said no to, or skipped, are refused
     // past this broker's life (#824).
     if let Some(Approved::Memory(card)) =
@@ -704,6 +715,18 @@ impl Board {
         let chat = chats.asked.get(id).or_else(|| chats.from.get(id))?;
         let back = chats.back.get(id).cloned();
         Some((chat.clone(), chats.apart.contains(id), back))
+    }
+
+    /// The side chat whose next runs are told what becomes of request `id`,
+    /// or none for the main chat's, and whether it was kept separate as that
+    /// was asked. `None` when nobody is told: it's of a chat that wasn't there.
+    pub(crate) fn told_in(&self, id: &str) -> Option<(Option<String>, bool)> {
+        let chats = self.chats();
+        let is_elsewhere = chats.from.contains_key(id);
+        let told =
+            (!is_elsewhere).then(|| (chats.asked.get(id).cloned(), chats.apart.contains(id)));
+        drop(chats);
+        told
     }
 
     /// Notes which chat `card` was asked in, and says it on the card.
@@ -1134,6 +1157,7 @@ impl Board {
                     task: task.to_owned(),
                     grants: grants.to_vec(),
                     script: None,
+                    by: self.asker(asking),
                 }),
                 action,
                 fingerprint: self.in_separate(
@@ -1264,6 +1288,7 @@ impl Board {
                     task: ask.name.to_owned(),
                     grants: grants.clone(),
                     script: Some(ask.script.clone()),
+                    by: self.asker(asking),
                 }),
                 action: self.answered_in(script_action(ask, &grants), asking),
                 fingerprint: self.in_separate(
@@ -1418,6 +1443,9 @@ impl Board {
         // hears that the request closed, as well as that nothing was decided.
         self.tell_closed();
         let decided = decided?;
+        if decided == State::Denied {
+            self.settles(id, Became::Declined);
+        }
         self.keep(id, decision, now);
         self.publish(UiEventBody::ConfirmationDecided {
             confirmation_id: id.to_owned(),
@@ -1456,6 +1484,9 @@ impl Board {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&closed.id);
+            if closed.why == ConfirmationClosure::Expired {
+                self.settles(&closed.id, Became::Unanswered);
+            }
             self.publish(UiEventBody::ConfirmationClosed {
                 confirmation_id: closed.id,
                 revision: closed.revision,
@@ -2016,7 +2047,9 @@ pub fn work_once(
     wait: Duration,
     now: i64,
 ) -> Option<String> {
-    board(config).sweep(now);
+    let board = board(config);
+    board.sweep(now);
+    board.tell_runs(config, key);
     run_next(config, key, skills, hub, wait)
 }
 
@@ -2044,6 +2077,8 @@ pub fn run_next(
         hub,
         Timestamp::now().as_second(),
     );
+    // Before the owner is told: a run they start next knows of it too.
+    board.tell_runs(config, key);
     board.tell_outcome(&id, &told);
     Some(told)
 }
@@ -2390,6 +2425,32 @@ fn kept_one(
         })
 }
 
+/// Creates `asked`, the scheduled work the owner approved in request `id` on
+/// `board`, at `now`: what they're told. The chat it was asked in has its next
+/// runs told what became of it.
+fn scheduled(
+    board: &Board,
+    id: &str,
+    (config, key): (&Config, &dyn OpensStores),
+    asked: &ScheduleCreate,
+    now: i64,
+) -> Result<String, String> {
+    let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
+    let origin = board.origin(id);
+    let asked_in = origin.as_ref().map(|(chat, apart, back)| SideAsk {
+        chat,
+        apart: *apart,
+        back: back.as_ref(),
+    });
+    let made = crate::schedule_proposals::create_asked((config, key), asked, asked_in, at);
+    let became = match &made {
+        Ok(_) => Became::Scheduled,
+        Err(told) => Became::NotMade(told.clone()),
+    };
+    board.settles(id, became);
+    made
+}
+
 /// Runs approved request `id` on `board` once, at `now`: what the owner is
 /// told. Nothing runs unless the request is approved and unclaimed.
 #[must_use]
@@ -2426,17 +2487,7 @@ pub fn run_approved(
             return settled(claim, kept_of(config, id, &keep, kept.as_deref(), now));
         }
         Approved::Schedule(asked) => {
-            let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
-            let origin = board.origin(id);
-            let asked_in = origin.as_ref().map(|(chat, apart, back)| SideAsk {
-                chat,
-                apart: *apart,
-                back: back.as_ref(),
-            });
-            return settled(
-                claim,
-                crate::schedule_proposals::create_asked((config, key), &asked, asked_in, at),
-            );
+            return settled(claim, scheduled(board, id, (config, key), &asked, now));
         }
         // Not the worker's: refused above, before the claim.
         Approved::Site(_) | Approved::Signed(_) => {
@@ -2511,7 +2562,6 @@ pub fn run_approved(
 
 #[cfg(test)]
 mod tests {
-    use hatchling_core::ui::ConfirmationClosure;
     use hatchling_core::{ActivationInput, ArtifactInput, IdeaRef};
 
     use super::*;
@@ -2660,6 +2710,7 @@ mod tests {
             cards: Mutex::new(BTreeMap::new()),
             decisions: Mutex::new(None),
             chats: Mutex::new(Chats::new()),
+            told: crate::schedule_told::Told::new(),
         }
     }
 
