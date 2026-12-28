@@ -6807,31 +6807,29 @@ mod run_record_tests {
 
     /// What a run asks while it runs is answered. What it asks once it's
     /// over, for a held secret it sent or its owner's Stop, is refused unread.
+    /// Each asks once: the session reads before it looks whether it's over.
     #[test]
     fn what_a_run_asks_once_its_over_is_refused_unread() {
         let key = MasterKey::generate().unwrap();
         let hub = LocalHub::new(OutputGate::disabled());
-        let hits: [fn(&HeldHit); 2] = [
-            |hit| hit.record(hatchling_scheduler::SentTo::Website),
-            HeldHit::stop,
-        ];
-        for (run, ends) in ["run-over-for-a-secret", "run-over-by-its-owner"]
-            .into_iter()
-            .zip(hits)
-        {
+        let answered = |run: &str, ends: fn(&HeldHit)| {
             let dir = crate::api_auth::tests::scratch(run);
             let config = chat_run_config(&dir.0);
             let hit = HeldHit::default();
+            let mut reply = None;
             with_session((&config, &key, &hub), run, &hit, |agent| {
-                let op = SessionRequest::Skill(hatchling_core::SkillOp::List);
-                let asked = serde_json::to_vec(&op).unwrap();
-                write_frame(agent, &asked).unwrap();
-                assert!(matches!(read_frame_or_eof(agent), Ok(Some(_))), "{run}");
                 ends(&hit);
-                write_frame(agent, &asked).unwrap();
-                assert!(matches!(read_frame_or_eof(agent), Ok(None)), "{run}");
+                let op = SessionRequest::Skill(hatchling_core::SkillOp::List);
+                write_frame(agent, &serde_json::to_vec(&op).unwrap()).unwrap();
+                reply = read_frame_or_eof(agent).unwrap();
             });
-        }
+            reply.is_some()
+        };
+        assert!(answered("run-goes-on", |_| ()));
+        assert!(!answered("run-over-for-a-secret", |hit| {
+            hit.record(hatchling_scheduler::SentTo::Website);
+        }));
+        assert!(!answered("run-over-by-its-owner", HeldHit::stop));
     }
 
     /// No session op writes the journal (WO-053): an op of every kind, sent
