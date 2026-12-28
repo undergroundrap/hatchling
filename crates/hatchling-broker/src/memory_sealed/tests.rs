@@ -594,6 +594,21 @@ fn a_damaged_recall_index_is_made_again() {
     }
 }
 
+/// What may read well a moment later is no damage, and neither is a seal of
+/// an older kind: an index that only couldn't be read is never made anew.
+#[test]
+fn a_failure_that_may_pass_is_no_damage() {
+    let name: hatchling_core::SecretName = "index".parse().unwrap();
+    let source = std::io::Error::from(std::io::ErrorKind::Interrupted);
+    assert!(!is_damaged(&Failure::Vault(hatchling_vault::Error::Io {
+        source
+    })));
+    let older = hatchling_vault::Error::OldEnvelope { name: name.clone() };
+    assert!(!is_damaged(&Failure::Vault(older)));
+    let cut = hatchling_vault::Error::Malformed { name };
+    assert!(is_damaged(&Failure::Vault(cut)));
+}
+
 /// The record of when items were given to runs is kept under a name of
 /// its own, a hash, apart from every other value the store keeps.
 #[test]
