@@ -69,7 +69,8 @@ export function menu(label: string, actions: readonly {
     separatorBefore?: boolean;
 }[], key?: string, isBusy = false): HTMLElement {
     const id = `action-menu-${++nextMenuId}`;
-    const details = h('details', { class: 'menu' });
+    // By this id a redraw finds the menu again, and leaves it open (`keepOpenMenu`).
+    const details = h('details', { class: 'menu', id: key === undefined ? undefined : `${key}-menu` });
     const summary = h('summary', { id: key, class: 'icon-button', 'aria-label': label, 'aria-expanded': 'false', 'aria-controls': id, 'data-tooltip': label, title: label, 'aria-busy': isBusy ? true : undefined }, isBusy ? workingMark() : icon('more'));
     const content = h('div', { class: 'menu-popover', id, role: 'group', 'aria-label': `${label} actions` });
     for (const [index, item] of actions.entries()) {

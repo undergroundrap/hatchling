@@ -340,6 +340,17 @@ class SaidTests(unittest.TestCase):
         self.page.wait_for_function('() => window.__broker.order.length > 0')
         self.assertEqual(self.asked(), [{'action': 'new_conversation', 'chat_id': 'local', 'forget': True}])
 
+    def test_203_a_menu_stays_open_and_its_choice_held_as_something_arrives(self):
+        self.open(to='chat')
+        self.page.locator('#chat-new-ways').focus()
+        self.page.keyboard.press('Enter')
+        self.page.keyboard.press('ArrowDown')
+        self.page.keyboard.press('ArrowDown')
+        self.page.evaluate("""() => { window.__was = document.querySelector('#chat-new-ways'); window.__broker.happens(); }""")
+        self.page.wait_for_function("() => !window.__was.isConnected")
+        self.page.keyboard.press('Enter')
+        expect(self.dialog()).to_contain_text('waiting to be read for your memory tonight')
+
     def test_194_a_memory_forgotten_says_what_went_with_it_and_shows_what_stayed(self):
         self.open()
         self.page.locator('[id="memory-forget-user/a"]').click()
