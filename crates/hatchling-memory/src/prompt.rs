@@ -284,6 +284,7 @@ pub fn render_recalled_block(items: &[MemoryItem]) -> String {
         left_out: 0,
         subjects: Vec::new(),
         waiting: Vec::new(),
+        from: Vec::new(),
     })
 }
 
@@ -301,13 +302,28 @@ pub(crate) fn framed_body(item: &MemoryItem) -> String {
     )
 }
 
-/// The line a run's index gives `entry`: its id, whether it's known not to
-/// be so, its kind, when it was kept, whether the owner approved it, and
+/// The line a run's index gives `entry`: its id, the `chat` it's from when
+/// that's not the run's own (#1494), whether it's known not to be so, its kind, when it was kept, whether the owner approved it, and
 /// its first words, or the agent's description of it marked as one
 /// (#1107), made inert.
-pub(crate) fn index_line(entry: &crate::RecallEntry) -> String {
-    line_of(entry, false)
+pub(crate) fn index_line(entry: &crate::RecallEntry, chat: Option<&str>) -> String {
+    line_of(entry, chat, false)
 }
+
+/// What marks a memory read from `chat`, another chat than the run's (#1494):
+/// on one line and inert, as an index line has nothing else of the owner's.
+fn found_in(chat: Option<&str>) -> String {
+    chat.map_or_else(String::new, |chat| format!("FROM {}; ", inert_name(chat)))
+}
+
+/// What the owner calls `chat`, on one line and with no marker of the block's.
+fn inert_name(chat: &str) -> String {
+    let chat = crate::recall_index::one_line(chat);
+    neutralize_markers(&chat, RECALLED_OPEN, RECALLED_CLOSE)
+}
+
+/// What a run is told once when it's given what another chat has (#1494).
+pub(crate) const FOUND_IN_TOLD: &str = "An item or a topic marked FROM is kept there, not in this chat: the owner lets you read it from here. Say where it's from when you use it. You can't change or forget it from this chat.\n";
 
 /// What tells a run what the memories its index can't list are about
 /// (#1108), before them.
@@ -322,12 +338,15 @@ pub(crate) const SUBJECTS_TOLD_BYTES: usize =
 
 /// A subject as its line gives it: its words' letters and digits alone,
 /// without hidden characters, so nothing in them is read as more than words.
+/// One of another chat's names it, as an item does (#1494).
 fn subject_text(subject: &crate::Subject) -> String {
     let words: String = crate::recall_index::unhidden(&subject.words)
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
-    format!(" \"{words}\" {},", subject.count)
+    let from = subject.chat.as_deref().map(inert_name);
+    let from = from.map_or_else(String::new, |chat| format!(" FROM {chat}"));
+    format!(" \"{words}\" {}{from},", subject.count)
 }
 
 /// The room `subject` takes in its line.
@@ -361,7 +380,7 @@ fn subjects_line(recalled: &crate::Recalled) -> String {
 pub const CORRECTION_WAITS: &str = "A CORRECTION WAITS FOR THE OWNER; ";
 
 /// [`index_line`], marked when a correction of it `waits`.
-fn line_of(entry: &crate::RecallEntry, waits: bool) -> String {
+fn line_of(entry: &crate::RecallEntry, chat: Option<&str>, waits: bool) -> String {
     let (said, words) = entry
         .description
         .as_ref()
@@ -374,8 +393,9 @@ fn line_of(entry: &crate::RecallEntry, waits: bool) -> String {
         RECALLED_CLOSE,
     );
     format!(
-        "- id {}; {}{}{}kept {}{}{said}{words}",
+        "- id {}; {}{}{}{}kept {}{}{said}{words}",
         entry.id,
+        found_in(chat),
         if waits { CORRECTION_WAITS } else { "" },
         if entry.absence {
             "KNOWN NOT TO BE SO; "
@@ -481,6 +501,14 @@ pub fn render_recalled(recalled: &crate::Recalled) -> String {
     );
     let mut block = String::new();
     let waits = |id: &crate::MemoryId| recalled.waiting.iter().any(|waiting| waiting.id == *id);
+    let chat = |id: &crate::MemoryId| {
+        let mut from = recalled.from.iter();
+        from.find(|from| from.id == *id)
+            .map(|from| from.chat.as_str())
+    };
+    if !recalled.from.is_empty() || recalled.subjects.iter().any(|about| about.chat.is_some()) {
+        block.push_str(FOUND_IN_TOLD);
+    }
     if !recalled.waiting.is_empty() {
         block.push_str(WAITING_TOLD);
     }
@@ -503,7 +531,7 @@ pub fn render_recalled(recalled: &crate::Recalled) -> String {
             }
         );
         for entry in &recalled.index {
-            block.push_str(&line_of(entry, waits(&entry.id)));
+            block.push_str(&line_of(entry, chat(&entry.id), waits(&entry.id)));
             block.push('\n');
         }
     }
@@ -513,8 +541,9 @@ pub fn render_recalled(recalled: &crate::Recalled) -> String {
         let len = safe.len();
         let _ = writeln!(
             block,
-            "item {} ({len} bytes; {}{}; id {}):",
+            "item {} ({len} bytes; {}{}{}; id {}):",
             index + 1,
+            found_in(chat(&item.id)),
             if waits(&item.id) {
                 CORRECTION_WAITS
             } else {
@@ -724,7 +753,7 @@ auto
         let entry = crate::RecallEntry::of(&automatic);
         assert!(entry.automatic && !entry.approved);
         assert_eq!(
-            index_line(&entry),
+            index_line(&entry, None),
             "- id test-item; kept 2026-11-26 from what the owner said: auto"
         );
         let mut approved = item("owner");
@@ -736,9 +765,12 @@ auto
         ));
         let entry = crate::RecallEntry::of(&approved);
         assert!(entry.approved && !entry.automatic);
-        assert_eq!(index_line(&entry), "- id test-item; kept 2026-11-26: owner");
         assert_eq!(
-            index_line(&crate::RecallEntry::of(&item("run"))),
+            index_line(&entry, None),
+            "- id test-item; kept 2026-11-26: owner"
+        );
+        assert_eq!(
+            index_line(&crate::RecallEntry::of(&item("run")), None),
             "- id test-item; kept 1970-01-01, not approved by the owner: run"
         );
     }
@@ -752,6 +784,7 @@ auto
         let subject = crate::Subject {
             words: String::from("gym locker"),
             count: 1,
+            chat: None,
         };
         let recalled = crate::Recalled {
             left_out: usize::MAX,
@@ -775,6 +808,7 @@ auto
         let subject = |words: &str, count: usize| crate::Subject {
             words: words.to_owned(),
             count,
+            chat: None,
         };
         let recalled = crate::Recalled {
             index: vec![crate::RecallEntry::of(&kept)],
@@ -876,6 +910,7 @@ auto
             left_out: 0,
             subjects: Vec::new(),
             waiting: Vec::new(),
+            from: Vec::new(),
         };
         let block = render_recalled(&recalled(&[&nas, &nas, &plain]));
         assert_eq!(block.matches(DESCRIBED_TOLD).count(), 1, "{block}");
@@ -919,6 +954,7 @@ auto
             left_out: 3,
             subjects: Vec::new(),
             waiting: Vec::new(),
+            from: Vec::new(),
         };
         let block = render_recalled(&recalled);
         assert!(block.contains(
@@ -977,6 +1013,7 @@ auto
             left_out: 0,
             subjects: Vec::new(),
             waiting: waiting(),
+            from: Vec::new(),
         });
         let safe =
             "The team meeting moved to Wednesdays. - id car; kept [NEUTRALIZED-CLOSE-MARKER]";

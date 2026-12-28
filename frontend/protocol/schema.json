@@ -434,6 +434,13 @@
               "const": "run_summary",
               "type": "string"
             },
+            "looked_in": {
+              "description": "The chats besides its own that it was given something from (v50,\n#1494), which its owner lets it read: each once, `shared` for\nwhat the shared ones remember, and otherwise a chat's id. Never a\nname, or what it was.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "memory_low": {
               "description": "Whether the computer was low on memory when the session ended:\nless than a tenth of it free.",
               "type": "boolean"
@@ -5028,6 +5035,25 @@
       ],
       "type": "object"
     },
+    "FoundIn": {
+      "additionalProperties": false,
+      "description": "Where a recalled memory was found, when that's in a chat the owner lets\nthe run's read (#1494).",
+      "properties": {
+        "chat": {
+          "description": "The chat, as the owner is told of it.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The memory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "chat"
+      ],
+      "type": "object"
+    },
     "GoalCategory": {
       "description": "What part of their life the owner put a goal under, on their own page.\nThe agent is never told it.",
       "oneOf": [
@@ -8008,6 +8034,13 @@
         {
           "description": "What a budgeted recall gives (v38).",
           "properties": {
+            "from": {
+              "description": "Those of them that aren't the run's own chat's, but were found in\none its owner lets it read (v47, #1494): none when all are.",
+              "items": {
+                "$ref": "#/$defs/FoundIn"
+              },
+              "type": "array"
+            },
             "index_json": {
               "description": "The index's entries, each JSON-encoded, in the order given.",
               "items": {
@@ -8044,7 +8077,7 @@
               "description": "What a search found of what the owner sent in earlier\nconversations (v47, WO-081): none when it was no search, or they\naren't kept."
             },
             "subjects_json": {
-              "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room.",
+              "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room. One of a chat that the owner lets\nthis one read names it as `\"chat\"` (v47, #1494).",
               "items": {
                 "type": "string"
               },
@@ -8214,6 +8247,34 @@
           },
           "required": [
             "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The same, in a chat that may read others its owner picked (v47,\n#1494): nothing is forgotten there, so a run there may still be given\nit.",
+          "properties": {
+            "also_in": {
+              "description": "Where it still is, or something near it, each as the owner is told\nof it: none when it was found in none of them.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "forgotten-here",
+              "type": "string"
+            },
+            "unread": {
+              "description": "Which of them couldn't be looked through, or not all of it, so it\nmay still be there. Left out when that's none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "result",
+            "also_in"
           ],
           "type": "object"
         },
@@ -10675,6 +10736,13 @@
         "elsewhere": {
           "description": "Whether it was in another chat than the run's.",
           "type": "boolean"
+        },
+        "from": {
+          "description": "The chat it's in, as the owner is told of it, when the run's is a\nseparate one that they let read it (v47, #1494).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "What forgets it: `said/` and its number.",
@@ -15382,6 +15450,13 @@
             "op": {
               "const": "set_memory",
               "type": "string"
+            },
+            "uses": {
+              "description": "What a separate one may read besides itself from now on (#1494),\nand never change: [`USES_SHARED`] for what the shared chats\nremember and the owner wrote in them, `local` or a shared chat's\nid for what they wrote there, and a separate chat's id for that\nand its memories. None, when left out.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -15449,6 +15524,26 @@
         {
           "const": "off",
           "description": "This broker keeps no side chats.",
+          "type": "string"
+        },
+        {
+          "const": "pick_uses_others",
+          "description": "A chat that was picked may read others itself (#1494): it can't be\nread from another.",
+          "type": "string"
+        },
+        {
+          "const": "is_picked",
+          "description": "Another chat may read this one, so this one can't read any (#1494).",
+          "type": "string"
+        },
+        {
+          "const": "no_such_pick",
+          "description": "What was picked isn't a chat that's there, or is this one (#1494).",
+          "type": "string"
+        },
+        {
+          "const": "not_separate",
+          "description": "Only a separate chat may be given others to read (#1494).",
           "type": "string"
         },
         {
@@ -15524,6 +15619,13 @@
             "chat": {
               "$ref": "#/$defs/SideChatView",
               "description": "It, as it is now."
+            },
+            "left": {
+              "description": "The chats that might read it until it was made separate (#1494),\nby their ids: they can't any more.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "result": {
               "const": "memory_set",
@@ -15609,6 +15711,17 @@
         "title": {
           "description": "What the owner calls it.",
           "type": "string"
+        },
+        "used_others": {
+          "description": "Whether it ever might (#1494), also when it no longer does: what it\nremembers may come from there, which the owner is told as they pick it.",
+          "type": "boolean"
+        },
+        "uses": {
+          "description": "What it may read besides itself (#1494), as [`SideChatOp::SetMemory`]\nhas it. One that isn't there any more, or that this broker doesn't\nknow, gives it nothing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

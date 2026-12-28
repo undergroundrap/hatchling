@@ -583,6 +583,10 @@ impl BrowserDirs {
 /// Typed rather than free-form: a run cell can receive only these
 /// values, under these names. The `missed` flag and the due time are
 /// the broker's assertion, not the agent's.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a word of its own in the cell's environment"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledRun {
     /// The task text, given in the agent's environment ([`Self::env`]).
@@ -645,6 +649,11 @@ pub struct ScheduledRun {
     /// which its agent is told. None for any other: it shares.
     #[serde(default)]
     pub chat_memory: Option<hatchling_core::ui::ChatMemory>,
+    /// For a separate chat's own run, that the owner picked other chats for it
+    /// to read (#1494), which its agent is told. Not which: that's the
+    /// broker's to say, with what's found there.
+    #[serde(default)]
+    pub uses_others: bool,
     /// For a chat run, the conversation's last exchanges, oldest first
     /// (WO-026): the broker's record, never a cell's.
     #[serde(default)]
@@ -767,6 +776,9 @@ impl ScheduledRun {
         env.push(("HATCHLING_RUN_CHAT", String::from("1")));
         if self.chat_memory == Some(hatchling_core::ui::ChatMemory::Separate) {
             env.push(("HATCHLING_RUN_APART", String::from("1")));
+            if self.uses_others {
+                env.push(("HATCHLING_RUN_USES", String::from("1")));
+            }
         }
         // Typed, and bounded by the chat that recorded it. Strings
         // always encode, so nothing is ever dropped here.
@@ -3011,6 +3023,7 @@ mod run_cell_tests {
             subagent: false,
             chat: false,
             chat_memory: None,
+            uses_others: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -3389,6 +3402,32 @@ mod run_cell_tests {
         assert_eq!(told(true, Some(Separate)).as_deref(), Some("1"));
         for (chat, memory) in [(true, Some(Shared)), (true, None), (false, Some(Separate))] {
             assert_eq!(told(chat, memory), None);
+        }
+    }
+
+    /// Only a separate chat's own run is told that it may look in others
+    /// (#1494), and only when the owner picked some.
+    #[test]
+    fn only_a_separate_chats_run_is_told_it_uses_others() {
+        use hatchling_core::ui::ChatMemory::{Separate, Shared};
+        let told = |chat, memory, uses_others| {
+            let run = ScheduledRun {
+                chat,
+                chat_memory: Some(memory),
+                uses_others,
+                ..run()
+            };
+            let mut env = run.env().into_iter();
+            env.find(|(name, _)| *name == "HATCHLING_RUN_USES")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(told(true, Separate, true).as_deref(), Some("1"));
+        for (chat, memory, uses) in [
+            (true, Separate, false),
+            (true, Shared, true),
+            (false, Separate, true),
+        ] {
+            assert_eq!(told(chat, memory, uses), None);
         }
     }
 

@@ -39,9 +39,11 @@ pub fn propose(
 ) -> ScheduleResult {
     let zone = hatchling_scheduler::system_zone().unwrap_or_else(|| String::from("UTC"));
     note_how_it_comes_back((config, key), asking);
+    // What it's to do may be put in words of what that chat read (#1494).
+    let reads = crate::chat_picks::shown(config, key);
     propose_at(
         config,
-        asking,
+        (asking, reads.as_deref()),
         (timing, value),
         task,
         Timestamp::now(),
@@ -72,10 +74,11 @@ fn note_how_it_comes_back((config, key): (&Config, &dyn OpensStores), asking: &s
     board.comes_back_as(asking, back, is_none_left);
 }
 
-/// [`propose`], at `now` on the clock of the time zone `zone`.
+/// [`propose`], at `now` on the clock of the time zone `zone`: the chat of
+/// `asking` can read `reads` of others, as its card says.
 fn propose_at(
     config: &Config,
-    asking: &str,
+    (asking, reads): (&str, Option<&str>),
     (timing, value): (&str, &str),
     task: &str,
     now: Timestamp,
@@ -89,7 +92,7 @@ fn propose_at(
     let apart = config.is_apart();
     let held = crate::held_grants(config).into_iter().collect();
     let grants = if apart {
-        crate::chat_reach::Reach::Separate.later(held)
+        crate::chat_reach::Reach::Separate(crate::chat_picks::Picks::default()).later(held)
     } else {
         held
     };
@@ -105,7 +108,8 @@ fn propose_at(
         Err(reason) => return unasked(&reason),
     };
     let now = now.as_second();
-    let put = board(config).propose_schedule((&when, &words), task, &grants, asking, apart, now);
+    let given = (apart, reads);
+    let put = board(config).propose_schedule((&when, &words), task, &grants, asking, given, now);
     told(put, words)
 }
 
@@ -282,6 +286,7 @@ pub(crate) fn create_asked(
         task,
         grants,
         script,
+        by: _,
     } = asked;
     script.as_ref().map_or_else(
         || create((config, key), when, task, grants, asked_in, now),
@@ -567,7 +572,7 @@ mod tests {
         let ask = |timing: &str, value: &str| {
             propose_at(
                 &config,
-                "task-1",
+                ("task-1", None),
                 (timing, value),
                 "Water the plants.",
                 noon(),
@@ -622,6 +627,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The card of what a chat that reads others asks to have done later says
+    /// what that chat can read (#1494): its run reads none, but the task may be
+    /// put in words of it.
+    #[test]
+    fn its_card_says_what_the_chat_that_asks_can_also_read() {
+        let (config, dir) = config("reads", &["localhost:11434"]);
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(std::sync::Arc::clone(&bus));
+        let taxes = "the chat “Taxes”.";
+        for (task, reads) in [("task-1", None), ("task-2", Some(taxes))] {
+            let what = format!("Water the plants, says {task}.");
+            let every = ("every", "15m");
+            let put = propose_at(&config, (task, reads), every, &what, noon(), "UTC");
+            assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
+            let UiEventBody::Confirmation(card) = bus.after(None).pop().unwrap().body else {
+                unreachable!("no card")
+            };
+            let of = card.fields.iter();
+            let says = of.filter(|field| field.label == "What this chat can also read");
+            let says: Vec<_> = says.map(|field| (field.source, &*field.value)).collect();
+            let broker = FieldSource::Broker;
+            let wanted: Vec<_> = reads.map(|reads| (broker, reads)).into_iter().collect();
+            assert_eq!(says, wanted);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// What a separate chat asks to have done later is asked for, approved and
     /// kept without that chat's memory (WO-082), and its card says so. From
     /// one that shares it has what the run has.
@@ -646,7 +678,8 @@ mod tests {
         };
         let apart = separate(&config);
         let asked = |config: &Config, task: &str, what: &str| -> (Vec<ScheduleGrant>, bool) {
-            let put = propose_at(config, task, ("every", "15m"), what, noon(), "UTC");
+            let from = (task, None);
+            let put = propose_at(config, from, ("every", "15m"), what, noon(), "UTC");
             assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
             let of = |run: &crate::approval_board::Approved| {
                 if let crate::approval_board::Approved::Schedule(asked) = run {
@@ -964,6 +997,7 @@ mod tests {
             words: "every day at 9:00",
             name: "Rain check",
             before: None,
+            reads: None,
             replaced: &[],
         };
         let runs = |at: &str, chat: &String| {

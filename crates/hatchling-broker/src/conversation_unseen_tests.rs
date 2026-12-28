@@ -696,3 +696,173 @@ fn whats_set_aside_is_given_to_no_run_and_that_is_said_once() {
     assert_eq!(held(&store), ["rain"]);
     assert!(!store.sets_said_aside().unwrap(), "neither could be");
 }
+
+/// Of what no app was sent yet, a schedule's answer counts as one a run could
+/// have been given, and a notice of Hatchling's own doesn't.
+#[test]
+fn an_answer_not_sent_yet_counts_and_a_notice_doesnt() {
+    for (notice, counts) in [(false, true), (true, false)] {
+        let (dir, key) = fresh(&format!("aside-unseen-{notice}"));
+        let store = ConversationStore::at(&dir.0, &key);
+        let said = Said {
+            notice,
+            ..answer("rain", 7)
+        };
+        store.hold_unseen(&said).unwrap();
+        assert_eq!(store.sets_said_aside().unwrap(), counts);
+    }
+}
+
+/// How many entries of those told are on the disk, by their names, whichever
+/// slots there are.
+fn told_files(dir: &std::path::Path) -> usize {
+    let files = std::fs::read_dir(dir).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.contains("told-at-")).count()
+}
+
+/// Notes for runs and what an app was sent are held to a number each, so
+/// neither takes a place of the other (#1505): the owner may not have seen what
+/// an app was sent. A forget and a new conversation reach both.
+#[test]
+fn notes_take_no_place_of_what_an_app_was_sent() {
+    let (dir, key) = fresh("note-places");
+    let store = ConversationStore::at(&dir.0, &key);
+    let tells = |text: String| {
+        let number = store.hold_unseen(&answer(&text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    };
+    let notes = |text: String| {
+        let note = Said {
+            notice: true,
+            ..answer(&text, 0)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    };
+    let all = |kind: &str, from: usize| -> Vec<String> {
+        (from..from + MOST_TOLD)
+            .map(|at| format!("{kind} {at}"))
+            .collect()
+    };
+    let for_runs = || -> Vec<String> {
+        let said = store.schedules_said().unwrap().into_iter();
+        let notes = said.filter(|said| said.notice);
+        notes.map(|said| said.text).collect()
+    };
+    notes(String::from("note first"));
+    for at in 0..MOST_TOLD {
+        tells(format!("answer {at}"));
+    }
+    assert_eq!(for_runs(), ["note first"], "answers take none of a note's");
+    for at in 0..MOST_TOLD + 2 {
+        notes(format!("note {at}"));
+    }
+    assert_eq!(told(&store), all("answer", 0));
+    assert_eq!(for_runs(), all("note", 2));
+    tells(format!("answer {MOST_TOLD}"));
+    assert_eq!(told(&store), all("answer", 1));
+    assert_eq!(for_runs(), all("note", 2));
+    assert_eq!(told_files(&dir.0), 2 * MOST_TOLD, "what went left its slot");
+
+    store
+        .forget_told(ToldIn::Every, |text| text.ends_with('4'))
+        .unwrap();
+    let left = (told(&store), for_runs());
+    assert_eq!((left.0.len(), left.1.len()), (MOST_TOLD - 1, MOST_TOLD - 1));
+    assert_eq!(told_files(&dir.0), 2 * MOST_TOLD - 2);
+    store.start_new(|| {}).unwrap();
+    assert_eq!((told(&store), for_runs()), (vec![], vec![]));
+    assert_eq!(told_files(&dir.0), 0);
+}
+
+/// A note of what became of a schedule asked for in the chat is its next runs'
+/// alone (#1494): the owner is shown it by no restart, and an app that's sent
+/// what schedules said settles none of it. Set aside, it's given to none, which
+/// is said as of any that could be.
+#[test]
+fn a_note_for_runs_is_given_and_never_shown() {
+    let (dir, key) = fresh("note");
+    let store = ConversationStore::at(&dir.0, &key);
+    let note = Said {
+        notice: true,
+        asked: Some(String::from("the dentist")),
+        ..answer("The owner said no.", 0)
+    };
+    assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    let rain = store.hold_unseen(&answer("rain", 7)).unwrap();
+    let given = || store.schedules_said().unwrap();
+    // Oldest first, though the note was kept first.
+    let texts: Vec<_> = given().into_iter().map(|said| said.text).collect();
+    assert_eq!(texts, ["rain", "The owner said no."]);
+    assert_eq!(
+        (held(&store), told(&store)),
+        (vec![String::from("rain")], vec![])
+    );
+    store.seen(&[rain]).unwrap();
+    assert_eq!(told(&store), ["rain"]);
+    assert_eq!(given().len(), 2);
+    let bus = Bus::starting_at(1);
+    show(&bus, &store.unseen().unwrap());
+    let all: Vec<_> = shown(&bus).into_iter().map(|(.., text)| text).collect();
+    assert_eq!(all, [TOLD, "rain"]);
+
+    store
+        .forget_told(ToldIn::Every, |text| text.contains("rain"))
+        .unwrap();
+    assert_eq!(given(), [note]);
+    assert!(store.sets_said_aside().unwrap(), "it could be given");
+    assert_eq!(given(), []);
+    assert!(!store.sets_said_aside().unwrap(), "it can't be now");
+}
+
+/// The newest no stays for its week, however many newer notes there are, and
+/// takes the place of the oldest of those: an older no goes for it, and so does
+/// one past its week.
+#[test]
+fn the_newest_no_goes_for_no_newer_note() {
+    const NO: &str = "The owner said no. It isn't to be asked for again unless the owner does.";
+    let (dir, key) = fresh("note-no");
+    let store = ConversationStore::at(&dir.0, &key);
+    let notes = |text: &str, age: i64| {
+        let note = Said {
+            notice: true,
+            ..answer(text, age)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    };
+    let numbered = |from: usize| {
+        (from..from + MOST_TOLD - 1)
+            .map(|at| format!("note {at}"))
+            .collect::<Vec<_>>()
+    };
+    let for_runs = || -> Vec<String> {
+        let said = store.schedules_said().unwrap().into_iter();
+        said.map(|said| said.text).collect()
+    };
+    assert!(!answer(NO, 1).is_a_no(), "a schedule may say so too");
+    notes(&format!("First. {NO}"), 4);
+    notes(&format!("Second. {NO}"), 3);
+    for at in 0..2 * MOST_TOLD {
+        notes(&format!("note {at}"), 2);
+    }
+    let mut all = vec![format!("Second. {NO}")];
+    all.extend(numbered(MOST_TOLD + 1));
+    assert_eq!(for_runs(), all);
+    assert_eq!(told_files(&dir.0), MOST_TOLD);
+    // A newer one, and then the older goes like any other.
+    notes(&format!("Third. {NO}"), 1);
+    let left = for_runs();
+    assert_eq!(left.last(), Some(&format!("Third. {NO}")));
+    assert_eq!(left.get(..MOST_TOLD - 1).unwrap(), numbered(MOST_TOLD + 1));
+
+    let (dir, key) = fresh("note-no-past");
+    let store = ConversationStore::at(&dir.0, &key);
+    for (text, age) in std::iter::once((NO, TOLD_SECS + 60)).chain([("later", 1); MOST_TOLD]) {
+        let note = Said {
+            notice: true,
+            ..answer(text, age)
+        };
+        assert_eq!(store.note_for_runs(&note, None, false), Ok(true));
+    }
+    assert_eq!(store.schedules_said().unwrap().len(), MOST_TOLD);
+}

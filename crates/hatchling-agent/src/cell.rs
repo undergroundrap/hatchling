@@ -12,7 +12,7 @@
 use std::marker::PhantomData;
 use std::os::unix::net::UnixStream;
 
-use crate::{BrokerAddress, CapabilityName, Config, Error, egress, handshake, skill};
+use crate::{Apart, BrokerAddress, CapabilityName, Config, Error, egress, handshake, skill};
 use hatchling_core::peer_credentials;
 
 /// Marker: configuration loaded, preconditions not yet checked.
@@ -591,10 +591,10 @@ impl Cell<Ready> {
         let asking = hatchling_loop::Loop::new(&registry, kind)
             .with_system_note(&note)
             .with_now(self.config().run_now.as_deref());
-        let asking = if self.config().run_apart {
-            asking.with_system_note(crate::capabilities::APART)
-        } else {
-            asking
+        let asking = match self.config().run_apart {
+            Apart::ReadsOthers => asking.with_system_note(crate::capabilities::APART_USES),
+            Apart::Alone => asking.with_system_note(crate::capabilities::APART),
+            Apart::Shares => asking,
         };
         // Which model runs it, from the broker's settings (WO-056).
         let asking = asking.with_model(
@@ -818,7 +818,7 @@ mod tests {
             model_probed: None,
             run_subagent: false,
             run_chat: false,
-            run_apart: false,
+            run_apart: Apart::Shares,
             run_history: Vec::new(),
             run_earlier: Vec::new(),
             run_now: None,
@@ -886,14 +886,15 @@ mod tests {
     /// exchange's sides in their own roles.
     #[test]
     fn a_chat_turns_loop_gives_the_model_its_conversation() {
-        for apart in [false, true] {
+        for apart in [Apart::Shares, Apart::Alone, Apart::ReadsOthers] {
             a_chat_turns_loop(apart);
         }
     }
 
-    /// A chat turn's loop, in a chat kept separate when `apart`, which the
-    /// model is told then and only then (WO-082).
-    fn a_chat_turns_loop(apart: bool) {
+    /// A chat turn's loop, in a chat kept as `apart` says: the model is told of
+    /// a separate one then and only then (WO-082), and of one that may read
+    /// others in other words (#1494).
+    fn a_chat_turns_loop(apart: Apart) {
         use hatchling_core::framing::{read_frame, write_frame};
         use hatchling_loop::{FakeModel, Message, ModelAction};
         let (broker, agent) = UnixStream::pair().unwrap();
@@ -953,8 +954,13 @@ mod tests {
             matches!(history.first(), Some(Message::System(text)) if text.contains(&note)),
             "the model fact reaches the model"
         );
-        let told = matches!(history.first(), Some(Message::System(text)) if text.contains(crate::capabilities::APART));
-        assert_eq!(told, apart);
+        let told =
+            |note| matches!(history.first(), Some(Message::System(text)) if text.contains(note));
+        assert_eq!(told(crate::capabilities::APART), apart == Apart::Alone);
+        assert_eq!(
+            told(crate::capabilities::APART_USES),
+            apart == Apart::ReadsOthers
+        );
         is_the_conversation(history, &raining);
     }
 

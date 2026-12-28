@@ -575,6 +575,54 @@ impl<'s> MemoryForgetTool<'s> {
 /// What the agent is told of a memory forgotten at once (WO-068).
 const FORGOTTEN: &str = "Forgotten: you aren't given it from now on, and the owner was told in the chat. They can restore it from their Memory page for 30 days. Tell them it's forgotten.";
 
+/// The same, in a chat that may read others (#1494): never that it isn't given
+/// it from now on.
+const FORGOTTEN_HERE: &str = "Forgotten in this chat, and the owner was told in the chat. They can restore it from their Memory page for 30 days. Tell them it's forgotten in this chat.";
+
+/// What it's told besides, there: of nothing found, and of what may not be.
+const ONLY_HERE: &str = "Nothing was forgotten in the other chats you can read from here, so a search may still give you something of it from one of those.";
+
+/// What it's told of those that still have it, or something near it.
+const STILL_THERE: &str = "It, or something near it, is still in each place still_in names, which you can't change: tell them so, and that they can ask for it to be forgotten there.";
+
+/// What it's told of those that couldn't be looked through.
+const MAY_BE_THERE: &str =
+    "Not all of what may_be_in names could be looked through: tell them it may still be there.";
+
+/// What the agent is told of what was forgotten at once by `id`.
+fn forgotten_note(id: &str) -> &'static str {
+    if id.starts_with(MESSAGE) {
+        MESSAGE_FORGOTTEN
+    } else {
+        FORGOTTEN
+    }
+}
+
+/// The same, in a chat that may read others, some of which still have it, as
+/// `also_in` says, or may, as `unread` does.
+fn forgotten_here(id: &str, also_in: &[String], unread: &[String]) -> Value {
+    let first = if id.starts_with(MESSAGE) {
+        MESSAGE_FORGOTTEN
+    } else {
+        FORGOTTEN_HERE
+    };
+    let mut note = format!("{first} {ONLY_HERE}");
+    let mut told = json!({"forgotten": true});
+    for (name, places, says) in [
+        ("still_in", also_in, STILL_THERE),
+        ("may_be_in", unread, MAY_BE_THERE),
+    ] {
+        if let Some(told) = told.as_object_mut().filter(|_| !places.is_empty()) {
+            told.insert(name.to_owned(), json!(places));
+            note = format!("{note} {says}");
+        }
+    }
+    if let Some(told) = told.as_object_mut() {
+        told.insert(String::from("note"), json!(note));
+    }
+    told
+}
+
 /// What the agent is told of a forget put to the owner (WO-068).
 const FORGET_ASKED: &str = "The owner was asked to approve forgetting it, on their Memory page. Until they do, it's still kept: tell them it waits for their OK, not that it's forgotten.";
 
@@ -619,8 +667,11 @@ impl Tool for MemoryForgetTool<'_> {
         Ok(match crate::memory::forget(self.stream, id) {
             Ok(crate::memory::Forgetting::Forgotten) => ToolOutput::Ok(json!({
                 "forgotten": true,
-                "note": if id.starts_with(MESSAGE) { MESSAGE_FORGOTTEN } else { FORGOTTEN }
+                "note": forgotten_note(id)
             })),
+            Ok(crate::memory::Forgetting::ForgottenHere { also_in, unread }) => {
+                ToolOutput::Ok(forgotten_here(id, &also_in, &unread))
+            }
             Ok(crate::memory::Forgetting::Asked) => ToolOutput::Ok(json!({
                 "asked": true,
                 "note": FORGET_ASKED
@@ -756,6 +807,7 @@ fn said_rendered(said: &hatchling_core::SaidFound) -> String {
                 id: &hit.id,
                 day: &hit.day,
                 elsewhere: hit.elsewhere,
+                from: hit.from.as_deref(),
                 text: &hit.text,
             })
             .collect()
@@ -5571,6 +5623,7 @@ pub(crate) mod tests {
             waiting_json: Vec::new(),
             subjects_json: Vec::new(),
             said: None,
+            from: Vec::new(),
         }
     }
 
@@ -5580,6 +5633,7 @@ pub(crate) mod tests {
             id: id.to_owned(),
             day: String::from("18 December, 6 days ago"),
             elsewhere: false,
+            from: None,
             text: text.to_owned(),
         }
     }
@@ -5621,6 +5675,38 @@ pub(crate) mod tests {
         assert!(note.starts_with("No memory matches."), "{note}");
         assert!(note.contains("ask the owner"), "{note}");
         assert!(found.get("recalled").is_none());
+    }
+
+    /// What a search finds in another chat that this one may read names that
+    /// chat, a memory and a message alike (#1494).
+    #[test]
+    fn a_search_names_the_chat_that_each_hit_from_elsewhere_is_of() {
+        let mut answer = recalled(&["kept-1", "kept-2"], &[]);
+        if let hatchling_core::MemoryResult::Recalled { said, from, .. } = &mut answer {
+            let mut hit = said_hit("said/7", "The car was serviced in May.");
+            hit.elsewhere = true;
+            hit.from = Some(String::from("the chat “Car”"));
+            *said = Some(hatchling_core::SaidFound {
+                own: vec![hit],
+                ..hatchling_core::SaidFound::default()
+            });
+            from.push(hatchling_core::FoundIn {
+                id: String::from("kept-2"),
+                chat: String::from("the chat “Trip”"),
+            });
+        }
+        let (agent, broker) = remembered(answer);
+        let found = MemorySearchTool::new(&agent, Arc::default())
+            .execute(json!({"query": "service"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        let found = listed(found);
+        let memories = found.get("recalled").and_then(Value::as_str).unwrap();
+        assert!(memories.contains("- id kept-1; kept"), "{memories}");
+        assert!(memories.contains("- id kept-2; FROM the chat “Trip”; kept"));
+        let messages = found.get("messages").and_then(Value::as_str).unwrap();
+        assert!(messages.contains(", in the chat “Car” (id said/7):"));
     }
 
     /// A search that didn't go through all of them says so: never only that
@@ -5751,6 +5837,7 @@ pub(crate) mod tests {
                 waiting_json: vec![json.to_owned()],
                 subjects_json: Vec::new(),
                 said: None,
+                from: Vec::new(),
             }
         };
         let (agent, broker) = remembered(waiting(
@@ -5806,6 +5893,7 @@ pub(crate) mod tests {
                 waiting_json: Vec::new(),
                 subjects_json: vec![json.to_owned()],
                 said: None,
+                from: Vec::new(),
             }
         };
         let (agent, broker) = remembered(about(r#"{"words":"lost property","count":1}"#));
@@ -6141,6 +6229,47 @@ pub(crate) mod tests {
                 matches!(output, ToolOutput::Err(_)),
                 "{failed:?}: {output:?}"
             );
+        }
+    }
+
+    /// In a chat that may read others (#1494), it's told which of them still
+    /// have it, and which may, and never that it's given it no more: not even
+    /// when it's in none of them.
+    #[test]
+    fn what_is_forgotten_beside_other_chats_isnt_promised_away() {
+        let forgets = |id: &str, also_in: &[&str], unread: &[&str]| {
+            let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+            let (agent, broker) = remembered(hatchling_core::MemoryResult::ForgottenHere {
+                also_in: named(also_in),
+                unread: named(unread),
+            });
+            let output = MemoryForgetTool::new(&agent)
+                .execute(json!({"id": id}))
+                .unwrap();
+            drop(agent);
+            drop(broker.join());
+            listed(output)
+        };
+        let (trip, taxes) = ("the chat “Trip”", "the chat “Taxes”");
+        for id in ["kept-1", "said/7"] {
+            for (also_in, unread) in [
+                (&[][..], &[][..]),
+                (&[trip], &[]),
+                (&[], &[taxes]),
+                (&[trip], &[taxes]),
+            ] {
+                let told = forgets(id, also_in, unread);
+                assert_eq!(told.get("forgotten"), Some(&json!(true)));
+                let names = |name| told.get(name).cloned().unwrap_or_else(|| json!([]));
+                assert_eq!(names("still_in"), json!(also_in));
+                assert_eq!(names("may_be_in"), json!(unread));
+                let note = told.get("note").and_then(Value::as_str).unwrap();
+                assert!(!note.contains("you aren't given it from now on"));
+                assert!(note.contains(ONLY_HERE));
+                assert_eq!(note.contains(STILL_THERE), !also_in.is_empty());
+                assert_eq!(note.contains(MAY_BE_THERE), !unread.is_empty());
+                assert_eq!(note.starts_with(MESSAGE_FORGOTTEN), id == "said/7");
+            }
         }
     }
 

@@ -84,6 +84,7 @@ pub fn store(
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -119,6 +120,7 @@ pub fn recall(stream: &UnixStream, scope: MemoryScope, id: &str) -> Result<Optio
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -178,6 +180,7 @@ pub fn recall_by_tag(
             | MemoryResult::Proposed
             | MemoryResult::Kept { .. }
             | MemoryResult::Forgotten
+            | MemoryResult::ForgottenHere { .. }
             | MemoryResult::Unasked { .. }) => return Err(unexpected_reply(&op, &other)),
         }
     }
@@ -211,6 +214,7 @@ pub fn remove(stream: &UnixStream, scope: MemoryScope, id: &str) -> Result<bool,
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -240,6 +244,7 @@ pub fn context_append(stream: &UnixStream, text: &str) -> Result<(), Error> {
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -337,6 +342,7 @@ fn recalled(
             waiting_json,
             subjects_json,
             said,
+            from,
         } => {
             let malformed = |_| Error::MemoryFailed;
             let recalled = hatchling_memory::Recalled {
@@ -357,6 +363,14 @@ fn recalled(
                     .iter()
                     .map(|json| serde_json::from_str(json).map_err(malformed))
                     .collect::<Result<_, _>>()?,
+                from: from
+                    .into_iter()
+                    .map(|found| {
+                        let id = found.id.parse().map_err(|_| Error::MemoryFailed)?;
+                        let chat = found.chat;
+                        Ok(hatchling_memory::FoundIn { id, chat })
+                    })
+                    .collect::<Result<_, Error>>()?,
             };
             Ok((recalled, said))
         }
@@ -372,6 +386,7 @@ fn recalled(
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -436,6 +451,7 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
         | MemoryResult::ContextAppended
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Forgotten
+        | MemoryResult::ForgottenHere { .. }
         | MemoryResult::Recalled { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -445,6 +461,13 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
 pub enum Forgetting {
     /// Forgotten at once, at the owner's word.
     Forgotten,
+    /// The same, in this chat alone, which may read others (#1494).
+    ForgottenHere {
+        /// Those that still have it, or something near it.
+        also_in: Vec<String>,
+        /// Those that couldn't all be looked through.
+        unread: Vec<String>,
+    },
     /// Put to the owner: forgotten only if they approve.
     Asked,
     /// Refused, and why.
@@ -464,6 +487,9 @@ pub fn forget(stream: &UnixStream, id: &str) -> Result<Forgetting, Error> {
     let op = MemoryOp::Forget { id: id.to_owned() };
     match request(stream, &op)? {
         MemoryResult::Forgotten => Ok(Forgetting::Forgotten),
+        MemoryResult::ForgottenHere { also_in, unread } => {
+            Ok(Forgetting::ForgottenHere { also_in, unread })
+        }
         MemoryResult::Proposed => Ok(Forgetting::Asked),
         MemoryResult::Unasked { reason } => Ok(Forgetting::Refused(reason)),
         MemoryResult::Denied => Err(denied(&op)),
@@ -525,6 +551,7 @@ pub fn context_read(stream: &UnixStream) -> Result<Vec<String>, Error> {
             | MemoryResult::Proposed
             | MemoryResult::Kept { .. }
             | MemoryResult::Forgotten
+            | MemoryResult::ForgottenHere { .. }
             | MemoryResult::Unasked { .. }) => return Err(unexpected_reply(&op, &other)),
         }
     }

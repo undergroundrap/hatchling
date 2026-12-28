@@ -12,13 +12,14 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hatchling_core::{MemoryOp, MemoryResult};
+use hatchling_core::{FoundIn, MemoryOp, MemoryResult};
 use hatchling_memory::{
     ContextEntry, ContextLog, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope,
     PAGE_BUDGET_BYTES, Page, ProjectName, RetentionPolicy, SessionId, Tag, page,
 };
 
 use crate::Error;
+use crate::chat_picks::Reads;
 use crate::config::{MemoryAction, MemoryConfig};
 
 /// Handles one memory op: authorize, bind scope, execute.
@@ -177,14 +178,21 @@ pub fn recall_budgeted(
         config,
         principal,
         op,
-        ask,
-        waiting,
+        (ask, waiting),
+        &mut Reads::default(),
         &mut std::collections::BTreeSet::new(),
     )
 }
 
 /// [`recall_budgeted`], adding the id of each memory it gives to `given`:
 /// what the run may ask to forget (WO-068).
+///
+/// With it come the memories of the chats it `reads` (#1494), under the same
+/// bounds, each with the chat it's of. A search ranks all of them together.
+/// Where nothing is searched for, as at a run's start, its own come first, and
+/// however many there are elsewhere, they take none of its own's room. One of
+/// another chat isn't the run's to forget, and that it was given isn't noted
+/// there: nothing is written in that chat's store.
 ///
 /// # Errors
 ///
@@ -193,8 +201,8 @@ pub fn recall_budgeted_noting(
     config: &MemoryConfig,
     principal: &MemoryPrincipal,
     op: &MemoryOp,
-    ask: Option<&str>,
-    waiting: &[hatchling_memory::WaitingCorrection],
+    (ask, waiting): (Option<&str>, &[hatchling_memory::WaitingCorrection]),
+    reads: &mut Reads,
     noted: &mut std::collections::BTreeSet<String>,
 ) -> Result<MemoryResult, Error> {
     let MemoryOp::RecallBudgeted {
@@ -234,11 +242,18 @@ pub fn recall_budgeted_noting(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let index_bytes = usize::try_from((*index_bytes).min(MAX_INDEX_BYTES)).unwrap_or(0);
-    let recall = |index_bytes| {
+    let looks = reads.looks(config);
+    let own_first = !looks.is_empty() && query.is_none() && only.is_none();
+    let recall = |index_bytes, kept_back| {
+        let beside = hatchling_memory::Beside {
+            looks: &looks,
+            own_first,
+            kept_back,
+        };
         store
-            .recall_budgeted(
-                principal,
-                &scopes,
+            .recall_beside(
+                &beside,
+                (principal, &scopes),
                 &tag,
                 now_secs,
                 &hatchling_memory::RecallAsk {
@@ -250,35 +265,50 @@ pub fn recall_budgeted_noting(
             )
             .map_err(|source| Error::Memory { source })
     };
-    let mut recalled = recall(index_bytes)?;
+    let mut recalled = recall(index_bytes, 0)?;
     // The corrections of what's given go with it (WO-068), and what they
     // add is kept out of the index's room: chosen again with less, it gives
-    // no more than before, so no correction is left without its room.
-    let mut marked = marked_of(&recalled, waiting);
+    // no more than before, so no correction is left without its room. Where
+    // its own come first, they're all of another chat's, and it's out of what
+    // that one has.
+    let its = config.own.is_none();
+    let mut marked = marked_of(&recalled, waiting, (its, reads));
     if !marked.is_empty() {
-        recalled =
-            recall(index_bytes.saturating_sub(hatchling_memory::prompt::waiting_bytes(&marked)))?;
-        marked = marked_of(&recalled, &marked);
+        let room = hatchling_memory::prompt::waiting_bytes(&marked);
+        recalled = if own_first {
+            recall(index_bytes, room)?
+        } else {
+            recall(index_bytes.saturating_sub(room), 0)?
+        };
+        marked = marked_of(&recalled, &marked, (its, reads));
     }
     // What the run is given, noted by the broker for the memory map
     // (WO-062): its own count, never the run's word.
-    let given: std::collections::BTreeSet<String> = recalled
-        .index
-        .iter()
-        .map(|entry| entry.id.as_str().to_owned())
-        .chain(
-            recalled
-                .items
-                .iter()
-                .map(|item| item.id.as_str().to_owned()),
-        )
-        .collect();
+    let given = own_of(&recalled);
     if let Err(error) = crate::memory_sealed::note_recalled(config.place(), &given, now_secs) {
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
     noted.extend(given);
+    // Where each is from, and each topic of those there was no room for.
+    let topics = recalled.subjects.iter();
+    let topics = topics.filter_map(|subject| subject.chat.as_ref());
+    for chat in recalled.from.iter().map(|found| &found.chat).chain(topics) {
+        reads.gave_of(chat);
+    }
     log_marked(&marked);
     reply_of(recalled, &marked)
+}
+
+/// The ids of what `recalled` gives of the run's own memory: none that's of a
+/// chat it only reads.
+fn own_of(recalled: &hatchling_memory::Recalled) -> std::collections::BTreeSet<String> {
+    let listed = recalled.index.iter().map(|entry| &entry.id);
+    let whole = recalled.items.iter().map(|item| &item.id);
+    listed
+        .chain(whole)
+        .filter(|id| !recalled.from.iter().any(|found| found.id == **id))
+        .map(|id| id.as_str().to_owned())
+        .collect()
 }
 
 /// A recall's reply: what it gives, each JSON-encoded, fitted to a frame.
@@ -313,12 +343,17 @@ fn reply_of(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| corrupt())?;
     let left_out = u32::try_from(recalled.left_out).unwrap_or(u32::MAX);
+    let from = recalled.from.into_iter().map(|found| FoundIn {
+        id: found.id.as_str().to_owned(),
+        chat: found.chat,
+    });
     Ok(fitted(
         index_json,
         items_json,
         left_out,
         waiting_json,
         subjects_json,
+        from.collect(),
     ))
 }
 
@@ -328,11 +363,19 @@ pub const MAX_WAITING_WORDS: usize = 2 * crate::memory_keep::MAX_PROPOSAL_BYTES;
 
 /// Of `waiting`, the corrections of what `recalled` gives, in order, each
 /// one's words while they fit [`MAX_WAITING_WORDS`].
+///
+/// They're all of what the chats share: of the run's own memory when it's
+/// `its`, and else of that among what it `reads` alone.
 fn marked_of(
     recalled: &hatchling_memory::Recalled,
     waiting: &[hatchling_memory::WaitingCorrection],
+    (its, reads): (bool, &Reads),
 ) -> Vec<hatchling_memory::WaitingCorrection> {
     let given = |id: &MemoryId| {
+        if !its {
+            let mut from = recalled.from.iter();
+            return from.any(|found| found.id == *id && reads.is_shared(&found.chat));
+        }
         recalled.index.iter().any(|entry| entry.id == *id)
             || recalled.items.iter().any(|item| item.id == *id)
     };
@@ -379,6 +422,7 @@ fn fitted(
     left_out: u32,
     waiting_json: Vec<String>,
     subjects_json: Vec<String>,
+    from: Vec<FoundIn>,
 ) -> MemoryResult {
     let given = items_json.len();
     for _ in 0..given {
@@ -388,6 +432,7 @@ fn fitted(
             left_out,
             waiting_json: waiting_json.clone(),
             subjects_json: subjects_json.clone(),
+            from: from.clone(),
             said: None,
         };
         if serde_json::to_vec(&hatchling_core::SessionResponse::Memory(reply.clone()))
@@ -403,6 +448,7 @@ fn fitted(
         left_out,
         waiting_json,
         subjects_json,
+        from,
         said: None,
     }
 }
@@ -673,6 +719,7 @@ mod paging_tests {
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
                 | MemoryResult::Forgotten
+                | MemoryResult::ForgottenHere { .. }
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => {
                     unreachable!("page {pages}: not a page but {other:?}")
@@ -906,6 +953,7 @@ mod paging_tests {
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
                 | MemoryResult::Forgotten
+                | MemoryResult::ForgottenHere { .. }
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => unreachable!("{other:?}"),
             }

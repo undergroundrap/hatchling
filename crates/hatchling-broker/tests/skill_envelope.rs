@@ -141,7 +141,7 @@ fn ready_cell(socket: &Path) -> Result<hatchling_agent::Cell<hatchling_agent::Re
         model_probed: None,
         run_subagent: false,
         run_chat: false,
-        run_apart: false,
+        run_apart: hatchling_agent::Apart::default(),
         run_history: Vec::new(),
         run_earlier: Vec::new(),
         run_now: None,

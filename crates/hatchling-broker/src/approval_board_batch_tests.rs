@@ -20,6 +20,7 @@ fn watched() -> (Board, Arc<Bus>) {
         cards: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         decisions: std::sync::Mutex::new(None),
         chats: std::sync::Mutex::new(super::Chats::new()),
+        told: crate::schedule_told::Told::new(),
     };
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));
@@ -392,9 +393,11 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
             reason: "to read it",
             led: None,
             standing: false,
+            granted: false,
             visit: false,
             warning: None,
             before: None,
+            reads: None,
         },
         "t2",
         104,

@@ -58,6 +58,6 @@ pub use schedule::{
     AskedIn, ComesBack, Creator, FileNow, FollowupParent, Ledger, MAX_FOLLOWUP_DELAY_SECS,
     MAX_FOLLOWUP_DEPTH, MAX_GRANTS, MAX_TASK_BYTES, Occurrence, OccurrenceState, Outcome,
     PeriodStart, SCRIPT_FAILURES, Schedule, ScheduledScript, Timing, day_and_month_start,
-    effective_grants, local_date, local_time, memory_said, recent_dates, separate, stored_grants,
-    system_zone, validate, validate_followup, validate_space_task,
+    effective_grants, local_date, local_time, memory_said, recent_dates, said_at_all, separate,
+    stored_grants, system_zone, validate, validate_followup, validate_space_task,
 };

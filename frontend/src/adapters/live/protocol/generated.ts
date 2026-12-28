@@ -260,6 +260,13 @@ export type ActivityEvent = {
     readonly did?: Did;
     readonly event: 'run_summary';
     /**
+     * The chats besides its own that it was given something from (v50,
+     * #1494), which its owner lets it read: each once, `shared` for
+     * what the shared ones remember, and otherwise a chat's id. Never a
+     * name, or what it was.
+     */
+    readonly looked_in?: readonly (string)[];
+    /**
      * Whether the computer was low on memory when the session ended:
      * less than a tenth of it free.
      */
@@ -2109,6 +2116,20 @@ export type ForgottenMemory = {
     readonly until: number;
 };
 /**
+ * Where a recalled memory was found, when that's in a chat the owner lets
+ * the run's read (#1494).
+ */
+export type FoundIn = {
+    /**
+     * The chat, as the owner is told of it.
+     */
+    readonly chat: string;
+    /**
+     * The memory.
+     */
+    readonly id: string;
+};
+/**
  * What part of their life the owner put a goal under, on their own page.
  * The agent is never told it.
  */
@@ -3352,6 +3373,11 @@ export type MemoryResult = {
     readonly result: 'items';
 } | {
     /**
+     * Those of them that aren't the run's own chat's, but were found in
+     * one its owner lets it read (v47, #1494): none when all are.
+     */
+    readonly from?: readonly (FoundIn)[];
+    /**
      * The index's entries, each JSON-encoded, in the order given.
      */
     readonly index_json: readonly (string)[];
@@ -3374,7 +3400,8 @@ export type MemoryResult = {
      * What the memories the index had no room for are about (v44,
      * #1108), each JSON-encoded `{"words", "count"}`: the words their
      * lines begin with, and how many begin with them, the most first,
-     * as many as fit the index's room.
+     * as many as fit the index's room. One of a chat that the owner lets
+     * this one read names it as `"chat"` (v47, #1494).
      */
     readonly subjects_json: readonly (string)[];
     /**
@@ -3425,6 +3452,18 @@ export type MemoryResult = {
     readonly words?: string | null;
 } | {
     readonly result: 'forgotten';
+} | {
+    /**
+     * Where it still is, or something near it, each as the owner is told
+     * of it: none when it was found in none of them.
+     */
+    readonly also_in: readonly (string)[];
+    readonly result: 'forgotten-here';
+    /**
+     * Which of them couldn't be looked through, or not all of it, so it
+     * may still be there. Left out when that's none.
+     */
+    readonly unread?: readonly (string)[];
 } | {
     /**
      * Why.
@@ -4515,6 +4554,11 @@ export type SaidHit = {
      * Whether it was in another chat than the run's.
      */
     readonly elsewhere?: boolean;
+    /**
+     * The chat it's in, as the owner is told of it, when the run's is a
+     * separate one that they let read it (v47, #1494).
+     */
+    readonly from?: string | null;
     /**
      * What forgets it: `said/` and its number.
      */
@@ -6456,6 +6500,14 @@ export type SideChatOp = {
      */
     readonly memory: ChatMemory;
     readonly op: 'set_memory';
+    /**
+     * What a separate one may read besides itself from now on (#1494),
+     * and never change: [`USES_SHARED`] for what the shared chats
+     * remember and the owner wrote in them, `local` or a shared chat's
+     * id for what they wrote there, and a separate chat's id for that
+     * and its memories. None, when left out.
+     */
+    readonly uses?: readonly (string)[];
 } | {
     /**
      * The schedules that answer in it to cancel with it (#1494), by their
@@ -6472,7 +6524,7 @@ export type SideChatOp = {
 /**
  * Why a [`SideChatOp`] wasn't done. Nothing changed.
  */
-export type SideChatRefusal = 'title' | 'full' | 'unknown' | 'main_chat' | 'unreadable' | 'off' | 'failed';
+export type SideChatRefusal = 'title' | 'full' | 'unknown' | 'main_chat' | 'unreadable' | 'off' | 'pick_uses_others' | 'is_picked' | 'no_such_pick' | 'not_separate' | 'failed';
 /**
  * The result of a [`SideChatOp`].
  */
@@ -6499,6 +6551,11 @@ export type SideChatResult = {
      * It, as it is now.
      */
     readonly chat: SideChatView;
+    /**
+     * The chats that might read it until it was made separate (#1494),
+     * by their ids: they can't any more.
+     */
+    readonly left?: readonly (string)[];
     readonly result: 'memory_set';
 } | {
     /**
@@ -6544,6 +6601,17 @@ export type SideChatView = {
      * What the owner calls it.
      */
     readonly title: string;
+    /**
+     * Whether it ever might (#1494), also when it no longer does: what it
+     * remembers may come from there, which the owner is told as they pick it.
+     */
+    readonly used_others?: boolean;
+    /**
+     * What it may read besides itself (#1494), as [`SideChatOp::SetMemory`]
+     * has it. One that isn't there any more, or that this broker doesn't
+     * know, gives it nothing.
+     */
+    readonly uses?: readonly (string)[];
 };
 /**
  * An operation on the sign-ins the broker fills for a signed-in profile
