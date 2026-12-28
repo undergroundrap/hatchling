@@ -1726,6 +1726,7 @@ fn what_is_left_out_is_counted_by_why() {
             said_at: None,
             stead: None,
             its_run: None,
+            opposite: false,
         };
         std::iter::repeat_n(judged, times)
     })
@@ -1775,6 +1776,7 @@ fn what_is_left_out_is_counted_by_why() {
                 said_at: None,
                 stead: None,
                 its_run: None,
+                opposite: false,
             };
             let applied = crate::memory_apply::apply(
                 config,

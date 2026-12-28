@@ -194,6 +194,7 @@ pub mod memory_seat;
 pub mod memory_stead;
 pub mod memory_tidy;
 pub mod memory_told;
+pub mod memory_turned;
 pub mod memory_usage;
 pub mod memory_wish;
 pub mod metered;

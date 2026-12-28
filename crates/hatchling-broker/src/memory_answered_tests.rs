@@ -77,6 +77,7 @@ fn keep(number: u64, verdict: Verdict) -> Judged {
         said_at: None,
         stead: None,
         its_run: None,
+        opposite: false,
     }
 }
 
