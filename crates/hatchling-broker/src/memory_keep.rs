@@ -133,6 +133,9 @@ pub enum Heard {
     /// One that something they said just before it, or since, may turn or take
     /// back (WO-081).
     Turned,
+    /// The memory loop's, that may say the opposite of what the owner said
+    /// ([`crate::memory_turned`]).
+    Opposite,
 }
 
 /// What the broker saw of where `asked`'s words come from, asked by the
@@ -965,6 +968,9 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (_, Heard::Turned) => {
             "Something you said just before it, or later, may change it, so it's kept only if you approve it."
         }
+        (_, Heard::Opposite) => {
+            "It may say the opposite of what you said, so it's kept only if you approve it: check its words."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -1071,16 +1077,22 @@ pub(crate) fn wait_for_review(
     heard: Heard,
     unpasted: bool,
 ) -> Option<MemoryResult> {
-    wait_for_review_said((config, key), proposal, from, (heard, None), unpasted)
+    wait_for_review_said(
+        (config, key),
+        proposal,
+        from,
+        (heard, None, false),
+        unpasted,
+    )
 }
 
 /// Why `proposal` waits, as its card says it: when the owner said it, when
-/// that's to be shown, what kept it from being kept, and the agent's reason.
+/// that's to be shown, what kept it from being kept, that it may say the
+/// `opposite` of what they said, and the agent's reason.
 fn why_it_waits(
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
-    heard: Heard,
-    said_at: Option<u64>,
+    (heard, said_at, opposite): (Heard, Option<u64>, bool),
 ) -> String {
     let day = said_at.and_then(|at| i64::try_from(at).ok()).map(|at| {
         let day = hatchling_scheduler::clock::day(at, hatchling_scheduler::Timestamp::now());
@@ -1088,6 +1100,9 @@ fn why_it_waits(
     });
     let mut why = day.unwrap_or_default();
     why.push_str(waits_because(from.chat.is_some(), heard));
+    if opposite && heard != Heard::Opposite {
+        why.push_str(" It may say the opposite of what you said: check its words.");
+    }
     if let Some(reason) = proposal.why.as_deref() {
         why.push_str(" The agent's reason: ");
         why.push_str(reason);
@@ -1171,12 +1186,13 @@ pub(crate) fn no_longer_waits(
 }
 
 /// [`wait_for_review`], of what the owner said at `said_at`, in Unix seconds,
-/// when that's to be shown beside it: a lasting wish's (WO-081).
+/// when that's to be shown beside it: a lasting wish's (WO-081). One that may
+/// say the `opposite` of what they said says so whatever else it waits for.
 pub(crate) fn wait_for_review_said(
     (config, key): (&Config, &dyn hatchling_vault::OpensStores),
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
-    (heard, said_at): (Heard, Option<u64>),
+    (heard, said_at, opposite): (Heard, Option<u64>, bool),
     unpasted: bool,
 ) -> Option<MemoryResult> {
     // A separate chat's is a card in it (WO-082): the page shows what's kept
@@ -1202,7 +1218,6 @@ pub(crate) fn wait_for_review_said(
         }
     }
     let evidence = crate::review_queue::asked_by(std::slice::from_ref(from));
-    let why = why_it_waits(proposal, from, heard, said_at);
     let target = proposal
         .supersedes
         .as_ref()
@@ -1231,7 +1246,7 @@ pub(crate) fn wait_for_review_said(
             kind: hatchling_core::ui::ReviewKind::Remember,
             target: target.as_deref(),
             change: &proposal.content,
-            why: &why,
+            why: &why_it_waits(proposal, from, (heard, said_at, opposite)),
             evidence: &evidence,
         },
         Some(&detail),
@@ -1261,7 +1276,8 @@ pub(crate) fn wait_for_review_said(
                     | Heard::IdeasUnread
                     | Heard::Dated
                     | Heard::Against
-                    | Heard::Turned => {
+                    | Heard::Turned
+                    | Heard::Opposite => {
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
                 };

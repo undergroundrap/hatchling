@@ -407,6 +407,7 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
         said_at: None,
         stead: None,
         its_run: None,
+        opposite: false,
     };
     let mut found = duplicates(&[merge(Verdict::Drop(Dropped::TooMany), &a)], &given);
     found.copies.sort();

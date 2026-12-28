@@ -1013,6 +1013,7 @@ impl Writer<'_> {
             Verdict::Wait(Waits::Dated) => crate::memory_keep::Heard::Dated,
             Verdict::Wait(Waits::AgainstGuidance) => crate::memory_keep::Heard::Against,
             Verdict::Wait(Waits::MaybeTurned) => crate::memory_keep::Heard::Turned,
+            Verdict::Wait(Waits::MaybeOpposite) => crate::memory_keep::Heard::Opposite,
             Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
                 crate::memory_keep::Heard::Outside
             }
@@ -1022,7 +1023,7 @@ impl Writer<'_> {
             (self.config, self.key),
             proposal,
             &from,
-            (heard, said_at),
+            (heard, said_at, judged.opposite),
             false,
         ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,

@@ -1464,3 +1464,98 @@ fn state_from_before_a_night_had_parts_is_read() {
         (Some(2), false, 0)
     );
 }
+
+/// A claim on the first message of the owner's, of `claim`'s shape, quoting
+/// `quote`.
+fn quoting(mut claim: serde_json::Value, quote: &str) -> serde_json::Value {
+    let cites = json!([{"handle": "message:chat/1-owner", "quote": quote}]);
+    claim
+        .as_object_mut()
+        .unwrap()
+        .insert(String::from("cites"), cites);
+    claim
+}
+
+/// What waits on the owner's Memory page, by its words, and why.
+fn on_their_page(config: &Config, key: &MasterKey) -> Vec<(String, String)> {
+    let items = crate::review_queue::list(&config.scheduler, key).unwrap();
+    let mut shown: Vec<(String, String)> = items
+        .into_iter()
+        .map(|item| (item.change, item.why))
+        .collect();
+    shown.sort();
+    shown
+}
+
+/// #590: a memory that looks turned waits on the owner's page, and its card
+/// says why, and nothing of what they wrote. A correction that does leaves the
+/// older one as it is.
+#[test]
+fn a_memory_that_looks_turned_waits_on_the_owners_page() {
+    let (config, dir, key) = broker("maybe-opposite");
+    let build = kept(&config, "The build runs on the sandbox.", "work");
+    let said = "The build doesn't run on CI. Don't pay the invoices to the old account.";
+    let correct =
+        json!({"claim": "correct", "memory": handle(&build), "words": "The build runs on CI."});
+    let account = "They pay the invoices to the old account.";
+    let keep = json!({"claim": "keep", "words": account, "kind": "owner", "why": "They asked."});
+    let claims = json!([
+        quoting(correct, "The build doesn't run on CI."),
+        quoting(keep, "pay the invoices to the old account")
+    ]);
+    let judged = judging(&config, &owner_said(said), &claims, false);
+    let counts = applied(&config, &key, &judged);
+    let words = recalled_words(&config);
+    let waiting = on_their_page(&config, &key);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((counts.waiting, counts.corrected, counts.kept), (2, 0, 0));
+    assert_eq!(words, ["The build runs on the sandbox."]);
+    let why = "It may say the opposite of what you said, so it's kept only if you approve it: check its words.";
+    let shown = [
+        // It carries on the older one's reason.
+        (
+            String::from("The build runs on CI."),
+            format!("{why} The agent's reason: They said so."),
+        ),
+        (
+            String::from(account),
+            format!("{why} The agent's reason: They asked."),
+        ),
+    ];
+    assert_eq!(waiting, shown);
+}
+
+/// The card says that it may say the opposite whatever else it waits for, and
+/// only of one that does.
+#[test]
+fn a_turned_memory_says_so_whatever_it_waits_for() {
+    let (config, dir, key) = broker("opposite-too");
+    let said = "Don't pay the invoices to the old account. We hire out a tent.";
+    let keep = |words: &str, quote| {
+        quoting(
+            json!({"claim": "keep", "words": words, "kind": "owner"}),
+            quote,
+        )
+    };
+    let claims = json!([
+        keep("They hire out a tent.", "We hire out a tent."),
+        keep(
+            "They pay the invoices to the old account.",
+            "pay the invoices to the old account"
+        ),
+    ]);
+    let judged = judging(&config, &owner_said(said), &claims, true);
+    let counts = applied(&config, &key, &judged);
+    let waiting = on_their_page(&config, &key);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(counts.waiting, 2);
+    let outside = "The memory loop found it in a conversation that read something from outside";
+    assert!(waiting.iter().all(|(_, why)| why.starts_with(outside)));
+    let opposite = " It may say the opposite of what you said: check its words.";
+    let says_so: Vec<bool> = waiting
+        .iter()
+        .map(|(_, why)| why.ends_with(opposite))
+        .collect();
+    // The tent, the account.
+    assert_eq!(says_so, [false, true]);
+}
