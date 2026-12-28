@@ -1,0 +1,1 @@
+- **A menu you have open stays open when something arrives** ([#766](https://github.com/undergroundrap/hatchling/issues/766)). A new message draws the page again, and closed the menu you were choosing from, all but the one for the model. What you had chosen by keyboard was lost with it, and you had to begin again.

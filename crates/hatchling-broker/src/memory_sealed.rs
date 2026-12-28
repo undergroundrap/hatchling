@@ -358,6 +358,20 @@ fn told(failure: Failure) -> hatchling_memory::Error {
     }
 }
 
+/// Whether `failure` says that what's kept can't be read as it is now, and
+/// won't be later: it doesn't parse, its seal doesn't open, is cut short or
+/// was grown, or it has none. A seal of an older kind isn't damage.
+const fn is_damaged(failure: &Failure) -> bool {
+    use hatchling_vault::Error::{DecryptFailed, Malformed, NotSealed, TooLarge};
+    matches!(
+        failure,
+        Failure::Corrupt
+            | Failure::Vault(
+                DecryptFailed { .. } | Malformed { .. } | NotSealed { .. } | TooLarge { .. }
+            )
+    )
+}
+
 /// The set kept under `key`, empty when none is.
 fn read_set<T: Ord + serde::de::DeserializeOwned>(
     vault: &Kept<'_>,
@@ -456,13 +470,29 @@ impl Backing for SealedMemory {
     fn get_index(&self, space: &Space) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
         let _held = lock();
         let vault = self.vault().map_err(told)?;
-        vault.read(&recall_index_key(space)).map_err(told)
+        vault.read(&recall_index_key(space)).map_err(|failure| {
+            if is_damaged(&failure) {
+                hatchling_memory::Error::Corrupt
+            } else {
+                told(failure)
+            }
+        })
     }
 
     fn put_index(&self, space: &Space, bytes: &[u8]) -> Result<(), hatchling_memory::Error> {
         let _held = lock();
         let vault = self.vault().map_err(told)?;
-        vault.write(&recall_index_key(space), bytes).map_err(told)
+        let key = recall_index_key(space);
+        match vault.write(&key, bytes) {
+            // What's there is damaged, so nothing is written over it. It's
+            // only a list made from the items, and `bytes` is the new one.
+            Err(failure) if is_damaged(&failure) => {
+                vault.discard(&key).map_err(told)?;
+                vault.write(&key, bytes)
+            }
+            written => written,
+        }
+        .map_err(told)
     }
 }
 

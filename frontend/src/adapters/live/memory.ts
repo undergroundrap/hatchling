@@ -42,6 +42,8 @@ const LOOP_NOW = {
     on: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.',
     off: 'The memory loop is off: turn it on to tidy now.',
 } as const;
+/** After "Tidy now", how often the report is asked for again, in milliseconds, and how many times: ten minutes. The broker tells of no run that kept nothing. */
+const LOOK_EVERY = 20000, MOST_LOOKS = 30;
 /** How long ago `then` was, at `now`, both Unix seconds: "2 hours ago". */
 export function since(then: number, now: number): string {
     const secs = Math.max(0, now - then);
@@ -316,6 +318,8 @@ export class LiveMemory implements MemoryDetailsPort {
     /** How many times the list has been asked for. */
     #asked = 0;
     readonly #now: () => number;
+    /** How many times the owner had the loop run now: the last press is the one waited for. */
+    #presses = 0;
     #ready = false;
     #fresh = false;
     /** Whether a page has asked how much is kept. */
@@ -439,6 +443,9 @@ export class LiveMemory implements MemoryDetailsPort {
         if (outcome.result !== 'loop')
             return { ok: false, message: this.#says(outcome) };
         this.#loop = this.#loopOf(outcome.report);
+        // Off, no run comes: none is waited for.
+        if (!outcome.report.on)
+            this.#presses++;
         this.#changed();
         return { ok: true, message: outcome.report.on ? LOOP_SET.on : LOOP_SET.off };
     }
@@ -461,7 +468,30 @@ export class LiveMemory implements MemoryDetailsPort {
             return { ok: false, message: this.#says(outcome) };
         this.#loop = this.#loopOf(outcome.report);
         this.#changed();
-        return outcome.report.on ? { ok: true, message: LOOP_NOW.on } : { ok: false, message: LOOP_NOW.off };
+        this.#presses++;
+        if (!outcome.report.on)
+            return { ok: false, message: LOOP_NOW.off };
+        this.#lookAgain(this.#presses, outcome.report.last_run, MOST_LOOKS);
+        return { ok: true, message: LOOP_NOW.on };
+    }
+    /** Asks for the report, `left` times at most, until it's of a later run than `last` that read everything: the page the owner pressed on says what that did, and shows what's kept now. One that left something is followed by another. */
+    #lookAgain(press: number, last: LoopReport['last_run'], left: number): void {
+        setTimeout(() => {
+            if (press !== this.#presses)
+                return;
+            void this.#ask({ op: 'loop' }).then(outcome => {
+                if (press !== this.#presses)
+                    return;
+                const report = outcome?.result === 'loop' && outcome.report.last_run !== last ? outcome.report : undefined;
+                if (report !== undefined) {
+                    this.#loop = this.#loopOf(report);
+                    this.#changed();
+                    void this.#moved();
+                }
+                if (left > 1 && (report === undefined || report.more === true))
+                    this.#lookAgain(press, report?.last_run ?? last, left - 1);
+            });
+        }, LOOK_EVERY);
     }
     memoryDocument(): MemoryDocumentView {
         return this.#document;

@@ -515,6 +515,118 @@ fn a_spaces_recall_index_is_kept_apart() {
     );
 }
 
+/// A space's recall index that's damaged, whichever part of it, is made again
+/// from the items at the next change, with nothing left of the damaged one.
+#[test]
+fn a_damaged_recall_index_is_made_again() {
+    let (_scratch, key, root) = sealed("index-damaged");
+    let store = open(Place::shared(&root), &key).unwrap();
+    let (me, user) = (principal(), MemoryScope::User);
+    let keeps = |name: &str| {
+        store
+            .write(
+                &me,
+                &user,
+                &id(name),
+                name,
+                &[tag("t")],
+                RetentionPolicy::Keep,
+                1,
+            )
+            .unwrap();
+    };
+    keeps("first");
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    let index = recall_index_key(&space);
+    let files = || {
+        every_file(&root)
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.to_string_lossy().contains(&index))
+            .collect::<Vec<_>>()
+    };
+    let head = sealed_root(&root).join(format!("h{index}"));
+    let whole = files().len();
+    let damages: [&dyn Fn(); 5] = [
+        // Cut short after its first bytes, and grown past what one may be.
+        &|| {
+            let sealed = std::fs::read(&head).unwrap();
+            std::fs::write(&head, sealed.get(..12).unwrap()).unwrap();
+        },
+        &|| {
+            let mut sealed = std::fs::read(&head).unwrap();
+            sealed.resize(hatchling_vault::MAX_SECRET_BYTES * 2, 0);
+            std::fs::write(&head, sealed).unwrap();
+        },
+        &|| {
+            let unparsed = hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap();
+            let name = format!("h{index}").parse().unwrap();
+            let vault = backing.vault().unwrap();
+            vault.vault.store_quietly(&name, &unparsed).unwrap();
+        },
+        &|| std::fs::write(&head, b"no seal").unwrap(),
+        &|| {
+            let chunk = files().into_iter().find(|path| *path != head).unwrap();
+            std::fs::write(chunk, b"no seal").unwrap();
+        },
+    ];
+    let hows = ["cut", "grown", "no-head", "no-seal", "no-chunk"];
+    for (how, damage) in hows.into_iter().zip(damages) {
+        damage();
+        let seen = backing.get_index(&space);
+        assert!(
+            matches!(seen, Err(hatchling_memory::Error::Corrupt)),
+            "{how}: {:?}",
+            seen.err()
+        );
+        let name = format!("after-{how}");
+        keeps(&name);
+        let again = backing.get_index(&space).unwrap().unwrap();
+        let again = String::from_utf8(again).unwrap();
+        for id in ["first", name.as_str()] {
+            assert!(again.contains(id), "{how}: {id} isn't in it");
+        }
+        assert_eq!(files().len(), whole, "{how}");
+        damage();
+        assert!(store.remove(&me, &user, &id(&name)).unwrap(), "{how}");
+        assert!(store.recall(&me, &user, &id("first"), 2).unwrap().is_some());
+    }
+}
+
+/// What may read well a moment later is no damage, and neither is a seal of
+/// an older kind: an index that only couldn't be read is never made anew.
+#[test]
+fn a_failure_that_may_pass_is_no_damage() {
+    let name: hatchling_core::SecretName = "index".parse().unwrap();
+    let source = std::io::Error::from(std::io::ErrorKind::Interrupted);
+    assert!(!is_damaged(&Failure::Vault(hatchling_vault::Error::Io {
+        source
+    })));
+    let older = hatchling_vault::Error::OldEnvelope { name: name.clone() };
+    assert!(!is_damaged(&Failure::Vault(older)));
+    let cut = hatchling_vault::Error::Malformed { name };
+    assert!(is_damaged(&Failure::Vault(cut)));
+}
+
+/// An index that couldn't be written, as on a full disk, stays what it was:
+/// only a damaged one is let go of for the new one.
+#[test]
+fn an_index_not_written_stays_as_it_was() {
+    use hatchling_vault::fault::{Step, fail_next, fail_no_more};
+    let (_scratch, key, root) = sealed("index-unwritten");
+    // Opened as the broker opens it, its root made.
+    let _store = open(Place::shared(&root), &key).unwrap();
+    let backing = SealedMemory::new(Place::shared(&root), &key).unwrap();
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    backing.put_index(&space, b"the one before").unwrap();
+    fail_next(Step::TempWrite);
+    assert!(backing.put_index(&space, b"the next one").is_err());
+    assert!(fail_no_more(), "no write was tried");
+    let held = backing.get_index(&space).unwrap();
+    assert_eq!(held.as_deref(), Some(b"the one before".as_slice()));
+}
+
 /// The record of when items were given to runs is kept under a name of
 /// its own, a hash, apart from every other value the store keeps.
 #[test]

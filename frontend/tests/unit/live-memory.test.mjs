@@ -207,7 +207,84 @@ test('a read that was refused says which way, until one isn\'t', async () => {
         assert.deepEqual([live.refused(), live.listed()], [refused, listed]);
     }
 });
-test('the memory loop is run now only by the owner, and every answer is said (#846)', async () => {
+/** Lets the next look at the report come, and what it asks for be answered. */
+const looks = async (t, times = 1) => {
+    for (let look = 0; look < times; look++) {
+        t.mock.timers.tick(20000);
+        await flush();
+        await flush();
+    }
+};
+const asked = client => client.sent.map(action => action.op.op);
+test('after "Tidy now" the page says what the run did, also when it kept nothing', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const before = { last_run: AT - 7200 };
+    const { client, live, changes } = surface([looped(before), looped(before), { kind: 'unsent', detail: 'Not connected.' }, looped({ last_run: AT }), listed(kept('user/a', 'One.'))]);
+    await live.runLoop();
+    assert.equal(live.loop().said, 'Tidied 2 hours ago: nothing changed.');
+    t.mock.timers.tick(19999);
+    assert.deepEqual(asked(client), ['run_loop']);
+    // Not over yet, then not connected: neither ends the wait, nor draws the page.
+    await looks(t, 2);
+    assert.deepEqual([asked(client), changes()], [['run_loop', 'loop', 'loop'], 1]);
+    await looks(t);
+    assert.equal(live.loop().said, 'Tidied just now: nothing changed.');
+    assert.deepEqual(asked(client).slice(3), ['loop', 'list']);
+    assert.equal(live.entries().length, 1);
+    await looks(t, 3);
+    assert.equal(client.sent.length, 5);
+});
+test('a run that never comes is asked for ten minutes, and only for the last press', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, live } = surface(Array.from({ length: 33 }, () => looped()));
+    await live.runLoop();
+    await live.runLoop();
+    await looks(t, 40);
+    assert.deepEqual(asked(client), ['run_loop', 'run_loop', ...Array.from({ length: 30 }, () => 'loop')]);
+});
+test('a run that left something is followed: the page says what the last one did', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const part = looped({ last_run: AT - 60, more: true });
+    const { client, live } = surface([looped(), part, listed(), part, looped({ last_run: AT }), listed()]);
+    await live.runLoop();
+    await looks(t);
+    assert.equal(live.loop().said, 'Tidied 1 minute ago: nothing changed. It hasn’t read everything yet.');
+    await looks(t, 2);
+    assert.equal(live.loop().said, 'Tidied just now: nothing changed.');
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'loop', 'list', 'loop', 'loop', 'list']);
+});
+test('turning the loop off ends the wait, and leaving it on doesn’t', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, live } = surface([looped(), looped(), looped(), looped({ on: false }), looped()]);
+    await live.runLoop();
+    await live.setLoop(true);
+    await looks(t);
+    await live.setLoop(false);
+    await looks(t, 3);
+    assert.deepEqual(asked(client), ['run_loop', 'set_loop', 'loop', 'set_loop']);
+});
+test('turned off, or pressed again as the report is on its way, nothing is waited for', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, live, changes } = surface([looped(), looped({ last_run: AT }), looped({ on: false })]);
+    await live.runLoop();
+    // The report is asked for, and its answer comes after that of the next press.
+    const { request } = client;
+    let answer = () => { };
+    client.request = (id, action) => {
+        client.request = request;
+        return new Promise(resolve => { answer = () => { resolve(request.call(client, id, action)); }; });
+    };
+    t.mock.timers.tick(20000);
+    client.answers.reverse();
+    await live.runLoop();
+    answer();
+    await looks(t, 3);
+    assert.deepEqual([asked(client), changes()], [['run_loop', 'run_loop', 'loop'], 2]);
+    assert.equal(live.loop().on, false);
+});
+test('the memory loop is run now only by the owner, and every answer is said (#846)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { client, live, changes } = surface([looped({ on: true }), looped({ on: false }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
     assert.deepEqual(await live.runLoop(), { ok: true, message: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'run_loop' } });
