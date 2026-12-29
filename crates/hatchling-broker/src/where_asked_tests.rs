@@ -566,6 +566,7 @@ fn what_is_forgotten_goes_from_what_the_chats_that_share_it_were_told() {
         here: here.to_owned(),
         apart,
         others: others.iter().map(|chat| (*chat).to_owned()).collect(),
+        unread: false,
     };
     say("own");
     assert_eq!(given(), [2; 4]);

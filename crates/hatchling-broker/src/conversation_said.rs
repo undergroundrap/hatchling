@@ -31,6 +31,9 @@
 //!   ([`Said::forget`]): the exchange it was sent in, that the memory loop
 //!   hasn't read, and words of it held as somebody else's, in any chat a
 //!   search gave them in. What was said in another chat isn't touched.
+//! - **An answer that leaves its conversation leaves every other chat too**
+//!   ([`ConversationStore::let_go_of_answers`]): the pieces of it a search gave
+//!   are held there no longer than it's kept.
 //! - **Deleting them all is noted before any goes, until all went**
 //!   ([`super::going`]): whichever step of it fails, no later run is given
 //!   one of them or learns from it, and the owner can finish it.
@@ -41,6 +44,7 @@
 //!   others. The rest is still found, and the chat still answers.
 //! - **No word of a message is in an error or a log line here.**
 
+use std::cell::LazyCell;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -335,13 +339,32 @@ impl<'k> Said<'k> {
     /// side chat's by its entries' names, so none is left out while the list
     /// of them can't be read, or while it's being removed.
     fn chats(&self) -> Result<Vec<ConversationStore<'_>>, String> {
-        let names = crate::vault_access::stored_names(self.0.root)
-            .map_err(|_| String::from("the chats' entries can't be listed"))?;
+        let names = self.names()?;
         let sides: BTreeSet<&str> = names.iter().filter_map(|name| side::id_in(name)).collect();
         Ok(std::iter::once(MAIN)
             .chain(sides)
             .map(|chat| self.of_chat(chat))
             .collect())
+    }
+
+    /// The store of each chat but `chat` that holds words as somebody else's,
+    /// likewise by its entries' names: looked for as every turn of a long
+    /// conversation is kept, so a chat with none isn't opened for it.
+    fn others_that_hold(&self, chat: &str) -> Result<Vec<ConversationStore<'_>>, String> {
+        let names = self.names()?;
+        let holds = |name: &String| match name.strip_suffix(HELD_WORDS)? {
+            "" => Some(self.of_chat(MAIN)),
+            _ => side::id_in(name).map(|side| self.of_chat(side)),
+        };
+        let mut hold: Vec<_> = names.iter().filter_map(holds).collect();
+        hold.retain(|other| other.chat() != chat);
+        Ok(hold)
+    }
+
+    /// The names of the store's entries.
+    fn names(&self) -> Result<Vec<String>, String> {
+        crate::vault_access::stored_names(self.0.root)
+            .map_err(|_| String::from("the chats' entries can't be listed"))
     }
 
     /// Keeps `new`, sent `ago` conversations before the one open now, if
@@ -1341,8 +1364,72 @@ impl ConversationStore<'_> {
         Ok(gone)
     }
 
+    /// Lets go of the pieces that other chats hold of what was answered in the
+    /// slots `gone` of this one, the store locked: those exchanges are about to
+    /// go, and no answer is kept anywhere for longer (#1494).
+    ///
+    /// What the owner wrote in such a chat themselves stays held there, as an
+    /// answer they pasted: their message has it still.
+    ///
+    /// It's never an error. A new conversation is the owner's choice, and isn't
+    /// held up by another chat whose store can't be read or written now. That
+    /// chat keeps its piece, as somebody else's words, until its own
+    /// conversation ends or a deletion takes it.
+    pub(super) fn let_go_of_answers(&self, vault: &Entries<'_>, gone: &[u64]) {
+        if gone.is_empty() {
+            return;
+        }
+        // Read only where another chat holds anything at all.
+        let answers = LazyCell::new(|| Self::answered_in(vault, gone));
+        let let_go = |chat: &ConversationStore<'_>| {
+            let own = chat.vault()?;
+            let written = LazyCell::new(|| chat.written_there(&own));
+            Self::forget_held(&own, &|held| {
+                answers.iter().any(|answer| is_piece(answer, held))
+                    && !written.iter().any(|text| is_piece(text, held))
+            })
+        };
+        let said = self.said();
+        // Each is tried, whatever became of another.
+        let done = said
+            .others_that_hold(self.chat())
+            .and_then(|others| others.iter().map(let_go).fold(Ok(()), Result::and));
+        if let Err(error) = done {
+            tracing::warn!(%error, "a piece of an answer that goes may stay held in another chat until its conversation ends");
+        }
+    }
+
+    /// What was answered in the slots `slots`: not one that can't be read.
+    fn answered_in(vault: &Entries<'_>, slots: &[u64]) -> Vec<String> {
+        let answer = |slot: &u64| {
+            let [_, assistant] = Self::sides(*slot);
+            Self::read_twice(vault, &assistant).unwrap_or_else(|unread| {
+                tracing::warn!(error = %unread.why, "an answer that goes can't be read: a piece of it may stay held in another chat");
+                None
+            })
+        };
+        slots.iter().filter_map(answer).collect()
+    }
+
+    /// What the owner wrote in the chat's open conversation, as far as it can be
+    /// read, and in what's set aside of the chat.
+    fn written_there(&self, vault: &Entries<'_>) -> Vec<String> {
+        let mut written = self.said_to_run(vault);
+        if let Ok(there) = self.exchanges(vault, true) {
+            written.extend(there.each.into_iter().filter_map(|kept| {
+                let [user, _] = kept.sides;
+                user
+            }));
+        }
+        if let Ok(Some(index)) = Self::read_index(vault) {
+            written.extend(index.earlier);
+        }
+        written
+    }
+
     /// Lets go of the words held in the chat's conversation that `goes` says
-    /// so of, the store locked: they're of a message the owner deleted.
+    /// so of, the store locked: they're of a message the owner deleted, or of an
+    /// answer that goes.
     /// What was said with them can't be told apart any more, so the
     /// conversation counts as one that read from outside from then on.
     ///

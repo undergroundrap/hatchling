@@ -572,13 +572,24 @@ fn seat_came(
     output: &serde_json::Value,
 ) -> Result<Came, String> {
     let (snapshot, given) = one_exchange();
+    let reads = Reads {
+        snapshot,
+        given,
+        ..Reads::default()
+    };
+    came_of(config, key, reads, output)
+}
+
+/// What the seat makes of `output`, having read `reads`.
+fn came_of(
+    config: &Config,
+    key: &hatchling_vault::MasterKey,
+    reads: Reads,
+    output: &serde_json::Value,
+) -> Result<Came, String> {
     let run = MemoryRun {
         cell: None,
-        reads: Reads {
-            snapshot,
-            given,
-            ..Reads::default()
-        },
+        reads,
         state: LoopState::default(),
         config,
         key,
@@ -629,6 +640,30 @@ fn the_seat_judges_with_the_descriptions_kept() {
     assert_eq!(seat_verdicts(&config, &key), waits, "unreadable");
 }
 
+/// In [`keep_with_reasons`], what the owner said.
+const OWN: &str = "Their dog is Rook.";
+
+/// [`keep`], with a reason the owner didn't give and one they did.
+fn keep_with_reasons() -> serde_json::Value {
+    let mut output = keep();
+    let claim = output.pointer_mut("/claims/0").unwrap();
+    let fields = claim.as_object_mut().unwrap();
+    fields.insert(String::from("why"), json!("Walk him by the canal."));
+    fields.insert(String::from("how_to_apply"), json!(OWN));
+    output
+}
+
+/// Whether the one memory that came, ruled `verdict`, has each of those two.
+fn reasons_kept(came: &Came, verdict: crate::memory_loop::Verdict) -> (bool, bool) {
+    let [judged] = came.judged.as_slice() else {
+        unreachable!("one claim is judged once");
+    };
+    assert_eq!(judged.verdict, verdict);
+    let proposal = judged.proposal.as_ref().unwrap();
+    let is_own = proposal.how_to_apply.as_deref() == Some(OWN);
+    (proposal.why.is_some(), is_own)
+}
+
 /// Where words that aren't the owner's own are held in the conversation, which
 /// no exchange says, a memory is kept without the reasons they didn't give
 /// (#1494), and so it is when that can't be told.
@@ -642,24 +677,13 @@ fn a_reason_beside_words_a_search_gave_isnt_kept() {
     config.scheduler.conversation = scratch.0.join("conversation");
     let key = hatchling_vault::MasterKey::generate().unwrap();
     let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
-    let mut output = keep();
-    let claim = output.pointer_mut("/claims/0").unwrap();
-    let fields = claim.as_object_mut().unwrap();
-    fields.insert(String::from("why"), json!("Walk him by the canal."));
-    let own = "Their dog is Rook.";
-    fields.insert(String::from("how_to_apply"), json!(own));
     let kept = || {
-        let came = seat_came(&config, &key, &output).unwrap();
-        let [judged] = came.judged.as_slice() else {
-            unreachable!("one claim is judged once");
-        };
-        assert_eq!(judged.verdict, crate::memory_loop::Verdict::Apply);
-        let proposal = judged.proposal.clone().unwrap();
-        (proposal.why.is_some(), proposal.how_to_apply)
+        let came = seat_came(&config, &key, &keep_with_reasons()).unwrap();
+        reasons_kept(&came, crate::memory_loop::Verdict::Apply)
     };
-    assert_eq!(kept(), (true, Some(String::from(own))));
+    assert_eq!(kept(), (true, true));
     store.hold_if(|| true, "Walks go by the canal.").unwrap();
-    assert_eq!(kept(), (false, Some(String::from(own))));
+    assert_eq!(kept(), (false, true));
     let vault = hatchling_vault::SealedVault::open_in(
         &config.scheduler.conversation,
         &key,
@@ -668,7 +692,62 @@ fn a_reason_beside_words_a_search_gave_isnt_kept() {
     let broken = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
     let entry = "held-words".parse().unwrap();
     vault.unwrap().store(&entry, &broken).unwrap();
-    assert_eq!(kept(), (false, Some(String::from(own))));
+    assert_eq!(kept(), (false, true));
+}
+
+/// So it is once the words are let go of, as when the answer they're a piece of
+/// leaves its own chat (#1494): an exchange set aside before then isn't marked,
+/// though it was said with them.
+#[test]
+fn a_reason_isnt_kept_once_the_words_are_let_go_of() {
+    use crate::said_answers::tests::{ASKS, Chat, SAYS, counts};
+    let owner = crate::said::tests::Owner::new("seat-let-go");
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    boat.says(ASKS, SAYS);
+    assert_eq!(counts(&main.searches("name boat")), (1, 1, false));
+    main.says("My dog is called Rook.", "Noted.");
+    for number in 0..8 {
+        main.says(&format!("Sort letter {number}."), "Sorted.");
+    }
+    let mut output = keep_with_reasons();
+    let cited = output.pointer_mut("/claims/0/cites/0/handle").unwrap();
+    *cited = json!("message:chat/0-owner");
+    let (config, key) = (&main.config, &owner.key);
+    let model = crate::model_choice::server(&config.scheduler);
+    for is_held in [true, false] {
+        let held = main.store().held_words().unwrap();
+        assert_eq!(held.is_empty(), !is_held);
+        assert_eq!(main.store().tainted(), Ok(!is_held));
+        let (_, reads) = reads(config, key, LoopState::default(), &model).unwrap();
+        // Once the conversation is marked, the one set aside is read alone.
+        assert_eq!((reads.tainted, reads.next.is_empty()), (false, is_held));
+        let came = came_of(config, key, reads, &output).unwrap();
+        let kept = reasons_kept(&came, crate::memory_loop::Verdict::Apply);
+        assert_eq!(kept, (false, true), "{is_held}");
+        boat.starts_anew();
+    }
+}
+
+/// A memory of a conversation that read from outside, where nothing is held,
+/// waits for the owner with its reasons: they judge those too.
+#[test]
+fn a_memory_that_waits_keeps_its_reasons() {
+    use crate::memory_loop::{Verdict, Waits};
+    let owner = crate::said::tests::Owner::new("seat-waits");
+    let main = crate::said_answers::tests::Chat::main(&owner);
+    main.says("My dog is called Rook.", "Noted.");
+    main.store().taint_if(|| true).unwrap();
+    assert!(main.store().held_words().unwrap().is_empty());
+    let mut output = keep_with_reasons();
+    let cited = output.pointer_mut("/claims/0/cites/0/handle").unwrap();
+    *cited = json!("message:chat/0-owner");
+    let (config, key) = (&main.config, &owner.key);
+    let model = crate::model_choice::server(&config.scheduler);
+    let (_, reads) = reads(config, key, LoopState::default(), &model).unwrap();
+    assert!(reads.tainted);
+    let came = came_of(config, key, reads, &output).unwrap();
+    let waits = Verdict::Wait(Waits::ReadFromOutside);
+    assert_eq!(reasons_kept(&came, waits), (true, true));
 }
 
 /// #806: a loop on a hosted server is given no message that went to a model

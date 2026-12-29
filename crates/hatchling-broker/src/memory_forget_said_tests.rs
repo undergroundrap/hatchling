@@ -197,6 +197,7 @@ fn a_separate_chats_forget_leaves_what_waits() {
         here: String::from("a chat"),
         apart,
         others: BTreeSet::new(),
+        unread: false,
     };
     let went = crate::said::forget_with(config, key, &words, &[], &apart(true));
     assert_eq!(went.asks, crate::review_queue::LetGo::default());
@@ -237,6 +238,7 @@ fn a_forget_reaches_what_schedules_told() {
             here: format!("chat-{:064x}", 14),
             apart,
             others: BTreeSet::new(),
+            unread: false,
         };
         let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
         assert!(!went.unread);
@@ -276,6 +278,7 @@ fn a_forget_that_leaves_what_a_schedule_told_says_so() {
             here: String::from("a chat"),
             apart: false,
             others: BTreeSet::new(),
+            unread: false,
         };
         let words = [String::from(PARKING)];
         fail_nth(Step::TempWrite, write);
