@@ -232,4 +232,33 @@ mod tests {
         assert!(list(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// What stands on a card in a forgotten memory's place is the broker's to
+    /// say, so it isn't shown as the agent's words. The rest of the card stays
+    /// whose it was.
+    #[test]
+    fn what_stands_in_a_forgotten_ones_place_is_the_brokers() {
+        let field = |label: String, value: &str| ConfirmationField {
+            label,
+            value: String::from(value),
+            source: FieldSource::Agent,
+            code: false,
+        };
+        let fields = [
+            field(format!("First {REMEMBERS}"), "Parks at the station."),
+            field(format!("Second {REMEMBERS}"), "Rides a bike."),
+        ];
+        let left = without_memory(&fields, |text| text.contains("station")).unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(|field| (field.value.as_str(), field.source))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                (FORGOTTEN_SINCE, FieldSource::Broker),
+                ("Rides a bike.", FieldSource::Agent),
+            ]
+        );
+    }
 }
