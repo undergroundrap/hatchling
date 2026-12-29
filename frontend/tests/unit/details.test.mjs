@@ -164,6 +164,18 @@ test('agent status is Connected only at rest and uses concrete live status title
     advanceCi(state, 7);
     assert.equal(agentStatus(state).label, 'Connected');
 });
+test('the agent’s status is the step of what it works on, not of what was asked last', () => {
+    const state = createFixtures();
+    const thread = (id, chatId) => ({ ...state.threads[0], id, chatId, state: 'running', statusTitle: id });
+    state.threads = [thread('Said last', 'main'), thread('Thinking', 'main'), { ...thread('Hatchling drives'), chatId: undefined }];
+    assert.equal(agentStatus(state).label, 'Said last', 'the demo’s work goes on side by side');
+    state.mode = 'live';
+    assert.equal(agentStatus(state).label, 'Thinking');
+    state.threads.unshift(thread('Waiting its turn', 'side'));
+    assert.equal(agentStatus(state, undefined, [], null, chatId => chatId === 'side').label, 'Thinking');
+    state.threads = [{ ...thread('Hatchling drives'), chatId: undefined }];
+    assert.equal(agentStatus(state).label, 'Hatchling drives');
+});
 test('pause, stall, and approval override cosmetic running text', () => {
     const state = createFixtures();
     startCi(state);

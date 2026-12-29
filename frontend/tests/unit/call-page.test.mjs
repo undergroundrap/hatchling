@@ -464,7 +464,7 @@ test('while the microphone is open every page says so, with the way to mute and 
     named(other, 'call-mute').press();
     assert.deepEqual(speaking.asked, ['hush', false]);
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
-    assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it\s+You’re muted/u);
+    assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it\. You’re muted/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready' })))), /You can talk already/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /You’re muted\.$/u);
     const ready = (usual, fields) => {

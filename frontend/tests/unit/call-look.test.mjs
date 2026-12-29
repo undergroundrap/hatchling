@@ -99,7 +99,8 @@ test('what the ring says is written too, and a screen reader is told only that',
     for (const [fields, state] of RINGS) {
         const note = one.draw({ muted: false, ...fields });
         const status = note.all.find(node => node.attributes.get('role') === 'status');
-        words.set(state, [...words.get(state) ?? [], status.childNodes[0].data]);
+        const saying = node => node.data ?? node.childNodes.map(saying).join('');
+        words.set(state, [...words.get(state) ?? [], saying(status)]);
         for (const name of ['call-halo', 'call-ring-line', 'call-muted-mark'])
             if (one.part(name))
                 assert.equal(one.part(name).attributes.get('aria-hidden'), 'true', name);
@@ -193,34 +194,52 @@ test('the halo follows the sound: soon up, slower down, no further than it may, 
         assert.equal(one.renders, 0, 'the page isn’t redrawn for it');
     }
 });
-test('while the agent works its step is said as in the chat, with how long it takes, and its question to the owner stands still', t => {
+test('while the agent works its step is said as in the chat, with how long it takes, and the ring stands still while it waits', t => {
     // The clock's own timer would keep this file from ending.
     t.mock.method(globalThis, 'setInterval', () => 0);
-    let asks = false;
+    let [asks, waits, pending] = [false, null, []];
     const thread = (chatId, state, statusTitle, ago) => ({ id: statusTitle, chatId, state, statusTitle, startedAt: ago === null ? null : new Date(Date.now() - ago).toISOString() });
-    const one = call({ phase: 'working' }, 'goals', ctx => Object.assign(ctx, { usage: { isAsking: id => asks && id === 'main', askedFor: id => id === 'main' ? 5000 : 0 } }));
-    const words = node => node.data ?? node.textContent ?? node.childNodes.map(words).join('');
-    const said = () => words(one.part('call-doing')).replace(/\s+/gu, ' ').trim();
-    assert.equal(said(), 'Working on it');
-    one.ctx.state.threads.push(thread('side', 'running', 'Drawing', 90000), thread('main', 'completed', 'Answered', 80000), thread('main', 'running', 'Thinking', 17400));
+    const one = call({ phase: 'working' }, 'goals', ctx => Object.assign(ctx, {
+        usage: { isAsking: id => asks && id === 'main', askedFor: id => id === 'main' ? 5000 : 0 },
+        sideChats: { waitsFor: id => id === 'main' ? waits : null }, approvals: { pending: id => id === waits ? pending : [] },
+    }));
+    one.ctx.state.chats.push({ id: 'side', title: 'Taxes' });
+    const words = node => node.data ?? node.childNodes.map(words).join('');
+    const said = name => words(one.part(name)).replace(/\s+/gu, ' ').trim();
+    const status = () => words(one.note.all.find(node => node.attributes.get('role') === 'status')).replace(/\s+/gu, ' ').trim();
+    const ring = () => [one.turn.playState, one.part('call-ring').attributes.has('data-still')];
+    Object.defineProperty(FakeElement.prototype, 'textContent', { configurable: true, set(text) { this.childNodes = [{ data: text }]; } });
+    t.after(() => { delete FakeElement.prototype.textContent; });
+    assert.equal(said('call-doing'), 'Working on it');
+    // Newest first, as they are: what was said last isn't what it's at.
+    one.ctx.state.threads.push(thread('main', 'running', 'Working on it', 1000), thread('side', 'running', 'Drawing', 90000), thread('main', 'running', 'Thinking', 17400), thread('main', 'completed', 'Answered', 80000));
     one.draw();
-    assert.equal(said(), 'Thinking · 12 s', 'the main chat’s, without the time it waited for the owner');
+    assert.equal(said('call-doing'), 'Thinking · 12 s', 'the main chat’s, without the time it waited for the owner');
     assert.equal(one.part('turn-elapsed').attributes.get('aria-hidden'), 'true');
     assert.ok(one.part('working-label'));
-    one.ctx.state.threads.at(-1).startedAt = null;
+    assert.equal(status(), 'Working on it. You can keep talking.', 'a screen reader isn’t told each step');
+    one.ctx.state.threads[2].startedAt = null;
     one.draw();
-    assert.equal(said(), 'Thinking');
-    assert.deepEqual([one.turn.playState, one.part('call-ring').attributes.has('data-asks')], ['running', false]);
+    assert.equal(said('call-doing'), 'Thinking');
+    assert.deepEqual(ring(), ['running', false]);
     asks = true;
     one.draw();
-    assert.equal(said(), 'It waits for your answer, on the screen.');
-    assert.deepEqual([one.turn.playState, one.part('call-ring').attributes.has('data-asks')], ['idle', true]);
-    one.draw({ phase: 'listening' });
+    assert.equal(status(), 'It waits for your answer, in the main chat. You can keep talking.');
     assert.equal(one.part('call-doing'), undefined);
-    assert.equal(one.part('call-ring').attributes.has('data-asks'), false);
-    asks = false;
+    assert.deepEqual(ring(), ['idle', true]);
+    waits = 'side';
+    one.draw();
+    assert.equal(status(), 'Waiting for the agent to finish in “Taxes”. You can keep talking.');
+    pending = [{ id: 'q' }];
+    one.draw({ muted: true });
+    assert.equal(status(), 'The agent asks you something in “Taxes”. Your message goes once it’s done there. You’re muted.');
+    assert.deepEqual(ring(), ['idle', true]);
+    one.draw({ phase: 'listening', muted: false });
+    assert.equal(one.part('call-doing') ?? one.part('call-held'), undefined);
+    assert.equal(ring()[1], false);
+    [asks, waits] = [false, null];
     one.draw({ phase: 'working' });
-    assert.equal(one.turn.playState, 'running');
+    assert.deepEqual(ring(), ['running', false]);
 });
 test('the comet’s dots grow smaller and fainter behind its head, on the ring', () => {
     const dots = call({ phase: 'working' }).part('call-ring-comet').all.filter(node => node.attributes.has('cx')).map(node => ['cx', 'cy', 'r', 'opacity'].map(name => Number(node.attributes.get(name))));
@@ -376,6 +395,9 @@ test('each ring has a shape of its own, so its colour never says it alone', () =
     const shape = state => rules.filter(([selector, body]) => selector.includes(`[data-state='${state}'] > .call-ring-line`) && !body.startsWith('color')).map(rule => rule.join()).join('\n').replaceAll(state, '');
     const shapes = ['asking', 'starting', 'listening', 'working', 'speaking', 'muted'].map(shape);
     assert.equal(new Set(shapes).size, shapes.length, shapes.join('\n--\n'));
+    const waits = Object.fromEntries(rules).valueOf()['[data-still] > .call-ring-line'];
+    assert.match(waits, /stroke-dasharray: 48 12/u, 'nor does work that waits look like work');
+    assert.ok(rules.some(([selector]) => selector === "[data-state='working']:not([data-still]) > .call-ring-line > .call-ring-comet"));
     assert.doesNotMatch(css, /animation|transition|@keyframes/u, 'what moves is the script’s, which stops it');
 });
 const sheets = ['tokens', 'surfaces'].map(name => readFileSync(`src/styles/${name}.css`, 'utf8').split(":root[data-theme='light']"));

@@ -6,7 +6,7 @@ import type { CallPhase, CallView } from '../../session/call.js';
 import { pauseOf } from '../../app/pause-note.js';
 import { avatarSource, floatingAgent, offersAgent } from '../context/presence.js';
 import { callRing, endRing } from './call-ring.js';
-import { homeChat, isSideChat, onlyInMain } from './side-chats.js';
+import { homeChat, isSideChat, onlyInMain, runIn, waitedWords, waitsFor } from './side-chats.js';
 import { h } from '../../components/dom.js';
 import { elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
@@ -36,12 +36,15 @@ function readyIn({ phase, ready }: OnCall): string {
     const usual = ready?.usual ?? null;
     return usual === null ? 'Getting ready. This can take a minute. ' : `Getting ready: about ${Math.max(5, 5 * Math.round(usual / 5000))} seconds, as last time. `;
 }
-/** What the agent is doing for the owner, as its chat says it, and for how long already. */
-function atWork(ctx: AppContext): HTMLElement {
-    if (ctx.usage?.isAsking('main') === true)
-        return h('span', { class: 'call-doing is-asking' }, 'It waits for your answer, on the screen. ');
-    const running = ctx.state.threads.find(thread => thread.state === 'running' && thread.chatId === 'main');
-    return h('span', { class: 'call-doing' }, h('span', { class: 'working-label' }, running?.statusTitle ?? 'Working on it'), ' ', running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor('main')) : null, ' ');
+/** What keeps the agent from the owner's words for now: its question to them, or its work in another chat. */
+function heldUp(ctx: AppContext): string | null {
+    const waited = waitsFor(ctx, 'main');
+    return waited !== null ? `${waitedWords(ctx, waited).replace(/\.$/u, '')}. ` : ctx.usage?.isAsking('main') === true ? `It waits for your answer, in ${homeChat(ctx)}. ` : null;
+}
+/** The step the agent is at, as its chat says it, and for how long it's at work. It isn't told a screen reader each time: that the agent works is. */
+function step(ctx: AppContext): HTMLElement {
+    const running = runIn(ctx.state.threads, 'main');
+    return h('span', { class: 'call-doing' }, h('span', { class: 'working-label' }, running?.statusTitle ?? 'Working on it'), ' ', running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor('main')) : null);
 }
 /** Where the keyboard goes from what goes away as it's used: never to a button, or the next press of the same key would use that. */
 const NEXT = 'call-note main artifact-dock-title';
@@ -105,6 +108,8 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     const why = ctx.tray?.waits('main');
     const isHeld = why === 'secret' || why === 'telling';
     const doing = why === 'secret' ? `It hears only silence for now: a file that may hold a secret waits for your word, in ${homeChat(ctx)}.` : why === 'telling' ? 'It hears only silence for a moment: Hatchling is being told of the file you allowed.' : `${readyIn(view)}${(view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase]}`;
+    const heldBy = view.phase === 'working' ? heldUp(ctx) : null;
+    const working = view.phase !== 'working' ? null : heldBy === null ? h('span', { class: 'sr-only' }, 'Working on it. ') : h('span', { class: 'call-held' }, heldBy);
     const unsent = view.unsent === null ? null : h('span', { class: 'call-unsent' }, ...(view.unsent === '' ? [' That couldn’t be made out. Please say it again.'] : [' Not sent, please say it again: ', h('bdi', {}, view.unsent)]));
     // Muted or held back, it's silent for a reason that's said already.
     const name = view.muted || isHeld || view.phase === 'speaking' ? null : view.quiet ?? null;
@@ -114,6 +119,6 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     const hush = view.phase === 'speaking' ? leadsOn(iconButton('stop', 'Stop speaking', () => port.hush(), 'call-control'), 'call-hush') : null;
     const end = leadsOn(iconButton('phone', 'End call', () => port.end(), 'call-control'), 'call-end');
     // Only the words scroll. Other words not sent start at their top again.
-    const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, h('span', { role: 'status' }, view.phase === 'working' ? atWork(ctx) : null, doing, unsent, quiet)), 'call-words');
-    return note('call-on', callRing(ctx, port, view, picture(ctx), { isHeld, isAsking: ctx.usage?.isAsking('main') === true }), h('div', { class: 'call-controls' }, mute, hush, end), words);
+    const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, view.phase === 'working' && heldBy === null ? step(ctx) : null, h('span', { role: 'status' }, working, doing, unsent, quiet)), 'call-words');
+    return note('call-on', callRing(ctx, port, view, picture(ctx), { isHeld, isStill: heldBy !== null }), h('div', { class: 'call-controls' }, mute, hush, end), words);
 }

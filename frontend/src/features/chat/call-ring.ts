@@ -71,10 +71,10 @@ function circles(): SVGSVGElement {
     }
     return svg;
 }
-/** What the call waits for the owner with: what they say isn't let through while `isHeld`, and while `isAsking` the agent's work goes on once they've answered. */
+/** What waits: what the owner says isn't let through while `isHeld`, and the agent isn't at work on it while `isStill`. */
 export interface Waits {
     readonly isHeld: boolean;
-    readonly isAsking: boolean;
+    readonly isStill: boolean;
 }
 /** What moves of one call's ring: the same elements in every redraw, so a redraw never restarts it. */
 class CallRing {
@@ -90,8 +90,8 @@ class CallRing {
     #state: RingState = 'asking';
     /** Whether silence goes to Hatchling instead of what the microphone hears. */
     #isUnheard = false;
-    /** Whether the agent waits for the owner's answer, and so for now doesn't work. */
-    #isAsking = false;
+    /** Whether the agent isn't at work on it for now: it waits for the owner's answer, or is busy in another chat. */
+    #isStill = false;
     /** The frame asked for next, while the halo follows a sound. */
     #frame: number | undefined;
     #last: number | undefined;
@@ -103,18 +103,18 @@ class CallRing {
         document.addEventListener('visibilitychange', this.#move);
         this.#reduced.addEventListener('change', this.#move);
     }
-    draw(view: OnCall, picture: HTMLElement, { isHeld, isAsking }: Waits): HTMLElement {
+    draw(view: OnCall, picture: HTMLElement, { isHeld, isStill }: Waits): HTMLElement {
         this.#state = ringOf(view);
         this.#isUnheard = (view.muted || isHeld) && this.#state !== 'speaking';
-        this.#isAsking = isAsking;
+        this.#isStill = isStill;
         this.#ready = this.#state === 'starting' ? view.ready : undefined;
         this.#fill();
         this.#move();
         const ring = h('div', { class: 'call-ring', 'data-state': this.#state }, this.#halo, this.#line, picture);
         if (this.#isTimed())
             ring.setAttribute('data-timed', '');
-        if (this.#state === 'working' && isAsking)
-            ring.setAttribute('data-asks', '');
+        if (this.#state === 'working' && isStill)
+            ring.setAttribute('data-still', '');
         if (view.muted)
             ring.append(h('span', { class: 'call-muted-mark', 'aria-hidden': 'true' }, icon('mic', 16)));
         return ring;
@@ -143,7 +143,7 @@ class CallRing {
     /** Moves what's happening, where it's seen and wanted, and nothing else. */
     readonly #move = (): void => {
         const isMoving = !document.hidden && !this.#reduced.matches;
-        if (!isMoving || !((this.#state === 'working' && !this.#isAsking) || (this.#state === 'starting' && !this.#isTimed())))
+        if (!isMoving || !((this.#state === 'working' && !this.#isStill) || (this.#state === 'starting' && !this.#isTimed())))
             this.#turn.cancel();
         else if (this.#turn.playState !== 'running')
             this.#turn.play();

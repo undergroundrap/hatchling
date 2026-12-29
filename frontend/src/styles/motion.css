@@ -4,7 +4,7 @@
 .rail-primary .icon-button { position: relative; }
 .rail-primary .icon-button.active, .rail-primary .icon-button.active:hover { background: transparent; }
 .rail-primary .icon-button.active::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--surface-raised); }
-/* While the agent works its picture wears the ring of a call that works: three arcs, which turn. On a call it has the call's own. */
+/* While the agent works its picture wears a ring of three arcs, which turn. On a call it has the call's own. */
 .floating-agent-toggle.working::before, .agent-profile:has(.agent-status.working) .agent-portrait::before {
   content: ''; position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
   background: repeating-conic-gradient(var(--attention) 0 78deg, transparent 78deg 120deg);
