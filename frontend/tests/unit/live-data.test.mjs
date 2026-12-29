@@ -30,4 +30,7 @@ test('what each reset keeps is said', () => {
     const [, agent, everything] = RESET_COMMANDS;
     assert.match(agent.note, /security keys stay/u);
     assert.match(everything.note, /security keys aren.t changed/u);
+    // Only erasing everything clears the owner's limits.
+    assert.match(agent.note, /stay, and so do your usage limits/u);
+    assert.match(everything.note, /erases your API keys, .*, your usage limits/u);
 });

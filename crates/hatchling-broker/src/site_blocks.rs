@@ -47,7 +47,7 @@ use crate::site_grants::{LATEST, SiteGrants, rfc3339};
 pub const MAX_BLOCKED: usize = 100;
 
 /// The store's entry for them, beside the grants' own.
-const ENTRY: &str = "blocked";
+pub(crate) const ENTRY: &str = "blocked";
 
 /// The file in the owner's directory that says the list couldn't be read,
 /// for `doctor`, which holds no key.
@@ -64,7 +64,7 @@ pub(crate) const OWNER_BLOCKED: &str = "the owner blocked this site, so it can't
 pub(crate) const UNREADABLE: &str = "Hatchling can't read which sites the owner blocked, so it opens none, and the owner wasn't asked. Don't try it again in this run: carry on without it, and tell the owner that hatchling-broker doctor says how to mend it";
 
 /// The sites blocked, by host, each with when, in Unix seconds.
-type Listed = BTreeMap<String, i64>;
+pub(crate) type Listed = BTreeMap<String, i64>;
 
 /// The list as kept.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -288,7 +288,11 @@ fn keeps_none(root: &Path) -> bool {
 }
 
 /// The list `vault` keeps; empty when it keeps none.
-fn read(vault: &SealedVault<'_>) -> Result<Listed, String> {
+///
+/// # Errors
+///
+/// Why it can't be read.
+pub(crate) fn read(vault: &SealedVault<'_>) -> Result<Listed, String> {
     let kept: Kept = match vault.fetch(&name()?) {
         Ok(secret) => serde_json::from_slice(secret.as_bytes())
             .map_err(|error| format!("the blocked sites are corrupt: {error}"))?,
@@ -308,7 +312,11 @@ fn read(vault: &SealedVault<'_>) -> Result<Listed, String> {
 }
 
 /// Keeps `listed` in `vault`, whole.
-fn write(vault: &SealedVault<'_>, listed: &Listed) -> Result<(), String> {
+///
+/// # Errors
+///
+/// Why it can't be written.
+pub(crate) fn write(vault: &SealedVault<'_>, listed: &Listed) -> Result<(), String> {
     let bytes = serde_json::to_vec(&Kept {
         blocked: listed.clone(),
     })
@@ -318,6 +326,29 @@ fn write(vault: &SealedVault<'_>, listed: &Listed) -> Result<(), String> {
     vault
         .store(&name()?, &secret)
         .map_err(|error| format!("the blocked sites can't be written: {error}"))
+}
+
+/// Whether one of `listed` blocks `host`, itself or as a name under it.
+pub(crate) fn covers(listed: &Listed, host: &str) -> bool {
+    listed.keys().any(|known| is_or_under(host, known))
+}
+
+/// `today`'s blocks, with a backup's `then` beside them while there's room,
+/// and how many of those there wasn't room for and nothing there covers: a
+/// list past [`MAX_BLOCKED`] is one no broker reads.
+pub(crate) fn beside(mut today: Listed, then: Listed) -> (Listed, usize) {
+    let mut left = 0_usize;
+    for (host, at) in then {
+        if today.contains_key(&host) {
+            continue;
+        }
+        if today.len() < MAX_BLOCKED {
+            today.insert(host, at);
+        } else if !covers(&today, &host) {
+            left = left.saturating_add(1);
+        }
+    }
+    (today, left)
 }
 
 fn name() -> Result<SecretName, String> {
