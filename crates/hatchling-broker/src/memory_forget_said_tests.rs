@@ -1531,7 +1531,9 @@ fn a_forget_said_in_a_call_waits_for_the_owner() {
 /// Whether the memory `id` is still the owner's.
 fn remembered(owner: &Owner, id: &str) -> bool {
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
-    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000).is_some()
+    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000)
+        .unwrap()
+        .is_some()
 }
 
 /// What makes a forget wait anyway is still said, and that it may have been
