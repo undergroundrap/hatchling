@@ -1132,7 +1132,8 @@ impl Follower {
                     pushed = pushed.saturating_add(1);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, log = %self.log.display(), "activity log line is not an activity event: skipped");
+                    let damaged = crate::error::damaged_at(&error);
+                    tracing::warn!(%damaged, log = %self.log.display(), "activity log line is not an activity event: skipped");
                 }
             }
         }
@@ -2205,6 +2206,19 @@ mod tests {
             bus.push(String::new(), chat("second"));
             assert_eq!(seqs(&waiter.join().unwrap()), [2]);
         });
+    }
+
+    /// A line that isn't an activity event is logged by where it's damaged,
+    /// never by what it holds.
+    #[test]
+    fn a_damaged_activity_lines_error_says_nothing_it_holds() {
+        let mut follower = Follower::new(PathBuf::from("/nowhere/schedules.activity"));
+        let mut line = crate::error::marked::record().as_bytes().to_vec();
+        line.push(b'\n');
+        let logged = crate::test_log::captured(|| {
+            assert_eq!(follower.push(&line, &Bus::starting_at(1)), 0);
+        });
+        crate::error::marked::is_unsaid_in(&logged, "not an activity event");
     }
 
     #[test]

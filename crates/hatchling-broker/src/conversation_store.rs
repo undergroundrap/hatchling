@@ -62,6 +62,7 @@ use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::error::damaged_at;
 use crate::in_flight::{Interrupted, Note, Waited};
 
 use crate::Config;
@@ -695,8 +696,12 @@ impl<'k> ConversationStore<'k> {
     ///
     /// Why they never will be one.
     fn index_of(bytes: &[u8]) -> Result<Index, String> {
-        let index: Index = serde_json::from_slice(bytes)
-            .map_err(|error| format!("the conversation's index is corrupt: {error}"))?;
+        let index: Index = serde_json::from_slice(bytes).map_err(|error| {
+            format!(
+                "the conversation's index is corrupt: {}",
+                damaged_at(&error)
+            )
+        })?;
         if index.slots != SLOTS && index.slots != LEGACY_SLOTS {
             return Err(String::from(
                 "the conversation's index names slots no store has",
@@ -1307,9 +1312,16 @@ impl<'k> ConversationStore<'k> {
             .map(|number| {
                 let name = Self::record_entry(slot(number, index.slots));
                 match vault.fetch(&vault.name(&name)?) {
-                    Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                        .map(Some)
-                        .map_err(|error| format!("the conversation's {name} is corrupt: {error}")),
+                    Ok(secret) => {
+                        serde_json::from_slice(secret.as_bytes())
+                            .map(Some)
+                            .map_err(|error| {
+                                format!(
+                                    "the conversation's {name} is corrupt: {}",
+                                    damaged_at(&error)
+                                )
+                            })
+                    }
                     Err(hatchling_vault::Error::NotFound { .. }) => Ok(None),
                     Err(error) => Err(format!("the conversation's {name} can't be read: {error}")),
                 }
@@ -1428,10 +1440,8 @@ impl<'k> ConversationStore<'k> {
         };
         Ok(Some(serde_json::from_str(&text).map_err(|error| {
             format!(
-                "the conversation's {side} is corrupt: {:?} at line {} column {}",
-                error.classify(),
-                error.line(),
-                error.column()
+                "the conversation's {side} is corrupt: {}",
+                damaged_at(&error)
             )
         })))
     }
@@ -5245,6 +5255,32 @@ pub(crate) mod tests {
         let reason = store.records().unwrap_err();
         assert!(reason.contains("record-0 is corrupt"), "{reason}");
         assert_eq!(store.resume().unwrap(), first);
+    }
+
+    /// A damaged record's error says which and where, never what it holds:
+    /// it may be the owner's words.
+    #[test]
+    fn a_damaged_records_error_says_nothing_it_holds() {
+        use crate::error::marked;
+        let (config, _scratch, key) = kept("records-unsaid");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let first = holding(&[exchange("q0", "a0")]);
+        let record = record_of(1, "a.md");
+        assert!(
+            store
+                .keep_if(|| true, &first, Some(&run(1)), Some(&record), None)
+                .unwrap()
+        );
+        let vault = store.vault().unwrap();
+        for entry in [ConversationStore::record_entry(0), String::from(CARRIED)] {
+            let spoilt = marked::record().as_bytes().to_vec();
+            ConversationStore::write(&vault, &entry, spoilt).unwrap();
+        }
+        marked::is_unsaid_in(&store.records().unwrap_err(), "record-0 is corrupt");
+        let carried = ConversationStore::read_whole::<Carried>(&vault, CARRIED);
+        marked::is_unsaid_in(&carried.map(drop).unwrap_err(), "carried is corrupt");
+        let index = ConversationStore::index_of(marked::record().as_bytes());
+        marked::is_unsaid_in(&index.map(drop).unwrap_err(), "index is corrupt");
     }
 
     /// The chat's keep keeps the record of the run it's given with the

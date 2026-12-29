@@ -26,6 +26,11 @@
 //!   and length, and its text only when the owner opts in
 //!   (`HATCHLING_SEARCH_LOG=queries`). The session remembers its results,
 //!   so the owner asked for a site sees which result led there.
+//! - **Each request out is on the operator's list** of egress decisions
+//!   ([`crate::machine::decided`]), by the site's host and port, or the
+//!   search provider's, and never its address or the query: each page
+//!   asked for, a redirect's too, each search, and each page refused for
+//!   the operator's list or the owner's block.
 //!
 //! What comes back is the site's words. The agent's loop gives every tool
 //! result to the model as data, never instructions, so a page that says
@@ -37,9 +42,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hatchling_core::ui::Decision;
+use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_core::{CellId, WebHit, WebOp, WebResult};
 use hatchling_egress::TlsClient;
-use hatchling_egress::search::Hit;
+use hatchling_egress::search::{BRAVE_HOST, Hit};
 use hatchling_egress::web::{FetchError, Fetched, Origin, WebUrl};
 use hatchling_scheduler::{SentTo, Timestamp};
 use hatchling_vault::OpensStores;
@@ -226,6 +232,14 @@ impl WebSession {
     /// Its cell, as its checks are recorded.
     pub(crate) const fn cell(&self) -> Option<&CellId> {
         self.cell.as_ref()
+    }
+
+    /// Puts `verdict` on its request to `destination`, a `host:port`, on
+    /// the operator's list: as its cell's, or as the session's when the
+    /// broker doesn't know the cell.
+    fn on_the_list(&self, destination: &str, verdict: EgressVerdict) {
+        let asked = self.cell.as_ref().map(CellId::as_str);
+        crate::machine::decided(asked.unwrap_or(&self.task), destination, verdict);
     }
 
     /// Ends the session's run: what it sent to `to` held a secret.
@@ -448,7 +462,14 @@ fn search(config: &Config, keys: &dyn OpensStores, web: &mut WebSession, query: 
     } else {
         tracing::info!(task = %web.task, chars, "web search");
     }
-    let hits = match bounded_search(&searcher, query, web.deadline) {
+    let found = bounded_search(&searcher, query, web.deadline);
+    let verdict = if found.is_ok() {
+        EgressVerdict::Allowed
+    } else {
+        EgressVerdict::Failed
+    };
+    web.on_the_list(&format!("{BRAVE_HOST}:443"), verdict);
+    let hits = match found {
         Ok(hits) => hits,
         Err(reason) => return refused(reason),
     };
@@ -563,16 +584,23 @@ fn fetch(
         Ok(url) => url,
         Err(refusal) => return refused(refusal.to_string()),
     };
+    let destination = url.origin().destination();
     if config.web.refuses(url.origin().host()) {
+        web.on_the_list(&destination, EgressVerdict::NotAllowed);
         return refused(String::from(OPERATOR_REFUSES));
     }
     if let Some(reason) = held_secret_in_address(config, keys, web, &url) {
         return refused(reason);
     }
     if let Some(why) = blocked(config, keys, &url) {
+        web.on_the_list(&destination, EgressVerdict::NoGrant);
         return why;
     }
     if let Err(answer) = allow(config, keys, web, &url, reason, false) {
+        // Blocked while the owner was asked.
+        if blocked(config, keys, &url).is_some() {
+            web.on_the_list(&destination, EgressVerdict::NoGrant);
+        }
         return answer;
     }
     read(config, keys, web, url)
@@ -962,6 +990,10 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
     let until = Instant::now() + web.deadline;
     for _ in 0..=MAX_REDIRECTS {
         let answer = bounded(&fetcher, &url, until);
+        let verdict = answer
+            .as_ref()
+            .map_or_else(|(verdict, _)| *verdict, |_| EgressVerdict::Allowed);
+        web.on_the_list(&url.origin().destination(), verdict);
         if let Some(why) = blocked(config, keys, &url) {
             return why;
         }
@@ -978,7 +1010,7 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
             Ok(Fetched::Redirect { to, .. }) => {
                 return WebResult::Redirect { to: to.to_string() };
             }
-            Err(reason) => return refused(reason),
+            Err((_, reason)) => return refused(reason),
         }
     }
     refused(format!(
@@ -989,7 +1021,16 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
 /// Reads `url` with `fetcher`, giving up at `until`. A read given up on
 /// goes on, on its own thread, until the proxy's own bounds end it; its
 /// page is dropped.
-fn bounded(fetcher: &Fetcher, url: &WebUrl, until: Instant) -> Result<Fetched, String> {
+///
+/// # Errors
+///
+/// What the operator's list says of a read with no page, and what the agent
+/// is told.
+fn bounded(
+    fetcher: &Fetcher,
+    url: &WebUrl,
+    until: Instant,
+) -> Result<Fetched, (EgressVerdict, String)> {
     let (sender, receiver) = mpsc::channel();
     let fetcher = Arc::clone(fetcher);
     let page = url.clone();
@@ -999,17 +1040,24 @@ fn bounded(fetcher: &Fetcher, url: &WebUrl, until: Instant) -> Result<Fetched, S
     let left = until.saturating_duration_since(Instant::now());
     receiver.recv_timeout(left).map_or_else(
         |_| {
-            Err(format!(
+            let why = format!(
                 "the site took longer than {} seconds",
                 FETCH_DEADLINE.as_secs()
-            ))
+            );
+            Err((EgressVerdict::Failed, why))
         },
         |answer| {
             answer.map_err(|error| {
                 // Escaped: it can hold what a site said. What the agent is
                 // told is the error's fixed words.
                 tracing::info!(?error, "a page wasn't read");
-                error.to_string()
+                // As the browser's proxy has it: nothing was connected to.
+                let verdict = if matches!(error, FetchError::Internal { .. }) {
+                    EgressVerdict::NotAllowed
+                } else {
+                    EgressVerdict::Failed
+                };
+                (verdict, error.to_string())
             })
         },
     )
@@ -1718,6 +1766,137 @@ pub(crate) mod tests {
             WebResult::Refused {
                 reason: format!("the site redirected more than {MAX_REDIRECTS} times")
             }
+        );
+    }
+
+    /// What the operator's list holds of `who`'s requests, oldest first.
+    fn on_list(who: &str) -> Vec<(String, EgressVerdict)> {
+        crate::machine::decisions()
+            .into_iter()
+            .filter(|decision| decision.cell_id == who)
+            .map(|decision| (decision.destination, decision.verdict))
+            .collect()
+    }
+
+    /// `verdicts` on `destination`, as [`on_list`] gives them.
+    fn all_to(destination: &str, verdicts: &[EgressVerdict]) -> Vec<(String, EgressVerdict)> {
+        verdicts
+            .iter()
+            .map(|verdict| (destination.to_owned(), *verdict))
+            .collect()
+    }
+
+    /// Each page asked for is on the operator's list, a redirect's too, as
+    /// its cell's: the site's host and port and what became of it, and
+    /// nothing of the address. A redirect to another site asks it nothing.
+    #[test]
+    fn each_page_asked_for_is_on_the_operators_list() {
+        let _flood = crate::machine::FLOOD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let config = web_config("listed");
+        let (hops, _) = scripted(vec![
+            redirect("https://a.example/one?planted=q", "/two?planted=r"),
+            page("https://a.example/two?planted=r", "arrived"),
+            redirect("https://a.example/away", "https://planted.example/"),
+        ]);
+        let fetcher: Fetcher = Arc::new(move |url: &WebUrl| match url.to_string().as_str() {
+            "https://a.example/inside" => Err(FetchError::Internal {
+                addr: std::net::Ipv4Addr::LOCALHOST.into(),
+            }),
+            _ => hops(url),
+        });
+        let cell: CellId = "web-listed-cell".parse().unwrap();
+        let mut web = unattended("web-listed", &fetcher).of_cell(Some(&cell));
+        web.sites.insert(origin("https://a.example/"), 0);
+        for (path, verdicts) in [
+            ("one?planted=q", &[EgressVerdict::Allowed; 2][..]),
+            ("away", &[EgressVerdict::Allowed]),
+            ("missing", &[EgressVerdict::Failed]),
+            ("inside", &[EgressVerdict::NotAllowed]),
+        ] {
+            let before = on_list("web-listed-cell").len();
+            let op = fetch(&format!("https://a.example/{path}"));
+            (web, _) = ask(&config, web, &op);
+            let new = on_list("web-listed-cell").split_off(before);
+            assert_eq!(new, all_to("a.example:443", verdicts), "{path}");
+        }
+        assert!(on_list("web-listed").is_empty(), "its cell's, not its own");
+        // One that takes too long went out all the same.
+        let slow: Fetcher = Arc::new(|url: &WebUrl| {
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(page(&url.to_string(), "late").1)
+        });
+        let mut web = WebSession::with(
+            "web-listed-slow",
+            Duration::ZERO,
+            Duration::from_millis(50),
+            slow,
+        );
+        web.sites.insert(origin("https://a.example:8443/"), 0);
+        let _ = ask(&config, web, &fetch("https://a.example:8443/planted"));
+        assert_eq!(
+            on_list("web-listed-slow"),
+            all_to("a.example:8443", &[EgressVerdict::Failed])
+        );
+    }
+
+    /// A page refused for the operator's list or the owner's block is on the
+    /// operator's list as refused; one the owner is asked about isn't there
+    /// until it's asked for.
+    #[test]
+    fn a_page_refused_for_a_list_is_on_the_operators_list() {
+        let _flood = crate::machine::FLOOD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut config, scratch, master) = search_config("listed-refused", None);
+        config.web.grants = scratch.0.join("sites");
+        config.web.refused = vec![String::from("refused.example")];
+        crate::site_blocks::tests::blocks(&config, &master, "https://shop.example");
+        let (fetcher, asked) = scripted(Vec::new());
+        let mut web = unattended("web-listed-refused", &fetcher);
+        for url in [
+            "https://refused.example/planted",
+            "https://shop.example/planted?q=1",
+            "https://unasked.example/",
+        ] {
+            let _ = handle_web_op(&config, &master, &mut web, &fetch(url));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "nothing fetched");
+        assert_eq!(
+            on_list("web-listed-refused"),
+            [
+                (
+                    String::from("refused.example:443"),
+                    EgressVerdict::NotAllowed
+                ),
+                (String::from("shop.example:443"), EgressVerdict::NoGrant)
+            ]
+        );
+    }
+
+    /// Each search is on the operator's list, by the provider's host and
+    /// port, whether it's answered or not, and nothing of the query.
+    #[test]
+    fn each_search_is_on_the_operators_list_without_its_query() {
+        let _flood = crate::machine::FLOOD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (config, _scratch, master) = search_config("listed-search", None);
+        let (fetcher, _) = scripted(Vec::new());
+        let (searcher, _) = scripted_search(Vec::new());
+        let mut web = unattended("web-listed-search", &fetcher).searching(searcher);
+        let _ = handle_web_op(&config, &master, &mut web, &search("planted query"));
+        web.searcher = Some(Arc::new(|_: &str| Err(String::from("no"))));
+        let _ = handle_web_op(&config, &master, &mut web, &search("planted query"));
+        web.searcher = None;
+        let _ = handle_web_op(&config, &master, &mut web, &search("planted query"));
+        assert_eq!(
+            on_list("web-listed-search"),
+            all_to(
+                "api.search.brave.com:443",
+                &[EgressVerdict::Allowed, EgressVerdict::Failed]
+            )
         );
     }
 
@@ -2564,7 +2743,7 @@ pub(crate) mod tests {
         let (asking, keys) = (config.clone(), Arc::clone(&master));
         std::thread::spawn(move || {
             let mut web = WebSession::with(
-                "t",
+                "blocked-while",
                 Duration::from_secs(15),
                 Duration::from_secs(5),
                 fetcher,
@@ -2573,12 +2752,19 @@ pub(crate) mod tests {
             let _ = sender.send(answer);
         });
         let until = Instant::now() + Duration::from_secs(10);
-        while !board_has_pending(&config, "t", "https://shop.example") && Instant::now() < until {
+        while !board_has_pending(&config, "blocked-while", "https://shop.example")
+            && Instant::now() < until
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(on_list("blocked-while").is_empty(), "still asked about");
         crate::site_blocks::tests::blocks(&config, &*master, "https://shop.example");
         let answer = receiver.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(answer, blocked_answer());
+        assert_eq!(
+            on_list("blocked-while"),
+            all_to("shop.example:443", &[EgressVerdict::NoGrant])
+        );
     }
 
     /// A site blocked while a page of it is read: what it answers isn't
@@ -3138,6 +3324,54 @@ pub(crate) mod tests {
                 .map(|record| record.via),
             Some(hatchling_core::ui::CoveredVia::Browser)
         );
+    }
+
+    /// On an install the grants are in a directory only root writes, which
+    /// the broker's user can't put a file in: what a grant covers is kept
+    /// with the owner's records, so the owner isn't asked again. It's so in a
+    /// run and in its subagent too, whose own scheduling is off.
+    #[test]
+    fn a_grant_covers_where_nothing_can_be_put_beside_the_store() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = crate::api_auth::tests::scratch("covered-installed");
+        let state = scratch.0.join("state");
+        let at = |name: &str| Some(state.join(name).display().to_string());
+        let config = Config::parse(|key| match key {
+            "HATCHLING_BROKER_SOCKET" => Some(String::from("/tmp/hatchling-covered/broker.sock")),
+            "HATCHLING_AGENT_UID" => Some(String::from("65000")),
+            "HATCHLING_WEB" => Some(String::from("sites")),
+            "HATCHLING_VAULT_DIR" => at("vault"),
+            "HATCHLING_SCHEDULER_DIR" => at("schedules"),
+            "HATCHLING_WEB_GRANTS_DIR" => at("sites"),
+            _ => None,
+        })
+        .unwrap();
+        let master = MasterKey::generate().unwrap();
+        // The directories a root broker makes, and hands to its user.
+        std::fs::create_dir_all(config.scheduler.owner_dir()).unwrap();
+        crate::site_grants::SiteGrants::of(&config, &master)
+            .unwrap()
+            .allow("https://a.example", Timestamp::now().as_second())
+            .unwrap();
+        let socket = config.socket.clone();
+        let request = crate::run_launcher::tests::request(Vec::new());
+        let run = crate::run_launcher::scoped_config(&config, &request, "run-1", socket.clone());
+        let child = crate::subagent_ops::child_config(&run, &[], "sub-1", socket);
+        let mode = |mode| {
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        let (fetcher, _) = scripted(Vec::new());
+        let url = WebUrl::parse("https://a.example/one").unwrap();
+        let covers = [&config, &run, &child].map(|config| {
+            let mut web = unattended("t", &fetcher);
+            allow(config, &master, &mut web, &url, "r", false).is_ok()
+        });
+        mode(0o700);
+        assert_eq!(covers, [true; 3], "asked, though always allowed");
+        assert_eq!(crate::covered::list(&config).len(), 3);
+        // Said by a run as root too, which a mode doesn't stop.
+        assert!(!state.join("sites.covered").exists());
     }
 
     /// A task that loops on a grant adds a few records, not one a request:

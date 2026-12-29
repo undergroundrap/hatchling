@@ -2849,7 +2849,6 @@ pub(crate) mod tests {
         std::fs::create_dir(vault.root.join("keyring.no-reminders")).unwrap();
         assert!(crate::key_seen::set_reminders(&keyring, true).is_err());
         assert!(!crate::key_seen::reminders_on(&keyring));
-        crate::key_seen::erase(&keyring);
     }
 
     #[test]

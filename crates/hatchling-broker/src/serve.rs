@@ -213,6 +213,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // With tracing off, what it had kept goes, unopened (WO-060): it's no
     // store now. As the broker's own user, whose it is.
     crate::trace_store::remove_left_at_start(config);
+    // What the owner's grants covered, left beside them by an older broker,
+    // moves to the owner's records.
+    crate::covered::move_in(config);
     // Memory and goals, sealed where they live (WO-047): an install's
     // plaintext moved in first, then the keys every read opens them
     // with. As the broker's own user, whose they are: the plaintext's

@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use super::at_work::Says;
 use super::open::Open;
 use super::{ConversationStore, Entries, IN_FLIGHT, Index, STORE, at_work, slot};
+use crate::error::damaged_at;
 use crate::in_flight::Note;
 
 /// The slots exchanges are set aside in: four conversations at the most.
@@ -260,7 +261,8 @@ impl ConversationStore<'_> {
             Ok(aside) => aside,
             Err(error) => {
                 return Ok(Listed::Corrupt(format!(
-                    "the exchanges set aside are corrupt: {error}"
+                    "the exchanges set aside are corrupt: {}",
+                    damaged_at(&error)
                 )));
             }
         };

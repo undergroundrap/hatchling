@@ -40,6 +40,7 @@ use hatchling_vault::{OpensStores, SealedVault, Secret, Vault};
 use serde::{Deserialize, Serialize};
 
 use crate::Config;
+use crate::error::damaged_at;
 use crate::site_grants::{LATEST, SiteGrants, rfc3339};
 
 /// The most sites the owner may block: at the longest host names, still
@@ -295,7 +296,7 @@ fn keeps_none(root: &Path) -> bool {
 pub(crate) fn read(vault: &SealedVault<'_>) -> Result<Listed, String> {
     let kept: Kept = match vault.fetch(&name()?) {
         Ok(secret) => serde_json::from_slice(secret.as_bytes())
-            .map_err(|error| format!("the blocked sites are corrupt: {error}"))?,
+            .map_err(|error| format!("the blocked sites are corrupt: {}", damaged_at(&error)))?,
         Err(hatchling_vault::Error::NotFound { .. }) => Kept::default(),
         Err(error) => return Err(format!("the blocked sites can't be read: {error}")),
     };

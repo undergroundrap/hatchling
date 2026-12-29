@@ -102,6 +102,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::conversation::BYTES_PER_TOKEN;
+use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_core::ui::{UsageDay, UsageLimits, UsageModel, UsageReport, UsageSpent};
 use hatchling_egress::{EgressRequest, EgressResponse};
 use hatchling_scheduler::{Timestamp, day_and_month_start, recent_dates};
@@ -733,6 +734,10 @@ pub trait Meter: Send + Sync {
     /// counted, and then its estimate is let go. A ticket of 0 holds
     /// nothing: `call` is only kept.
     fn ended(&self, ticket: u64, call: Option<Call>);
+
+    /// What the relay decided about a request of its cell's, counted or
+    /// not, for the operator's list ([`crate::machine::decided`]).
+    fn decided(&self, verdict: EgressVerdict);
 }
 
 /// Why a meter refuses a counted call: what the owner is told, and whether
@@ -744,6 +749,8 @@ pub struct Refused {
     pub told: String,
     /// Whether it's held back only by calls in flight.
     pub in_flight: bool,
+    /// Whether the limits couldn't be asked about, rather than hold it back.
+    pub unchecked: bool,
 }
 
 impl From<&Held> for Refused {
@@ -751,6 +758,7 @@ impl From<&Held> for Refused {
         Self {
             told: held.told(),
             in_flight: matches!(held, Held::InFlight(_)),
+            unchecked: false,
         }
     }
 }
@@ -761,13 +769,30 @@ impl From<&Held> for Refused {
 pub struct Ledger {
     dir: PathBuf,
     paid: bool,
+    /// The run's cell, and its vendor's `host:port`: what its requests are
+    /// listed as.
+    run: Option<(String, String)>,
 }
 
 impl Ledger {
     /// The ledger in `dir`, for a vendor that charges when `paid`.
     #[must_use]
     pub const fn new(dir: PathBuf, paid: bool) -> Self {
-        Self { dir, paid }
+        Self {
+            dir,
+            paid,
+            run: None,
+        }
+    }
+
+    /// This ledger, for the run in `cell_id`, whose requests all go to
+    /// `destination`: each is on the operator's list as its own.
+    #[must_use]
+    pub fn of_run(self, cell_id: &str, destination: &str) -> Self {
+        Self {
+            run: Some((cell_id.to_owned(), destination.to_owned())),
+            ..self
+        }
     }
 
     /// Keeps `call` as a call counted here is, on this machine's clock.
@@ -804,6 +829,12 @@ impl Meter for Ledger {
             self.keep(call);
         }
         release(&self.dir, ticket);
+    }
+
+    fn decided(&self, verdict: EgressVerdict) {
+        if let Some((cell_id, destination)) = &self.run {
+            crate::machine::decided(cell_id, destination, verdict);
+        }
     }
 }
 

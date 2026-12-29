@@ -756,8 +756,8 @@ was whole among them.
   controls what leaves; the output gate controls what reaches
   a person.
 - **Tool outputs.** A tool saying "do X" is a suggestion, not
-  an instruction. State-changing actions go through confirmation
-  rails.
+  an instruction. Some acts wait for the owner's yes, and
+  [the wall](../your-security.md#the-wall) says which don't.
 
 ## The mechanisms
 
@@ -776,7 +776,7 @@ was whole among them.
 | Data carried out by a model vendor | The model request policy (below): a model request that asks the vendor to fetch anything is refused before it leaves |
 | A program a coding CLI's cell runs, changed or added on the host | A CLI cell runs only the operator's approved tools ([approved tools](../approved-tools.md), WO-019): each pinned to the SHA-256 it was approved with, and given to the cell as the broker's own copy, read and execute only, never the host path. A run whose tool changed is refused, naming it. The list is the user's the broker starts as (root, for a root broker) and writable by no one else, or the broker doesn't start. Not pinned: a tool's shared libraries, mounted read-only from the host as for every cell's programs |
 | A coding CLI the agent defines, or one pointed at the operator's key by another user | A harness is the operator's alone: built in, or defined by a manifest in `HATCHLING_HARNESS_MANIFESTS` ([harness manifests](../harness-manifests.md), WO-018), which must be the broker's user's or root's and writable by no one else, or the broker doesn't start. The agent can't add, change or pick one. A manifest says only how to run the CLI: its binary and companions are pinned and checked before every run, it runs in a CLI cell, and it reaches its one destination only through the relay, with a surrogate in place of the vault's key, which no cell can ask the vault for |
-| Prompt injection via tool output | Tool output reaches the model only inside an untrusted-data envelope it can't close early; state-changing actions go through confirmation rails; everything sent to a person passes the output gate, which redacts held secrets and private keys |
+| Prompt injection via tool output | Tool output reaches the model only inside an untrusted-data envelope it can't close early; some acts wait for the owner's yes ([the wall](../your-security.md#the-wall) says which). No cell can read the vault, so the agent is given no API key or saved password to put in a reply; everything sent to a person passes the output gate all the same, which redacts private keys, the operator's own phrases, what a cell was given or stored before protocol v46, and channel accounts' credentials |
 | Privilege escalation | Capabilities dropped; user namespaces; with a root broker, agent cells run as `HATCHLING_AGENT_UID`, which must be a uid no other process uses (a dedicated system user, never `nobody`). Skill, harness, browser and speech cells don't: they run as `HATCHLING_CELL_UID_BASE`, which on a root broker is `nobody` (65534) unless it's set, or as the owner's subordinate ids with `HATCHLING_CELL_IDS=subordinate`. Every agent cell, the broker's own and each scheduled run's and subagent's, reaches it over a connection made for that cell alone, and in cell mode the broker binds no socket for agents. An unprivileged broker can map only its own uid, so its cells run as the owner; the local API then refuses to start, so a cell can never drive it |
 | Supply-chain tampering | Releases built by CI from a tag on `main`, twice per target on separate runners, and released only if both builds are byte-identical; a build-provenance attestation for every file, and a CycloneDX SBOM for each program and the Room image; crates published through trusted publishing, by a job that builds nothing ([Releasing](../releasing.md)). Every binary a cell runs pinned by SHA-256; `cargo deny`; [dependency review](../dependency-review.md) |
 
@@ -1094,7 +1094,7 @@ A run checks its model calls tools before a task. The broker remembers a model t
   lifts it.
 - **The model's judgment.** The trust boundary constrains what
   the agent *can* do. What it *should* do is governed by grants
-  and confirmation rails, not by the sandbox.
+  and by the acts that wait for the owner's yes, not by the sandbox.
 
 ## Known limitations
 

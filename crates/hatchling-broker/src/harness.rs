@@ -1454,8 +1454,8 @@ impl Harnesses {
         }) {
             return report.failed(&reason);
         }
-        let relay =
-            relaying.map(|relaying| relaying.start(self.timeout + RELAY_GRACE, &self.usage));
+        let relay = relaying
+            .map(|relaying| relaying.start(self.timeout + RELAY_GRACE, &self.usage, &cell.cell_id));
         let ran = run_cell(
             &runtime
                 .clone()
@@ -1779,12 +1779,14 @@ enum Ready {
 
 impl Relaying {
     /// Starts the relay, serving for `serving`, its model calls held to
-    /// the owner's limits and counted in `usage` (WO-066): its
-    /// destination, and the relay, or why it couldn't start.
-    fn start(self, serving: Duration, usage: &Path) -> (String, RunRelay) {
+    /// the owner's limits and counted in `usage` (WO-066), and each of its
+    /// requests on the operator's list as `cell_id`'s: its destination, and
+    /// the relay, or why it couldn't start.
+    fn start(self, serving: Duration, usage: &Path, cell_id: &str) -> (String, RunRelay) {
         let paid = crate::prices::provider_of(&self.destination).is_some();
-        let meter: Arc<dyn crate::usage::Meter> =
-            Arc::new(crate::usage::Ledger::new(usage.to_path_buf(), paid));
+        let meter: Arc<dyn crate::usage::Meter> = Arc::new(
+            crate::usage::Ledger::new(usage.to_path_buf(), paid).of_run(cell_id, &self.destination),
+        );
         let relay = match self.ready {
             Ready::Authority(pending) => match pending.start(&self.handoff, serving, meter) {
                 Ok(relay) => RunRelay::Authority(relay),
@@ -3285,6 +3287,57 @@ mod tests {
                 requests: 0,
                 refused: 0
             })
+        );
+    }
+
+    /// A run's requests are on the operator's list of egress decisions, as
+    /// its cell's: its vendor's host and port and what became of each, and
+    /// nothing of the request.
+    #[test]
+    fn a_relayed_runs_requests_are_on_the_operators_list() {
+        use crate::harness_relay::tests::{ask, hand_over, mock_vendor, vendor};
+        use hatchling_core::ui::operator::EgressVerdict;
+        let _flood = crate::machine::FLOOD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (vendor_port, _got) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let scratch = Scratch::new("relay-listed");
+        let path = scratch.join("handoff");
+        let vendor = vendor(Wire::Anthropic, vendor_port);
+        let destination = vendor.destination.clone();
+        let relaying = Relaying {
+            handoff: UnixListener::bind(&path).unwrap(),
+            destination: destination.clone(),
+            ready: Ready::Local(
+                vendor,
+                Zeroizing::new(String::from("key")),
+                Zeroizing::new(String::from("surrogate")),
+            ),
+        };
+        let cell = "relay-listed-cell";
+        let (_, relay) = relaying.start(Duration::from_secs(20), Path::new(""), cell);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        hand_over(&path, &listener);
+        let free = "/v1/messages/count_tokens?beta=true";
+        for key in ["surrogate", "planted-key"] {
+            let request = format!(
+                "POST {free} HTTP/1.1\r\nx-api-key: {key}\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            let _ = ask(port, request.as_bytes());
+        }
+        let _ = relay.finish();
+        let kept: Vec<_> = crate::machine::decisions()
+            .into_iter()
+            .filter(|decision| decision.cell_id == cell)
+            .map(|decision| (decision.destination, decision.verdict))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (destination.clone(), EgressVerdict::Allowed),
+                (destination, EgressVerdict::BadSurrogate)
+            ]
         );
     }
 

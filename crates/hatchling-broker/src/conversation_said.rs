@@ -59,6 +59,7 @@ use super::open::{Open, Talk};
 use super::{ConversationStore, Entries, HELD_WORDS, HeldWords, Index, STORE, Unread, side};
 use crate::Config;
 use crate::app_stream::AppStream;
+use crate::error::damaged_at;
 
 /// The chat a message is said to be of when it's the main one.
 pub const MAIN: &str = "";
@@ -983,10 +984,8 @@ impl<'k> Said<'k> {
             why: format!("the conversation's {name} can't be read: {error}"),
             may_pass: !ConversationStore::never_reads(&error),
         })?;
-        // Where, never what: it holds the owner's words.
         serde_json::from_slice(page.as_bytes()).map_err(|error| {
-            let (kind, line, at) = (error.classify(), error.line(), error.column());
-            let at = format!("{kind:?} at line {line} column {at}");
+            let at = damaged_at(&error);
             lost(format!("the conversation's {name} is corrupt: {at}"))
         })
     }

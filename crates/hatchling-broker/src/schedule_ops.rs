@@ -63,6 +63,7 @@ use crate::config::FollowupScope;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::side::{Answers, SideChats};
 use crate::conversation_store::unseen::Said;
+use crate::error::damaged_at;
 use crate::{Config, Error};
 
 mod change;
@@ -1425,7 +1426,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
         Ok(secret) => serde_json::from_slice(secret.as_bytes())
             .map(Some)
             .map_err(|e| Error::ScheduleStore {
-                reason: format!("entry {name} is corrupt: {e}"),
+                reason: format!("entry {name} is corrupt: {}", damaged_at(&e)),
             }),
         Err(hatchling_vault::Error::NotFound { .. }) => Ok(None),
         Err(source) => Err(Error::Vault { source }),
@@ -3864,6 +3865,24 @@ mod tests {
             "{error:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A damaged entry's error says which and where, never what it holds.
+    #[test]
+    fn a_damaged_entrys_error_says_nothing_it_holds() {
+        let scratch = crate::api_auth::tests::scratch("schedules-damaged");
+        let key = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&scratch.0, &key);
+        let vault = store.vault().unwrap();
+        let name = entry_name("sch-ab12");
+        vault
+            .store(
+                &secret_name(&name).unwrap(),
+                &crate::error::marked::record(),
+            )
+            .unwrap();
+        let error = read_json::<Schedule>(&vault, &name).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error.to_string(), "schedule-sch-ab12");
     }
 
     #[test]

@@ -30,7 +30,9 @@
 //! This is a carve-out from the egress confirmation rails, decided in
 //! a CLI makes hundreds of calls to one API per task, so they are
 //! not confirmed one by one. They go to its vendor's API host and nowhere
-//! else, and each run's count is in its `harness_run` activity event.
+//! else, each run's count is in its `harness_run` activity event, and each
+//! request that's read whole is on the operator's list of egress decisions,
+//! with its verdict ([`Meter::decided`]).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read, Write};
@@ -41,6 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_egress::events::EventCount;
 use hatchling_egress::relay::Upstream;
 use hatchling_egress::scrub::{Scrubber, is_identity, scrub_text};
@@ -625,6 +628,19 @@ fn within_policy(vendor: &Vendor, body: &[u8]) -> Result<(), &'static str> {
     }
 }
 
+/// Refuses `client`'s request with `status` and `reason`, put on the
+/// operator's list as `verdict`: always false, not forwarded.
+fn refuse(
+    client: &TcpStream,
+    context: &Context,
+    verdict: EgressVerdict,
+    (status, reason): Refusal,
+) -> bool {
+    context.meter.decided(verdict);
+    let _ = answer(client, status, reason);
+    false
+}
+
 /// One request: checked, then forwarded, or answered here. Whether it was
 /// forwarded.
 fn relay_one(client: &TcpStream, context: &Context) -> bool {
@@ -650,14 +666,14 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
     };
     let vendor = &context.vendor;
     if !vendor.wire.allows(&request.method, &request.target) {
-        let _ = answer(client, 404, "the relay serves the vendor's API only");
-        return false;
+        let why = (404, "the relay serves the vendor's API only");
+        return refuse(client, context, EgressVerdict::NotAllowed, why);
     }
     let presented = request.header(vendor.wire.key_header()).unwrap_or_default();
     let expected = vendor.wire.key_value(&context.surrogate);
     if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
-        let _ = answer(client, 401, "not this run's key");
-        return false;
+        let why = (401, "not this run's key");
+        return refuse(client, context, EgressVerdict::BadSurrogate, why);
     }
     let mut share = Share::new(&context.held);
     let body = match read_body(&mut reader, &request, &mut share) {
@@ -671,8 +687,7 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
     // on the cell's behalf (see `hatchling_egress::policy`).
     if let Err(reason) = within_policy(vendor, &body) {
         tracing::warn!(reason, "relay request refused by the model request policy");
-        let _ = answer(client, 403, reason);
-        return false;
+        return refuse(client, context, EgressVerdict::Policy, (403, reason));
     }
     // A counted call is held to the owner's limits before it goes, and
     // counted once its answer has ended (WO-066).
@@ -685,9 +700,9 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
         },
         None => None,
     };
+    let failed = |why| refuse(client, context, EgressVerdict::Failed, why);
     if context.stop.load(Ordering::SeqCst) {
-        let _ = answer(client, 503, "the run has ended");
-        return false;
+        return failed((503, "the run has ended"));
     }
     let head = upstream_head(&request, body.len(), vendor, &context.key);
     let opened = hatchling_egress::relay::open(
@@ -699,15 +714,11 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
         &context.opening,
     );
     let Ok(mut upstream) = opened else {
-        let _ = answer(client, 502, "the vendor could not be reached");
-        return false;
+        return failed((502, "the vendor could not be reached"));
     };
     let in_flight = match context.in_flight(&upstream, client) {
         Ok(in_flight) => in_flight,
-        Err((status, reason)) => {
-            let _ = answer(client, status, reason);
-            return false;
-        }
+        Err(why) => return failed(why),
     };
     if upstream
         .write_all(&head)
@@ -715,8 +726,7 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
         .and_then(|()| upstream.flush())
         .is_err()
     {
-        let _ = answer(client, 502, "the vendor could not be reached");
-        return false;
+        return failed((502, "the vendor could not be reached"));
     }
     // The body has gone upstream: its share of the run's budget goes back
     // before the answer streams, which can take minutes.
@@ -733,6 +743,12 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
         &mut tap,
     );
     drop(in_flight);
+    // Sent, whatever came of it: answered, once the vendor gave a status.
+    context.meter.decided(if tap.status.is_some() {
+        EgressVerdict::Allowed
+    } else {
+        EgressVerdict::Failed
+    });
     if matches!(streamed, Ok(true)) {
         tracing::warn!("the vendor echoed its key; it was scrubbed from the answer");
     }
@@ -781,7 +797,7 @@ fn admitted<'a>(
     body: &[u8],
 ) -> Option<Admission<'a>> {
     if let Some(reason) = sent.uncountable() {
-        let _ = answer(client, 400, reason);
+        refuse(client, context, EgressVerdict::Policy, (400, reason));
         return None;
     }
     if let Some(reason) = sent.asks_more(body) {
@@ -789,7 +805,7 @@ fn admitted<'a>(
             reason,
             "a harness's paid model call refused: it asks for what isn't counted"
         );
-        let _ = answer(client, 400, reason);
+        refuse(client, context, EgressVerdict::Policy, (400, reason));
         return None;
     }
     let estimate = sent.estimate(Timestamp::now().as_second());
@@ -802,9 +818,15 @@ fn admitted<'a>(
         Err(refused) => {
             tracing::info!(
                 in_flight = refused.in_flight,
+                unchecked = refused.unchecked,
                 "a harness's model call refused: the owner's usage limits hold it back"
             );
             let status = if refused.in_flight { 429 } else { 403 };
+            context.meter.decided(if refused.unchecked {
+                EgressVerdict::Failed
+            } else {
+                EgressVerdict::OverLimit
+            });
             let _ = answer(client, status, &refused.told);
             None
         }
@@ -1390,7 +1412,7 @@ pub(crate) mod tests {
 
     /// A plain local vendor that answers each connection with `answer`
     /// and reports every request it got, whole.
-    fn mock_vendor(answer: &'static [u8]) -> (u16, mpsc::Receiver<Vec<u8>>) {
+    pub(crate) fn mock_vendor(answer: &'static [u8]) -> (u16, mpsc::Receiver<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -1427,7 +1449,7 @@ pub(crate) mod tests {
         (port, rx)
     }
 
-    fn vendor(wire: Wire, port: u16) -> Vendor {
+    pub(crate) fn vendor(wire: Wire, port: u16) -> Vendor {
         let destination = format!("localhost:{port}");
         Vendor {
             wire,
@@ -1465,15 +1487,18 @@ pub(crate) mod tests {
     /// A meter that refuses with `refusing`, when it's some, held back by
     /// calls in flight when `in_flight`; that gives each call it lets go
     /// the ticket of its ask, counting from 1; and that keeps each call as
-    /// its ledger line, and each ticket ended, with its estimate's tokens.
+    /// its ledger line, and each ticket ended, with its estimate's tokens,
+    /// and each verdict it's told.
     #[derive(Default)]
     pub(crate) struct Counting {
         pub(crate) refusing: Option<String>,
         pub(crate) in_flight: bool,
+        pub(crate) unchecked: bool,
         pub(crate) asked: AtomicU32,
         pub(crate) kept: Mutex<Vec<String>>,
         pub(crate) ended: Mutex<Vec<u64>>,
         pub(crate) estimates: Mutex<Vec<(Option<u64>, Option<u64>)>>,
+        pub(crate) decided: Mutex<Vec<EgressVerdict>>,
     }
 
     impl Meter for Counting {
@@ -1490,6 +1515,7 @@ pub(crate) mod tests {
                     Err(usage::Refused {
                         told,
                         in_flight: self.in_flight,
+                        unchecked: self.unchecked,
                     })
                 },
             )
@@ -1503,6 +1529,10 @@ pub(crate) mod tests {
                     .unwrap()
                     .push(serde_json::to_string(&call).unwrap());
             }
+        }
+
+        fn decided(&self, verdict: EgressVerdict) {
+            self.decided.lock().unwrap().push(verdict);
         }
     }
 
@@ -2336,6 +2366,74 @@ pub(crate) mod tests {
         assert!(got.try_recv().is_err(), "a refusal reached the vendor");
     }
 
+    /// A request with the run's key and `body`, to `target`.
+    fn posted(target: &str, body: &str) -> Vec<u8> {
+        format!(
+            "POST {target} HTTP/1.1\r\nx-api-key: sk-ant-hatchling-cell\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// Each request read whole is told as decided once, with what became of
+    /// it, whether it went or not and whether it was answered; what never
+    /// was a request isn't.
+    #[test]
+    fn each_request_is_told_as_decided_with_what_became_of_it() {
+        let (port, _got) = mock_vendor(b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n");
+        let (silent, _asked) = mock_vendor(b"");
+        let closed = crate::test_port::RefusingPort::new();
+        let free = "/v1/messages/count_tokens";
+        let after = |port: u16, refusing: Option<&str>, bytes: &[u8]| {
+            let meter = Arc::new(Counting {
+                refusing: refusing.map(str::to_owned),
+                unchecked: refusing == Some("unasked"),
+                ..Counting::default()
+            });
+            let told: Arc<Counting> = Arc::clone(&meter);
+            let mut context = metered(vendor(Wire::Anthropic, port), told);
+            context.starting = Duration::ZERO;
+            let _ = relay_once(&context, bytes);
+            meter.decided.lock().unwrap().clone()
+        };
+        // Answered, whatever the answer says.
+        assert_eq!(
+            after(port, None, &posted(free, "{}")),
+            [EgressVerdict::Allowed]
+        );
+        for port in [silent, closed.addr().port()] {
+            let failed = after(port, None, &posted(free, "{}"));
+            assert_eq!(failed, [EgressVerdict::Failed]);
+        }
+        let elsewhere = posted("/v1/files", "{}");
+        assert_eq!(after(port, None, &elsewhere), [EgressVerdict::NotAllowed]);
+        let forged = b"POST /v1/messages HTTP/1.1\r\nx-api-key: forged\r\n\r\n";
+        assert_eq!(after(port, None, forged), [EgressVerdict::BadSurrogate]);
+        let fetching = r#"{"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}"#;
+        let fetching = posted("/v1/messages", fetching);
+        assert_eq!(after(port, None, &fetching), [EgressVerdict::Policy]);
+        let counted = posted("/v1/messages", "{}");
+        let held = after(port, Some("the limit"), &counted);
+        assert_eq!(held, [EgressVerdict::OverLimit]);
+        let unasked = after(port, Some("unasked"), &counted);
+        assert_eq!(unasked, [EgressVerdict::Failed]);
+        assert!(after(port, None, b"not a request\r\n\r\n").is_empty());
+    }
+
+    /// A request that comes once its run has ended isn't sent, and is told
+    /// as decided all the same.
+    #[test]
+    fn a_request_after_its_runs_end_is_told_as_decided() {
+        let meter = Arc::new(Counting::default());
+        let told: Arc<Counting> = Arc::clone(&meter);
+        let context = metered(vendor(Wire::Anthropic, 1), told);
+        context.end();
+        let (forwarded, _) = relay_once(&context, &posted("/v1/messages/count_tokens", "{}"));
+        assert!(!forwarded);
+        assert_eq!(*meter.decided.lock().unwrap(), [EgressVerdict::Failed]);
+    }
+
     #[test]
     fn a_vendor_that_cannot_be_reached_is_a_bad_gateway() {
         let closed = crate::test_port::RefusingPort::new();
@@ -2407,12 +2505,12 @@ pub(crate) mod tests {
     }
 
     /// Hands `listener` over on `path`, as a cell does.
-    fn hand_over(path: &std::path::Path, listener: &TcpListener) {
+    pub(crate) fn hand_over(path: &std::path::Path, listener: &TcpListener) {
         let channel = std::os::unix::net::UnixStream::connect(path).unwrap();
         hatchling_sys::net::send_fd(channel.as_fd(), listener.as_fd()).unwrap();
     }
 
-    fn ask(port: u16, bytes: &[u8]) -> String {
+    pub(crate) fn ask(port: u16, bytes: &[u8]) -> String {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_read_timeout(Some(SOON)).unwrap();
         client.write_all(bytes).unwrap();

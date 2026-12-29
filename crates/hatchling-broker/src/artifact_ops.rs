@@ -63,6 +63,7 @@ use hatchling_skill::SkillId;
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 use zeroize::Zeroizing;
 
+use crate::error::damaged_at;
 use crate::skills::SkillSet;
 use crate::{Config, Error, SkillDenial, Skills, check_skill_call};
 
@@ -268,7 +269,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
         Ok(secret) => serde_json::from_slice(secret.as_bytes())
             .map(Some)
             .map_err(|e| Error::ArtifactStore {
-                reason: format!("entry {name} is corrupt: {e}"),
+                reason: format!("entry {name} is corrupt: {}", damaged_at(&e)),
             }),
         Err(hatchling_vault::Error::NotFound { .. }) => Ok(None),
         Err(source) => Err(Error::Vault { source }),
@@ -1484,6 +1485,19 @@ mod tests {
         let relabelled = origin();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(relabelled, Ok(IdeaOrigin::Unstated));
+    }
+
+    /// A damaged entry's error says which and where, never what it holds.
+    #[test]
+    fn a_damaged_entrys_error_says_nothing_it_holds() {
+        let scratch = crate::api_auth::tests::scratch("artifacts-damaged");
+        let key = MasterKey::generate().unwrap();
+        let store = SealedArtifactStore::new(&scratch.0, &key);
+        let vault = store.vault().unwrap();
+        let name = "idea-1".parse().unwrap();
+        vault.store(&name, &crate::error::marked::record()).unwrap();
+        let error = read_json::<Vec<String>>(&vault, "idea-1").unwrap_err();
+        crate::error::marked::is_unsaid_in(&error.to_string(), "idea-1");
     }
 
     #[test]

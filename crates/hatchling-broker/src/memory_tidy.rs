@@ -27,6 +27,7 @@ use hatchling_vault::OpensStores;
 use serde::{Deserialize, Serialize};
 
 use crate::Config;
+use crate::error::damaged_at;
 
 /// The most memories one card proposes.
 pub const MAX_CANDIDATES: usize = 20;
@@ -370,7 +371,7 @@ fn decided(
         .map_err(|error| error.to_string())?
         .map(serde_json::from_value)
         .transpose()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("what's kept with {id} is corrupt: {}", damaged_at(&error)))?
         .unwrap_or_default();
     let unix = u64::try_from(now.as_second()).unwrap_or(0);
     let current: BTreeMap<String, String> = crate::memory_keep::recalled(config, unix)?

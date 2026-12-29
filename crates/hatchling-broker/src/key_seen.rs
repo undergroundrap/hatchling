@@ -58,10 +58,9 @@ pub fn set_reminders(keyring: &Path, on: bool) -> std::io::Result<()> {
     }
 }
 
-/// Forgets everything kept for the keyring at `keyring`.
-pub fn erase(keyring: &Path) {
-    let _ = std::fs::remove_file(record(keyring));
-    let _ = std::fs::remove_file(off_marker(keyring));
+/// Everything kept for the keyring at `keyring`, for a reset to erase.
+pub(crate) fn kept_for(keyring: &Path) -> [PathBuf; 2] {
+    [record(keyring), off_marker(keyring)]
 }
 
 /// When each key was last seen, by its wrap id. A line that can't be read
@@ -183,7 +182,7 @@ mod tests {
         note(&keyring, "wrap-1", 7).unwrap();
         note(&keyring, "wrap-2", 8).unwrap();
         assert_eq!(read(&keyring).get("wrap-1"), Some(&7));
-        erase(&keyring);
+        std::fs::remove_file(record(&keyring)).unwrap();
 
         let target = dir.join("target");
         std::fs::write(&target, b"untouched").unwrap();

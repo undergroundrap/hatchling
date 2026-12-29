@@ -41,6 +41,8 @@ sudo hatchling-broker restore /media/usb/hatchling.backup
 
 It opens the whole backup and checks it before it touches anything. **It replaces what's there now,** but for your usage limits, the sites you've blocked or no longer allow, and a pause that's on ([below](#what-stays-as-it-is-today)). A backup keeps the keys of its day: if you've changed keys since, use one of those, or a backup code from then.
 
+The list of addresses the agent opened on sites you allowed for a day or always is in a backup too, and comes back as the backup has it. A backup from before 0.14 has none, so the list starts empty.
+
 Your messages that the agent can search are in a backup, sealed like the rest. So an older backup also brings back the ones you've deleted since, as it does memories. The same goes for what a separate side chat remembered for itself: it goes with the chat, and a backup from before brings back both.
 
 The agent's room disk, its encrypted workspace, isn't in a backup. A restore tests the restored vault's key against the room disk that's there: if it opens it, the room disk stays, and it's today's, not the backup's; if it doesn't (the vault's key changed since that backup), the room disk is wiped, and restore says so.
@@ -79,8 +81,8 @@ Each level asks you to confirm, and takes a backup first:
 | Command | Clears | Keeps |
 | --- | --- | --- |
 | `reset conversation` | The main chat and every side chat, their names too, what a separate chat remembers for itself, everything you wrote in earlier conversations that the agent could still search, and the notes that go by the main chat's exchanges: when you last cleaned up your memory, and how far the nightly run read, with its last report; the agent's computer's room disk is closed, and keeps its files | Everything else, a file that waits for your yes included |
-| `reset agent` | The main chat and every side chat, what you wrote in earlier conversations, memory, goals, schedules and what it made, its room disk, the files it handed you (the Library) and any file of yours that waits for your yes included | Your API keys, sign-ins, security keys and backup codes, the sites you allowed or blocked, and your usage limits with what's been counted toward them |
-| `reset everything` | All of that, your API keys and sign-ins, the sites you allowed and those you blocked for good, your usage limits with what's been counted toward them, and the keyring | Your settings. Security keys aren't changed |
+| `reset agent` | The main chat and every side chat, what you wrote in earlier conversations, memory, goals, schedules and what it made, its room disk, the files it handed you (the Library), any file of yours that waits for your yes, and the list of addresses it opened on sites you allowed for a day or always included; every skill is off until you turn it on again | Your API keys, sign-ins, security keys and backup codes, the sites you allowed or blocked, and your usage limits with what's been counted toward them |
+| `reset everything` | All of that, your API keys and sign-ins, the sites you allowed and those you blocked for good, your usage limits with what's been counted toward them, the output gate's log and your overrides of it, and the keyring | Your settings, the programs you approved for coding tools, the skills you added and your trust in their makers (you turn each skill on again), what the agent delivered to your workspace, and your backups. Security keys aren't changed |
 
 Use `--yes` to skip the question in a script. Use `--no-backup` if you can't open the vault to back it up, which is what to do when your keys and codes are all gone.
 

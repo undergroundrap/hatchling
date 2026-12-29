@@ -750,6 +750,11 @@ pub struct WebConfig {
     /// (`HATCHLING_WEB_GRANTS_DIR`, a sealed store); empty, and *Allow
     /// always* isn't offered.
     pub grants: PathBuf,
+    /// The owner's records beside the scheduler's store
+    /// ([`SchedulerConfig::owner_dir`]), where what the grants covered is
+    /// kept; empty with no scheduler. Here, as a run's own scheduling is off,
+    /// and its subagent's names no store.
+    pub records: PathBuf,
     /// Where the broker keeps the browser's signed-in profiles
     /// (`HATCHLING_BROWSER_PROFILES_DIR`, a sealed store, WO-030); empty,
     /// and *Keep me signed in* isn't offered.
@@ -780,9 +785,18 @@ impl WebConfig {
             search: false,
             search_log: SearchLog::Length,
             grants: PathBuf::new(),
+            records: PathBuf::new(),
             profiles: PathBuf::new(),
             credentials: PathBuf::new(),
         }
+    }
+
+    /// These settings, with the owner's records where `scheduler` has them.
+    fn kept_with(mut self, scheduler: &SchedulerConfig) -> Self {
+        if scheduler.enabled() {
+            self.records = scheduler.owner_dir();
+        }
+        self
     }
 
     /// Whether the operator refuses `host`: it is, or is under, a refused
@@ -875,6 +889,7 @@ fn parse_web(get: &impl Fn(&str) -> Option<String>) -> Result<WebConfig, Error> 
         search,
         search_log,
         grants,
+        records: PathBuf::new(),
         profiles,
         credentials,
     })
@@ -1152,10 +1167,10 @@ impl Config {
             skills,
             memory,
             goals,
+            web: parse_web(&get)?.kept_with(&scheduler),
             scheduler,
             artifacts,
             spaces,
-            web: parse_web(&get)?,
         })
     }
 }

@@ -67,6 +67,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::Config;
+use crate::error::damaged_at;
 
 /// The most items the Library keeps.
 pub const LIBRARY_ITEMS: usize = 64;
@@ -688,7 +689,7 @@ impl<'k> Library<'k> {
         };
         serde_json::from_slice(secret.as_bytes())
             .map(Some)
-            .map_err(|error| format!("the Library's {entry} is corrupt: {error}"))
+            .map_err(|error| format!("the Library's {entry} is corrupt: {}", damaged_at(&error)))
     }
 
     fn write<T: Serialize>(vault: &SealedVault<'_>, entry: &str, value: &T) -> Result<(), String> {

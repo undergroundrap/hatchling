@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::Config;
+use crate::error::damaged_at;
 
 /// The most profiles the owner may keep.
 pub const MAX_PROFILES: usize = 32;
@@ -136,8 +137,9 @@ impl<'k> Profiles<'k> {
 
     fn read_index(vault: &SealedVault<'_>) -> Result<Vec<Profile>, String> {
         match vault.fetch(&Self::entry(INDEX)?) {
-            Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                .map_err(|error| format!("the signed-in profiles are corrupt: {error}")),
+            Ok(secret) => serde_json::from_slice(secret.as_bytes()).map_err(|error| {
+                format!("the signed-in profiles are corrupt: {}", damaged_at(&error))
+            }),
             Err(hatchling_vault::Error::NotFound { .. }) => Ok(Vec::new()),
             Err(error) => Err(format!("the signed-in profiles can't be read: {error}")),
         }
@@ -245,8 +247,10 @@ impl<'k> Profiles<'k> {
         for n in 0..MAX_JAR_ENTRIES {
             match vault.fetch(&Self::jar_entry(id, n)?) {
                 Ok(secret) => {
-                    let page: Vec<Cookie> = serde_json::from_slice(secret.as_bytes())
-                        .map_err(|error| format!("a profile's jar is corrupt: {error}"))?;
+                    let page: Vec<Cookie> =
+                        serde_json::from_slice(secret.as_bytes()).map_err(|error| {
+                            format!("a profile's jar is corrupt: {}", damaged_at(&error))
+                        })?;
                     cookies.extend(page);
                 }
                 Err(hatchling_vault::Error::NotFound { .. }) => break,
@@ -828,6 +832,21 @@ mod tests {
         assert!(corrupt.keep(&sites(&["x.example:443"]), 1).is_err());
         assert!(corrupt.sign_out("profile-1").is_err());
         assert!(corrupt.delete("profile-1").is_err());
+        // A damaged entry's error says which and where, never what it holds.
+        let spoil = |entry: SecretName| {
+            let vault = corrupt.vault().unwrap();
+            vault
+                .store(&entry, &crate::error::marked::record())
+                .unwrap();
+        };
+        spoil(Profiles::entry(INDEX).unwrap());
+        let error = corrupt.list().unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "the signed-in profiles are corrupt");
+        Profiles::write_index(&corrupt.vault().unwrap(), &[]).unwrap();
+        let id = corrupt.keep(&sites(&["x.example:443"]), 1).unwrap().id;
+        spoil(Profiles::jar_entry(&id, 0).unwrap());
+        let error = corrupt.jar(&id).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "a profile's jar is corrupt");
         // Another key can't open the sealed store.
         let other = MasterKey::generate().unwrap();
         assert!(Profiles::of(&config, &other).unwrap().list().is_err());

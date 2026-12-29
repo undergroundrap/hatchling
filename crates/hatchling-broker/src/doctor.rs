@@ -1117,8 +1117,8 @@ fn users_said(service: bool, euid: u32, account: &Account<'_>) -> Finding {
     }
 }
 
-/// What doctor says of the output gate: whether the agent's replies to a
-/// channel are checked for the owner's secrets and private keys.
+/// What doctor says of the output gate: where the owner's keys and passwords
+/// are, and what the agent's replies are checked for all the same.
 fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     let Ok(config) = Config::parse(lookup) else {
         return Finding::Unchecked(String::from("the settings don't parse (see settings)"));
@@ -1129,13 +1129,16 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     if !gate.enabled {
         return Finding::Note {
             what: String::from(
-                "the agent's replies to a channel aren't checked for your secrets before they go (HATCHLING_OUTPUT_GATE=off)",
+                "the agent's replies aren't checked before they go (HATCHLING_OUTPUT_GATE=off)",
             ),
             fix: String::from("Unset HATCHLING_OUTPUT_GATE, or set it to on"),
         };
     }
     let off: Vec<&str> = [
-        (gate.builtins.secrets, "the secrets Hatchling keeps"),
+        (
+            gate.builtins.secrets,
+            "what a cell was given or stored under an older version",
+        ),
         (gate.builtins.private_keys, "private keys"),
     ]
     .into_iter()
@@ -1144,12 +1147,12 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     .collect();
     if off.is_empty() {
         Finding::Fine(String::from(
-            "the agent's replies to a channel are checked for your secrets and private keys before they go",
+            "your API keys and saved passwords are in the vault, which no cell can read; the agent's replies are checked all the same for private keys and for what a cell was given or stored under an older version",
         ))
     } else {
         Finding::Note {
             what: format!(
-                "the agent's replies to a channel aren't checked for {} (HATCHLING_REDACTION_BUILTINS)",
+                "the agent's replies aren't checked for {} (HATCHLING_REDACTION_BUILTINS)",
                 off.join(" or ")
             ),
             fix: String::from("Unset HATCHLING_REDACTION_BUILTINS to check for both"),
@@ -3193,14 +3196,19 @@ mod tests {
             let all = settings(extra);
             said(&output_gate_said(&|key: &str| all.get(key).cloned()))
         };
-        assert_eq!(found(&[]).0, "fine", "{:?}", found(&[]));
+        let (kind, words) = found(&[]);
+        assert_eq!(kind, "fine", "{words}");
+        assert!(
+            words.contains("private keys and for what a cell was given or stored under an older"),
+            "{words}"
+        );
         let (kind, words) = found(&[("HATCHLING_OUTPUT_GATE", "off")]);
         assert_eq!(kind, "note");
-        assert!(words.contains("aren't checked for your secrets"), "{words}");
+        assert!(words.contains("replies aren't checked before"), "{words}");
         let (kind, words) = found(&[("HATCHLING_REDACTION_BUILTINS", "none")]);
         assert_eq!(kind, "note");
         assert!(
-            words.contains("the secrets Hatchling keeps or private keys"),
+            words.contains("stored under an older version or private keys"),
             "{words}"
         );
         let (kind, words) = found(&[("HATCHLING_REDACTION_BUILTINS", "secret")]);

@@ -43,6 +43,7 @@ use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
 use serde::{Deserialize, Serialize};
 
 use crate::Config;
+use crate::error::damaged_at;
 
 /// The most grants the owner may keep: at the longest host names, still
 /// within one sealed entry.
@@ -342,7 +343,7 @@ impl<'k> SiteGrants<'k> {
     fn read(vault: &SealedVault<'_>) -> Result<Kept, String> {
         let kept: Kept = match vault.fetch(&Self::name(ENTRY)?) {
             Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                .map_err(|error| format!("the grants are corrupt: {error}"))?,
+                .map_err(|error| format!("the grants are corrupt: {}", damaged_at(&error)))?,
             Err(hatchling_vault::Error::NotFound { .. }) => Kept::default(),
             Err(error) => return Err(format!("the grants can't be read: {error}")),
         };
@@ -400,8 +401,12 @@ impl<'k> SiteGrants<'k> {
         let mut kept = Self::read(vault)?;
         let old = Self::name(SITES_ENTRY)?;
         let sites: Vec<KeptSite> = match vault.fetch(&old) {
-            Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                .map_err(|error| format!("the sites allowed before are corrupt: {error}"))?,
+            Ok(secret) => serde_json::from_slice(secret.as_bytes()).map_err(|error| {
+                format!(
+                    "the sites allowed before are corrupt: {}",
+                    damaged_at(&error)
+                )
+            })?,
             Err(hatchling_vault::Error::NotFound { .. }) => return Ok(kept),
             Err(error) => {
                 return Err(format!("the sites allowed before can't be read: {error}"));
@@ -1365,6 +1370,25 @@ mod tests {
         assert!(corrupt.standing(T).is_err());
         assert!(corrupt.allow("https://x.example", T).is_err());
         assert!(corrupt.revoke("https://x.example", T).is_err());
+    }
+
+    /// A damaged entry's error says which and where, never what it holds.
+    #[test]
+    fn a_damaged_entrys_error_says_nothing_it_holds() {
+        let (config, _scratch, master) = kept("damaged-unsaid");
+        let grants = SiteGrants::of(&config, &master).unwrap();
+        let vault = grants.vault().unwrap();
+        let spoil = |entry: &str| {
+            let name = SiteGrants::name(entry).unwrap();
+            vault.store(&name, &crate::error::marked::record()).unwrap();
+        };
+        spoil(ENTRY);
+        let error = SiteGrants::read(&vault).map(drop).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "the grants are corrupt");
+        vault.remove(&SiteGrants::name(ENTRY).unwrap()).unwrap();
+        spoil(SITES_ENTRY);
+        let error = SiteGrants::moved_in(&vault).map(drop).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "the sites allowed before are corrupt");
     }
 
     /// The owner's decision keeps a day or always grant the moment it is

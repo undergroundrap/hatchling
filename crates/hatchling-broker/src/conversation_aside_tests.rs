@@ -619,6 +619,18 @@ fn one_that_waits_keeps_its_slot_while_another_is_free() {
     );
 }
 
+/// Its reason says where it's damaged, never what it holds.
+#[test]
+fn a_damaged_lists_reason_says_nothing_it_holds() {
+    let (config, _scratch, key) = kept("reason");
+    let vault = vault(&config, &key);
+    plant(&vault, ASIDE, crate::error::marked::record().as_bytes());
+    let Listed::Corrupt(why) = ConversationStore::read_aside(&vault).unwrap() else {
+        unreachable!("it read");
+    };
+    crate::error::marked::is_unsaid_in(&why, "the exchanges set aside are corrupt");
+}
+
 /// A list naming a slot there isn't, or a number twice, isn't one.
 #[test]
 fn a_list_naming_no_slot_or_a_number_twice_is_corrupt() {
