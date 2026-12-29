@@ -42,6 +42,8 @@ class FakeSound {
     again = Promise.resolve('open');
     unmute() { this.log.push('unmute'); return this.again; }
     hush() { this.log.push('hush'); }
+    name = 'Desk microphone';
+    microphone() { return this.name; }
     level(of) { return of === 'played' ? 0.7 : 0.3; }
     close() { this.log.push('close'); }
 }
@@ -76,6 +78,8 @@ async function calling(respond) {
     await settle();
     return made;
 }
+/** What the page is shown of the call, but for how long it takes to be ready. */
+const shown = (call) => { const { ready, ...rest } = call.current(); return rest; };
 const on = (fields) => ({ kind: 'on', phase: 'getting_ready', muted: false, unsent: null, ...fields });
 const sound = (seq, samples) => ({ action: 'call_sound', call_id: 'call-1', seq, data: base64(bytesOf(Int16Array.from(samples))) });
 test('a call is offered in the main chat alone, and only with a microphone to offer', () => {
@@ -95,20 +99,20 @@ test('the microphone is asked for first, then the broker, and one call is made h
     mic.answer = new Promise(resolve => { allow = resolve; });
     call.start();
     call.start();
-    assert.deepEqual(call.current(), on({ phase: 'microphone' }));
+    assert.deepEqual(shown(call), on({ phase: 'microphone' }));
     await settle();
     assert.deepEqual(transport.actions(), []);
     mic.heard(Int16Array.of(9));
     transport.respond = () => undefined;
     allow('open');
     await settle();
-    assert.deepEqual(call.current(), on({ phase: 'starting' }));
+    assert.deepEqual(shown(call), on({ phase: 'starting' }));
     mic.heard(Int16Array.of(9));
     const asked = transport.sent.at(-1);
     assert.deepEqual(transport.actions(), [{ action: 'start_call', chat_id: 'local' }], 'nothing heard before it started is sent');
     transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'call_started', call_id: 'call-1' } });
     await settle();
-    assert.deepEqual(call.current(), on({}));
+    assert.deepEqual(shown(call), on({}));
     assert.deepEqual(mic.log, ['open']);
 });
 test('what is heard goes up in order, and silence while it is muted', async () => {
@@ -229,7 +233,7 @@ test('what the broker says of the call is shown and played', async () => {
     const { sound: mic, call, told } = await calling();
     for (const phase of ['listening', 'working', 'speaking']) {
         told({ told: 'state', now: { state: phase } });
-        assert.deepEqual(call.current(), on({ phase }));
+        assert.deepEqual(shown(call), on({ phase }));
     }
     told({ told: 'speech', seq: 0, data: base64(bytesOf(Int16Array.of(3, -4))) });
     told({ told: 'hush' });
@@ -269,8 +273,137 @@ test('the level is of what’s played while it speaks, and of the open microphon
     look('speaking to a muted owner');
     call.end();
     look('over');
-    assert.deepEqual(levels, { 'getting ready': 0, speaking: 0.7, working: 0, listening: 0.3, muted: 0, 'speaking to a muted owner': 0.7, over: 0 });
+    assert.deepEqual(levels, { 'getting ready': 0.3, speaking: 0.7, working: 0, listening: 0.3, muted: 0, 'speaking to a muted owner': 0.7, over: 0 });
     assert.equal(new LiveAdapter(new FakeTransport()).call.level(), 0, 'nor without a microphone to offer');
+});
+/** What a browser keeps, for one test. */
+function keeps(t, kept, set = value => { kept.value = value; }) {
+    globalThis.window = { localStorage: { getItem: () => kept.value ?? null, setItem: (key, value) => { assert.equal(key, 'hatchling-call-ready-ms'); set(value); } } };
+    t.after(() => { delete globalThis.window; });
+}
+const now = phase => ({ told: 'state', now: { state: phase } });
+test('how long a call took to be ready is kept, and the next one is told of it', async (t) => {
+    let clock = 5000;
+    t.mock.method(performance, 'now', () => clock);
+    const kept = {};
+    keeps(t, kept);
+    const first = await calling();
+    assert.deepEqual(first.call.current().ready, { since: 5000, usual: null }, 'nothing is known, so nothing is made up');
+    first.told(now('getting_ready'));
+    assert.equal(kept.value, undefined, 'it isn’t ready yet');
+    clock += 18400.4;
+    first.told(now('listening'));
+    assert.equal(kept.value, '18400');
+    clock += 60000;
+    first.told(now('working'));
+    first.told(now('listening'));
+    assert.equal(kept.value, '18400', 'only getting ready is timed');
+    const second = await calling();
+    assert.deepEqual(second.call.current().ready, { since: clock, usual: 18400 });
+    second.told({ told: 'state', now: { state: 'over', why: 'listener_stopped' } });
+    assert.equal(kept.value, '18400', 'one that never was ready says nothing of how long it takes');
+});
+test('a time that can’t be real is neither kept nor used, and a browser that keeps nothing does no harm', async (t) => {
+    let clock = 0;
+    t.mock.method(performance, 'now', () => clock);
+    const kept = {};
+    keeps(t, kept);
+    for (const value of ['0', '-5', '120001', '"20000"', 'null', '{', '[3]']) {
+        kept.value = value;
+        assert.equal((await calling()).call.current().ready.usual, null, value);
+    }
+    kept.value = undefined;
+    const slept = await calling();
+    clock += 120001;
+    slept.told(now('listening'));
+    assert.equal(kept.value, undefined, 'a computer that slept meanwhile');
+    keeps(t, kept, () => { throw new Error('full'); });
+    const full = await calling();
+    clock += 9000;
+    full.told(now('listening'));
+    assert.equal(full.call.current().phase, 'listening');
+});
+const quiet = Int16Array.from({ length: 1600 }, (_, at) => at % 2 ? 199 : -199), voice = quiet.map(sample => Math.sign(sample) * 200);
+const gives = async (mic, samples, count) => {
+    for (let i = 1; i <= count; i++) {
+        mic.heard(samples);
+        // The broker takes each as it comes.
+        if (i % 20 === 0)
+            await settle();
+    }
+};
+test('a microphone that gave no voice for ten seconds is named, until it gives one', async () => {
+    const { sound: mic, call } = await calling();
+    await gives(mic, quiet, 99);
+    assert.equal(call.current().quiet, undefined, 'not before');
+    await gives(mic, quiet, 1);
+    assert.equal(call.current().quiet, 'Desk microphone');
+    await gives(mic, quiet, 200);
+    assert.equal(call.current().quiet, 'Desk microphone');
+    await gives(mic, voice, 2);
+    await gives(mic, quiet, 1);
+    assert.equal(call.current().quiet, 'Desk microphone', 'a click is no voice');
+    await gives(mic, voice, 1);
+    assert.equal(call.current().quiet, null);
+    await gives(mic, quiet, 300);
+    assert.equal(call.current().quiet, null, 'it works, and its owner says nothing');
+    const talked = await calling();
+    await gives(talked.sound, voice, 3);
+    await gives(talked.sound, quiet, 300);
+    assert.equal(talked.call.current().quiet, null);
+    const clicked = await calling();
+    await gives(clicked.sound, voice, 1);
+    await gives(clicked.sound, quiet, 100);
+    assert.equal(clicked.call.current().quiet, 'Desk microphone', 'its opening pop doesn’t hide that nothing came after it');
+});
+test('once Hatchling made words out of it, nothing is said against the microphone, however soft it is', async () => {
+    const { sound: mic, call, told } = await calling();
+    await gives(mic, quiet, 100);
+    told({ told: 'heard', words: 'hello', became: 'sent' });
+    assert.equal(call.current().quiet, null);
+    await gives(mic, quiet, 200);
+    assert.equal(call.current().quiet, null);
+});
+test('another microphone, chosen while it was muted, has to show anew that it works', async () => {
+    const { sound: mic, call } = await calling();
+    const again = async (name) => { call.mute(true); mic.name = name; call.mute(false); await settle(); };
+    await gives(mic, quiet, 100);
+    await again('Desk microphone');
+    assert.equal(call.current().quiet, 'Desk microphone', 'the same one');
+    await again('Headset');
+    assert.equal(call.current().quiet, null);
+    await gives(mic, voice, 3);
+    await again('Virtual cable');
+    await gives(mic, quiet, 100);
+    assert.equal(call.current().quiet, 'Virtual cable');
+});
+test('silence the app itself put in for the tail of an answer isn’t the microphone’s', async () => {
+    const { sound: mic, call } = await calling();
+    for (let i = 0; i < 200; i++) {
+        mic.heard(quiet, true);
+        await Promise.resolve();
+    }
+    assert.equal(call.current().quiet, undefined);
+});
+test('silence that isn’t the microphone’s says nothing against it, and what comes before the call began counts', async () => {
+    const { sound: mic, call, told } = await calling();
+    call.mute(true);
+    await gives(mic, quiet, 200);
+    call.mute(false);
+    await settle();
+    told(now('speaking'));
+    await gives(mic, quiet, 200);
+    told(now('listening'));
+    assert.equal(call.current().quiet, undefined);
+    await gives(mic, quiet, 100);
+    assert.equal(call.current().quiet, 'Desk microphone');
+    const slow = await calling(() => undefined);
+    await gives(slow.sound, quiet, 100);
+    assert.deepEqual([slow.call.current().phase, slow.call.current().quiet], ['starting', 'Desk microphone']);
+    assert.equal(slow.transport.actions().length, 1, 'and none of it is sent');
+    slow.call.end();
+    await gives(slow.sound, quiet, 100);
+    assert.equal(slow.call.current().kind, 'none');
 });
 test('what was on its way when the owner stopped the answer isn’t played, and the next answer is', async () => {
     const { transport, sound: mic, call, told } = await calling(action => action.action === 'stop_speaking' ? undefined : broker(action));
@@ -328,7 +461,7 @@ test('a second call begun meanwhile keeps its microphone', async () => {
     await settle();
     assert.deepEqual(mic.log, ['open', 'close', 'open']);
     assert.equal(transport.actions().length, 1);
-    assert.deepEqual(call.current(), on({}));
+    assert.deepEqual(shown(call), on({}));
 });
 test('ended before the broker answered, the call it made is ended too', async () => {
     for (const [result, last] of [[{ result: 'call_started', call_id: 'call-9' }, 'end_call'], [{ result: 'call_refused', reason: 'busy' }, 'start_call']]) {
@@ -353,13 +486,13 @@ test('a call asked for before the last one was answered waits for it, and for it
     call.start();
     await settle();
     assert.deepEqual(transport.actions().map(action => action.action), ['start_call']);
-    assert.deepEqual(call.current(), on({ phase: 'starting' }));
+    assert.deepEqual(shown(call), on({ phase: 'starting' }));
     started(first, 'call-1');
     await settle();
     assert.deepEqual(transport.actions().map(action => action.action), ['start_call', 'end_call', 'start_call']);
     started(transport.sent.at(-1), 'call-2');
     await settle();
-    assert.deepEqual(call.current(), on({}));
+    assert.deepEqual(shown(call), on({}));
     // One given up while it waited is never asked for.
     call.end();
     call.start();

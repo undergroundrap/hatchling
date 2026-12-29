@@ -15,7 +15,7 @@ import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent, offersAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
-import { askedElsewhere, chatTurn, isSideChat, missedRun, missedWords, onlyInMain, unknownChat, waitingWords, waitsFor } from './side-chats.js';
+import { askedElsewhere, chatTurn, isSideChat, missedRun, missedWords, onlyInMain, runIn, unknownChat, waitingWords, waitsFor } from './side-chats.js';
 import { addFiles, fewEnough, fileTray, givenFileCard, offersFiles, pickFiles, wordlessNote } from './file-in.js';
 import { takeDrops } from './file-drop.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
@@ -410,7 +410,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         area.append(h('div', { class: 'turn-state', id: 'waits-for-owner', role: 'status' }, icon('shield', 14), 'Waiting for your answer'));
     else if (turn !== 'idle') {
         // Live, the broker says what the run is doing: the chat says that, and how long it has been.
-        const running = ctx.state.mode === 'live' && turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
+        const running = ctx.state.mode === 'live' && turn === 'working' ? runIn(ctx.state.threads, ctx.ui.chatId) : undefined;
         const stateLabel = turn === 'working' ? running?.statusTitle ?? 'Working on it' : turn === 'awaiting' ? 'Waiting for your confirmation' : turn === 'interrupted' ? 'Interrupted — context saved' : 'Stalled — waiting on a source';
         area.append(h('div', { class: 'turn-state', role: 'status' }, turn === 'working' ? workingMark() : icon('pause', 14), turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor(ctx.ui.chatId)) : null, writtenWords(ctx), turnButton(ctx)));
         const waiting = turn === 'working' ? ctx.usage?.waitingSince(ctx.ui.chatId) ?? null : null;

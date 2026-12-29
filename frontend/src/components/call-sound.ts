@@ -51,7 +51,7 @@ class BrowserSound implements CallSound {
     #looking: ReturnType<typeof setInterval> | undefined;
     /** Told apart from one closed while the owner was being asked. */
     #turn = 0;
-    async open(heard: (samples: Int16Array) => void, lost: () => void): Promise<Opened> {
+    async open(heard: (samples: Int16Array, isBlank: boolean) => void, lost: () => void): Promise<Opened> {
         const turn = ++this.#turn;
         // Made as the owner presses Call: later, a browser may not let it sound.
         const speaks = new AudioContext({ sampleRate: SPOKEN_RATE });
@@ -88,7 +88,8 @@ class BrowserSound implements CallSound {
                 const { samples, at } = event.data;
                 this.#mark();
                 // An answer is never heard as the owner, however late it plays or this comes.
-                heard(at < this.#carries ? new Int16Array(samples.length) : samples);
+                const isBlank = at < this.#carries;
+                heard(isBlank ? new Int16Array(samples.length) : samples, isBlank);
             };
             this.#plug(hears, capture, stream, lost);
             // A browser may hold sound back, as a phone does for a call of its own: it's asked for again.
@@ -198,6 +199,10 @@ class BrowserSound implements CallSound {
             this.#source?.connect(meter);
         }
         return meter;
+    }
+    microphone(): string {
+        // Some browsers put the device's numbers after its name.
+        return (this.#stream?.getAudioTracks()[0]?.label ?? '').replace(/ \([\da-f]{4}:[\da-f]{4}\)$/u, '');
     }
     close(): void {
         this.#turn++;

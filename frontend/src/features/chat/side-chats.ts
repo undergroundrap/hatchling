@@ -31,6 +31,10 @@ export function missedWords(ctx: AppContext, chatId: string, { waitedFor, at }: 
         return waitedFor !== null ? `${was}. Nothing was heard of it since.` : isAsking ? `${was}, and hasn’t gone on since.` : `${was}, and hasn’t said since that it’s done.`;
     return `${was}. ${waitedFor === null && isAsking ? 'You can answer' : 'You’ll see what came of it'} once the app ${at === 'away' ? 'is connected again' : 'has caught up'}.`;
 }
+/** What the agent is at in `chatId`: threads are newest first, and it works on the oldest that's open, while the later ones wait their turn or are taken along. */
+export function runIn(threads: AppContext['state']['threads'], chatId: string): AppContext['state']['threads'][number] | undefined {
+    return threads.filter(thread => thread.state === 'running' && thread.chatId === chatId).at(-1);
+}
 /** The chat whose run a message in `chatId` waits for, if it waits for one. */
 export function waitsFor(ctx: Chats, chatId: string): string | null {
     return ctx.sideChats?.waitsFor(chatId) ?? null;
@@ -58,11 +62,15 @@ function wayTo(label: string, id: string, what: string, go: () => void): HTMLEle
     onlyWhenMeant(row, what);
     return row;
 }
+/** What a message waits for, whose turn comes once the run in `forChat` is over. */
+export function waitedWords(ctx: AppContext, forChat: string): string {
+    // The broker doesn't say whether that run waits for the answer: most of what it asks holds none up, as something to remember. So it's said as it's so either way.
+    return ctx.approvals.pending(forChat).length === 0 ? `Waiting for the agent to finish in ${chatName(ctx, forChat)}` : `The agent asks you something in ${chatName(ctx, forChat)}. Your message goes once it’s done there.`;
+}
 /** What the message in the open chat waits for, as one chat's run goes at a time: whose, and the way there, where it can be stopped or answered. */
 export function waitingWords(ctx: AppContext, forChat: string): HTMLElement {
     const [request] = ctx.approvals.pending(forChat);
-    // The broker doesn't say whether that run waits for the answer: most of what it asks holds none up, as something to remember. So it's said as it's so either way.
-    const words = request === undefined ? `Waiting for the agent to finish in ${chatName(ctx, forChat)}` : `The agent asks you something in ${chatName(ctx, forChat)}. Your message goes once it’s done there.`;
+    const words = waitedWords(ctx, forChat);
     return h('div', { class: 'turn-state', id: 'waits-for-chat', role: 'status' }, icon('clock', 14), h('span', { class: 'waits-for' }, words),
     // One that was just deleted has no page: its run ends by itself.
     ctx.state.chats.some(chat => chat.id === forChat) ? wayTo(request === undefined ? 'Open that chat' : 'Review', 'open-waited-chat', `waited-${forChat}-${request?.id ?? ''}`, () => {

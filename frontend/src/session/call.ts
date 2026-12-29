@@ -14,6 +14,13 @@ export type CallView = {
     readonly muted: boolean;
     /** Words that were heard and not sent, empty if none could be made out: untrusted text, shown as text. Null once something is sent. */
     readonly unsent: string | null;
+    /** When it began to get ready, by this page's clock, and how long that took the last time, null if that isn't known. Both in milliseconds. */
+    readonly ready?: {
+        readonly since: number;
+        readonly usual: number | null;
+    };
+    /** The microphone's name, as the browser has it, once it has given sound for a while and nothing as loud as a voice, else null. Untrusted text, shown as text. */
+    readonly quiet?: string | null;
 } | {
     /** It ended, or never started, and not by a button: why, and whether the owner's own words ended it. */
     readonly kind: 'over';
@@ -26,7 +33,7 @@ export interface CallPort {
     /** Whether a call may be made in `chatId`: the main chat alone. */
     takes(chatId: string): boolean;
     current(): CallView;
-    /** How loud it is now, from 0 to 1: what's read out while it speaks, what the microphone hears while it listens, and otherwise nothing. */
+    /** How loud it is now, from 0 to 1: what's read out while it speaks, what the microphone hears while it gets ready or listens, and otherwise nothing. */
     level(): number;
     /** Asks for the microphone, then starts a call, unless one is on. */
     start(): void;
@@ -45,10 +52,10 @@ export interface CallSound {
     /**
      * Asks for the microphone and opens it. `heard` is given its sound, 16,000
      * samples a second, about ten times a second, and silence for as long as
-     * what's played can still be heard; `lost` is called if it stops by
+     * what's played can still be heard, which `isBlank` then says; `lost` is called if it stops by
      * itself, or nothing comes from it.
      */
-    open(heard: (samples: Int16Array) => void, lost: () => void): Promise<Opened>;
+    open(heard: (samples: Int16Array, isBlank: boolean) => void, lost: () => void): Promise<Opened>;
     /** Lets go of the microphone alone: silence comes from it, as often as before. */
     mute(): void;
     /** Asks for it again. */
@@ -59,6 +66,8 @@ export interface CallSound {
     hush(): void;
     /** How loud what plays now is, or what the microphone hears, from 0 to 1. Measured as it's asked, and kept nowhere. */
     level(of: 'played' | 'heard'): number;
+    /** What the browser calls the microphone that's open, empty if it doesn't say. */
+    microphone(): string;
     /** Closes both. The microphone is let go of. */
     close(): void;
 }
