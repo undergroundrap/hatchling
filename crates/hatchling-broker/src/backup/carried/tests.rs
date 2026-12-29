@@ -456,6 +456,26 @@ fn a_backups_sites_that_cant_be_read_give_way_to_todays_blocks() {
     assert_eq!(world.allowed(), []);
 }
 
+/// A backup whose grants can't be read brings none back, nor any site it had
+/// allowed in the list from before, which would be in force once it was moved
+/// in.
+#[test]
+fn a_backups_grants_that_cant_be_read_bring_back_no_older_ones() {
+    let world = World::new("then-grants-unread");
+    with_all(&world);
+    world.allowed_before("https://before.example");
+    let grants = world.config.web.grants.join("grants");
+    let whole = fs::read(&grants).unwrap();
+    fs::write(&grants, b"damaged").unwrap();
+    world.backs_up();
+    fs::write(&grants, whole).unwrap();
+    fs::remove_file(world.config.web.grants.join("allowed-sites")).unwrap();
+    let said = world.restores();
+    assert_eq!(world.allowed(), []);
+    assert_eq!(world.blocked().unwrap(), ["then.example"]);
+    assert!(is_told(&said, "No site is allowed any more"), "{said:?}");
+}
+
 /// The two lists make one a broker reads: past its most, today's stay, and
 /// how many of the backup's didn't fit is said, but for one that a block of
 /// today's covers.

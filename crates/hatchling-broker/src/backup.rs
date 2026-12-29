@@ -2316,6 +2316,46 @@ pub(crate) mod tests {
         assert_eq!(dir_mode(&scratch, "memory/deep"), 0o700);
     }
 
+    /// A staged file goes over a file of the owner's or where there's none,
+    /// and never over anything else: a directory of its name isn't put over,
+    /// nor another account's file, and both are left for the clear.
+    #[test]
+    fn a_file_is_only_put_over_a_file() {
+        let scratch = Scratch::new("put-over");
+        let me = hatchling_sys::euid();
+        for name in ["over", "new", "blocked"] {
+            scratch.write(&format!("staged/{name}"), b"back");
+        }
+        scratch.write("place/over", b"today");
+        fs::create_dir(scratch.0.join("place/blocked")).unwrap();
+
+        let put = put_over(&scratch.0.join("place"), &scratch.0.join("staged"), &[me]).unwrap();
+        assert_eq!(put, ["new", "over"].map(OsString::from).into());
+        assert_eq!(scratch.read("place/over").unwrap(), b"back");
+        assert_eq!(scratch.read("place/new").unwrap(), b"back");
+        assert!(scratch.0.join("place/blocked").is_dir());
+        assert_eq!(scratch.read("staged/blocked").unwrap(), b"back");
+
+        scratch.write("staged/over", b"again");
+        let others = [me.wrapping_add(1)];
+        let put = put_over(&scratch.0.join("place"), &scratch.0.join("staged"), &others).unwrap();
+        assert!(put.is_empty());
+        assert_eq!(scratch.read("place/over").unwrap(), b"back");
+    }
+
+    /// A store that's one file goes when the backup has none of it, as what's
+    /// in a store's directory does.
+    #[test]
+    fn a_file_the_backup_lacks_is_cleared() {
+        let scratch = Scratch::new("one-file");
+        scratch.write("limits", b"today");
+        let staging = scratch.0.join("staging");
+        fs::create_dir(&staging).unwrap();
+        let places = [scratch.place("limits", Part::Keys)];
+        swap_in(&places, &staging, &[hatchling_sys::euid()]).unwrap();
+        assert!(!scratch.0.join("limits").exists());
+    }
+
     /// A backup of something this install doesn't keep changes nothing.
     #[test]
     fn a_backup_from_elsewhere_changes_nothing() {
