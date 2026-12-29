@@ -62,6 +62,23 @@ impl Statuses {
         say_changed(&mut self.held(), answers, say);
     }
 
+    /// The owner deleted what they said in the chat `id`, or with none in every
+    /// one: where the status of what it works on `goes`, it says it no more.
+    pub(crate) fn unsay(&self, id: Option<&str>, goes: impl Fn(&str) -> bool) {
+        for (chat, of) in self.held().iter_mut() {
+            if id.is_some_and(|id| id != chat) {
+                continue;
+            }
+            let now = of.now.iter_mut().map(|(text, _)| text);
+            let told = of.told.iter_mut().flatten().map(|(text, _)| text);
+            for text in now.chain(told) {
+                if goes(&status_detail(text)) {
+                    text.clear();
+                }
+            }
+        }
+    }
+
     /// The chat `id` is gone: nothing more is said of it, and none waits for
     /// it.
     pub(crate) fn forget(&self, id: &str, say: impl FnMut(UiEventBody)) {

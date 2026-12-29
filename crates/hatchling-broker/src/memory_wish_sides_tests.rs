@@ -41,6 +41,7 @@ impl Side {
     /// The owner sends `text` there at `at`, and it's answered.
     fn sends_at(&mut self, owner: &Owner, text: &str, at: i64) {
         let sent = New {
+            spoken: false,
             chat: &self.id,
             apart: self.config.memory.own.is_some(),
             at,

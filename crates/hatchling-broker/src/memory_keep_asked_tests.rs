@@ -94,6 +94,7 @@ impl Chat {
         crate::conversation_taint::begun(
             &cell,
             Given {
+                in_call: false,
                 tainted: read,
                 files: false,
                 told: false,
@@ -103,6 +104,23 @@ impl Chat {
             },
         );
         crate::follow_ups::began(&cell, &self.hub, self.hub.conversation());
+        cell
+    }
+
+    /// The run `run` answers `message`, which the owner said in a call, in a
+    /// conversation that had `read` from outside or not.
+    fn heard(&self, run: &str, message: &str, read: bool) -> String {
+        let cell = self.sends(run, message);
+        let given = Given {
+            tainted: read,
+            files: false,
+            told: false,
+            said: &[message.to_owned()],
+            answers: Some(message),
+            in_call: true,
+            held: &[],
+        };
+        crate::conversation_taint::begun(&cell, given);
         cell
     }
 
@@ -1103,4 +1121,69 @@ fn what_cant_be_checked_for_a_secret_isnt_kept() {
     let became = Became::of(chat.proposes(&cell, &feeder("", 4)));
     assert_eq!(became, Became::Told(String::from(super::SECRET_UNKNOWN)));
     assert!(chat.kept().is_empty() && chat.waiting().is_empty());
+}
+
+/// What's kept at once because of a message said in a call says so: on the
+/// memory, in the chat and on the Memory page. What was typed says nothing of
+/// it.
+#[test]
+fn what_is_kept_because_of_a_call_says_so() {
+    let mut chat = Chat::new("heard");
+    let heard = chat.heard("one", "Please remember that my bay is F11.", true);
+    let typed = chat.sends("two", SUPPLIER);
+    let its = Asked::about_owner("The owner's bay is F11.");
+    assert!(matches!(chat.ends_with(&heard, &its), Became::Theirs(_)));
+    let pip = "We have a cat, Pip.";
+    let clean = chat.heard("three", pip, false);
+    chat.config.scheduler.followup = Some(crate::FollowupScope {
+        root: chat.config.scheduler.root.clone(),
+        run: String::from("run-heard"),
+        grants: Vec::new(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::from(pip),
+    });
+    let why = Asked {
+        why: Some("They have a cat."),
+        ..Asked::about_owner("The owner has a cat, Pip.")
+    };
+    assert_eq!(chat.ends_with(&clean, &why), Became::Its);
+    chat.config.scheduler.followup = None;
+    let its = Asked::about_owner(SUPPLIER);
+    assert!(matches!(chat.ends_with(&typed, &its), Became::Theirs(_)));
+    let marks = |of: &str| {
+        let kept = chat.kept();
+        let item = kept.iter().find(|item| item.content.contains(of)).unwrap();
+        item.record.as_ref().unwrap().in_call
+    };
+    assert_eq!(
+        [marks("F11"), marks("Pip"), marks("Miller")],
+        [true, true, false]
+    );
+    let told = chat.told();
+    let says = |of: &str| {
+        let (text, _) = told.iter().find(|(text, _)| text.contains(of)).unwrap();
+        text.contains(" It was said in a call. ")
+    };
+    assert_eq!(
+        [says("F11"), says("Pip"), says("Miller")],
+        [true, true, false]
+    );
+    let op = KeptOp::List {
+        after: None,
+        chat_id: None,
+    };
+    let KeptResult::Listed { kept, .. } = super::handle_kept_op(&chat.config, &op) else {
+        unreachable!("no list");
+    };
+    let why = |of: &str| {
+        let item = kept.iter().find(|item| item.content.contains(of)).unwrap();
+        item.why.clone()
+    };
+    assert_eq!(why("F11").as_deref(), Some("It was said in a call."));
+    assert_eq!(
+        why("Pip").as_deref(),
+        Some("They have a cat. It was said in a call.")
+    );
+    assert_eq!(why("Miller"), None);
 }

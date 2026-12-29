@@ -8,14 +8,18 @@
 //! schedule's id and how its run went), never what a run wrote.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hatchling_core::ToolUse;
+use hatchling_core::conversation::ChatExchange;
 use hatchling_core::ui::{ScheduleNotice, UiEventBody};
 use hatchling_scheduler::{TickReport, Timestamp};
 
 use crate::Config;
+use crate::api_ops::LOCAL_CHAT;
 use crate::api_stream::Bus;
+use crate::conversation_store::said::{MAIN, Message};
 
 /// A failed or undelivered run's detail, as the app's activity says it.
 pub const KEPT: &str =
@@ -37,7 +41,12 @@ static STREAMS: Mutex<BTreeMap<String, Arc<AppStream>>> = Mutex::new(BTreeMap::n
 /// The stream of the broker `config` configures.
 #[must_use]
 pub fn stream(config: &Config) -> Arc<AppStream> {
-    stream_at(&config.vault.root.display().to_string())
+    stream_of(&config.vault.root)
+}
+
+/// [`stream`], of the broker whose vault is at `root`.
+pub(crate) fn stream_of(root: &Path) -> Arc<AppStream> {
+    stream_at(&root.display().to_string())
 }
 
 /// The stream of the broker whose vault is at `root`.
@@ -49,6 +58,11 @@ fn stream_at(root: &str) -> Arc<AppStream> {
             .entry(root.to_owned())
             .or_default(),
     )
+}
+
+/// How the app calls the chat that the store calls `chat`.
+fn chat_id(chat: &str) -> &str {
+    if chat == MAIN { LOCAL_CHAT } else { chat }
 }
 
 impl AppStream {
@@ -197,6 +211,57 @@ impl AppStream {
         if let Some(bus) = bus {
             bus.forget_chat(id);
         }
+    }
+
+    /// The owner deleted the messages `gone` of theirs, for good: no app is sent
+    /// them again. One that's open keeps what it shows until it's loaded again.
+    pub(crate) fn unsay<'m>(&self, gone: impl Iterator<Item = &'m Message>) {
+        if let Some(bus) = self.bus() {
+            for message in gone {
+                let rest = |said: &str| message.out_of(said);
+                bus.unsay(chat_id(&message.chat), (message.at, message.start()), rest);
+            }
+        }
+    }
+
+    /// As [`Self::unsay`], of all they said, in every chat.
+    pub(crate) fn unsay_all(&self) {
+        if let Some(bus) = self.bus() {
+            bus.unsay_all();
+        }
+    }
+
+    /// The exchanges `gone` of the chat `chat`, as the store calls it, went with
+    /// a message the owner deleted: no app is sent their answers again. What
+    /// else the owner said in them stays.
+    pub(crate) fn unanswer(&self, chat: &str, gone: &[ChatExchange]) {
+        if let Some(bus) = self.bus() {
+            for exchange in gone {
+                bus.unsay_exchange(chat_id(chat), exchange, false);
+            }
+        }
+    }
+
+    /// As [`Self::unanswer`], and all the owner said in them.
+    pub(crate) fn unsay_exchanges(&self, chat: &str, gone: &[ChatExchange]) {
+        if let Some(bus) = self.bus() {
+            for exchange in gone {
+                bus.unsay_exchange(chat_id(chat), exchange, true);
+            }
+        }
+    }
+
+    /// A new conversation begins in the chat `chat`, as the store calls it.
+    pub(crate) fn begins(&self, chat: &str) {
+        if let Some(bus) = self.bus() {
+            bus.begins(chat_id(chat));
+        }
+    }
+
+    /// The stream, once the API has attached it.
+    fn bus(&self) -> Option<Arc<Bus>> {
+        let bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
+        bus.clone()
     }
 
     /// Tells the app that the run answering the owner took `count` more

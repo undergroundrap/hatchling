@@ -11,7 +11,8 @@
 //!   the owner may act during any of them.
 //! - **Then all of it is looked at once more,** messages and answers, with the
 //!   store locked once ([`ConversationStore::at_once`]). What isn't there any
-//!   more isn't given, nor is what can't be told.
+//!   more isn't given, nor is what can't be told. Nor is anything of another
+//!   chat, when the one that asked shares no longer or is being deleted.
 //! - **What isn't given is let go of before the store is unlocked,** where this
 //!   search was the first to hold it. So nothing slow comes after the look. A
 //!   mark stays: it only makes the run's words count for less.
@@ -170,6 +171,7 @@ impl Chosen<'_> {
     fn leave_out(&mut self, run: Run<'_>, now: AtOnce) {
         let reads = Reads::by_list(run.config, |_| now.chats.clone());
         let finds = Finds::given_by(run.config, Some(now.chats));
+        self.unread |= finds.is_unread() || reads.is_unread();
         let there = crate::said_search::those(&finds, &reads, now.messages);
         self.passages.retain(|(message, _)| there.contains(message));
         let mut answers = now.answers.into_iter();

@@ -211,6 +211,7 @@ fn written<'c>(
     text: &str,
 ) -> crate::conversation_store::said::Said<'c> {
     let new = crate::conversation_store::said::New {
+        spoken: false,
         chat: "",
         at: 100,
         to: None,
@@ -397,6 +398,7 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
     };
     let handle = |listed: &str| format!("memory:{}", listed.trim_start_matches("user/"));
     let merge = |verdict, keep: &str| Judged {
+        in_call: false,
         claim: LoopClaim::Merge {
             memories: vec![handle(&a), handle(&b), handle(&c)],
             keep: handle(keep),

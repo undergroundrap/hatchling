@@ -969,6 +969,8 @@ pub struct Judged {
     /// Whether it may say the opposite of what the owner said: its card says so,
     /// whatever else it waits for ([`crate::memory_turned`]).
     pub opposite: bool,
+    /// Whether any of what it rests on was said in a call, as far as is known.
+    pub in_call: bool,
 }
 
 /// What `kind` is called where the proposal check reads it.
@@ -1375,6 +1377,7 @@ impl Judging<'_> {
             }
         }
         let proposal = proposal.filter(|_| !matches!(verdict, Verdict::Drop(_)));
+        let in_call = crate::memory_wish::cites_a_call(&claim, facts);
         Judged {
             claim,
             verdict,
@@ -1383,6 +1386,7 @@ impl Judging<'_> {
             stead: None,
             its_run: None,
             opposite,
+            in_call,
         }
     }
 
@@ -1637,6 +1641,7 @@ pub fn judge(
         stead: None,
         its_run: None,
         opposite: false,
+        in_call: false,
     }));
     judged
 }

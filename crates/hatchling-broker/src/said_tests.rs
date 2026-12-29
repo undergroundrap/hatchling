@@ -59,8 +59,32 @@ impl Owner {
     /// The same, kept with `key`: the process's own, where what a side chat
     /// remembers for itself is kept beside it (WO-082).
     pub(crate) fn sends_by(&self, key: &dyn OpensStores, run: &str, text: &str, at: i64) -> String {
+        self.starts(key, run, (text, false), at)
+    }
+
+    /// [`Self::sends`], of what they say in a call.
+    pub(crate) fn calls(&self, run: &str, text: &str) -> String {
+        self.starts(&self.key, run, (text, true), 1_000)
+    }
+
+    fn starts(
+        &self,
+        key: &dyn OpensStores,
+        run: &str,
+        (text, spoken): (&str, bool),
+        at: i64,
+    ) -> String {
         let cell = format!("run-said-{}-{run}", self.name);
-        crate::conversation_taint::began(&cell, false, false);
+        let given = crate::conversation_taint::Given {
+            tainted: false,
+            files: false,
+            told: false,
+            said: &[],
+            answers: None,
+            in_call: spoken,
+            held: &[],
+        };
+        crate::conversation_taint::begun(&cell, given);
         crate::conversation_taint::given(&cell, text);
         crate::follow_ups::began(&cell, &self.hub, self.hub.conversation());
         let to = self
@@ -76,6 +100,7 @@ impl Owner {
             at,
             others: false,
             apart: false,
+            spoken,
         };
         let sent_in = self.hub.conversation();
         keep(&self.config, key, &self.hub, sent_in, &sent);
@@ -315,6 +340,31 @@ fn a_message_added_while_a_run_works_is_kept() {
     assert!(kept.iter().all(|kept| kept.to == "api.example:443"));
 }
 
+/// So is one said in a call, as one that was, and nothing is written of it for
+/// one that was typed.
+#[test]
+fn a_message_said_in_a_call_while_a_run_works_is_kept_as_one() {
+    let owner = Owner::new("more-heard");
+    let cell = owner.sends("a", "Plan the trip.");
+    let _ = owner.hub.inject(hatchling_channel::Message {
+        sender: hatchling_channel::SenderId(String::from(crate::call::SENDER)),
+        channel: hatchling_channel::ChannelId::local(),
+        text: String::from("And Ines comes too."),
+    });
+    assert!(!crate::conversation_taint::in_call(&cell));
+    assert_eq!(crate::follow_ups::more(&cell).len(), 1);
+    assert!(crate::conversation_taint::in_call(&cell), "not known of");
+    keep_more(&owner.config, &owner.key, &cell, "And Ines comes too.");
+    let kept = owner.kept();
+    let marks: Vec<bool> = kept.iter().map(|kept| kept.spoken).collect();
+    assert_eq!(marks, [false, true]);
+    let written: Vec<bool> = kept
+        .iter()
+        .map(|kept| serde_json::to_string(kept).unwrap().contains("spoken"))
+        .collect();
+    assert_eq!(written, [false, true]);
+}
+
 /// Words known not to be the owner's are held in their conversation as a
 /// paste's are, and past a restart: what's sent with them in it is marked,
 /// and the conversation isn't tainted.
@@ -419,6 +469,7 @@ fn a_run_has_what_it_was_given() {
     run.given("Hi");
     run.sent.push((7, false));
     let message = |id, text: &str, cut| Message {
+        spoken: false,
         id,
         at: 0,
         conversation: 0,
@@ -772,6 +823,7 @@ fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
 #[test]
 fn a_debug_form_says_which_and_never_the_words() {
     let sent = Sent {
+        spoken: false,
         cell: "run-1",
         text: WORDS,
         to: None,
@@ -878,6 +930,7 @@ fn a_message_is_found_past_one_that_begins_as_it_does() {
     let mut run = InRun::default();
     run.given("The hall is shut today. The hall is free tomorrow.");
     let message = |id, text: &str| Message {
+        spoken: false,
         id,
         at: 0,
         conversation: 0,

@@ -6054,6 +6054,7 @@ mod run_record_tests {
         sides.set_memory(shop, ChatMemory::Separate, &uses).unwrap();
         for (chat, text) in [(taxes, "My rent is 900."), (diary, "My rent is a lot.")] {
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat,
                 apart: true,
                 at: 5,
@@ -6115,6 +6116,7 @@ mod run_record_tests {
         let hub = LocalHub::new(OutputGate::disabled());
         let [taxes, _, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
         let pasted = New {
+            spoken: false,
             chat: &taxes,
             apart: true,
             at: 6,
@@ -6378,6 +6380,7 @@ mod run_record_tests {
             let cell = run(1);
             crate::conversation_taint::began(&cell, false, false);
             let sent = crate::said::Sent {
+                spoken: false,
                 cell: &cell,
                 text: &format!("My marker is {marker}."),
                 to: Some("api.example:443"),
@@ -8059,6 +8062,7 @@ pub(crate) mod recall_ask_tests {
             config.scheduler.conversation = config.scheduler.root.with_file_name("conversation");
             config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
@@ -8138,6 +8142,7 @@ pub(crate) mod recall_ask_tests {
         let said = crate::conversation_store::said::Said::of(config, key).unwrap();
         for text in texts {
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),

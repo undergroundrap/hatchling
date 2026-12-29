@@ -198,7 +198,10 @@ fn checked(
                 cfg!(target_arch = "x86_64"),
             ),
         ),
-        ("voice", check_voice(lookup, cgroup.is_some())),
+        (
+            "voice",
+            check_voice(lookup, cgroup.as_deref().map(Path::new)),
+        ),
         ("agent uid", nobody_said(lookup)),
         ("model", model_checked(lookup)),
         ("other model", check_other(lookup)),
@@ -955,13 +958,20 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
 
 /// How calls stand here, for cells with a `cgroup` or without. The setting is
 /// read by what the broker reads it with, so it's refused here when it is there.
-fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
+fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: Option<&Path>) -> Finding {
     use crate::{speech_cell, speech_cell::speech_program, speech_files};
     voice_said(
         speech_program(lookup).map_err(|error| error.to_string()),
         speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
-        cgroup,
+        cgroup.map(bounds_swap),
     )
+}
+
+/// Whether a cell's group in `cgroup` can be kept out of swap, as a call's are:
+/// this kernel bounds swap wherever it bounds memory, or nowhere. One that isn't
+/// there yet, or bounds no memory, says nothing of it.
+fn bounds_swap(cgroup: &Path) -> bool {
+    !cgroup.join("memory.max").exists() || cgroup.join("memory.swap.max").exists()
 }
 
 /// Whether there's a file at `path` that can be run.
@@ -971,9 +981,14 @@ pub(crate) fn is_program(path: &Path) -> bool {
 }
 
 /// What doctor says of calls: off, for want of the `program` that hears and
-/// speaks or of its `models`; set so that the broker won't start; or on. The
-/// models go by their sizes here: `voice status` reads them whole.
-fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bool) -> Finding {
+/// speaks or of its `models`; set so that the broker won't start; or on. Of the
+/// cells' `cgroup`, if they have one, whether it bounds swap. The models go by
+/// their sizes here: `voice status` reads them whole.
+fn voice_said(
+    program: Result<Option<PathBuf>, String>,
+    models: bool,
+    cgroup: Option<bool>,
+) -> Finding {
     match program {
         Err(why) => Finding::problem(
             format!("{why}: Hatchling won't start"),
@@ -982,8 +997,11 @@ fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bo
         Ok(None) => Finding::Fine(String::from(
             "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
         )),
-        Ok(Some(_)) if !cgroup => Finding::Fine(String::from(
+        Ok(Some(_)) if cgroup.is_none() => Finding::Fine(String::from(
             "off: a call's cells need a cgroup, and cells here are held by process limits alone",
+        )),
+        Ok(Some(_)) if cgroup == Some(false) => Finding::Fine(String::from(
+            "off: this kernel can't keep a call's cells out of swap (their cgroup has no memory.swap.max), so none is started",
         )),
         Ok(Some(program)) if !is_program(&program) => Finding::Note {
             what: format!("off: {} isn't there, or isn't a program", program.display()),
@@ -3228,7 +3246,7 @@ mod tests {
     #[test]
     fn how_calls_stand_is_said() {
         let there = || Ok(Some(std::env::current_exe().unwrap()));
-        for cgroup in [true, false] {
+        for cgroup in [Some(true), Some(false), None] {
             for models in [true, false] {
                 let (kind, words) = said(&voice_said(Ok(None), models, cgroup));
                 assert!(kind == "fine" && words.starts_with("off:"), "{words}");
@@ -3236,31 +3254,56 @@ mod tests {
                 assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
             }
         }
-        // Without a cgroup, nothing is offered that couldn't be used.
-        for models in [true, false] {
-            let (kind, words) = said(&voice_said(there(), models, false));
-            assert_eq!(kind, "fine");
-            assert!(
-                words.starts_with("off: a call's cells need a cgroup"),
-                "{words}"
-            );
-            assert!(!words.contains("voice on"), "{words}");
+        // Without a cgroup, or one that bounds swap, nothing is offered that
+        // couldn't be used.
+        for (cgroup, why) in [
+            (None, "off: a call's cells need a cgroup"),
+            (
+                Some(false),
+                "off: this kernel can't keep a call's cells out of",
+            ),
+        ] {
+            for models in [true, false] {
+                let (kind, words) = said(&voice_said(there(), models, cgroup));
+                assert_eq!(kind, "fine");
+                assert!(words.starts_with(why), "{words}");
+                assert!(!words.contains("voice on"), "{words}");
+            }
         }
-        let (kind, words) = said(&voice_said(there(), false, true));
+        let (kind, words) = said(&voice_said(there(), false, Some(true)));
         assert_eq!(kind, "note");
         assert!(words.contains("hatchling-broker voice on"), "{words}");
-        let (kind, words) = said(&voice_said(there(), true, true));
+        let (kind, words) = said(&voice_said(there(), true, Some(true)));
         assert!(kind == "fine" && words.starts_with("on:"), "{words}");
         // A program that isn't there, and one that's a folder or can't be run.
         let plain = std::env::temp_dir().join(format!("hatchling-plain-{}", std::process::id()));
         std::fs::write(&plain, "x").unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
         for program in [Path::new("/nonexistent/speech"), Path::new("/"), &plain] {
-            let (kind, words) = said(&voice_said(Ok(Some(program.to_path_buf())), true, true));
+            let (kind, words) = said(&voice_said(
+                Ok(Some(program.to_path_buf())),
+                true,
+                Some(true),
+            ));
             assert_eq!(kind, "note", "{words}");
             assert!(words.contains("isn't a program"), "{words}");
         }
         std::fs::remove_file(&plain).unwrap();
+    }
+
+    /// A group that bounds memory but not swap can't hold a call's cells. One
+    /// that isn't there, or bounds neither, isn't said to be so.
+    #[test]
+    fn a_group_that_cant_bound_swap_is_known() {
+        let dir = std::env::temp_dir().join(format!("hatchling-swap-{}", std::process::id()));
+        assert!(bounds_swap(&dir), "not there");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(bounds_swap(&dir), "bounds nothing");
+        std::fs::write(dir.join("memory.max"), "max").unwrap();
+        assert!(!bounds_swap(&dir));
+        std::fs::write(dir.join("memory.swap.max"), "max").unwrap();
+        assert!(bounds_swap(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Whatever it's set to, doctor says the broker won't start exactly when it
@@ -3276,11 +3319,11 @@ mod tests {
         ] {
             let get = |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned());
             let refused = crate::speech_cell::speech_program(get).is_err();
-            let (kind, words) = said(&check_voice(&get, true));
+            let (kind, words) = said(&check_voice(&get, Some(Path::new("/nonexistent"))));
             assert_eq!(kind == "problem", refused, "{path:?}: {words}");
             assert_eq!(refused, path == "bin/hatchling-speech", "{path:?}");
         }
-        assert_eq!(said(&check_voice(&|_| None, true)).0, "fine");
+        assert_eq!(said(&check_voice(&|_| None, None)).0, "fine");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).

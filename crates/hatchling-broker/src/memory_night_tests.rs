@@ -563,6 +563,7 @@ fn what_was_said_is_found_after_a_night_and_a_restart() {
     let mut owner = Owner::new("found-later");
     let passing = "Book the dentist, and by the way Ines has gymnastics on Mondays.";
     let sent = New {
+        spoken: false,
         chat: "",
         at: 1_797_500_000,
         to: Some(LOCAL),
@@ -1721,6 +1722,7 @@ fn what_is_left_out_is_counted_by_why() {
             cites: Vec::new(),
         };
         let judged = Judged {
+            in_call: false,
             claim,
             verdict: Verdict::Drop(reason),
             proposal: None,
@@ -1767,6 +1769,7 @@ fn what_is_left_out_is_counted_by_why() {
             Dropped::LosesWords,
         ] {
             let merge = Judged {
+                in_call: false,
                 claim: hatchling_core::memory_loop::LoopClaim::Merge {
                     memories: vec![String::from("memory:user/kept-1")],
                     keep: String::from("memory:user/kept-2"),

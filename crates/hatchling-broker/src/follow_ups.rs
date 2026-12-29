@@ -43,6 +43,8 @@ struct Flight {
     afresh: Option<u64>,
     /// What the run was given, oldest first.
     given: Vec<String>,
+    /// Those of them that were said in a call ([`crate::call::SENDER`]).
+    spoken: Vec<String>,
 }
 
 /// The chat runs in flight, oldest first.
@@ -94,6 +96,7 @@ impl FollowUps {
             sent_in,
             afresh: (!hub.took_apart()).then(|| hub.afresh()),
             given: Vec::new(),
+            spoken: Vec::new(),
         });
     }
 
@@ -127,6 +130,9 @@ impl FollowUps {
                 break;
             };
             room -= size;
+            if message.sender.0 == crate::call::SENDER {
+                flight.spoken.push(message.text.clone());
+            }
             now.push(message.text);
         }
         flight.given.extend(now.iter().cloned());
@@ -152,6 +158,24 @@ impl FollowUps {
             .iter()
             .find(|flight| flight.cell == cell)
             .is_some_and(|flight| flight.given.is_empty() && flight.hub.queued() == 0)
+    }
+
+    /// Whether `text`, which `cell`'s run was given since its own message, was
+    /// said in a call.
+    #[must_use]
+    pub fn was_spoken(&self, cell: &str, text: &str) -> bool {
+        let mut flights = self.flights.iter();
+        flights
+            .find(|flight| flight.cell == cell)
+            .is_some_and(|flight| flight.spoken.iter().any(|spoken| spoken == text))
+    }
+
+    /// Whether anything `cell`'s run was given since its own message was said
+    /// in a call.
+    #[must_use]
+    pub fn took_spoken(&self, cell: &str) -> bool {
+        let mut flights = self.flights.iter();
+        flights.any(|flight| flight.cell == cell && !flight.spoken.is_empty())
     }
 
     /// Whether `cell`'s run is the chat's in flight, and its own message
@@ -233,6 +257,18 @@ pub fn is_last(cell: &str) -> bool {
     shared().is_last(cell)
 }
 
+/// [`FollowUps::was_spoken`], of the broker's own.
+#[must_use]
+pub fn was_spoken(cell: &str, text: &str) -> bool {
+    shared().was_spoken(cell, text)
+}
+
+/// [`FollowUps::took_spoken`], of the broker's own.
+#[must_use]
+pub fn took_spoken(cell: &str) -> bool {
+    shared().took_spoken(cell)
+}
+
 /// [`FollowUps::open_for`], of the broker's own.
 #[must_use]
 pub fn open_for(cell: &str) -> Option<bool> {
@@ -293,6 +329,27 @@ mod tests {
             hatchling_channel::IngressEvent::Queued,
             "{text}"
         );
+    }
+
+    /// A message a run took that was said in a call is known as one, of that
+    /// run, while it works.
+    #[test]
+    fn a_message_said_in_a_call_is_known_as_one() {
+        let hub = hub();
+        let mut flights = FollowUps::new();
+        flights.began("cell-a", &hub, hub.conversation());
+        send(&hub, "typed");
+        let _ = hub.inject(Message {
+            sender: SenderId(String::from(crate::call::SENDER)),
+            channel: ChannelId::local(),
+            text: String::from("heard"),
+        });
+        assert_eq!(flights.more("cell-a"), ["typed", "heard"]);
+        assert!(flights.was_spoken("cell-a", "heard"));
+        assert!(!flights.was_spoken("cell-a", "typed"));
+        assert!(!flights.was_spoken("cell-b", "heard"));
+        let _ = flights.ended("cell-a");
+        assert!(!flights.was_spoken("cell-a", "heard"));
     }
 
     /// What the owner wrote is in no debug form, so in no log: how many runs

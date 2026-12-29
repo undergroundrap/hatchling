@@ -137,6 +137,56 @@ fn what_goes_while_its_held_is_neither_given_nor_kept() {
     }
 }
 
+/// When the chat that asked is made separate or deleted meanwhile, its run is
+/// given nothing of any other chat, neither an answer nor the owner's own
+/// messages. Its own it still has.
+#[test]
+fn a_chat_that_shares_no_longer_is_given_nothing_of_another() {
+    for goes in [false, true] {
+        for lands in 1..=2 {
+            let owner = Owner::new(&format!("given-asker-{goes}-{lands}"));
+            let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+            let trip = Chat::side(&owner, "Trip");
+            let [first, second, third] = SAID;
+            main.says(first.0, first.1);
+            boat.says(second.0, second.1);
+            trip.says(third.0, third.1);
+            let sides = SideChats::at_start(&owner.config, &owner.key, &owner.hub);
+            let read = kept(&owner);
+            let cell = trip.runs(ASKS_FOR_IT);
+            let (chosen, done) = given(&trip, &cell, &read, |held| {
+                if held == lands && goes {
+                    sides.remove(&trip.id, &[]).unwrap();
+                } else if held == lands {
+                    let apart = sides.set_memory(&trip.id, ChatMemory::Separate, &[]);
+                    apart.unwrap();
+                }
+            });
+            assert!(done.is_ok() && !chosen.unread, "{goes} {lands}");
+            let there: Vec<u64> = chosen.passages.iter().map(|(of, _)| of.id).collect();
+            assert_eq!((there, chosen.pieces.len()), (vec![2], 0), "{goes} {lands}");
+            let on_disk = trip.store().held_words().unwrap();
+            assert!(on_disk.is_empty(), "{goes} {lands}");
+        }
+    }
+}
+
+/// A list of side chats that can't be read as it's all looked at once more
+/// leaves the others' out, and the run is told that something may be missing.
+#[test]
+fn a_list_that_cant_be_read_meanwhile_is_told_of() {
+    let owner = Owner::new("given-no-list");
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    let [first, second, _] = SAID;
+    boat.says(first.0, first.1);
+    main.says(second.0, second.1);
+    let read = kept(&owner);
+    let cell = main.runs(ASKS_FOR_IT);
+    let (chosen, done) = given(&main, &cell, &read, |_| owner.plants("chats", b"{"));
+    assert!(done.is_ok() && chosen.unread);
+    assert_eq!((chosen.passages.len(), chosen.pieces.len()), (1, 0));
+}
+
 /// A message that may be a paste is let go of as an answer is, and the chat that
 /// asked doesn't count as one that read from outside for what it wasn't given.
 #[test]
@@ -146,6 +196,7 @@ fn a_marked_message_that_goes_meanwhile_isnt_left_held() {
     let said = Said::of(&owner.config, &owner.key).unwrap();
     for text in ["The hall is free.", "The hall is red."] {
         let new = New {
+            spoken: false,
             chat: "",
             at: 1_000,
             to: Some(SERVER),

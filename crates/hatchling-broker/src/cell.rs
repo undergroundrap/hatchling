@@ -840,6 +840,10 @@ impl CellConfig {
     /// end, around its helper (WO-017), the cell is left naming the
     /// delegated group, and nothing is held here. A broker holding the
     /// group could lift its cell's limits.
+    ///
+    /// A speech cell's has no swap (WO-049): what was said is held in memory
+    /// alone, and never goes to the disk. Where that can't be set, there's no
+    /// group, and so no cell.
     fn grouped(
         &self,
         by_spawner: bool,
@@ -847,11 +851,16 @@ impl CellConfig {
         if by_spawner {
             return Ok((self.clone(), None));
         }
+        let create = if self.is_speech_cell() {
+            hatchling_sys::cgroup::CellCgroup::create_without_swap
+        } else {
+            hatchling_sys::cgroup::CellCgroup::create
+        };
         let group = self
             .cgroup
             .as_ref()
             .map(|parent| {
-                hatchling_sys::cgroup::CellCgroup::create(
+                create(
                     &cells_group(parent)?,
                     hatchling_sys::cgroup::CgroupLimits::default(),
                 )
@@ -2263,6 +2272,33 @@ mod tests {
             CellLimits::parse(lookup(&vars)).unwrap().memory,
             Some(hatchling_sys::cgroup::default_memory().unwrap())
         );
+    }
+
+    /// A speech cell's group has no swap, so what was said never goes to the
+    /// disk; another's is as the machine has it.
+    #[test]
+    fn a_speech_cell_has_no_swap() {
+        let Some(base) = std::env::var_os("HATCHLING_TEST_CGROUP") else {
+            assert!(!std::env::var("HATCHLING_REQUIRE_CGROUP").is_ok_and(|v| v == "1"));
+            return;
+        };
+        let base = Path::new(&base);
+        let limits = hatchling_sys::cgroup::CgroupLimits::default();
+        let mut root = hatchling_sys::cgroup::CellCgroup::create(base, limits).unwrap();
+        let mut other = CellConfig::skill("cgroup-other").unwrap();
+        for (cell, none) in [
+            (&mut speech_view(None), true),
+            (&mut speech_view(Some("harper")), true),
+            (&mut other, false),
+        ] {
+            cell.cgroup = Some(root.path().to_path_buf());
+            let (_, group) = cell.supervised_cgroup().unwrap();
+            let mut group = group.unwrap();
+            let held = std::fs::read_to_string(group.path().join("memory.swap.max")).unwrap();
+            assert_eq!(held.trim() == "0", none, "{held}");
+            group.finish().unwrap();
+        }
+        root.finish().unwrap();
     }
 
     #[test]

@@ -680,7 +680,9 @@ fn one_that_goes_keeps_no_other_from_waiting() {
     let _ = keep(&store, Conversation::default(), 1..2);
     store.release(1, &[0, 1]).unwrap();
     let vault = vault(&config, &key);
-    ConversationStore::let_go_aside(&vault, |held| held.number() == 0).unwrap();
+    store
+        .let_go_aside(&vault, |held| held.number() == 0)
+        .unwrap();
     store.start_new(|| {}).unwrap();
     assert_eq!(read(&store), numbers(1, 2, false));
 }

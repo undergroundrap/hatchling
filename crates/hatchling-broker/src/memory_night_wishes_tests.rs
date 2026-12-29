@@ -22,12 +22,18 @@ impl Owner {
 
     /// The same at `at`, in Unix seconds.
     fn sends_at(&mut self, text: &str, marked: bool, at: i64) {
+        self.sends_as(text, (marked, false), at);
+    }
+
+    /// The same, `spoken` in a call or not.
+    fn sends_as(&mut self, text: &str, (marked, spoken): (bool, bool), at: i64) {
         let sent = New {
             chat: "",
             apart: false,
             at,
             to: Some(LOCAL),
             marked,
+            spoken,
             cut: None,
             text,
         };
@@ -135,6 +141,51 @@ fn a_wish_of_a_chat_that_read_a_page_is_kept_and_told() {
     assert!(!record.untold, "it was told");
     crate::memory_told::tell(&owner.config);
     assert_eq!(Owner::told(&bus).len(), 1, "once");
+}
+
+/// A wish of a message said in a call, and what else a night keeps because of
+/// one, says that it was; what was typed beside it doesn't.
+#[test]
+fn what_a_night_keeps_of_a_call_says_so() {
+    let mut owner = Owner::new("wish-heard");
+    owner.sends_as(WISH, (false, true), SAID);
+    owner.sends_as("Our cat is called Pip.", (false, true), SAID + 60);
+    owner.sends("Our dog is called Rex.", false);
+    owner.new_conversation();
+    let bus = owner.starts();
+    let mut run = owner.run();
+    let claim = |number: u64, words: &str, quote: &str| {
+        let handle = format!("message:chat/{number}-owner");
+        json!({"claim": "keep", "words": words, "kind": "owner",
+               "cites": [{"handle": handle, "quote": quote}]})
+    };
+    let claims = json!([
+        claim(
+            1,
+            "The owner's cat is called Pip.",
+            "Our cat is called Pip."
+        ),
+        claim(
+            2,
+            "The owner's dog is called Rex.",
+            "Our dog is called Rex."
+        ),
+    ]);
+    let nothing = |number| answer(number, &[], Some("nothing"));
+    let said = beside(&claims, &[answer(0, &[WISH], None), nothing(1), nothing(2)]);
+    assert_eq!(ends(&mut run, &said, "run-1").kept, 3);
+    let kept = owner.guidance();
+    let marks = |of: &str| {
+        let item = kept.iter().find(|item| item.content.contains(of)).unwrap();
+        item.record.as_ref().unwrap().in_call
+    };
+    assert_eq!(
+        [marks("euros"), marks("Pip"), marks("Rex")],
+        [true, true, false]
+    );
+    let told = Owner::told(&bus);
+    let says = "(you said so in a call on 18 December)";
+    assert!(told.iter().any(|(_, notice)| notice.text.contains(says)));
 }
 
 /// The broker stops before an app was sent the notice: it's told when it

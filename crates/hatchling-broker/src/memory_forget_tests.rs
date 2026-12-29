@@ -1273,6 +1273,7 @@ fn asked_for_with_a_forget_of_the_agents_it_waits() {
     assert!(removed.unwrap());
     let cell = "run-asked-for-forget";
     let given = crate::conversation_taint::Given {
+        in_call: false,
         tainted: true,
         files: false,
         told: false,
@@ -1765,6 +1766,8 @@ fn each_wait_is_told_and_logged_in_its_own_words() {
         Waits::Pasted,
         Waits::Unnamed,
         Waits::Quoted,
+        Waits::Heard,
+        Waits::MaybeHeard,
     ];
     for waits in all {
         assert!(
@@ -2574,6 +2577,7 @@ fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
         target: &id,
         change: &item.content,
         asks: "forget it",
+        why: Waits::Outside.told(),
     };
     let of = Asked {
         id: id.clone(),

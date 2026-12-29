@@ -18,9 +18,9 @@
 //! - **Nor before the first exchange that's left,** unless none ever went:
 //!   what stood there may have been answered in one that did.
 
-use super::open::Open;
+use super::open::{Open, Talk};
 use super::said::{MAIN, Message};
-use super::{ConversationStore, STORE};
+use super::{ConversationStore, Index, STORE};
 use crate::chat_run::KEEP_GOING_TEXT;
 use hatchling_core::conversation::Conversation;
 use std::collections::BTreeSet;
@@ -207,26 +207,23 @@ impl ConversationStore<'_> {
             })
     }
 
+    /// The owner's messages in the open conversation that were said in a call:
+    /// the app shows them so again after a restart. None, and why is logged,
+    /// when they can't be read.
+    pub(super) fn spoken(&self) -> Vec<Message> {
+        let sent = self.sent_in_open().unwrap_or_else(|error| {
+            tracing::warn!(%error, "which messages were said in a call can't be told: none is shown so");
+            None
+        });
+        let mut messages = sent.map_or_else(Vec::new, |(_, _, messages)| messages);
+        messages.retain(|message| message.spoken);
+        messages
+    }
+
     fn unanswered_in(&self, kept: &Conversation, shown: &[&str]) -> Result<Vec<Place>, String> {
-        let (index, open) = {
-            let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-            let vault = self.vault()?;
-            let index = Self::index_or_new(&vault)?;
-            let open: Option<Open> = self.open_beside(&vault, &index)?;
-            (index, open)
-        };
-        let Some(talk) = open.and_then(|open| open.talk) else {
+        let Some((index, talk, messages)) = self.sent_in_open()? else {
             return Ok(Vec::new());
         };
-        let owners = self.said();
-        let chat = self.side.as_deref().unwrap_or(MAIN);
-        let mut messages = owners.read_before(u64::MAX, LOOKED_AT)?.messages;
-        messages.retain(|message| {
-            message.chat == chat
-                && message.conversation == talk.number
-                && !message.start().trim().is_empty()
-        });
-        let messages = owners.still_wanted(messages)?;
         let whole = kept.exchanges.iter().map(|exchange| exchange.user.as_str());
         let said: Vec<&str> = kept
             .earlier
@@ -238,6 +235,31 @@ impl ConversationStore<'_> {
         let made = index.next.checked_sub(talk.from.unwrap_or_default());
         let all = made.is_some_and(|made| u64::try_from(said.len()) == Ok(made));
         Ok(places(&messages, &said, shown, all))
+    }
+
+    /// The owner's messages sent in the open conversation, the newest of them,
+    /// with its index and which one it is: none when that was never noted.
+    fn sent_in_open(&self) -> Result<Option<(Index, Talk, Vec<Message>)>, String> {
+        let (index, open) = {
+            let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+            let vault = self.vault()?;
+            let index = Self::index_or_new(&vault)?;
+            let open: Option<Open> = self.open_beside(&vault, &index)?;
+            (index, open)
+        };
+        let Some(talk) = open.and_then(|open| open.talk) else {
+            return Ok(None);
+        };
+        let owners = self.said();
+        let chat = self.side.as_deref().unwrap_or(MAIN);
+        let mut messages = owners.read_before(u64::MAX, LOOKED_AT)?.messages;
+        messages.retain(|message| {
+            message.chat == chat
+                && message.conversation == talk.number
+                && !message.start().trim().is_empty()
+        });
+        let messages = owners.still_wanted(messages)?;
+        Ok(Some((index, talk, messages)))
     }
 }
 

@@ -231,6 +231,7 @@ impl Run {
 
     fn writes(&self, text: &str, marked: bool) {
         let new = New {
+            spoken: false,
             chat: crate::said::chat_of(&self.config),
             apart: self.config.memory.own.is_some(),
             at: Timestamp::now().as_second(),
@@ -666,6 +667,7 @@ fn a_count_tells_nothing_of_a_chat_that_isnt_picked() {
     }
     // One that went to another model server is counted, but not here.
     let elsewhere = New {
+        spoken: false,
         chat: &diary,
         apart: true,
         at: 5,

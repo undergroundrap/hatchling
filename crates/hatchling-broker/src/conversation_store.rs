@@ -66,6 +66,7 @@ use crate::in_flight::{Interrupted, Note, Waited};
 
 use crate::Config;
 use crate::api_stream::Bus;
+use crate::app_stream::AppStream;
 use crate::chat_run::Keeps;
 
 #[path = "conversation_answers.rs"]
@@ -314,6 +315,8 @@ pub struct AtStart {
     /// The messages in it that no answer is kept to, and where they stood
     /// (#1271).
     left: Vec<unanswered::Place>,
+    /// Those of the owner's messages in it that were said in a call.
+    spoken: Vec<said::Message>,
     /// How much of the conversation a run that shares is given (WO-082): none
     /// when all of it is, as in the main chat, and in one kept separate.
     fresh: Option<given::Fresh>,
@@ -334,6 +337,7 @@ impl Default for AtStart {
             unanswered: None,
             waited: None,
             left: Vec::new(),
+            spoken: Vec::new(),
             fresh: None,
             unseen: unseen::Unseen::default(),
         }
@@ -512,6 +516,9 @@ struct Unread {
 pub struct ConversationStore<'k> {
     root: &'k Path,
     keys: &'k dyn OpensStores,
+    /// Where the broker's vault is, which says whose app is told of a deletion:
+    /// none for a run's note alone.
+    vault: Option<&'k Path>,
     /// Whether exchanges taken out are set aside for the memory loop: only
     /// when scheduling is on, as the loop runs only then (#797).
     aside: bool,
@@ -580,6 +587,7 @@ impl<'k> ConversationStore<'k> {
         (!root.as_os_str().is_empty()).then_some(Self {
             root,
             keys,
+            vault: Some(config.vault.root.as_path()),
             aside: config.scheduler.enabled(),
             side: None,
         })
@@ -607,8 +615,17 @@ impl<'k> ConversationStore<'k> {
         Self {
             root,
             keys,
+            vault: None,
             aside: false,
             side: None,
+        }
+    }
+
+    /// Does `with` the stream to the owner's app, where there is one. The store
+    /// may be locked: the stream takes no lock of the store's.
+    fn on_the_stream(&self, with: impl FnOnce(&AppStream)) {
+        if let Some(vault) = self.vault {
+            with(&crate::app_stream::stream_of(vault));
         }
     }
 
@@ -928,6 +945,14 @@ impl<'k> ConversationStore<'k> {
         })
     }
 
+    /// [`Self::read_judged`], made once more after a failure that may pass.
+    fn read_twice(vault: &Entries<'_>, side: &str) -> Result<Option<String>, Unread> {
+        match Self::read_judged(vault, side) {
+            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
+            judged => judged,
+        }
+    }
+
     /// The conversation kept, oldest first; nothing when none is.
     ///
     /// The sides a keep wrote before its index, when the broker stopped
@@ -1092,6 +1117,9 @@ impl<'k> ConversationStore<'k> {
         if self.aside {
             self.set_aside_logged(&vault, &index, number - index.kept..next - kept);
         }
+        let gone = number - index.kept..next - kept;
+        let gone: Vec<u64> = gone.map(|gone| slot(gone, index.slots)).collect();
+        self.let_go_of_answers(&vault, &gone);
         // The run that answered each exchange kept, and the server it went
         // to: those before, as the index says them, and the newest's, kept
         // with it in this one write. With none kept, they're none.
@@ -1111,8 +1139,8 @@ impl<'k> ConversationStore<'k> {
             },
         )?;
         // The exchanges the conversation no longer holds.
-        for gone in number - index.kept..next - kept {
-            Self::clear_slot(&vault, slot(gone, index.slots))?;
+        for gone in gone {
+            Self::clear_slot(&vault, gone)?;
         }
         // The run that answered it is done, once its exchange is kept: a
         // stop before this leaves a note whose run is kept, which the
@@ -1392,11 +1420,7 @@ impl<'k> ConversationStore<'k> {
         vault: &Entries<'_>,
         side: &str,
     ) -> Result<Option<Result<T, String>>, String> {
-        let judged = match Self::read_judged(vault, side) {
-            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
-            judged => judged,
-        };
-        let text = match judged {
+        let text = match Self::read_twice(vault, side) {
             Ok(Some(text)) => text,
             Ok(None) => return Ok(None),
             Err(unread) if unread.may_pass => return Err(unread.why),
@@ -1976,6 +2000,12 @@ impl<'k> ConversationStore<'k> {
                 .saturating_add(u64::from(last.kept == 0 && !unreadable)),
             ..Index::default()
         };
+        // Read before any of it goes.
+        let deleted = if stays {
+            Vec::new()
+        } else {
+            self.of_the_open(&vault)
+        };
         let going = (before, ahead);
         let mut gone = self.another_said(&vault, &last, empty.next, going)?;
         // What its runs did goes before it does: a stop between the two
@@ -1983,6 +2013,7 @@ impl<'k> ConversationStore<'k> {
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
         unseen(&vault)?;
+        self.let_go_of_answers(&vault, &(0..SLOTS).collect::<Vec<_>>());
         // Should this stop here, the last conversation goes on without what
         // was held in it: as one that read from outside, then.
         let had = Self::read_json::<HeldWords>(&vault, HELD_WORDS)?.is_some();
@@ -2012,7 +2043,7 @@ impl<'k> ConversationStore<'k> {
             let Some(mut open) = open else {
                 return Ok(());
             };
-            Self::drop_deleted(&vault, &mut open)?;
+            self.drop_deleted(&vault, &mut open)?;
             self.write_open(&vault, &open)
         });
         if let Err(error) = tidied {
@@ -2024,6 +2055,10 @@ impl<'k> ConversationStore<'k> {
                 gone.unread |= !stays;
             }
         }
+        self.on_the_stream(|stream| {
+            stream.unsay_exchanges(self.chat(), &deleted);
+            stream.begins(self.chat());
+        });
         start();
         Ok(gone)
     }
@@ -2163,6 +2198,7 @@ impl AtStart {
             }
             Resumed::Unreadable => Vec::new(),
         };
+        let spoken = store.spoken();
         Self {
             resumed,
             runs,
@@ -2172,6 +2208,7 @@ impl AtStart {
             unanswered,
             waited,
             left,
+            spoken,
             fresh: None,
             unseen: unseen::Unseen::default(),
         }
@@ -2220,27 +2257,37 @@ fn resumes_tainted_after(store: Option<&ConversationStore<'_>>, hold_failed: boo
 /// Nothing when none was. What no app was sent yet comes last, under a
 /// notice of its own ([`unseen`]).
 pub fn show(bus: &Bus, resumed: &Resumed) {
-    let at = AT_START.get();
+    show_main(bus, resumed, AT_START.get());
+    unseen::show_at_start(bus);
+}
+
+/// [`show`], of what the main chat's store held `at` the start, but for what no
+/// app was sent yet.
+fn show_main(bus: &Bus, resumed: &Resumed, at: Option<&AtStart>) {
     let runs = at.map_or(&[][..], |at| at.runs.as_slice());
     let left = at.map_or(&[][..], |at| at.left.as_slice());
-    show_with(bus, resumed, runs, left, None);
+    let on = On {
+        spoken: at.map_or(&[][..], |at| at.spoken.as_slice()),
+        ..On::from(bus)
+    };
+    show_with(on, resumed, runs, left, None);
     show_unanswered(
-        bus,
+        on,
         at.and_then(|at| at.unanswered.as_ref()),
         at.and_then(|at| at.interrupted.as_ref()),
     );
-    show_waited(bus, at.and_then(|at| at.waited.as_ref()));
-    unseen::show_at_start(bus);
+    show_waited(on, at.and_then(|at| at.waited.as_ref()));
 }
 
 /// Shows the app what was kept across a restart of `side`, a side chat, there
 /// (WO-078), as [`show`] does the main one's.
 pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
+    let at = side.start.as_ref();
     let on = On {
         bus,
         chat: &side.id,
+        spoken: &at.spoken,
     };
-    let at = side.start.as_ref();
     show_with(on, &at.resumed, &at.runs, &at.left, at.fresh);
     show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
     show_waited(on, at.waited.as_ref());
@@ -2253,6 +2300,8 @@ pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
 struct On<'a> {
     bus: &'a Bus,
     chat: &'a str,
+    /// The owner's messages there that were said in a call.
+    spoken: &'a [said::Message],
 }
 
 impl<'a> From<&'a Bus> for On<'a> {
@@ -2260,6 +2309,7 @@ impl<'a> From<&'a Bus> for On<'a> {
         Self {
             bus,
             chat: crate::api_ops::LOCAL_CHAT,
+            spoken: &[],
         }
     }
 }
@@ -2305,8 +2355,10 @@ fn show_waited<'a>(on: impl Into<On<'a>>, waited: Option<&Waited>) {
 }
 
 /// Shows the app `text`, said by `author` in the chat `on`, with the run that
-/// said it if one did.
+/// said it if one did: as said in a call, when any of the owner's messages it's
+/// made of was.
 fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
+    let spoken = author == ChatAuthor::User && on.spoken.iter().any(|message| message.is_in(text));
     match crate::approval::random_hex("msg-") {
         Ok(message_id) => {
             on.bus.push(
@@ -2319,7 +2371,7 @@ fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
                     out_of_steps: false,
                     remembered: None,
                     brings_back: None,
-                    spoken: false,
+                    spoken,
                     text: text.to_owned(),
                 }),
             );

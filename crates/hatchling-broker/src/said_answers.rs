@@ -96,6 +96,7 @@ pub(crate) fn look_up<'m>(
         return looked;
     };
     let finds = Finds::to_give(run.config, run.keys);
+    looked.unread = finds.is_unread();
     let endpoint = run.config.scheduler.model_endpoint.as_deref();
     let reader = Reader::at(&run.config.scheduler.owners(), endpoint);
     for message in messages.filter(|message| run.may_have(&finds, message)) {

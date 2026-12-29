@@ -34,6 +34,8 @@ pub enum Finds {
         apart: bool,
         /// The other chats that share now.
         others: BTreeSet<String>,
+        /// Whether there may be more of those: the list couldn't be read.
+        unread: bool,
     },
 }
 
@@ -52,10 +54,33 @@ impl Finds {
         Self::given_by(config, listed(config, keys))
     }
 
-    /// [`Self::to_give`], as the list `chats` says.
+    /// [`Self::to_give`], as the list `chats` says. When that doesn't say that
+    /// the run's own chat shares still, nothing of another is among them: the
+    /// owner may have made it separate, or deleted it, since the run began. A
+    /// list that can't be read doesn't say so either.
     pub(crate) fn given_by(config: &Config, chats: Option<Result<Vec<Listed>, String>>) -> Self {
-        let there = |chats: Vec<Listed>| chats.into_iter().filter(|chat| !chat.going).collect();
-        Self::among(config, chats.map(|chats| chats.map(there)))
+        let there = |mut chats: Vec<Listed>| {
+            chats.retain(|chat| !chat.going);
+            chats
+        };
+        let chats = chats.map(|chats| chats.map(there));
+        let shares = config.scheduler.side_chat.as_ref().is_none_or(|here| {
+            let is_it = |chat: &Listed| chat.id == *here && chat.memory == ChatMemory::Shared;
+            matches!(&chats, Some(Ok(chats)) if chats.iter().any(is_it))
+        });
+        let mut finds = Self::among(config, chats);
+        if let Self::Of { others, .. } = &mut finds {
+            if !shares {
+                others.clear();
+            }
+        }
+        finds
+    }
+
+    /// Whether there may be more than these have, for want of the list of side
+    /// chats.
+    pub(crate) const fn is_unread(&self) -> bool {
+        matches!(self, Self::Of { unread: true, .. })
     }
 
     /// Those of the chats of `chats` that share. With a list that can't be read,
@@ -63,6 +88,7 @@ impl Finds {
     fn among(config: &Config, chats: Option<Result<Vec<Listed>, String>>) -> Self {
         let here = crate::said::chat_of(config).to_owned();
         let mut others = BTreeSet::new();
+        let mut unread = false;
         let apart = config.memory.own.is_some();
         if !apart {
             others.insert(String::from(MAIN));
@@ -74,6 +100,7 @@ impl Finds {
                         .map(|chat| chat.id),
                 ),
                 Some(Err(error)) => {
+                    unread = true;
                     tracing::error!(%error, "which side chats share can't be read: no other's messages are found");
                 }
                 None => {}
@@ -83,6 +110,7 @@ impl Finds {
             here,
             apart,
             others,
+            unread,
         }
     }
 

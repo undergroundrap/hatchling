@@ -141,6 +141,12 @@ pub struct KeptRecord {
     /// named none. A run is never given it ([`Self::shareable`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reworded: Option<MemoryId>,
+    /// Whether what the owner said, that it was kept without asking because of,
+    /// was said in a call: a speech program heard it, so the words may be
+    /// wrong, or somebody else's in the room. Theirs to see: a run is never
+    /// given it ([`Self::shareable`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_call: bool,
 }
 
 impl KeptRecord {
@@ -184,6 +190,7 @@ impl KeptRecord {
             untold: false,
             beside: None,
             reworded: None,
+            in_call: false,
         }
     }
 
@@ -221,6 +228,7 @@ impl KeptRecord {
             untold: false,
             beside: None,
             reworded: None,
+            in_call: false,
             ..self.clone()
         }
     }
@@ -316,6 +324,23 @@ mod tests {
                 .unwrap();
         assert_eq!(older.kept_by, KeptBy::Owner);
         assert_eq!(record.shareable().kept_by, KeptBy::Automatic);
+    }
+
+    /// That it was said in a call is written only when it was, reads back, and
+    /// is given to no run. A record from before says nothing of it.
+    #[test]
+    fn that_it_was_said_in_a_call_is_the_owners_to_see() {
+        let mut record = KeptRecord::automatic(None, None, 42);
+        let before = serde_json::to_string(&record).unwrap();
+        assert!(!before.contains("in_call"));
+        record.in_call = true;
+        let written = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            serde_json::from_str::<KeptRecord>(&written).unwrap(),
+            record
+        );
+        assert!(!serde_json::from_str::<KeptRecord>(&before).unwrap().in_call);
+        assert!(!record.shareable().in_call);
     }
 
     /// WO-059: the owner's own words are theirs, kept by them, from no run.

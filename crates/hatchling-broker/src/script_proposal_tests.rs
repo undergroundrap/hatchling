@@ -675,3 +675,11 @@ fn a_yes_keeps_the_copy_that_was_on_the_card() {
     );
     assert!(!history.contains("not bold"), "the history keeps its text");
 }
+
+/// The card promises what Hatchling gives a script, and not what's in a file the
+/// owner gave the agent, which it can read.
+#[test]
+fn the_card_says_a_script_can_read_what_the_owner_gave() {
+    assert!(MAY_DO.contains("Hatchling gives it none of your passwords or keys"));
+    assert!(MAY_DO.contains("with whatever is in the ones you gave the agent"));
+}
