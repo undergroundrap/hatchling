@@ -24,16 +24,20 @@
 .call-control.is-muted, .call-control.is-muted:hover { background: var(--text); color: var(--bg); }
 /* The stroke through a microphone that's off, with a gap cut beside it. */
 .call-control.is-muted::before, .call-muted-mark::before { content: ''; position: absolute; width: 58%; height: 2px; border-radius: 1px; background: var(--bg); box-shadow: 0 -2px 0 var(--text); transform: rotate(45deg); }
-/* The ring: whole, in three arcs, double, dotted or thin, for what the call is doing. */
+/* The ring: whole, in three arcs, double, dotted or thin, for what the call is doing. As it gets ready it fills, where
+   it's known how long that takes, and is open and turns where it isn't. */
 .call-ring { position: relative; width: var(--call-ring); height: var(--call-ring); flex: 0 0 auto; color: var(--muted); }
-.call-ring[data-state='listening'] { color: var(--accent); }
+.call-ring[data-state='listening'], [data-state='starting'] > .call-halo { color: var(--accent); }
 .call-ring[data-state='working'] { color: var(--attention); }
 .call-ring[data-state='speaking'] { color: var(--success); }
 .call-halo, .call-ring-line { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .call-halo { border-radius: 50%; background: currentColor; opacity: 0; will-change: transform, opacity; }
-.call-ring-line { fill: none; stroke: currentColor; stroke-width: 5; }
-.call-ring-inner { display: none; }
-[data-state='starting'] > .call-ring-line { stroke-width: 2; }
+.call-ring-line { --heard: 0; fill: none; stroke: currentColor; stroke-width: 5; overflow: visible; }
+.call-ring-inner, .call-ring-done { display: none; }
+[data-state='asking'] > .call-ring-line, [data-state='starting'] > .call-ring-line { stroke-width: 2; }
+[data-state='starting']:not([data-timed]) > .call-ring-line { stroke-width: calc(2 + 8 * var(--heard)); stroke-dasharray: 92 28; }
+[data-timed] > .call-ring-line > .call-ring-done { display: inline; stroke: var(--accent); stroke-width: calc(5 + 7 * var(--heard)); transform: rotate(-90deg); transform-origin: center; }
+[data-state='listening'] > .call-ring-line { stroke-width: calc(5 + 7 * var(--heard)); }
 [data-state='working'] > .call-ring-line { stroke-dasharray: 26 14; }
 [data-state='speaking'] > .call-ring-line > .call-ring-inner { display: inline; stroke-width: 2.5; }
 [data-state='muted'] > .call-ring-line { stroke-dasharray: 0 5; stroke-linecap: round; }

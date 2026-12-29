@@ -7,7 +7,7 @@ import type { CallPort, CallView } from '../../session/call.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 /** What the ring shows. Each is another shape in call.css, so colour never says it alone. */
-export type RingState = 'starting' | 'listening' | 'working' | 'speaking' | 'muted';
+export type RingState = 'asking' | 'starting' | 'listening' | 'working' | 'speaking' | 'muted';
 type OnCall = Extract<CallView, {
     kind: 'on';
 }>;
@@ -15,6 +15,7 @@ type OnCall = Extract<CallView, {
 export function ringOf(view: OnCall): RingState {
     switch (view.phase) {
         case 'microphone':
+            return 'asking';
         case 'starting':
         case 'getting_ready':
             return 'starting';
@@ -25,18 +26,27 @@ export function ringOf(view: OnCall): RingState {
             return view.phase;
     }
 }
+/** Where there's a sound for the halo to follow. */
+const HEARD: ReadonlySet<RingState> = new Set(['starting', 'listening', 'speaking']);
 /** How soon the halo is as large as the sound is loud, and how soon it's gone again. */
 const RISE_MS = 40;
 const FALL_MS = 180;
 /** How far the halo reaches past the ring. The card's own edge is further. */
 const REACH = 0.2;
+/** How often the arc of a call that gets ready is drawn anew, and how much of the ring it fills at most before it's ready, of 120 parts. */
+const STEP_MS = 250;
+const NEARLY = 114;
+/** How much of the ring is filled `passed` into getting ready, where that `usual`ly takes so long. */
+export function filled(passed: number, usual: number): number {
+    return Math.round(Math.max(0, Math.min(1, passed / usual)) * NEARLY * 10) / 10;
+}
 const SVG = 'http://www.w3.org/2000/svg';
-/** Two circles, one inside the other: call.css draws them as each state has them. */
+/** Three circles, the first two one inside the other, the last filled as the call gets ready: call.css draws them as each state has them. */
 function circles(): SVGSVGElement {
     const svg = document.createElementNS(SVG, 'svg');
     for (const [name, value] of Object.entries({ viewBox: '0 0 120 120', class: 'call-ring-line', 'aria-hidden': 'true', focusable: 'false' }))
         svg.setAttribute(name, value);
-    for (const [part, r] of [['outer', '56.5'], ['inner', '50.5']] as const) {
+    for (const [part, r] of [['outer', '56.5'], ['inner', '50.5'], ['done', '56.5']] as const) {
         const circle = document.createElementNS(SVG, 'circle');
         for (const [name, value] of Object.entries({ class: `call-ring-${part}`, cx: '60', cy: '60', r, pathLength: '120' }))
             circle.setAttribute(name, value);
@@ -48,10 +58,15 @@ function circles(): SVGSVGElement {
 class CallRing {
     readonly #halo = h('span', { class: 'call-halo', 'aria-hidden': 'true' });
     readonly #line = circles();
+    readonly #done = this.#line.lastElementChild;
+    /** While the call gets ready: since when, and how long that usually takes. */
+    #ready: OnCall['ready'];
+    #filling: ReturnType<typeof setInterval> | undefined;
     readonly #turn: Animation;
     readonly #reduced = matchMedia('(prefers-reduced-motion: reduce)');
     readonly #port: CallPort;
-    #state: RingState = 'starting';
+    #state: RingState = 'asking';
+    #isMuted = false;
     /** The frame asked for next, while the halo follows a sound. */
     #frame: number | undefined;
     #last: number | undefined;
@@ -65,8 +80,13 @@ class CallRing {
     }
     draw(view: OnCall, picture: HTMLElement): HTMLElement {
         this.#state = ringOf(view);
+        this.#isMuted = view.muted && this.#state !== 'speaking';
+        this.#ready = this.#state === 'starting' ? view.ready : undefined;
+        this.#fill();
         this.#move();
         const ring = h('div', { class: 'call-ring', 'data-state': this.#state }, this.#halo, this.#line, picture);
+        if (this.#isTimed())
+            ring.setAttribute('data-timed', '');
         if (view.muted)
             ring.append(h('span', { class: 'call-muted-mark', 'aria-hidden': 'true' }, icon('mic', 16)));
         return ring;
@@ -75,16 +95,31 @@ class CallRing {
         document.removeEventListener('visibilitychange', this.#move);
         this.#reduced.removeEventListener('change', this.#move);
         this.#turn.cancel();
+        clearInterval(this.#filling);
         this.#rest();
+    }
+    /** Whether it's known how long getting ready takes. */
+    #isTimed(): boolean {
+        return typeof this.#ready?.usual === 'number';
+    }
+    /** Fills the ring by how long getting ready took the last time, for as long as it does, also with less motion: it's told, not decoration. */
+    #fill(): void {
+        const [ready, usual] = [this.#ready, this.#ready?.usual ?? null];
+        clearInterval(this.#filling);
+        if (ready === undefined || usual === null)
+            return;
+        const draw = (): void => this.#done?.setAttribute('stroke-dasharray', `${filled(performance.now() - ready.since, usual)} 120`);
+        draw();
+        this.#filling = setInterval(draw, STEP_MS);
     }
     /** Moves what's happening, where it's seen and wanted, and nothing else. */
     readonly #move = (): void => {
         const isMoving = !document.hidden && !this.#reduced.matches;
-        if (!isMoving || this.#state !== 'working')
+        if (!isMoving || !(this.#state === 'working' || (this.#state === 'starting' && !this.#isTimed())))
             this.#turn.cancel();
         else if (this.#turn.playState !== 'running')
             this.#turn.play();
-        if (!isMoving || (this.#state !== 'listening' && this.#state !== 'speaking'))
+        if (!isMoving || !HEARD.has(this.#state) || this.#isMuted)
             this.#rest();
         else
             this.#frame ??= requestAnimationFrame(this.#follow);
@@ -115,7 +150,9 @@ class CallRing {
             return;
         this.#shown = level;
         this.#halo.style.transform = `scale(${(1 + REACH * level).toFixed(3)})`;
-        this.#halo.style.opacity = Math.min(0.45, level * 2).toFixed(3);
+        this.#halo.style.opacity = Math.min(0.6, level * 2).toFixed(3);
+        // The line itself grows with it too, so it's plain at a glance that the owner is heard.
+        this.#line.style.setProperty('--heard', level.toFixed(3));
     }
 }
 const rings = new WeakMap<AppContext, CallRing>();

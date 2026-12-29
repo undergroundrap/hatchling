@@ -199,6 +199,10 @@ class BrowserSound implements CallSound {
         }
         return meter;
     }
+    microphone(): string {
+        // Some browsers put the device's numbers after its name.
+        return (this.#stream?.getAudioTracks()[0]?.label ?? '').replace(/ \([\da-f]{4}:[\da-f]{4}\)$/u, '');
+    }
     close(): void {
         this.#turn++;
         clearInterval(this.#looking);

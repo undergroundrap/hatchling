@@ -126,6 +126,15 @@ test('the microphone is opened with the app’s own sound taken out of it, and l
     assert.equal(track.stopped, 1);
     assert.deepEqual([speaks.closed, hears.closed], [true, true]);
 });
+test('the microphone is called what the browser calls it, without the device’s numbers', async () => {
+    const { sound } = await opened();
+    for (const [label, name] of [['Default - Microphone (Yeti Nano) (b58e:0005)', 'Default - Microphone (Yeti Nano)'], ['Microphone (2nd)', 'Microphone (2nd)'], ['', '']]) {
+        audio.track.label = label;
+        assert.equal(sound.microphone(), name);
+    }
+    sound.close();
+    assert.equal(sound.microphone(), '', 'none is open');
+});
 test('a microphone that isn’t given, or comes too late, is none', async () => {
     const refused = new DOMException('no', 'NotAllowedError');
     for (const [why, answer] of [[refused, 'refused'], [new DOMException('no', 'NotFoundError'), 'missing'], [new Error('no'), 'missing']]) {
@@ -456,10 +465,30 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready' })))), /You can talk already/u);
-    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /^Getting ready\. You’re muted/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /You’re muted\.$/u);
+    const ready = (usual, fields) => {
+        const made = page(on({ phase: 'getting_ready', ready: { since: 0, usual }, ...fields })), said = text(callNote(made));
+        // Over, so its ring stops filling.
+        made.call.current = () => ({ kind: 'none' });
+        callNote(made);
+        return said;
+    };
+    assert.match(ready(null), /^Getting ready\. This can take a minute\. You can talk already/u);
+    assert.match(ready(18400), /^Getting ready: about 20 seconds, as last time\. You can talk already\.$/u);
+    assert.match(ready(900), /about 5 seconds/u);
+    assert.match(ready(18400, { muted: true }), /^Getting ready: about 20 seconds, as last time\. You’re muted\.$/u);
+    assert.match(text(callNote(page(on({ ready: { since: 0, usual: 18400 } })))), /^Listening/u, 'once it’s ready it says no more of it');
+    const quiet = (name, fields) => text(callNote(page(on({ quiet: name, ...fields }))));
+    assert.match(quiet('Yeti Nano'), /No voice yet from Yeti Nano\. If that’s the wrong one, choose another/u);
+    assert.match(quiet(''), /No voice yet from your microphone\. If/u);
+    for (const fields of [{ muted: true }, { phase: 'speaking' }])
+        assert.doesNotMatch(quiet('Yeti Nano', fields), /No voice yet/u);
+    assert.doesNotMatch(quiet(null), /No voice yet/u);
     const held = page(on({ phase: 'listening' }));
     held.tray = { waits: () => 'secret' };
     assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word, in the chat\./u);
+    held.call.current = () => on({ quiet: 'Yeti Nano' });
+    assert.doesNotMatch(text(callNote(held)), /No voice yet/u);
     const beside = { ...held, sideChats: {}, state: { ...held.state, chats: [{ id: 'main' }, { id: 'chat-taxes' }] } };
     assert.match(text(callNote(beside)), /waits for your word, in the main chat\./u, 'which one, as there are others');
     assert.doesNotMatch(text(callNote(held)), /Listening/u);
