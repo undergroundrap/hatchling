@@ -1138,9 +1138,16 @@ fn a_deletion_reads_no_more_pages_than_it_takes() {
     let before = || Some(vec![message(0, 0, "What's for dinner?")]);
     let alike = || Some(vec![message(2048, 1, "What's for dinner?")]);
     let between = || Some(vec![message(2048, 1, GOES)]);
+    // One of another chat alone says nothing of where this one began.
+    let elsewhere = || {
+        let chat = String::from("side");
+        let said = message(2560, 0, GOES);
+        Some(vec![Message { chat, ..said }])
+    };
     for (pages, alone, most) in [
         (vec![last(), between(), before(), before()], true, 3),
         (vec![last(), alike(), before()], false, 2),
+        (vec![last(), elsewhere(), alike(), before()], false, 3),
         (vec![last(), None, before()], false, 2),
         (vec![last(), between()], true, 2),
     ] {
@@ -1156,6 +1163,24 @@ fn a_deletion_reads_no_more_pages_than_it_takes() {
     let pages = [last(), between(), before()].into_iter().flatten();
     let left = of_none(held.to_vec(), pages.inspect(|_| counts()));
     assert!(left.is_empty() && read.get() == 2);
+}
+
+/// What can't be read ends where the page after it begins, be it a page that's
+/// damaged or one that's gone from between two: of more than one, the newest.
+#[test]
+fn what_cant_be_read_ends_where_the_next_page_begins() {
+    let (config, _scratch, key) = kept("said-lost-ends");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..6 {
+        keep(&said, &new(&long()));
+    }
+    assert_eq!(said.read().unwrap().lost, None);
+    for (page, ends) in [("said-0", 1024), ("said-1", 2048)] {
+        plant(&config, &key, page, b"not a page");
+        assert_eq!(said.read().unwrap().lost, Some(ends), "{page}");
+    }
+    assert_eq!(after_missing(&[0, 1, 2]), None);
+    assert_eq!(after_missing(&[0, 2, 3, 5, 6]), Some(5 * 1024));
 }
 
 /// What's read before a message is no more than was asked for: neither the
