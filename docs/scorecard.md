@@ -63,7 +63,7 @@ What Hatchling really does on a fresh install, one row at a time.
 
 | What | Status | Notes |
 |---|---|---|
-| Subagents | ⬜ | |
+| Subagents | 🚧 | Built, but none can start from a chat or a scheduled run yet, and the agent isn't offered one there ([#1556](https://github.com/undergroundrap/hatchling/issues/1556)) |
 | A computer of its own | 🔵 | Only where the installer or Windows Setup installed its image, on x86_64: commands, and reading, searching, writing and editing its files, which it keeps. No network or installs; a program it writes runs through `python3`, `node` or `sh`. Commands, and a file kept across a restart, on a fresh install of 0.9.0's release candidate, through the app's local API with a scripted stand-in for the model |
 | Read files you attach | 🔵 | Into its computer's inbox, where it reads them. The same bytes, read with `read`, on a fresh install of 0.9.0's release candidate, through the app's local API with a scripted stand-in for the model |
 | Give you files, in chat and the Library | 🔵 | A file or a folder, offered in the chat and kept in the Library. Each downloaded the same as made, on a fresh install of 0.9.0's release candidate, through the app's local API with a scripted stand-in for the model |

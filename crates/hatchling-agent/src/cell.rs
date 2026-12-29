@@ -412,6 +412,14 @@ impl Cell<Ready> {
             .is_none_or(|on| on.contains(&group))
     }
 
+    /// Whether the subagents' tools are offered. Not in a run the broker
+    /// started, which is told its tool groups: a chat's or a scheduled one
+    /// has nothing to start one with, and each try would be refused
+    /// (#1556). An agent started by hand is, and the broker still decides.
+    const fn starts_subagents(&self) -> bool {
+        self.config().run_tools.is_none()
+    }
+
     /// Whether the broker says that the run has a computer, which a script
     /// for a schedule is taken out of (WO-079).
     fn has_computer(&self) -> bool {
@@ -569,20 +577,22 @@ impl Cell<Ready> {
         for tool in crate::tools::IdeaTool::all(self.connection(), &self.config().run_builders) {
             registry.register(Box::new(tool));
         }
-        registry.register(Box::new(crate::tools::SpawnSubagentTool::new(
-            self.connection(),
-            std::sync::Arc::clone(&ledger),
-            &children,
-            model_grant,
-        )));
-        registry.register(Box::new(crate::tools::SubagentResultTool::new(
-            self.connection(),
-            &children,
-        )));
-        registry.register(Box::new(crate::tools::KillSubagentTool::new(
-            self.connection(),
-            &children,
-        )));
+        if self.starts_subagents() {
+            registry.register(Box::new(crate::tools::SpawnSubagentTool::new(
+                self.connection(),
+                std::sync::Arc::clone(&ledger),
+                &children,
+                model_grant,
+            )));
+            registry.register(Box::new(crate::tools::SubagentResultTool::new(
+                self.connection(),
+                &children,
+            )));
+            registry.register(Box::new(crate::tools::KillSubagentTool::new(
+                self.connection(),
+                &children,
+            )));
+        }
         // What this install allows, said to the model from the broker's
         // word, so it neither offers nor tries what's off.
         let note = crate::capabilities::note(self.config().run_tools.as_ref());

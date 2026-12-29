@@ -63,7 +63,7 @@ The full model, what it deliberately doesn't cover, and the gaps our own pre-lau
 | **Local API** | A Unix-socket JSON API with a generated JSON Schema, for your own clients and integrations: **[docs/local-api.md](docs/local-api.md)**. |
 | **App** | A TypeScript UI, served on loopback by `hatchling-host`: chat with the agent and follow its status. Opened on its own, it runs a scripted preview. |
 
-**On a default install** you get chat, memory, goals, scheduled work, the feed, ideas and subagents, with your approvals, and, where the installer or Windows Setup installed its image, the agent's own computer, which reads the files you attach and gives you files and folders to download. The web, search, the browser, skills, builders and coding harnesses are built and need setting up. Hatchling can't yet use accounts such as email: [the scorecard](docs/scorecard.md) says what's been proven on a fresh install.
+**On a default install** you get chat, memory, goals, scheduled work, the feed and ideas, with your approvals, and, where the installer or Windows Setup installed its image, the agent's own computer, which reads the files you attach and gives you files and folders to download. The web, search, the browser, skills, builders and coding harnesses are built and need setting up. Hatchling can't yet use accounts such as email: [the scorecard](docs/scorecard.md) says what's been proven on a fresh install.
 
 **Platforms:** Linux (kernel 5.11+, unprivileged user namespaces). On Windows, use WSL2 — you get the Hyper-V boundary underneath the cells. macOS: the isolation layer is a platform-neutral trait, but there is no macOS backend yet.
 
