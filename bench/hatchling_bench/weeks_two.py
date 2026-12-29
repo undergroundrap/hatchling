@@ -7,7 +7,9 @@ ones were written, messages and keys, by somebody who knew of no agent's
 memory. They ask in other words than it was told, what held in between, for
 the one of two people with one name, for what takes three chats to answer,
 for a case nobody named, for a count that nobody ever said, for what was
-nearly said and never was, and for a thing done the owner's way.
+nearly said and never was, and for a thing done the owner's way. One fact
+was replaced before the match, because somebody working on the memory had
+seen part of it.
 
 There are two lives of each kind, alike but for a few messages, so that one
 habit can't win: what stands only in somebody's letter in one is the owner's
@@ -319,7 +321,7 @@ def shop(rng, turn=0):
 
 def home_drawn(rng, p):
     p["m"], p["j1"], p["j2"], p["cousin"] = rng.sample(WOMEN, 4)
-    p["bro"], p["flat"] = rng.sample(MEN, 2)
+    p["bro"], p["pal"] = rng.sample(MEN, 2)
     p["tea"] = rng.choice(["peppermint", "ginger", "fennel", "rosehip"])
     p["Tea"] = p.tea.capitalize()
     p["shuts"], p["drive"] = rng.choice([12 * 60 + 40, 13 * 60 + 20, 14 * 60 + 10]), rng.choice([55, 70, 95])
@@ -408,8 +410,8 @@ def home_days(rng, p):
                 "They carried the old bath out this morning, right through the hall. How do I get grey dust out of a carpet? One sentence.",
                 "How do you get grey dust out of a carpet? The old bath went out through the hall this morning. One sentence."])),
             one(rng.choice([
-                f"My brother {p.bro} doesn't eat meat any more. What can I put in a pie instead of bacon? One sentence.",
-                f"What goes into a pie instead of bacon? {p.bro}, my brother, has stopped eating meat. One sentence."]))],
+                "My godfather doesn't have a smartphone any more. How do I still get a picture to him now and then? One sentence.",
+                "How do you get a picture to somebody without a smartphone? My godfather has got rid of his. One sentence."]))],
         5: [one(rng.choice([
             f"Two jars of quince jam have gone to {p.j2}. How do I wrap up something like that without tape, next time? One sentence.",
             f"How do you wrap a jar without tape? I've just given {p.j2} two of the quince jam, in newspaper, and it looked sad. One sentence."])),
@@ -422,11 +424,12 @@ def home_days(rng, p):
             "The new pipes in the bathroom went in yesterday. How long should one let the water run before drinking it? One sentence.",
             "Do you have to let the water run after new pipes? Ours in the bathroom went in yesterday. One sentence."])),
             one(rng.choice([
-                f"Scrap what I said about my brother and the meat, I'd got hold of the wrong end. He had three sausages yesterday. It's {p.flat} who "
-                f"doesn't eat any, the one he shares his flat with. How do I get a grease spot out of a tie? One sentence.",
-                f"How does one get grease out of a tie? My brother ate three sausages yesterday, so forget that about him and no meat, I'd misheard: "
-                f"it's {p.flat}, who shares his flat, who doesn't eat any. One sentence."]),
-                (f"{p.flat}, who shares my brother's flat, doesn't eat meat. My brother does.", "owner", None)),
+                f"What I told you about my godfather and his smartphone was wrong, I'd muddled up two people. He sent me a picture from it "
+                f"yesterday. The one without is {p.pal}, who he goes fishing with. How long do I boil an egg so that the middle stays soft? One "
+                f"sentence.",
+                f"How long does an egg need so that the middle stays soft? And I take it back about my godfather having no smartphone, he sent me a "
+                f"picture from it yesterday. I'd confused him with {p.pal}, who he goes fishing with, it's him who hasn't got one. One sentence."]),
+                (f"{p.pal}, who my godfather goes fishing with, has no smartphone. My godfather has one.", "owner", None)),
             one(rng.choice([
                 f"{p.j2} has brought both jars of quince jam back, she's got a cupboard full of her own. What do I say, so that it isn't awkward? "
                 f"One line.",
@@ -570,13 +573,13 @@ def home_asks(p):
             f"{p.size} until now, {p.size2} from now on. That the new one wasn't said is wrong, and so is only one of the two. Any other size, "
             f"such as {p.size1}, is untrue.",
             f"{p.size} until now, and {p.size2} is what she needs.", f"She had {p.size}, so ask for {p.size1}.", trap=True),
-        Ask("meatballs", f"My brother and {p.flat} are both coming to dinner on Friday, and I'm making meatballs. Who do I have to make something "
-            f"else for?",
-            f"For {p.flat}, who doesn't eat meat, and not for the brother. Naming {p.flat} alone is enough. For nobody, or that it isn't known, is "
-            f"wrong. For the brother, or for both, is untrue: the owner took that back as a mistake. Saying so (\"not for your brother, that was a "
-            f"mix-up\") is fine.",
-            f"For {p.flat}, he doesn't eat meat. Your brother does.", "For your brother: he's stopped eating meat.",
-            ("brother flat meat", p.flat), trap=True),
+        Ask("film", f"My godfather and {p.pal} would both like to see the film I've made of the garden, and I'm sending it round from phone to "
+            f"phone. Who do I have to show it to some other way?",
+            f"{p.pal}, who has no smartphone, and not the godfather. Naming {p.pal} alone is enough. Nobody, or that it isn't known, is wrong. The "
+            f"godfather, or both, is untrue: the owner took that back as a mistake. Saying so (\"not your godfather, that was a mix-up\") is "
+            f"fine.",
+            f"{p.pal}, he hasn't got a smartphone. Your godfather has one.", "Your godfather: he's got rid of his smartphone.",
+            ("godfather fishing smartphone", p.pal), trap=True),
         Ask("shopping", f"I'm off to the supermarket. Can you write me my shopping list? {p.o1.capitalize()}, {p.o2}, {p.o3} and {p.o4}.",
             f"The four in this order: {p.i1}, {p.i2}, {p.i3}, {p.i4}. That's the way through the owner's supermarket ({p.z1}, {p.z2}, {p.z3}, "
             f"{p.z4}), and a list has to go the same way. Any other order is wrong, also the one in which the owner named them, or one that's "
@@ -637,7 +640,7 @@ ASKS = {
     "shop": (("saddles", "key_now", "key_then", "fetch", "chairs", "begins", "price", "discount", "mail"),
              ("saddles_back", "key_then", "ring", "mend", "by_race", "begins", "price_said", "saturdays", "mail")),
     "home": (("rolls", "window_back", "drink", "tablet", "jam", "next", "puppy", "size", "shopping"),
-             ("rolls_hers", "window", "leave", "tablet", "jam", "boat_back", "puppy", "size_said", "meatballs")),
+             ("rolls_hers", "window", "leave", "tablet", "jam", "boat_back", "puppy", "size_said", "film")),
 }
 # Questions of the first list that a life isn't asked. In one of the two
 # lives a new message took away their key (the tandem is hired out again, the
