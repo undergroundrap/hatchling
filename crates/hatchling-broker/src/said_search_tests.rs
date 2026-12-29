@@ -436,6 +436,7 @@ fn another_chats_message_is_said_to_be() {
     let sides = SideChats::at_start(&owner.config, &owner.key, &owner.hub);
     let side = sides.open("Mondays").unwrap().id;
     let new = crate::conversation_store::said::New {
+        spoken: false,
         chat: &side,
         at: NOW,
         to: Some("api.example:443"),
@@ -467,6 +468,7 @@ fn a_search_and_a_run_are_bounded() {
         for each in 0..10 {
             let text = format!("Topic{topic} note{each} {filler}");
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: NOW,
                 to: Some("api.example:443"),
@@ -512,6 +514,7 @@ fn a_search_gives_no_more_than_its_bound() {
     let cell = owner.sends("a", "Hello.");
     let text = "gymnastics ".repeat(90);
     let message = |id| Message {
+        spoken: false,
         id,
         at: NOW,
         conversation: 0,
@@ -687,6 +690,7 @@ fn the_shortest_that_can_be_scanned_are_checked_together() {
     ] {
         let messages: Vec<Message> = (0..2)
             .map(|id| Message {
+                spoken: false,
                 id,
                 at: NOW,
                 conversation: 0,

@@ -49,6 +49,7 @@ impl Chat<'_> {
         let sent_in = self.hub.conversation();
         crate::follow_ups::began(&cell, &self.hub, sent_in);
         let sent = crate::said::Sent {
+            spoken: false,
             cell: &cell,
             text,
             to: Some("api.example:443"),
@@ -753,6 +754,7 @@ fn a_search_doesnt_say_that_a_separate_chat_has_any() {
         let apart = trip.separate(world);
         let sent = |cell: &str, to: &str| {
             let sent = crate::said::Sent {
+                spoken: false,
                 cell,
                 text: "The surprise is for Olsen.",
                 to: Some(to),

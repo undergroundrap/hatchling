@@ -48,6 +48,16 @@ impl SentIn {
             .iter()
             .filter(|message| self.own.contains(&message.id))
     }
+
+    /// Whether `words`, taken from it, were said in a call: by the messages
+    /// they stand in, or, where they stand in none, by any of them.
+    #[must_use]
+    pub fn in_call(&self, words: &str) -> bool {
+        let has = |message: &&Message| message.text.contains(words);
+        let none_has = !self.its_own().any(|message| has(&message));
+        self.its_own()
+            .any(|message| message.spoken && (none_has || has(&message)))
+    }
 }
 
 /// Those of each exchange a run was given, by its number. None at all when

@@ -86,7 +86,34 @@ To restore, put each path back where its setting points, mode `0700` for directo
 
 ## Uninstall
 
-Stop the broker, run `hatchling-broker clean`, then delete every path set under **Your data** that Hatchling owns (not your projects under `HATCHLING_HARNESS_ROOTS`), and the binaries. If you fetched the speech models, `sudo hatchling-broker voice off` takes them away first, and leaves `/usr/local/share/hatchling` empty if nothing else is in it. Nothing else is left but an empty lock, `/run/hatchling-voice.lock`, until the machine restarts: those apart, Hatchling writes no files outside the paths you configure and `$TMPDIR`. (A delegated cgroup, `HATCHLING_CELL_CGROUP`, is kernel state, not files on disk; the broker removes each cell's.)
+Stop the broker, run `hatchling-broker clean`, then delete every path set under **Your data** that Hatchling owns (not your projects under `HATCHLING_HARNESS_ROOTS`), and the binaries. If you fetched the speech models, `sudo hatchling-broker voice off` takes them away first, and leaves `/usr/local/share/hatchling` empty if nothing else is in it. An empty lock, `/run/hatchling-voice.lock`, stays until the machine restarts. Those apart, the broker writes no files outside the paths you configure and `$TMPDIR`. (A delegated cgroup, `HATCHLING_CELL_CGROUP`, is kernel state, not files on disk; the broker removes each cell's.)
+
+What the installer and a command of yours put elsewhere stays until you remove it:
+
+- **`/etc/wsl.conf`**, if you ran `windows-seal on` in a WSL distro of your own. Run `sudo hatchling-broker windows-seal off` first, before you remove the binaries: it opens the distro to Windows again, from its next start, and leaves the rest of the file.
+- **The settings,** `/etc/hatchling`: `hatchling.env`, and the copies an update kept beside it (`hatchling.env.before-<date>`).
+- **Backups** you made with `hatchling-broker backup`: in `/var/lib/hatchling-backups`, unless you named another place.
+- **Ollama's window,** `/etc/systemd/system/ollama.service.d/zz-hatchling-context.conf`, if the installer gave your Ollama a larger one. Without it, Ollama goes back to its own once it's restarted.
+- **The users,** and what makes them and the data folder: `/etc/sysusers.d/hatchling.conf` and `/etc/tmpfiles.d/hatchling.conf`. The users are `hatchling-broker`, `hatchling-keeper`, `hatchling-egress`, `hatchling-fetch`, `hatchling-cell` and `hatchling-room`. Remove the two files first, or the next boot can make them again.
+- **`cryptsetup-bin`,** a package the installer adds for the agent's computer where it isn't there yet. Other software may use it too.
+
+On an install from `scripts/install.sh`, once the services and the binaries are gone ([Uninstall](install.md#uninstall)), this removes what's left. **It deletes your data for good**, your vault, conversations and memory among it, so back up first what you want to keep:
+
+```bash
+sudo rm -rf /var/lib/hatchling /etc/hatchling
+```
+
+```bash
+sudo rm -f /etc/sysusers.d/hatchling.conf /etc/tmpfiles.d/hatchling.conf /etc/systemd/system/ollama.service.d/zz-hatchling-context.conf
+```
+
+```bash
+for user in broker keeper egress fetch cell room; do sudo userdel "hatchling-$user"; done
+```
+
+```bash
+sudo systemctl daemon-reload
+```
 
 ## On WSL2
 

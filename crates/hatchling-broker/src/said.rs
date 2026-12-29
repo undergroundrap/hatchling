@@ -53,7 +53,7 @@ use crate::said_finds::Finds;
 pub const MOST_MARKED: usize = 4096;
 
 /// What stands where a marked message's middle was, a paragraph of its own.
-const LEFT_OUT: &str = "\n\n\u{2026}\n\n";
+pub(crate) const LEFT_OUT: &str = "\n\n\u{2026}\n\n";
 
 /// The most bytes of the owner's messages one run is given by its searches,
 /// in all, whatever it asks for and however often (WO-081).
@@ -197,6 +197,8 @@ pub struct Sent<'t> {
     /// Whether it's given to a run kept apart (WO-082), whatever its chat
     /// shares by now.
     pub apart: bool,
+    /// Whether it was said in a call.
+    pub spoken: bool,
 }
 
 impl std::fmt::Debug for Sent<'_> {
@@ -280,6 +282,7 @@ pub fn keep_more(config: &Config, keys: &dyn OpensStores, cell: &str, text: &str
         at: hatchling_scheduler::Timestamp::now().as_second(),
         others: others_sent(&hub, sent_in, text),
         apart: false,
+        spoken: crate::follow_ups::was_spoken(cell, text),
     };
     keep(config, keys, &hub, sent_in, &sent);
 }
@@ -336,6 +339,7 @@ fn keep_checked(
             at: sent.at,
             to: sent.to,
             marked,
+            spoken: sent.spoken,
             cut,
             text: &text,
         },
@@ -520,6 +524,8 @@ pub struct InRun {
     /// owner's own words: what they ask to be remembered is looked for there
     /// ([`crate::memory_asked`]).
     answering: Option<String>,
+    /// Whether that message was said in a call.
+    pub(crate) in_call: bool,
     /// The numbers its own messages are kept by, and whether each asks to
     /// forget something.
     pub(crate) sent: Vec<(u64, bool)>,

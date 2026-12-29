@@ -1073,6 +1073,7 @@ fn what_fills_a_page_to_the_byte_is_all_in_it() {
         let owner = Owner::new(&format!("ops-to-the-byte-{over}"));
         let store = Said::of(&owner.config, &owner.key).unwrap();
         let of = |id, text: String| Message {
+            spoken: false,
             id,
             at: 1_000,
             conversation: 0,
@@ -1089,6 +1090,7 @@ fn what_fills_a_page_to_the_byte_is_all_in_it() {
         let other = "b".repeat(PAGE_BYTES - had - around + over);
         for text in [one, other] {
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: 1_000,
                 to: None,

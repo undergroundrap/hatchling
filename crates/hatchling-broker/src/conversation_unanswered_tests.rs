@@ -15,6 +15,7 @@ use crate::chat_run::KEEP_GOING_TEXT;
 
 fn message(text: &str) -> Message {
     Message {
+        spoken: false,
         id: 0,
         at: 0,
         conversation: 0,
@@ -179,6 +180,7 @@ pub(in crate::conversation_store) fn says(
     text: &str,
 ) {
     let new = New {
+        spoken: false,
         chat,
         at: 100,
         to: None,
@@ -354,6 +356,74 @@ fn each_chat_shows_its_own() {
     assert!(there, "the side chat doesn't show it");
 }
 
+/// What was said in a call is shown so again after a restart, answered or not,
+/// in the main chat and in a side one; what was typed isn't.
+#[test]
+fn what_was_said_in_a_call_is_shown_so_after_a_restart() {
+    for main in [true, false] {
+        heard_and_restarted(main);
+    }
+}
+
+fn heard_and_restarted(main: bool) {
+    let (config, _scratch, key) = kept(&format!("unanswered-heard-{main}"));
+    let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+    let side = SideChats::at_start(&config, &key, &hub).open("a").unwrap();
+    let chat = if main { "" } else { side.id.as_str() };
+    let store = ConversationStore::of(&config, &key)
+        .unwrap()
+        .in_chat((!main).then(|| side.id.clone()));
+    let mut talk = Conversation::default();
+    let said = Said::of(&config, &key).unwrap();
+    for (text, spoken) in [
+        ("typed", false),
+        ("heard", true),
+        ("heard, not answered", true),
+    ] {
+        let new = New {
+            chat,
+            at: 100,
+            to: None,
+            apart: false,
+            marked: false,
+            spoken,
+            cut: None,
+            text,
+        };
+        assert!(said.keep(&new, || true, || 0).unwrap().is_some());
+        if text != "heard, not answered" {
+            answers(&store, &mut talk, text, &Bounds::LEAST);
+        }
+    }
+    let bus = crate::api_stream::Bus::starting_at(1);
+    if main {
+        let at = AtStart::read(&store, &config);
+        super::super::show_main(&bus, &at.resumed, Some(&at));
+    }
+    for side in SideChats::at_start(&config, &key, &hub).all() {
+        super::super::show_side(&bus, &side);
+    }
+    let marks: Vec<(String, bool)> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            let UiEventBody::ChatMessage(message) = event.body else {
+                return None;
+            };
+            (message.author == ChatAuthor::User).then_some((message.text, message.spoken))
+        })
+        .collect();
+    let line = |text: &str, spoken| (String::from(text), spoken);
+    assert_eq!(
+        marks,
+        [
+            line("typed", false),
+            line("heard", true),
+            line("heard, not answered", true)
+        ]
+    );
+}
+
 /// One a restart cut off is shown once, as what it is.
 #[test]
 fn one_a_restart_cut_off_is_not_shown_twice() {
@@ -422,6 +492,7 @@ fn one_that_waited_and_a_long_paste_are_not_shown_twice() {
     let paste = format!("the start\n\n{}the end", "middle ".repeat(900));
     let said = Said::of(&config, &key).unwrap();
     let cut = New {
+        spoken: false,
         chat: "",
         at: 100,
         to: None,

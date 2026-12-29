@@ -947,9 +947,11 @@ impl Writer<'_> {
             let mut record = KeptRecord::wish(run, said_at, self.now);
             let its_run = judged.its_run.as_ref();
             record.reworded = its_run.and_then(|run| run.reworded.clone());
+            record.in_call = judged.in_call;
             crate::memory_wish::keep(shared, proposal, record, now, as_read)
         } else {
-            let record = KeptRecord::automatic(run, None, self.now);
+            let mut record = KeptRecord::automatic(run, None, self.now);
+            record.in_call = judged.in_call;
             crate::memory_keep::keep_as(self.config, proposal, record, now, as_read)
         };
         if kept.is_ok() {

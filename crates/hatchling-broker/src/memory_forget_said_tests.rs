@@ -1274,3 +1274,134 @@ fn only_a_deletion_that_waits_shows_its_message() {
     assert_eq!(says, [true, false, false, false]);
     assert!(as_shown.iter().skip(1).all(|item| item.change == A_MESSAGE));
 }
+
+/// A forget asked for in a call waits for the owner's yes, of a memory and of
+/// a message of theirs, however plainly it names it, and nothing goes before.
+/// They're told what waits, where, and that it was asked for in a call. Their
+/// yes forgets it, with what asked. Typed, it's forgotten at once, though they
+/// said something in a call before it.
+#[test]
+fn a_forget_said_in_a_call_waits_for_the_owner() {
+    for (name, of_a_message) in [("mf-heard", false), ("mf-heard-said", true)] {
+        let owner = Owner::new(name);
+        let parking = remembers(&owner, PARKING);
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.calls("b", ASK);
+        let id = if of_a_message {
+            finds(&owner, &cell, "B14 level").pop().unwrap()
+        } else {
+            parking.clone()
+        };
+        for _ in 0..2 {
+            let asked = forgets(&owner, &cell, ASK, &id);
+            assert_eq!(asked, MemoryResult::Proposed, "{name}");
+        }
+        assert!(owner.has_kept(&[SAID, ASK]), "{name}: one went");
+        assert!(remembered(&owner, &parking), "{name}: it went");
+        let told = owner.told().pop().unwrap();
+        assert!(told.starts_with("Waiting on your Memory page: "), "{name}");
+        assert!(told.ends_with(Waits::Heard.told()), "{name}");
+        let items = waiting(&owner);
+        let [item] = items.as_slice() else {
+            unreachable!("{name}: {} wait", items.len());
+        };
+        assert_eq!(item.why, Waits::Heard.told(), "{name}");
+        let decided = decides(&owner, item, true);
+        assert!(matches!(decided, ReviewResult::Decided { .. }), "{name}");
+        assert!(owner.kept().is_empty(), "{name}: and what asked");
+        assert_eq!(remembered(&owner, &parking), of_a_message, "{name}");
+    }
+    let owner = Owner::new("mf-heard-before");
+    let parking = remembers(&owner, PARKING);
+    owner.calls("a", SAID);
+    let cell = owner.sends("b", ASK);
+    let typed = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(typed, MemoryResult::Forgotten);
+}
+
+/// Whether the memory `id` is still the owner's.
+fn remembered(owner: &Owner, id: &str) -> bool {
+    let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
+    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000).is_some()
+}
+
+/// What makes a forget wait anyway is still said, and that it may have been
+/// asked for in a call beside it.
+#[test]
+fn a_forget_that_waits_anyway_says_it_may_be_of_a_call() {
+    let also = " Something you said in a call may have asked for it.";
+    for (name, ask, waits) in [
+        (
+            "mf-heard-unnamed",
+            "Please forget that one.",
+            Waits::Unnamed,
+        ),
+        ("mf-heard-outside", ASK, Waits::Outside),
+    ] {
+        for heard in [true, false] {
+            let owner = Owner::new(&format!("{name}-{heard}"));
+            let parking = remembers(&owner, PARKING);
+            let cell = if heard {
+                owner.calls("a", ask)
+            } else {
+                owner.sends("a", ask)
+            };
+            if waits == Waits::Outside {
+                crate::conversation_taint::unheld(&cell);
+            }
+            let asked = forgets(&owner, &cell, ask, &parking);
+            assert_eq!(asked, MemoryResult::Proposed, "{name}");
+            let why = waiting(&owner).pop().unwrap().why;
+            let says = if heard { also } else { "" };
+            assert_eq!(why, format!("{}{says}", waits.told()), "{name}");
+        }
+    }
+}
+
+/// The owner typed it, and the run was given something they said in a call
+/// since: which of the two asked can't be told, so it waits. One they typed
+/// since changes nothing.
+#[test]
+fn a_forget_waits_when_a_call_may_have_asked_for_it() {
+    for (name, from, waits) in [
+        ("mf-heard-since", crate::call::SENDER, true),
+        ("mf-typed-since", "api", false),
+    ] {
+        let owner = Owner::new(name);
+        let parking = remembers(&owner, PARKING);
+        let cell = owner.sends("a", ASK);
+        let _ = owner.hub.inject(hatchling_channel::Message {
+            sender: hatchling_channel::SenderId(String::from(from)),
+            channel: hatchling_channel::ChannelId::local(),
+            text: String::from("Forget the parking spot, yes."),
+        });
+        assert_eq!(crate::follow_ups::more(&cell).len(), 1);
+        let asked = forgets(&owner, &cell, ASK, &parking);
+        if waits {
+            assert_eq!(asked, MemoryResult::Proposed);
+            let why = waiting(&owner).pop().unwrap().why;
+            assert_eq!(why, Waits::MaybeHeard.told());
+        } else {
+            assert_eq!(asked, MemoryResult::Forgotten);
+        }
+        assert_eq!(remembered(&owner, &parking), waits);
+    }
+}
+
+/// The owner said no to forgetting it, and asks for it in a call: nothing is
+/// asked again, and the agent is told how they can.
+#[test]
+fn a_call_does_not_undo_a_no_to_forgetting() {
+    let owner = Owner::new("mf-heard-no");
+    let parking = remembers(&owner, PARKING);
+    let cell = owner.calls("a", ASK);
+    let first = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(first, MemoryResult::Proposed);
+    decides(&owner, &waiting(&owner).pop().unwrap(), false);
+    let again = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(again, unasked(REJECTED_IN_CALL));
+    let typed = owner.sends("b", ASK);
+    let typed = forgets(&owner, &typed, ASK, &parking);
+    assert_eq!(typed, MemoryResult::Forgotten);
+}

@@ -6,6 +6,7 @@ use crate::memory_loop::Waits;
 /// A kept message of the owner's, numbered `id`, sent at `at`.
 fn message(id: u64, at: i64, text: &str) -> Message {
     Message {
+        spoken: false,
         id,
         at,
         conversation: 0,
@@ -62,6 +63,7 @@ fn sent(most: u64) -> Sent {
 
 fn keep(number: u64, verdict: Verdict) -> Judged {
     Judged {
+        in_call: false,
         claim: LoopClaim::Keep {
             words: String::from("The owner has a dog."),
             kind: hatchling_core::memory_loop::Kind::Owner,
@@ -335,4 +337,19 @@ fn what_wasnt_heard_is_shown_by_how_much_it_is() {
         format!("{unheard:?}"),
         "Unheard { exchanges: 1, messages: 0, unread: true }"
     );
+}
+
+/// Words are of a call when the message they stand in was said in one; when
+/// they stand in none as they are, when any of the exchange was.
+#[test]
+fn words_are_of_a_call_when_their_message_was() {
+    let mut heard = message(0, 10, "We have a cat.");
+    heard.spoken = true;
+    let kept = [heard, message(1, 20, "Book a table.")];
+    let sent = sent_in("We have a cat.\n\nBook a table.", &kept);
+    assert!(sent.in_call("a cat"));
+    assert!(!sent.in_call("a table"));
+    assert!(sent.in_call("a dog"));
+    let typed = sent_in("Book a table.", &kept);
+    assert!(!typed.in_call("a dog"));
 }

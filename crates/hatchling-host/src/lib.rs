@@ -18,6 +18,7 @@ pub mod bridge;
 pub mod cli;
 pub mod environment;
 pub mod http;
+pub mod port;
 pub mod websocket;
 
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -73,6 +74,30 @@ pub enum Error {
         key: &'static str,
         /// Why.
         reason: String,
+    },
+    /// Nothing listens on the app's port.
+    #[error(
+        "the app isn't being served on 127.0.0.1:{port} yet, so there's no address to open. To see why: systemctl status 'hatchling-host@*', and journalctl -u 'hatchling-host@*'"
+    )]
+    NotServed {
+        /// The port.
+        port: u16,
+    },
+    /// A program of another account listens on the app's port.
+    #[error(
+        "a program of another account on this machine is using 127.0.0.1:{port}, where the app is served. The address isn't printed, as it holds a key to your agent. To see which program: sudo ss -ltnp 'sport = :{port}'. Once it has stopped: sudo systemctl restart 'hatchling-host@*'"
+    )]
+    AnotherAccounts {
+        /// The port.
+        port: u16,
+    },
+    /// The host can't serve on a port that another program has.
+    #[error(
+        "127.0.0.1:{port} is taken: another program listens there, so the app isn't served. To see which: sudo ss -ltnp 'sport = :{port}'"
+    )]
+    PortTaken {
+        /// The port.
+        port: u16,
     },
 }
 
@@ -185,9 +210,16 @@ pub fn machine_address(port: u16, token: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when the port can't be bound.
+/// [`Error::PortTaken`] when another program has the port, and [`Error::Io`]
+/// when it can't be bound otherwise.
 pub fn bind(port: u16) -> Result<TcpListener, Error> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?)
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            Error::PortTaken { port }
+        } else {
+            Error::Io(error)
+        }
+    })
 }
 
 /// Answers one connection: the UI's files, or the upgrade and its bridge.
@@ -595,6 +627,15 @@ mod tests {
         let local = listener.local_addr().unwrap();
         assert!(local.ip().is_loopback(), "{local}");
         assert_ne!(local.port(), 0);
+        // Held here, so taken: what's said names the port and what to do.
+        let taken = bind(local.port()).unwrap_err();
+        assert_eq!(
+            taken.to_string(),
+            format!(
+                "127.0.0.1:{0} is taken: another program listens there, so the app isn't served. To see which: sudo ss -ltnp 'sport = :{0}'",
+                local.port()
+            )
+        );
     }
 
     /// A browser's side of the upgrade, on `stream`.

@@ -72,6 +72,7 @@ impl<'o> Chat<'o> {
 
     fn asks_at(&self, text: &str, at: i64) {
         let new = New {
+            spoken: false,
             chat: &self.id,
             at,
             to: Some(SERVER),

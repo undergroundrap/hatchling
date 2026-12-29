@@ -209,7 +209,7 @@ Hatchling's UI: open http://127.0.0.1:7340/#hatchling-ui=3f9c...
 Hatchling's Machine view: open http://127.0.0.1:7340/machine.html#hatchling-operator=8d21...
 ```
 
-The host prints its addresses only to a terminal. Into a file, a pipe or a service's log it says which port it serves on, and `hatchling-host url` and `hatchling-host url machine`, run as the same user with the same settings, print them.
+The host prints its addresses only to a terminal. Into a file, a pipe or a service's log it says which port it serves on, and `hatchling-host url` and `hatchling-host url machine`, run as the same user with the same settings, print them while the host serves its port.
 
 Open the first address in a browser on the same machine and say something in the main chat: the agent answers there, each message in a fresh cell, holding the API's grants. On WSL2, a browser in Windows reaches it too. To keep a topic apart, open a side chat with the **+** beside **Side chats**: it starts with nothing said in your other chats. The agent has what it remembers there, and can look up what you wrote in the others. Choose **Separate** as you open it, and the chat is given none of that: what you write and what the agent remembers there stay there. It keeps memory apart, not files: all chats use the same computer and browser. Under **Memory** in its menu you can let a separate chat read others that you pick. Files, calls and the answers of schedules are in the main chat, and one chat's run goes at a time. While the broker runs, the address is a key to your agent: don't share it. Each broker start mints a new token, so restart the host after the broker. `HATCHLING_HOST_PORT` picks another port.
 

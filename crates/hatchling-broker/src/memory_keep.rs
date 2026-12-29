@@ -231,6 +231,17 @@ struct Turn<'a> {
     own: bool,
 }
 
+impl Turn<'_> {
+    /// Whether the owner's message it answers was said in a call.
+    fn in_call(self) -> bool {
+        self.own && crate::conversation_taint::in_call(self.cell)
+    }
+}
+
+/// What the owner is told, and their Memory page shows, of what was kept
+/// because of a message said in a call.
+const SAID_IN_CALL: &str = "It was said in a call.";
+
 /// A proposal from the run in `cell`, as its session hands it over.
 ///
 /// `chat` when it's the chat's own run. Where its words come from
@@ -504,7 +515,8 @@ fn propose_from(
         if let Some(bare) = bare {
             leave_out(&mut proposal, &bare);
         }
-        return keep_at_once((config, key), &proposal, &from, now, Rule::Clean);
+        let in_call = turn.is_some_and(Turn::in_call);
+        return keep_at_once((config, key), &proposal, &from, now, (Rule::Clean, in_call));
     }
     if automatic && !clean {
         if let Some(kept) = keep_as_asked((config, key), &proposal, &from, now, (heard, turn)) {
@@ -557,8 +569,10 @@ fn keep_as_asked(
         crate::memory_asked::Asked::AlreadyKept => {
             Some(unasked(already_kept_told(config.memory.place())))
         }
-        crate::memory_asked::Asked::Keep(theirs) => (keeps_left(config, now) > 0)
-            .then(|| keep_at_once((config, Some(key)), &theirs, from, now, Rule::Asked)),
+        crate::memory_asked::Asked::Keep(theirs) => (keeps_left(config, now) > 0).then(|| {
+            let by = (Rule::Asked, turn.in_call());
+            keep_at_once((config, Some(key)), &theirs, from, now, by)
+        }),
     }
 }
 
@@ -766,7 +780,8 @@ impl Rule {
 
 /// Keeps `proposal` at once, by the broker's `rule` (WO-057), at `now` (Unix
 /// seconds): the owner is told in the chat, and the agent that it's kept, with
-/// the words when they aren't its own.
+/// the words when they aren't its own. `in_call`, because of a message that was
+/// said in one: the memory and what the owner is told say so.
 ///
 /// Not once the chat it was asked in is deleted (WO-078): looked at again
 /// right before it's written, with nothing left to wait for.
@@ -778,9 +793,10 @@ fn keep_at_once(
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
     now: u64,
-    rule: Rule,
+    (rule, in_call): (Rule, bool),
 ) -> MemoryResult {
-    let record = KeptRecord::automatic(from.run.clone(), from.chat.clone(), now);
+    let mut record = KeptRecord::automatic(from.run.clone(), from.chat.clone(), now);
+    record.in_call = in_call;
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     let correcting = correcting();
     if board(config).is_deleted(from.chat.as_deref()) {
@@ -812,8 +828,13 @@ fn keep_at_once(
                 }
                 _ => String::new(),
             };
+            let heard = if in_call {
+                format!(" {SAID_IN_CALL}")
+            } else {
+                String::new()
+            };
             let text = format!(
-                "{said}{listed} {} If it's wrong, forget it here or {}.{}",
+                "{said}{listed}{heard} {} If it's wrong, forget it here or {}.{}",
                 rule.told(),
                 on_its_page(config.memory.place()),
                 first_automatic(config)
@@ -2350,7 +2371,7 @@ fn kept_of(
         content: item.content,
         from,
         kind,
-        why: record.as_ref().and_then(|record| record.why.clone()),
+        why: record.as_ref().and_then(why_shown),
         how_to_apply: record
             .as_ref()
             .and_then(|record| record.how_to_apply.clone()),
@@ -2367,6 +2388,16 @@ fn kept_of(
         said_at,
         brings_back,
         loop_asked: record.and_then(|record| record.loop_asked),
+    }
+}
+
+/// Why, as the owner's list shows it: what they gave, and that it was said in a
+/// call, when it was.
+fn why_shown(record: &KeptRecord) -> Option<String> {
+    let heard = record.in_call.then(|| String::from(SAID_IN_CALL));
+    match (&record.why, heard) {
+        (Some(why), Some(heard)) => Some(format!("{why} {heard}")),
+        (why, heard) => heard.or_else(|| why.clone()),
     }
 }
 

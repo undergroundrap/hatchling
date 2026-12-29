@@ -19,8 +19,14 @@ if ($locked -match '"locked":true') {
     if ($LASTEXITCODE -ne 0) { Stop-Setup 'The vault is still locked. Run Open Hatchling again to try once more.' }
     if (-not (Wait-Broker $Distro)) { Stop-Setup "Hatchling didn't start after unlocking." }
 }
-$address = (& wsl.exe -d $Distro -u $Owner --exec hatchling-host url 2>$null | Select-Object -First 1)
+# Given only once the app's host serves it, which is a moment after the broker
+# starts.
+foreach ($try in 1..10) {
+    $address = (& wsl.exe -d $Distro -u $Owner --exec hatchling-host url 2>$null | Select-Object -First 1)
+    if ($address) { break }
+    Start-Sleep -Seconds 1
+}
 if ($address -notmatch '^http://127\.0\.0\.1:\d+/#hatchling-ui=[0-9a-f]+$') {
-    Stop-Setup "Hatchling's address couldn't be read. To see why, in PowerShell: wsl -d $Distro -u root -- hatchling-broker doctor"
+    Stop-Setup "Hatchling's address couldn't be read. To see why, in PowerShell: wsl -d $Distro -u $Owner -- hatchling-host url"
 }
 Start-Process $address

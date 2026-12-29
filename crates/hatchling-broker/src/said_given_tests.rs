@@ -146,6 +146,7 @@ fn a_marked_message_that_goes_meanwhile_isnt_left_held() {
     let said = Said::of(&owner.config, &owner.key).unwrap();
     for text in ["The hall is free.", "The hall is red."] {
         let new = New {
+            spoken: false,
             chat: "",
             at: 1_000,
             to: Some(SERVER),

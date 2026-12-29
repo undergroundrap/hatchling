@@ -54,6 +54,7 @@ use super::at_work::Says;
 use super::open::{Open, Talk};
 use super::{ConversationStore, Entries, HELD_WORDS, HeldWords, Index, STORE, Unread, side};
 use crate::Config;
+use crate::app_stream::AppStream;
 
 /// The chat a message is said to be of when it's the main one.
 pub const MAIN: &str = "";
@@ -112,6 +113,10 @@ pub struct Message {
     /// kept: a paste's, a quote's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked: bool,
+    /// Whether it was said in a call: its words are what a speech program made
+    /// of what it heard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken: bool,
     /// Where its middle was left out, in bytes of `text`, when it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<usize>,
@@ -133,16 +138,39 @@ impl Message {
     /// between ([`crate::chat_run`]).
     #[must_use]
     pub fn is_in(&self, said: &str) -> bool {
-        let start = self.start();
-        if start.trim().is_empty() {
-            return false;
-        }
-        said.match_indices(start).any(|(at, _)| {
-            let before = said.get(..at).unwrap_or_default();
-            let after = said.get(at + start.len()..).unwrap_or_default();
-            (before.is_empty() || before.ends_with("\n\n"))
-                && (self.cut.is_some() || after.is_empty() || after.starts_with("\n\n"))
-        })
+        self.place_in(said).is_some()
+    }
+
+    /// Where it begins in `said`, when it's in it.
+    fn place_in(&self, said: &str) -> Option<usize> {
+        place_of(self.start(), said, self.cut.is_some())
+    }
+
+    /// What else is said in `said`, all the owner said in an exchange, when it's
+    /// in it: nothing, when it's all there is.
+    #[must_use]
+    pub fn out_of(&self, said: &str) -> Option<String> {
+        let at = self.place_in(said)?;
+        let from = at + self.start().len();
+        // Of one kept without its middle, up to where its end stands: at the
+        // very end when it began at the very start, and else at the first place
+        // where a message can end, since one may say its end more than once.
+        let end = self.cut.map_or(Some(from), |cut| {
+            let tail = self.text.get(cut..)?.strip_prefix(crate::said::LEFT_OUT)?;
+            let after = said.get(from..)?;
+            if at == 0 && after.ends_with(tail) {
+                return Some(said.len());
+            }
+            let ends = |end: &usize| {
+                let rest = said.get(*end..).unwrap_or_default();
+                rest.is_empty() || rest.starts_with("\n\n")
+            };
+            after
+                .match_indices(tail)
+                .map(|(found, _)| from + found + tail.len())
+                .find(ends)
+        });
+        Some(around(said, at, end.unwrap_or(said.len())))
     }
 
     /// Whether the exchange in which the owner said `user`, and that has this
@@ -163,6 +191,43 @@ impl Message {
         !held.is_empty()
             && (self.text.contains(held) || (self.cut.is_some() && held.starts_with(self.start())))
     }
+}
+
+/// Where `message` begins in `said`, all the owner said in an exchange, when it's
+/// one of those that's made of; `cut`, `message` is only its start.
+fn place_of(message: &str, said: &str, cut: bool) -> Option<usize> {
+    if message.trim().is_empty() {
+        return None;
+    }
+    let stands = |at: &usize| {
+        let before = said.get(..*at).unwrap_or_default();
+        let after = said.get(at + message.len()..).unwrap_or_default();
+        (before.is_empty() || before.ends_with("\n\n"))
+            && (cut || after.is_empty() || after.starts_with("\n\n"))
+    };
+    said.match_indices(message).map(|(at, _)| at).find(stands)
+}
+
+/// What `said` says around what stands from `at` to `end`, as messages stand in
+/// it: with an empty line between.
+fn around(said: &str, at: usize, end: usize) -> String {
+    let before = said.get(..at).unwrap_or_default();
+    let before = before.strip_suffix("\n\n").unwrap_or(before);
+    let after = said.get(end..).unwrap_or_default();
+    let after = after.strip_prefix("\n\n").unwrap_or(after);
+    let between = if before.is_empty() || after.is_empty() {
+        ""
+    } else {
+        "\n\n"
+    };
+    format!("{before}{between}{after}")
+}
+
+/// What else is said in `said`, all the owner said in an exchange, when
+/// `message` is in it ([`Message::out_of`]).
+pub(crate) fn without(said: &str, message: &str) -> Option<String> {
+    let at = place_of(message, said, false)?;
+    Some(around(said, at, at + message.len()))
 }
 
 /// `held`, words held as somebody else's, without what stands for the rest of
@@ -201,6 +266,8 @@ pub struct New<'t> {
     pub to: Option<&'t str>,
     /// Whether its words may be somebody else's.
     pub marked: bool,
+    /// Whether it was said in a call.
+    pub spoken: bool,
     /// Where its middle was left out of `text`.
     pub cut: Option<usize>,
     /// What's kept of it.
@@ -399,7 +466,7 @@ impl<'k> Said<'k> {
         // Before the message: one kept is always in a conversation counted.
         if counted.is_none() {
             open.talk = Some(talk);
-            ConversationStore::drop_deleted(&own, &mut open)?;
+            its.drop_deleted(&own, &mut open)?;
             its.write_open(&own, &open)?;
         }
         let message = |id| Message {
@@ -410,6 +477,7 @@ impl<'k> Said<'k> {
             apart: new.apart,
             to: new.to.unwrap_or_default().to_owned(),
             marked: new.marked,
+            spoken: new.spoken,
             cut: new.cut,
             text: new.text.to_owned(),
         };
@@ -802,16 +870,19 @@ impl<'k> Said<'k> {
             let left = chat.left_behind(&own);
             [
                 left.and_then(|names| ConversationStore::remove_all(&own, names)),
-                ConversationStore::forget_aside_from(&own, Some(0), 0).map(drop),
+                chat.forget_aside_from(&own, Some(0), 0).map(drop),
                 ConversationStore::forget_held(&own, &|_| true),
             ]
             .into_iter()
             .fold(Ok(()), Result::and)
         };
-        chats
+        let cleared = chats
             .iter()
             .map(clear)
-            .fold(self.clear_pages(&vault), Result::and)?;
+            .fold(self.clear_pages(&vault), Result::and);
+        // Also when some wouldn't go: no run is given it from now on.
+        self.0.on_the_stream(AppStream::unsay_all);
+        cleared?;
         chats
             .iter()
             .try_for_each(|chat| ConversationStore::end_going(&chat.vault()?))
@@ -984,6 +1055,8 @@ impl<'k> Said<'k> {
             // Left empty, it stays: one missing is one that was lost.
             ConversationStore::write(vault, &page_name(*number), Self::encoded(&page)?)?;
             gone.messages += before - page.said.len();
+            let of_page = went.iter().filter(|gone| gone.id / NUMBERS == *number);
+            self.0.on_the_stream(|stream| stream.unsay(of_page));
         }
         Ok(gone)
     }
@@ -1280,6 +1353,7 @@ impl ConversationStore<'_> {
         ConversationStore {
             root: self.root,
             keys: self.keys,
+            vault: self.vault,
             aside: self.aside && side.is_none(),
             side,
         }
@@ -1327,7 +1401,7 @@ impl ConversationStore<'_> {
                 |message: &Message| message.chat == chat && message.conversation == ended;
             gone = said.forget_found(ahead.found_of(ended), &mut of_it, None)?;
             let first = last.next.saturating_sub(last.kept);
-            let left = Self::forget_aside_from(vault, talk.from, first)?;
+            let left = self.forget_aside_from(vault, talk.from, first)?;
             // Those kept of the one before may be of it too, then.
             gone.maybe = left || (talk.from.is_none() && ended > 0);
             talk.gone = Some(ended);

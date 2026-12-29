@@ -26,6 +26,11 @@ const WAITING: usize = 90 * crate::speech_wire::SECOND;
 /// is heard in the next.
 const WORDS: usize = hatchling_channel::MAX_INGRESS_TEXT_BYTES;
 
+/// Who a message said in a call is from, as the local hub has it: the owner, by
+/// what a speech program made of what it heard. The broker writes it, for no
+/// other message.
+pub const SENDER: &str = "call";
+
 /// What ends the call when it's all that was said. It's no message then.
 const GOODBYES: [&str; 4] = ["end the call", "end this call", "end call", "hang up"];
 

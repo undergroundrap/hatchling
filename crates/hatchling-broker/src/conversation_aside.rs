@@ -190,6 +190,15 @@ enum Listed {
     Corrupt(String),
 }
 
+/// The exchange with these `sides`: none when one can't be read.
+fn exchange(sides: [Option<String>; 2]) -> Option<ChatExchange> {
+    let [user, assistant] = sides;
+    Some(ChatExchange {
+        user: user?,
+        assistant: assistant?,
+    })
+}
+
 impl ConversationStore<'_> {
     /// The entry names of aside slot `at`'s sides.
     fn aside_sides(at: u64) -> [String; 2] {
@@ -586,19 +595,22 @@ impl ConversationStore<'_> {
     ///
     /// Why it can't: the store's failure.
     pub(super) fn forget_aside_from(
+        &self,
         vault: &Entries<'_>,
         from: Option<u64>,
         open: u64,
     ) -> Result<bool, String> {
         let first = from.unwrap_or(open);
-        Self::let_go_aside(vault, |held| held.number >= first)?;
+        self.let_go_aside(vault, |held| held.number >= first)?;
         let left = !Self::aside_or_over(vault)?.held.is_empty();
         Ok(left && from.is_none())
     }
 
     /// Lets go of the exchanges set aside that `goes` says so of. One that won't
-    /// go stays named, and keeps no other.
+    /// go stays named, and keeps no other. What was answered in those that went
+    /// goes from the app's stream too.
     pub(super) fn let_go_aside(
+        &self,
         vault: &Entries<'_>,
         goes: impl Fn(&Held) -> bool,
     ) -> Result<(), String> {
@@ -607,14 +619,17 @@ impl ConversationStore<'_> {
         // that don't read, and those are skipped.
         let mut done = Ok(());
         let mut went = BTreeSet::new();
+        let mut unsaid = Vec::new();
         aside.held.retain(|held| {
             if !goes(held) {
                 return true;
             }
+            let sides = Self::read_both(vault, &Self::aside_sides(held.at()));
             let gone = Self::clear_aside(vault, held.at());
             let stays = gone.is_err();
             if !stays {
                 went.insert(held.number);
+                unsaid.extend(exchange(sides));
             }
             if done.is_ok() {
                 done = gone;
@@ -625,7 +640,22 @@ impl ConversationStore<'_> {
             aside.waiting.retain(|number| !went.contains(number));
             Self::write_aside(vault, &aside)?;
         }
+        self.on_the_stream(|stream| stream.unanswer(self.chat(), &unsaid));
         done
+    }
+
+    /// The exchanges of the open conversation, those set aside among them, as
+    /// far as they can be read: what's to go with it when the owner deletes it.
+    pub(super) fn of_the_open(&self, vault: &Entries<'_>) -> Vec<ChatExchange> {
+        let there = self.exchanges(vault, true).map_or_else(
+            |error| {
+                tracing::warn!(%error, "what was said in the conversation that's deleted can't be told: an app may be sent it again until Hatchling restarts");
+                Vec::new()
+            },
+            |there| there.each,
+        );
+        let open = there.into_iter().filter(|kept| kept.is_open);
+        open.filter_map(|kept| exchange(kept.sides)).collect()
     }
 
     /// The exchanges the conversation holds or that are set aside: with `all`
@@ -707,7 +737,7 @@ impl ConversationStore<'_> {
         // Noted first: one set aside that then won't go isn't read either.
         let passed = self.pass_over(vault, goes);
         // Tried though it couldn't be: one that went needs no note.
-        let aside = Self::let_go_aside(vault, |held| {
+        let aside = self.let_go_aside(vault, |held| {
             Self::goes_with(vault, &Self::aside_sides(held.at()), goes)
         });
         passed.and(aside)

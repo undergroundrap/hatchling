@@ -141,10 +141,13 @@ enum Beside<'a> {
 /// What the owner is told of `item` at `now`, kept with `beside` it.
 fn text(item: &MemoryItem, beside: Beside<'_>, now: Timestamp) -> String {
     let day = |item| said_at(item).map(|at| hatchling_scheduler::clock::day(at, now));
-    let said = day(item).map_or_else(
-        || String::from("you said so in the chat"),
-        |day| format!("you said so on {day}"),
-    );
+    let in_call = item.record.as_ref().is_some_and(|record| record.in_call);
+    let said = match (day(item), in_call) {
+        (Some(day), false) => format!("you said so on {day}"),
+        (Some(day), true) => format!("you said so in a call on {day}"),
+        (None, false) => String::from("you said so in the chat"),
+        (None, true) => String::from("you said so in a call"),
+    };
     let mut text = format!("From now on: {} ({said}).", quoted(&item.content));
     let (other, taken) = match beside {
         Beside::Nothing => return text,
