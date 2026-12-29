@@ -256,12 +256,12 @@ fn blocked(today: &Lists, then: &Lists, said: &mut Vec<String>) -> Option<Listed
                     "Every site you've blocked since the backup is still blocked.",
                 ));
             }
-            let lifted = then
+            let unblocked = then
                 .keys()
                 .filter(|host| !site_blocks::covers(today, host))
                 .count();
             let (listed, left) = site_blocks::beside(today.clone(), then.clone());
-            if lifted > left {
+            if unblocked > left {
                 said.push(String::from(
                     "A site you'd blocked then and don't block today is blocked again: unblock it in Permissions, under Websites.",
                 ));
