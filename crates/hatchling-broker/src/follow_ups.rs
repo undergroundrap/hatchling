@@ -352,6 +352,31 @@ mod tests {
         assert!(!flights.was_spoken("cell-a", "heard"));
     }
 
+    /// The broker's own tells a message typed from one said in a call: a
+    /// typed one is never taken for a spoken one.
+    #[test]
+    fn the_brokers_own_tells_typed_from_spoken() {
+        let hub = hub();
+        let cell = "follow-ups-typed-or-spoken";
+        began(cell, &hub, hub.conversation());
+        send(&hub, "typed");
+        assert_eq!(more(cell), ["typed"]);
+        assert!(!was_spoken(cell, "typed"));
+        assert!(!took_spoken(cell));
+        let _ = hub.inject(Message {
+            sender: SenderId(String::from(crate::call::SENDER)),
+            channel: ChannelId::local(),
+            text: String::from("heard"),
+        });
+        assert_eq!(more(cell), ["heard"]);
+        assert!(was_spoken(cell, "heard"));
+        assert!(took_spoken(cell));
+        assert!(!was_spoken(cell, "typed"));
+        let _ = ended(cell);
+        assert!(!was_spoken(cell, "heard"));
+        assert!(!took_spoken(cell));
+    }
+
     /// What the owner wrote is in no debug form, so in no log: how many runs
     /// are in flight is.
     #[test]
