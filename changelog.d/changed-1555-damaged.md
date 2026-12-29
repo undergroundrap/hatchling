@@ -1,1 +1,0 @@
-- **A damaged record's log line names the record and where it's damaged, never what's in it** ([#1555](https://github.com/undergroundrap/hatchling/pull/1555)). For a record that doesn't read, such as a schedule or a page of the chat, Hatchling says which it is, the kind of damage, and the line and column.

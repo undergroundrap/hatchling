@@ -1,1 +1,0 @@
-- **`doctor` says what the check of the agent's replies looks for** ([#1555](https://github.com/undergroundrap/hatchling/pull/1555)). Its line on the output gate says first that your API keys and saved passwords are in the vault, which no cell can read. Replies are checked all the same for private keys and for what a cell was given or stored under an older version.
