@@ -900,6 +900,29 @@ fn the_agents_own_search_gives_what_it_answered_elsewhere() {
     assert!(!log.contains("Boat") && !log.contains("Kittiwake"));
 }
 
+/// What tells whose an answer is holds only messages of the chats a run may be
+/// given answers from: neither its own chat's nor, for a separate one, any.
+#[test]
+fn a_run_looks_only_at_the_chats_it_may_have_answers_from() {
+    let owner = Owner::new("answers-looks-at");
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    let mut trip = Chat::side(&owner, "Trip");
+    trip.has_memory(ChatMemory::Separate, &[]);
+    main.says("What rhymes with hull?", "Gull.");
+    boat.says(ASKS, SAYS);
+    let read = Said::of(&owner.config, &owner.key).unwrap().read().unwrap();
+    let can_tell = |chat: &Chat<'_>| {
+        let cell = chat.runs(ASKS_FOR_IT);
+        let talks = chat.run(&cell).talks(&read);
+        let store = chat.store();
+        let messages = read.messages.iter();
+        let told = messages.map(|message| store.answer_to(message, &talks).is_ok());
+        told.collect::<Vec<bool>>()
+    };
+    assert_eq!(can_tell(&main), [false, true]);
+    assert_eq!(can_tell(&trip), [false, false]);
+}
+
 /// Between a separate chat and the others none goes either way. Not when it
 /// may read what the owner wrote there: an answer may recite what those share.
 /// Once it shares again, what was said while it didn't has none.
