@@ -1314,6 +1314,7 @@ fn serve_session(
                     let found =
                         crate::said_search::with_said(config, key, asks, &op, &mut reads, recalled);
                     trail.looked_in(reads.found());
+                    trail.answered_in(reads.answered());
                     SessionResponse::Memory(found)
                 }
                 // A forget, of a memory this session was given: at the
@@ -4074,6 +4075,8 @@ mod gate_scope_tests {
                     output_tokens: 3,
                     thinking_off: 0,
                     said: 0,
+                    answers: 0,
+                    answered_in: Vec::new(),
                     looked_in: Vec::new(),
                     did: hatchling_core::run_record::Did::default(),
                     context_window: None,
@@ -4082,10 +4085,10 @@ mod gate_scope_tests {
                     model: None,
                     chat_id: None,
                     // No messages forwarded: all conversation (WO-056).
-                    context_parts: Some(ContextParts {
+                    context_parts: Some(Box::new(ContextParts {
                         conversation: 11,
                         ..Default::default()
-                    }),
+                    })),
                 })
             );
         }

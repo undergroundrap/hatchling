@@ -25,16 +25,21 @@
 //!   same thing.
 //! - **At most [`crate::said::MOST_SEARCHES`] searches a run,** counted
 //!   before anything is read: each opens every page.
+//! - **With one that was sent in another chat comes a piece of what was
+//!   answered there** (#1494), by rules of its own ([`crate::said_answers`]):
+//!   apart from what the owner wrote, and never among it.
 //! - **A marked one is held as a paste given now is** ([`crate::said::hold`]),
 //!   by its mark: the passage given, no more of it. The owner's own words
 //!   mark nothing.
 //! - **Ranked with the store unlocked,** and read a page at a time: the chat
-//!   doesn't wait on a search.
+//!   doesn't wait on a search. So all of it is looked at once more right before
+//!   it's given ([`crate::said_given`]).
 //!
 //! **No word of a message or of a search is in a log line here.**
 
 use hatchling_core::{
-    MAX_FRAME_BYTES, MemoryOp, MemoryResult, SaidFound, SaidHit, SaidState, SessionResponse,
+    MAX_FRAME_BYTES, MemoryOp, MemoryResult, SaidAnswer, SaidFound, SaidHit, SaidState,
+    SessionResponse,
 };
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::OpensStores;
@@ -42,8 +47,11 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::background_reads::Reader;
 use crate::chat_picks::Reads;
-use crate::conversation_store::said::{Message, Read, Said};
+use crate::conversation_store::said::{Message, Said};
 use crate::said::InRun;
+use crate::said_answers::{self, Run};
+use crate::said_finds::Finds;
+use crate::said_given::{self, Chosen};
 use crate::said_rank::{self, BEST, FOLLOWED, Hit};
 
 /// The most messages a search gives.
@@ -156,20 +164,25 @@ pub fn search(
             ..SaidFound::default()
         });
     }
+    let run = Run {
+        config,
+        keys,
+        cell: asks.cell,
+    };
     let read = store.read().and_then(|read| {
-        Ok(Read {
-            messages: store.still_wanted(those(config, keys, reads, read.messages))?,
-            ..read
-        })
+        let talks = run.talks(&read);
+        let finds = Finds::to_give(config, keys);
+        let messages = store.still_wanted(those(&finds, reads, read.messages))?;
+        Ok((messages, talks, read.unread))
     });
-    let read = match read {
+    let (messages, talks, unread) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(%error, "the owner's earlier messages couldn't be searched");
             return only(SaidState::Unreadable);
         }
     };
-    let (messages, held_back) = may_have(config, asks.cell, read.messages);
+    let (messages, held_back) = may_have(config, asks.cell, messages);
     let said: Vec<said_rank::Said<'_>> = messages
         .iter()
         .map(|message| said_rank::Said {
@@ -179,46 +192,65 @@ pub fn search(
         .collect();
     let hits = said_rank::find(&said, query);
     let (hits, unchecked) = without_secrets(config, keys, &store, asks.cell, &messages, hits);
+    let ranked = hits.iter().filter_map(|hit| messages.get(hit.at));
+    let answers = said_answers::look_up(run, &talks, ranked);
+    let _step = said_given::one_at_a_time();
+    // What's chosen counts in the run's own only once it's given.
+    let mut room =
+        crate::conversation_taint::said(asks.cell, |run| run.clone()).unwrap_or_default();
+    let mut chosen = within_bounds(&mut room, &messages, &hits, query);
+    // The messages have had room first.
+    answers.choose(&mut room, &mut chosen, query);
+    let hold = |words: &str| crate::said::hold(config, keys, asks.cell, words);
+    if let Err(error) = said_given::give(run, &talks, &mut chosen, hold) {
+        tracing::warn!(%error, "the owner's earlier messages couldn't be read again");
+        return only(SaidState::Unreadable);
+    }
+    let mut found = shown(run, now, &chosen, reads);
+    found.held_back = held_back;
+    found.unread = unread || unchecked || chosen.unread;
+    tracing::info!(
+        own = found.own.len(),
+        pasted = found.pasted.len(),
+        answered = found.answered.len(),
+        "a search was given messages of the owner's"
+    );
+    Some(found)
+}
+
+/// `chosen` as `run` is given it: the messages that may be somebody else's
+/// words apart, and the answers apart from them all. What it's of is noted in
+/// `reads`.
+fn shown(run: Run<'_>, now: Timestamp, chosen: &Chosen<'_>, reads: &mut Reads) -> SaidFound {
     let mut found = SaidFound {
-        held_back,
-        unread: read.unread || unchecked,
+        spent: chosen.spent,
+        more: chosen.more,
         ..SaidFound::default()
     };
-    // By what the list says now of the chats it reads too.
-    let again = |kept| those(config, keys, &Reads::now(config, keys), kept);
-    let hits = match still_there(&store, &messages, hits, again) {
-        Ok(hits) => hits,
-        Err(error) => {
-            tracing::warn!(%error, "the owner's earlier messages couldn't be read again");
-            return only(SaidState::Unreadable);
-        }
-    };
-    let given = within_bounds(asks.cell, &messages, &hits, query);
-    (found.spent, found.more) = (given.spent, given.more);
-    let here = crate::said::chat_of(config);
-    for (message, text) in given.passages {
+    let here = crate::said::chat_of(run.config);
+    for (message, text) in &chosen.passages {
         let hit = SaidHit {
             id: format!("{ID}{}", message.id),
             day: day_of(message.at, now),
             elsewhere: message.chat != here,
             from: reads.chat_of(message).map(str::to_owned),
-            text,
+            text: text.clone(),
         };
         reads.gave(message);
         if message.marked {
-            let shown = hit.text.trim_matches(said_rank::REST);
-            crate::said::hold(config, keys, asks.cell, shown);
             found.pasted.push(hit);
         } else {
             found.own.push(hit);
         }
     }
-    tracing::info!(
-        own = found.own.len(),
-        pasted = found.pasted.len(),
-        "a search was given messages of the owner's"
-    );
-    Some(found)
+    for piece in &chosen.pieces {
+        reads.gave_answer(piece.message);
+        found.answered.push(SaidAnswer {
+            to: format!("{ID}{}", piece.message.id),
+            text: piece.text.clone(),
+        });
+    }
+    found
 }
 
 /// Whether the owner's messages may be kept, as far as a run that isn't given
@@ -227,42 +259,11 @@ fn may_be_kept(scheduler: &crate::SchedulerConfig) -> bool {
     scheduler.subagent_depth > 0 || crate::said::keeps(&scheduler.owners())
 }
 
-/// Of `messages`, those the run `config` is of finds, by their chat (WO-082),
-/// and those of the chats it `reads`: the others are left out before anything
-/// is made of them.
-fn those(
-    config: &Config,
-    keys: &dyn OpensStores,
-    reads: &Reads,
-    mut messages: Vec<Message>,
-) -> Vec<Message> {
-    let finds = crate::said_finds::Finds::of(config, keys);
+/// Of `messages`, those a run `finds`, by their chat (WO-082), and those of the
+/// chats it `reads`: the others are left out before anything is made of them.
+pub(crate) fn those(finds: &Finds, reads: &Reads, mut messages: Vec<Message>) -> Vec<Message> {
     messages.retain(|message| finds.has(message) || reads.chat_of(message).is_some());
     messages
-}
-
-/// Those of `hits` whose messages are kept still, and are of `those` found:
-/// the store isn't locked while they're ranked, and the owner may have deleted
-/// one since, asked for all to go, or made a chat separate.
-///
-/// # Errors
-///
-/// Why that can't be told.
-fn still_there(
-    store: &Said<'_>,
-    messages: &[Message],
-    hits: Vec<Hit>,
-    those: impl Fn(Vec<Message>) -> Vec<Message>,
-) -> Result<Vec<Hit>, String> {
-    let had = |hit: &Hit| messages.get(hit.at);
-    let ids: Vec<u64> = hits
-        .iter()
-        .filter_map(had)
-        .map(|message| message.id)
-        .collect();
-    let there = store.still_wanted(those(store.get(&ids)?))?;
-    let is_there = |hit: &Hit| had(hit).is_some_and(|message| there.contains(message));
-    Ok(hits.into_iter().filter(is_there).collect())
 }
 
 /// Of `messages`, those the run in `cell` may be given and hasn't got, and
@@ -307,7 +308,7 @@ fn without_secrets(
         crate::said::holds_secret(config, keys, Some(cell), text)
     });
     if !checked.secret.is_empty() {
-        let finds = crate::said_finds::Finds::of(config, keys);
+        let finds = Finds::of(config, keys);
         let goes = |message: &Message| checked.secret.contains(&message.id) && finds.has(message);
         match store.forget(goes) {
             Ok(gone) => tracing::info!(
@@ -333,51 +334,59 @@ struct Checked {
     some_not: bool,
 }
 
-/// `hits`, checked with `holds`, which says whether a text holds a secret.
+/// Of each of `texts`, whether it holds no secret, as `holds` says of one that
+/// it does.
 ///
-/// They're checked as one text first, so a search is one line in the
-/// vault's access log: each by itself only when that holds one. A secret
-/// too short to be looked for inside a text is only found as all of one, so
-/// a message as short is checked by itself.
+/// They're checked as one text first, so that's one line in the vault's
+/// access log: each by itself only when that holds one. A secret too short to
+/// be looked for inside a text is only found as all of one, so a text as short
+/// is checked by itself.
+pub(crate) fn hold_none(
+    texts: &[&str],
+    holds: impl Fn(&str) -> Result<bool, String>,
+) -> Vec<Result<bool, String>> {
+    let short = |text: &str| text.len() < crate::held_check::MIN_SCAN_BYTES;
+    let long = texts.iter().copied().filter(|text| !short(text));
+    let together: Vec<&str> = long.collect();
+    let none = together.is_empty() || matches!(holds(&together.join("\n\n")), Ok(false));
+    let one = |text: &&str| {
+        if none && !short(text) {
+            return Ok(true);
+        }
+        holds(text).map(|holds| !holds)
+    };
+    texts.iter().map(one).collect()
+}
+
+/// `hits`, checked with `holds`, which says whether a text holds a secret
+/// ([`hold_none`]).
 fn checked(
     messages: &[Message],
     hits: Vec<Hit>,
     holds: impl Fn(&str) -> Result<bool, String>,
 ) -> Checked {
-    let short = |message: &Message| message.text.len() < crate::held_check::MIN_SCAN_BYTES;
-    let together: Vec<&str> = hits
-        .iter()
-        .filter_map(|hit| messages.get(hit.at))
-        .filter(|message| !short(message))
-        .map(|message| message.text.as_str())
+    let of: Vec<(Hit, &Message)> = hits
+        .into_iter()
+        .filter_map(|hit| messages.get(hit.at).map(|message| (hit, message)))
         .collect();
-    let none = together.is_empty() || matches!(holds(&together.join("\n\n")), Ok(false));
+    let texts: Vec<&str> = of
+        .iter()
+        .map(|(_, message)| message.text.as_str())
+        .collect();
     let mut unchecked = Vec::new();
     let mut secret = Vec::new();
-    let mut clean: Vec<Hit> = hits
-        .into_iter()
-        .filter(|hit| {
-            let Some(message) = messages.get(hit.at) else {
-                return false;
-            };
-            if none && !short(message) {
-                return true;
+    let mut clean = Vec::new();
+    for ((hit, message), holds_none) in of.into_iter().zip(hold_none(&texts, holds)) {
+        match holds_none {
+            Ok(true) => clean.push(hit),
+            Ok(false) => secret.push(message.id),
+            Err(error) => {
+                tracing::warn!(%error, "a message couldn't be checked for a secret, so it isn't given");
+                unchecked.push(hit.at);
             }
-            match holds(&message.text) {
-                Ok(false) => true,
-                Ok(true) => {
-                    secret.push(message.id);
-                    false
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "a message couldn't be checked for a secret, so it isn't given");
-                    unchecked.push(hit.at);
-                    false
-                }
-            }
-        })
-        .collect();
-    clean.retain(|hit| hit.newer.is_none_or(|newer| !unchecked.contains(&newer)));
+        }
+    }
+    clean.retain(|hit: &Hit| hit.newer.is_none_or(|newer| !unchecked.contains(&newer)));
     Checked {
         clean,
         secret,
@@ -385,22 +394,16 @@ fn checked(
     }
 }
 
-/// What a search gives of what it found.
-#[derive(Default)]
-struct Given<'m> {
-    /// The passages, each with its message, the newest first.
-    passages: Vec<(&'m Message, String)>,
-    /// Whether the run has no room for one more that was found.
-    spent: bool,
-    /// Whether the search hasn't.
-    more: bool,
-}
-
-/// The passages of `hits` that fit a search and the run in `cell`, the best
+/// The passages of `hits` that fit a search and the run's `room`, the best
 /// first. One that has a newer is given with it, or not at all.
-fn within_bounds<'m>(cell: &str, messages: &'m [Message], hits: &[Hit], query: &str) -> Given<'m> {
+fn within_bounds<'m>(
+    room: &mut InRun,
+    messages: &'m [Message],
+    hits: &[Hit],
+    query: &str,
+) -> Chosen<'m> {
     let mut left = MOST_A_SEARCH;
-    let mut given = Given::default();
+    let mut given = Chosen::default();
     let mut had: Vec<usize> = Vec::new();
     for hit in hits.iter().take(MOST_HITS) {
         // It, the one newer, and the one newer than that: a search follows
@@ -424,7 +427,7 @@ fn within_bounds<'m>(cell: &str, messages: &'m [Message], hits: &[Hit], query: &
             .iter()
             .map(|(message, text, _)| (message.id, text.as_str()))
             .collect();
-        if crate::conversation_taint::said(cell, |run| run.give(&passages)) != Some(true) {
+        if !room.give(&passages) {
             given.spent = true;
             continue;
         }

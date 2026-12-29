@@ -287,11 +287,16 @@ export const THINKING_OFF = 'Written with thinking off';
  * comes first (WO-053), and how many of the owner's earlier messages it was
  * given goes with the look in memory that found them (WO-081). Last is what
  * other chats it was given something from, by their names in `from` (#1494):
- * some of that is given as the run starts, before any tool.
+ * some of that is given as the run starts, before any tool. So is how many of
+ * its own answers in other chats it was given a piece of, and from which.
  */
-export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did, given = 0, from: readonly string[] = []): string {
+export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did, given = 0, from: readonly string[] = [], answers = 0, answeredIn: readonly string[] = []): string {
     const done = did === undefined ? '' : didWords(did);
-    const used = from.length === 0 ? usedLine(tools, thinkingOff > 0, given) : `${tools.length === 0 ? `Used no tools.${thinkingOff > 0 ? ` ${THINKING_OFF}.` : ''}` : `${usedLine(tools, thinkingOff > 0, given)}.`} Given something from ${inWords(from)}.`;
+    const also = [
+        ...(from.length === 0 ? [] : [`Given something from ${inWords(from)}.`]),
+        ...(answers === 0 ? [] : [`Given ${answers} of its earlier answers, from ${inWords(answeredIn)}.`]),
+    ].join(' ');
+    const used = also === '' ? usedLine(tools, thinkingOff > 0, given) : `${tools.length === 0 ? `Used no tools.${thinkingOff > 0 ? ` ${THINKING_OFF}.` : ''}` : `${usedLine(tools, thinkingOff > 0, given)}.`} ${also}`;
     return done === '' ? used : `Did: ${done}. ${used}`;
 }
 /** How many of the owner's earlier messages a run's searches gave it (WO-081), as part of the look in memory that found them; empty with none. */

@@ -1849,24 +1849,74 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// Holds `words` in the chat's open conversation, if `current` says, with
-    /// the store locked, that it's still that one.
+    /// the store locked, that it's still that one. Whether they weren't held
+    /// there already.
     ///
     /// # Errors
     ///
     /// Why they can't be held, which is so of more than an entry's parts
     /// hold.
-    pub fn hold_if(&self, current: impl FnOnce() -> bool, words: &str) -> Result<(), String> {
+    pub fn hold_if(&self, current: impl FnOnce() -> bool, words: &str) -> Result<bool, String> {
+        self.hold_for(current, words, false)
+    }
+
+    /// [`Self::hold_if`], with `by_run` of words a run was given: that one has
+    /// begun there is noted with them, in one write.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be held.
+    pub(crate) fn hold_for(
+        &self,
+        current: impl FnOnce() -> bool,
+        words: &str,
+        by_run: bool,
+    ) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if !current() {
-            return Ok(());
+            return Ok(false);
         }
         let vault = self.vault()?;
         let mut held: HeldWords = Self::read_whole(&vault, HELD_WORDS)?.unwrap_or_default();
         if held.words.iter().any(|kept| kept == words) {
-            return Ok(());
+            return Ok(false);
         }
         held.words.push(words.to_owned());
-        Self::write_json(&vault, HELD_WORDS, &held)
+        held.begun |= by_run;
+        Self::write_json(&vault, HELD_WORDS, &held)?;
+        Ok(true)
+    }
+
+    /// Lets go of `words`, held here for a run that wasn't given them after
+    /// all. So what's said there goes by nothing of theirs, and the
+    /// conversation doesn't count as one that read from outside for it. Logged
+    /// when they can't go.
+    pub(crate) fn unhold(&self, words: &[String]) {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.unhold_now(words);
+    }
+
+    /// [`Self::unhold`], the store locked.
+    fn unhold_now(&self, words: &[String]) {
+        if words.is_empty() {
+            return;
+        }
+        if let Err(error) = self.without_held(words) {
+            tracing::warn!(%error, "words held for a run that wasn't given them stay held until its conversation ends");
+        }
+    }
+
+    fn without_held(&self, words: &[String]) -> Result<(), String> {
+        let vault = self.vault()?;
+        let Some(mut held) = Self::read_whole::<HeldWords>(&vault, HELD_WORDS)? else {
+            return Ok(());
+        };
+        held.words.retain(|kept| !words.contains(kept));
+        if held.words.is_empty() {
+            Self::remove_side(&vault, HELD_WORDS)
+        } else {
+            Self::write_json(&vault, HELD_WORDS, &held)
+        }
     }
 
     /// [`Self::start_new_with`], if `may` says so with the store locked, before

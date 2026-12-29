@@ -93,6 +93,9 @@ pub struct Trail {
     /// How many of the owner's earlier messages its searches gave it
     /// (WO-081).
     said: u32,
+    /// How many pieces of answers they gave it (#1494), and of which chats.
+    answers: u32,
+    answered_in: std::collections::BTreeSet<String>,
     /// The other chats its own reads that it was given something of (#1494),
     /// by their ids: this log isn't sealed, so not by what they're called.
     looked_in: std::collections::BTreeSet<String>,
@@ -164,6 +167,8 @@ impl Trail {
             thought: false,
             thinking_off: 0,
             said: 0,
+            answers: 0,
+            answered_in: std::collections::BTreeSet::new(),
             looked_in: std::collections::BTreeSet::new(),
             did: hatchling_core::run_record::Did::default(),
             peak_input_tokens: 0,
@@ -743,7 +748,8 @@ impl Trail {
 
     /// Notes the skills `response` tells the session of (WO-069), by name,
     /// each once, at most [`crate::conversation_taint::MAX_TOLD`], and how
-    /// many of the owner's earlier messages it gives (WO-081): never which.
+    /// many of the owner's earlier messages it gives (WO-081), and of the
+    /// answers to them (#1494): never which.
     pub fn told(&mut self, response: &SessionResponse) {
         if let SessionResponse::Memory(MemoryResult::Recalled {
             said: Some(found), ..
@@ -753,6 +759,8 @@ impl Trail {
             self.said = self
                 .said
                 .saturating_add(u32::try_from(given).unwrap_or(u32::MAX));
+            let answers = u32::try_from(found.answered.len()).unwrap_or(u32::MAX);
+            self.answers = self.answers.saturating_add(answers);
         }
         let SessionResponse::Skill(SkillResult::Listed { skills, .. }) = response else {
             return;
@@ -771,6 +779,12 @@ impl Trail {
     /// ([`crate::chat_picks::Reads::found`]).
     pub fn looked_in(&mut self, chats: &std::collections::BTreeSet<String>) {
         self.looked_in.extend(chats.iter().cloned());
+    }
+
+    /// Notes that it was given pieces of answers of `chats`, each as the setting
+    /// names it ([`crate::chat_picks::Reads::answered`]).
+    pub fn answered_in(&mut self, chats: &std::collections::BTreeSet<String>) {
+        self.answered_in.extend(chats.iter().cloned());
     }
 
     /// Notes a use of `tool`, the tool a request used ([`tool_of`]), if
@@ -857,13 +871,15 @@ impl Trail {
                 output_tokens: self.output_tokens,
                 thinking_off: self.thinking_off,
                 said: self.said,
+                answers: self.answers,
+                answered_in: self.answered_in.iter().cloned().collect(),
                 did: self.did,
                 context_window: self.context_window,
                 model_on_cpu: self.model_on_cpu,
                 memory_low: self.memory_low,
                 model: self.model.as_ref().map(|(_, name)| name.clone()),
                 chat_id: self.chat_id.clone(),
-                context_parts: self.peak_parts,
+                context_parts: self.peak_parts.map(Box::new),
                 looked_in: self.looked_in.iter().cloned().collect(),
             },
         )
@@ -1469,14 +1485,18 @@ mod tests {
         })));
         trail.told(&recalled(Some(hatchling_core::SaidFound {
             own: vec![hit("said/1")],
+            answered: vec![hatchling_core::SaidAnswer {
+                to: String::from("said/1"),
+                text: String::from("Quillmere"),
+            }],
             ..hatchling_core::SaidFound::default()
         })));
         trail.model_call(Some(10), Some(1));
         let summary = trail.summary();
-        let Some(SubagentEvent::RunSummary { said, .. }) = &summary else {
+        let Some(SubagentEvent::RunSummary { said, answers, .. }) = &summary else {
             unreachable!("no summary");
         };
-        assert_eq!(*said, 4);
+        assert_eq!((*said, *answers), (4, 1));
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("Quillmere") && !json.contains("said/"));
     }
@@ -2603,6 +2623,8 @@ mod tests {
                 model: None,
                 chat_id: None,
                 context_parts: None,
+                answers: 0,
+                answered_in: Vec::new(),
                 looked_in: Vec::new(),
             })
         );
@@ -2830,6 +2852,8 @@ mod tests {
                 model: None,
                 chat_id: None,
                 context_parts: None,
+                answers: 0,
+                answered_in: Vec::new(),
                 looked_in: Vec::new(),
             })
         );
@@ -2979,10 +3003,10 @@ mod tests {
         trail.count(&request(&smaller), &reply(2000), 3);
         assert_eq!(
             parts(&trail).0,
-            Some(hatchling_core::subagent::ContextParts {
+            Some(Box::new(hatchling_core::subagent::ContextParts {
                 conversation: 2000,
                 ..hatchling_core::subagent::ContextParts::default()
-            })
+            }))
         );
         // One in another API's shape is split by its own: here a Messages
         // call, whose system prompt isn't one of its messages (WO-066).

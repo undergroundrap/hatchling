@@ -241,8 +241,9 @@ export class ChatBook {
     trail(event: ActivityEvent): void {
         if (event.event !== 'run_summary')
             return;
-        const from = (event.looked_in ?? []).map(appChat);
-        this.#trails.set(event.cell_id, { threadId: event.event_id, line: called => trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said, from.map(called)) });
+        const named = (chats: readonly string[] = []): string[] => chats.map(appChat);
+        const [from, answeredIn] = [named(event.looked_in), named(event.answered_in)];
+        this.#trails.set(event.cell_id, { threadId: event.event_id, line: called => trailLine(event.tools, event.thinking_off ?? 0, event.did, event.said, from.map(called), event.answers, answeredIn.map(called)) });
         this.#isAnswer.set(event.cell_id, event.chat);
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */

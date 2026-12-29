@@ -177,6 +177,7 @@ fn judging_curated(
             curated_before,
             read_before: None,
             described: &[],
+            holds_others: false,
             ideas: Some(&NO_IDEAS),
             before: crate::memory_loop::Before::default(),
             wishes: &NO_WISHES,

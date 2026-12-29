@@ -347,6 +347,10 @@ pub struct Facts<'a> {
     /// words, which runs are told as they start, and their answers may
     /// repeat.
     pub described: &'a [String],
+    /// Whether words that aren't the owner's own are held in the conversation
+    /// open now ([`crate::said::hold`]): what a search gave a run there may be
+    /// in its answers in other words, and no exchange says so (#1494).
+    pub holds_others: bool,
     /// The words of the agent's ideas, which the owner sends as their own by
     /// starting one (#1458). None when they can't be read: then what's found
     /// waits.
@@ -1145,7 +1149,7 @@ fn judge_keep(
         return (Verdict::Drop(Dropped::Unsupported), None);
     }
     let checked = crate::memory_proposal::check(asked, facts.now);
-    let proposal = match proposal_of(checked, facts) {
+    let mut proposal = match proposal_of(checked, facts) {
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
@@ -1157,6 +1161,14 @@ fn judge_keep(
         .flatten()
         .any(|reason| !supports(&quoted, reason))
         && beside();
+    // Of a search's nothing is seen here, and most memories have nothing to do
+    // with it: the reasons the owner didn't give go, and what they said is
+    // kept.
+    if facts.holds_others && !reasons_pasted {
+        for reason in [&mut proposal.why, &mut proposal.how_to_apply] {
+            *reason = reason.take().filter(|reason| supports(&quoted, reason));
+        }
+    }
     // A memory that says it, word for word or in other words (#851).
     if facts.given.memories.values().any(|(_, item)| {
         item.content.trim() == proposal.content || says_already(&item.content, &proposal.content)

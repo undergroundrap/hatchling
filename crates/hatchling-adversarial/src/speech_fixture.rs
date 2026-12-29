@@ -71,11 +71,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         if soon {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            wait(std::time::Duration::from_millis(500));
             return ExitCode::from(3);
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Waits for `long`. A speech cell may not sleep: its call would be refused, and
+/// this would end at once. Parked, it waits as a lock does.
+fn wait(long: std::time::Duration) {
+    let began = std::time::Instant::now();
+    while let Some(left) = long.checked_sub(began.elapsed()) {
+        if left.is_zero() {
+            break;
+        }
+        std::thread::park_timeout(left);
+    }
 }
 
 /// Says each piece of an answer from `from`, as the sound it isn't, to `to`.
