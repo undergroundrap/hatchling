@@ -1044,6 +1044,64 @@ fn a_yes_that_cant_be_checked_goes_on_waiting() {
     assert_eq!(chat.kept().len(), 1);
 }
 
+/// Only a yes to a memory that still waits has to wait for the vault: one to a
+/// memory they turned down isn't held up, though another waits beside it.
+#[test]
+fn a_yes_waits_only_for_a_memory_that_does() {
+    let chat = Chat::new("yes-of-another");
+    let (config, key) = (&chat.config, chat.key);
+    let cell = chat.gives("a", "I have a cat feeder.", (true, false), &[]);
+    for words in ["The owner has a cat feeder.", "The owner has a dog flap."] {
+        let became = Became::of(chat.proposes(&cell, &Asked::about_owner(words)));
+        assert_eq!(became, Became::Waits);
+    }
+    let items = crate::review_queue::list(&config.scheduler, key).unwrap();
+    let ids: Vec<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
+    let _ = std::fs::remove_dir_all(&config.vault.root);
+    std::fs::write(&config.vault.root, b"").unwrap();
+    let waits = || ids.iter().map(|id| super::yes_must_wait(config, key, id));
+    assert_eq!(waits().collect::<Vec<_>>(), [true, true]);
+    for (at, left) in [(0, [false, true]), (1, [false, false])] {
+        let id = ids.get(at).unwrap();
+        let _ = crate::review_queue::decide(&config.scheduler, key, id, false, Timestamp::now())
+            .unwrap();
+        assert_eq!(waits().collect::<Vec<_>>(), left);
+    }
+}
+
+/// With no key to open the vault, what's asked to be remembered is kept only
+/// when nothing is in there: whether it holds a secret can't be told else.
+#[test]
+fn with_no_key_only_an_empty_vault_holds_nothing_back() {
+    let chat = Chat::new("held-no-key");
+    let proposal =
+        crate::memory_proposal::check_owners("The owner has a cat feeder.", MemoryKind::Owner)
+            .unwrap();
+    let from = ProposedIn::default();
+    let held = || super::held_back((&chat.config, None), &proposal, &from, None);
+    assert!(held().is_none(), "nothing is in the vault");
+    saves_secret(&chat);
+    let told = held().map(Became::of);
+    assert_eq!(
+        told,
+        Some(Became::Told(String::from(super::SECRET_UNKNOWN)))
+    );
+}
+
+/// A yes stands until it was acted on, and one to something else goes on
+/// standing.
+#[test]
+fn a_yes_stands_until_its_acted_on() {
+    let yeses = crate::memory_yes::Yeses::new();
+    let words = "The owner has a cat feeder.";
+    yeses.given("one", None, words);
+    yeses.given("two", None, words);
+    assert!(yeses.stands("one", words) && yeses.stands("two", words));
+    yeses.over("one");
+    assert!(!yeses.stands("one", words), "it was acted on");
+    assert!(yeses.stands("two", words));
+}
+
 /// What the owner has forgotten since their yes to it isn't kept by that yes, on
 /// the Memory page or on a card, and they're told so. A yes to something else
 /// stands.

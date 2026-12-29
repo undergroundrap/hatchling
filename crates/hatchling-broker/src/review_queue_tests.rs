@@ -219,9 +219,14 @@ fn a_full_queue_lets_only_a_decided_item_go() {
         propose(&scheduler, &key, &proposal("one more", &cited), at(T0)).unwrap(),
         Proposed::Full
     );
+    // The same is told before it's proposed.
+    let turned = |change: &str| turned_down(&scheduler, &key, &proposal(change, &cited)).unwrap();
+    assert_eq!(turned("one more"), Some(Proposed::Full));
+    assert!(matches!(turned(""), Some(Proposed::Refused(_))));
     // Decide the second-oldest: it, not the oldest waiting one, gives way.
     let second = ids.get(1).unwrap();
     let _ = decide(&scheduler, &key, second, false, at(T0)).unwrap();
+    assert_eq!(turned("one more"), None);
     let newest = queued(propose(&scheduler, &key, &proposal("one more", &cited), at(T0)).unwrap());
     let kept = list(&scheduler, &key).unwrap();
     assert_eq!(kept.len(), MAX_ITEMS);
