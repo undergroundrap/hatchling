@@ -375,6 +375,17 @@ class CallTests(unittest.TestCase):
             self.drawn(12)
             self.assertEqual(self.page.evaluate('() => window.__reads'), 0, quiet)
 
+    def test_a_light_goes_round_while_the_agent_thinks_and_the_call_says_for_how_long(self):
+        self.page.evaluate('''() => { const { state } = window.__app; state.threads.unshift({ ...state.threads[0], id: 'now', chatId: 'main', state: 'running', statusTitle: 'Thinking', startedAt: new Date(Date.now() - 65000).toISOString() }); }''')
+        self.told(phase='working')
+        said = self.page.locator('.call-words').inner_text()
+        self.assertRegex(said, r'^Thinking · 1 min \d+ s\s+You can keep talking\.$')
+        comet = "() => { const seen = getComputedStyle(document.querySelector('.call-ring-comet')); return [seen.display, seen.stroke]; }"
+        self.assertEqual(self.page.evaluate(comet), ['inline', 'none'])
+        self.told(phase='listening')
+        self.assertEqual(self.page.evaluate(comet)[0], 'none')
+        self.assertEqual(self.page.locator('.call-doing').count(), 0)
+
     def test_the_ring_fills_as_the_call_gets_ready(self):
         full = "() => { const done = getComputedStyle(document.querySelector('.call-ring-done')); return done.display === 'none' ? null : parseFloat(done.strokeDasharray); }"
         for gone, least, most in ((0, 0, 20), (10000, 50, 75), (60000, 114, 114)):

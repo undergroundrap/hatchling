@@ -8,6 +8,7 @@ import { avatarSource, floatingAgent, offersAgent } from '../context/presence.js
 import { callRing, endRing } from './call-ring.js';
 import { homeChat, isSideChat, onlyInMain } from './side-chats.js';
 import { h } from '../../components/dom.js';
+import { elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
 import { iconButton } from '../../components/ui.js';
 const DOING: Readonly<Record<CallPhase, string>> = {
@@ -15,14 +16,14 @@ const DOING: Readonly<Record<CallPhase, string>> = {
     starting: 'Starting the call…',
     getting_ready: 'You can talk already.',
     listening: 'Listening. Just talk.',
-    working: 'Working on it. You can keep talking.',
+    working: 'You can keep talking.',
     speaking: 'Speaking. It isn’t listening until it’s done.',
 };
 /** Where it would say to talk, to an owner who's muted. */
 const MUTED: Readonly<Partial<Record<CallPhase, string>>> = {
     getting_ready: 'You’re muted.',
     listening: 'You’re muted.',
-    working: 'Working on it. You’re muted.',
+    working: 'You’re muted.',
     speaking: 'Speaking. You’re muted.',
 };
 type OnCall = Extract<CallView, {
@@ -34,6 +35,13 @@ function readyIn({ phase, ready }: OnCall): string {
         return '';
     const usual = ready?.usual ?? null;
     return usual === null ? 'Getting ready. This can take a minute. ' : `Getting ready: about ${Math.max(5, 5 * Math.round(usual / 5000))} seconds, as last time. `;
+}
+/** What the agent is doing for the owner, as its chat says it, and for how long already. */
+function atWork(ctx: AppContext): HTMLElement {
+    if (ctx.usage?.isAsking('main') === true)
+        return h('span', { class: 'call-doing is-asking' }, 'It waits for your answer, on the screen. ');
+    const running = ctx.state.threads.find(thread => thread.state === 'running' && thread.chatId === 'main');
+    return h('span', { class: 'call-doing' }, h('span', { class: 'working-label' }, running?.statusTitle ?? 'Working on it'), ' ', running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor('main')) : null, ' ');
 }
 /** Where the keyboard goes from what goes away as it's used: never to a button, or the next press of the same key would use that. */
 const NEXT = 'call-note main artifact-dock-title';
@@ -106,6 +114,6 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     const hush = view.phase === 'speaking' ? leadsOn(iconButton('stop', 'Stop speaking', () => port.hush(), 'call-control'), 'call-hush') : null;
     const end = leadsOn(iconButton('phone', 'End call', () => port.end(), 'call-control'), 'call-end');
     // Only the words scroll. Other words not sent start at their top again.
-    const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, h('span', { role: 'status' }, doing, unsent, quiet)), 'call-words');
-    return note('call-on', callRing(ctx, port, view, picture(ctx), isHeld), h('div', { class: 'call-controls' }, mute, hush, end), words);
+    const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, h('span', { role: 'status' }, view.phase === 'working' ? atWork(ctx) : null, doing, unsent, quiet)), 'call-words');
+    return note('call-on', callRing(ctx, port, view, picture(ctx), { isHeld, isAsking: ctx.usage?.isAsking('main') === true }), h('div', { class: 'call-controls' }, mute, hush, end), words);
 }

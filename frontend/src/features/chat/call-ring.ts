@@ -41,11 +41,28 @@ export function filled(passed: number, usual: number): number {
     return Math.round(Math.max(0, Math.min(1, passed / usual)) * NEARLY * 10) / 10;
 }
 const SVG = 'http://www.w3.org/2000/svg';
-/** Three circles, the first two one inside the other, the last filled as the call gets ready: call.css draws them as each state has them. */
+/** The dots of the comet that goes round while the agent works, and how far apart they are, in degrees. */
+const DOTS = 14;
+const APART = 14;
+/** A comet at the top of the ring, its tail behind it as the ring turns: each dot is smaller and fainter than the one before. */
+function comet(): SVGGElement {
+    const tail = document.createElementNS(SVG, 'g');
+    tail.setAttribute('class', 'call-ring-comet');
+    for (let dot = 0; dot < DOTS; dot++) {
+        const [angle, left] = [-dot * APART * Math.PI / 180, 1 - dot / DOTS];
+        const circle = document.createElementNS(SVG, 'circle');
+        for (const [name, value] of Object.entries({ cx: (60 + 56.5 * Math.sin(angle)).toFixed(2), cy: (60 - 56.5 * Math.cos(angle)).toFixed(2), r: (1.2 + 4.3 * left).toFixed(2), opacity: (left * left).toFixed(3) }))
+            circle.setAttribute(name, value);
+        tail.append(circle);
+    }
+    return tail;
+}
+/** Three circles, the first two one inside the other, the last filled as the call gets ready, and the comet: call.css draws them as each state has them. */
 function circles(): SVGSVGElement {
     const svg = document.createElementNS(SVG, 'svg');
     for (const [name, value] of Object.entries({ viewBox: '0 0 120 120', class: 'call-ring-line', 'aria-hidden': 'true', focusable: 'false' }))
         svg.setAttribute(name, value);
+    svg.append(comet());
     for (const [part, r] of [['outer', '56.5'], ['inner', '50.5'], ['done', '56.5']] as const) {
         const circle = document.createElementNS(SVG, 'circle');
         for (const [name, value] of Object.entries({ class: `call-ring-${part}`, cx: '60', cy: '60', r, pathLength: '120' }))
@@ -53,6 +70,11 @@ function circles(): SVGSVGElement {
         svg.append(circle);
     }
     return svg;
+}
+/** What the call waits for the owner with: what they say isn't let through while `isHeld`, and while `isAsking` the agent's work goes on once they've answered. */
+export interface Waits {
+    readonly isHeld: boolean;
+    readonly isAsking: boolean;
 }
 /** What moves of one call's ring: the same elements in every redraw, so a redraw never restarts it. */
 class CallRing {
@@ -68,6 +90,8 @@ class CallRing {
     #state: RingState = 'asking';
     /** Whether silence goes to Hatchling instead of what the microphone hears. */
     #isUnheard = false;
+    /** Whether the agent waits for the owner's answer, and so for now doesn't work. */
+    #isAsking = false;
     /** The frame asked for next, while the halo follows a sound. */
     #frame: number | undefined;
     #last: number | undefined;
@@ -79,15 +103,18 @@ class CallRing {
         document.addEventListener('visibilitychange', this.#move);
         this.#reduced.addEventListener('change', this.#move);
     }
-    draw(view: OnCall, picture: HTMLElement, isHeld: boolean): HTMLElement {
+    draw(view: OnCall, picture: HTMLElement, { isHeld, isAsking }: Waits): HTMLElement {
         this.#state = ringOf(view);
         this.#isUnheard = (view.muted || isHeld) && this.#state !== 'speaking';
+        this.#isAsking = isAsking;
         this.#ready = this.#state === 'starting' ? view.ready : undefined;
         this.#fill();
         this.#move();
         const ring = h('div', { class: 'call-ring', 'data-state': this.#state }, this.#halo, this.#line, picture);
         if (this.#isTimed())
             ring.setAttribute('data-timed', '');
+        if (this.#state === 'working' && isAsking)
+            ring.setAttribute('data-asks', '');
         if (view.muted)
             ring.append(h('span', { class: 'call-muted-mark', 'aria-hidden': 'true' }, icon('mic', 16)));
         return ring;
@@ -116,7 +143,7 @@ class CallRing {
     /** Moves what's happening, where it's seen and wanted, and nothing else. */
     readonly #move = (): void => {
         const isMoving = !document.hidden && !this.#reduced.matches;
-        if (!isMoving || !(this.#state === 'working' || (this.#state === 'starting' && !this.#isTimed())))
+        if (!isMoving || !((this.#state === 'working' && !this.#isAsking) || (this.#state === 'starting' && !this.#isTimed())))
             this.#turn.cancel();
         else if (this.#turn.playState !== 'running')
             this.#turn.play();
@@ -157,11 +184,11 @@ class CallRing {
     }
 }
 const rings = new WeakMap<AppContext, CallRing>();
-/** `picture` in the ring of the call that's on. While `isHeld`, what the owner says isn't let through, and the ring doesn't look as if it were. */
-export function callRing(ctx: AppContext, port: CallPort, view: OnCall, picture: HTMLElement, isHeld: boolean): HTMLElement {
+/** `picture` in the ring of the call that's on, which doesn't look as if the owner were heard, or the agent at work, while it `waits`. */
+export function callRing(ctx: AppContext, port: CallPort, view: OnCall, picture: HTMLElement, waits: Waits): HTMLElement {
     const ring = rings.get(ctx) ?? new CallRing(port);
     rings.set(ctx, ring);
-    return ring.draw(view, picture, isHeld);
+    return ring.draw(view, picture, waits);
 }
 /** The call is over: nothing is measured or moves any more. */
 export function endRing(ctx: AppContext): void {

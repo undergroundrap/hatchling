@@ -193,6 +193,45 @@ test('the halo follows the sound: soon up, slower down, no further than it may, 
         assert.equal(one.renders, 0, 'the page isn’t redrawn for it');
     }
 });
+test('while the agent works its step is said as in the chat, with how long it takes, and its question to the owner stands still', t => {
+    // The clock's own timer would keep this file from ending.
+    t.mock.method(globalThis, 'setInterval', () => 0);
+    let asks = false;
+    const thread = (chatId, state, statusTitle, ago) => ({ id: statusTitle, chatId, state, statusTitle, startedAt: ago === null ? null : new Date(Date.now() - ago).toISOString() });
+    const one = call({ phase: 'working' }, 'goals', ctx => Object.assign(ctx, { usage: { isAsking: id => asks && id === 'main', askedFor: id => id === 'main' ? 5000 : 0 } }));
+    const words = node => node.data ?? node.textContent ?? node.childNodes.map(words).join('');
+    const said = () => words(one.part('call-doing')).replace(/\s+/gu, ' ').trim();
+    assert.equal(said(), 'Working on it');
+    one.ctx.state.threads.push(thread('side', 'running', 'Drawing', 90000), thread('main', 'completed', 'Answered', 80000), thread('main', 'running', 'Thinking', 17400));
+    one.draw();
+    assert.equal(said(), 'Thinking · 12 s', 'the main chat’s, without the time it waited for the owner');
+    assert.equal(one.part('turn-elapsed').attributes.get('aria-hidden'), 'true');
+    assert.ok(one.part('working-label'));
+    one.ctx.state.threads.at(-1).startedAt = null;
+    one.draw();
+    assert.equal(said(), 'Thinking');
+    assert.deepEqual([one.turn.playState, one.part('call-ring').attributes.has('data-asks')], ['running', false]);
+    asks = true;
+    one.draw();
+    assert.equal(said(), 'It waits for your answer, on the screen.');
+    assert.deepEqual([one.turn.playState, one.part('call-ring').attributes.has('data-asks')], ['idle', true]);
+    one.draw({ phase: 'listening' });
+    assert.equal(one.part('call-doing'), undefined);
+    assert.equal(one.part('call-ring').attributes.has('data-asks'), false);
+    asks = false;
+    one.draw({ phase: 'working' });
+    assert.equal(one.turn.playState, 'running');
+});
+test('the comet’s dots grow smaller and fainter behind its head, on the ring', () => {
+    const dots = call({ phase: 'working' }).part('call-ring-comet').all.filter(node => node.attributes.has('cx')).map(node => ['cx', 'cy', 'r', 'opacity'].map(name => Number(node.attributes.get(name))));
+    assert.equal(dots.length, 14);
+    assert.deepEqual(dots[0], [60, 3.5, 5.5, 1]);
+    assert.ok(dots[1][0] < 60, 'the tail is behind a head that goes clockwise');
+    dots.forEach(([x, y, r, opacity], at) => {
+        assert.ok(Math.abs(Math.hypot(x - 60, y - 60) - 56.5) < 0.02);
+        assert.ok(at === 0 || (r < dots[at - 1][2] && opacity < dots[at - 1][3]));
+    });
+});
 test('a redraw keeps the ring’s own elements and where they are, so nothing starts again', () => {
     const one = call({ phase: 'working' });
     const line = one.part('call-ring-line');
