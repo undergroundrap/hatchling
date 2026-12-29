@@ -379,7 +379,7 @@ class CallTests(unittest.TestCase):
         self.page.evaluate('''() => { const { state } = window.__app; state.threads.unshift({ ...state.threads[0], id: 'now', chatId: 'main', state: 'running', statusTitle: 'Thinking', startedAt: new Date(Date.now() - 65000).toISOString() }); }''')
         self.told(phase='working')
         self.assertRegex(self.page.locator('.call-doing').inner_text().strip(), r'^Thinking · 1 min \d+ s$')
-        self.assertEqual(self.page.locator('.call-words [role=status]').inner_text().strip(), 'Working on it. You can keep talking.')
+        self.assertEqual(self.page.locator('.call-words [role=status]').text_content(), 'Working on it. You can keep talking.')
         comet = "() => { const seen = getComputedStyle(document.querySelector('.call-ring-comet')); return [seen.display, seen.stroke]; }"
         self.assertEqual(self.page.evaluate(comet), ['inline', 'none'])
         self.told(phase='listening')
