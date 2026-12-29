@@ -102,6 +102,7 @@ impl Said {
             curated_before: None,
             read_before: None,
             described: &[],
+            holds_others: false,
             ideas: Some(&NO_IDEAS),
             before: Before::default(),
             wishes: &self.wishes,

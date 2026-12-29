@@ -274,6 +274,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "answered_in": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
+                    "answers": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "cell_id": {
                         "type": "string"
                     },

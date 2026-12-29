@@ -19,6 +19,7 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::said::{MAIN, Message};
+use crate::conversation_store::side::Listed;
 
 /// Whose messages are found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,17 +38,35 @@ pub enum Finds {
 }
 
 impl Finds {
-    /// Those the run `config` is of finds now, as the list of side chats says
-    /// in the store `keys` opens. With one that can't be read, no side chat
-    /// shares.
+    /// Those a forget of the run `config` is of reaches, as the list of side
+    /// chats says in the store `keys` opens. A chat being deleted is among them
+    /// until it's gone: what's forgotten goes there too, should that take long.
     #[must_use]
     pub fn of(config: &Config, keys: &dyn OpensStores) -> Self {
+        Self::among(config, listed(config, keys))
+    }
+
+    /// Those a search of the run `config` is of may give, as the list of side
+    /// chats says now: none of a chat being deleted.
+    pub(crate) fn to_give(config: &Config, keys: &dyn OpensStores) -> Self {
+        Self::given_by(config, listed(config, keys))
+    }
+
+    /// [`Self::to_give`], as the list `chats` says.
+    pub(crate) fn given_by(config: &Config, chats: Option<Result<Vec<Listed>, String>>) -> Self {
+        let there = |chats: Vec<Listed>| chats.into_iter().filter(|chat| !chat.going).collect();
+        Self::among(config, chats.map(|chats| chats.map(there)))
+    }
+
+    /// Those of the chats of `chats` that share. With a list that can't be read,
+    /// no side chat does.
+    fn among(config: &Config, chats: Option<Result<Vec<Listed>, String>>) -> Self {
         let here = crate::said::chat_of(config).to_owned();
         let mut others = BTreeSet::new();
         let apart = config.memory.own.is_some();
         if !apart {
             others.insert(String::from(MAIN));
-            match ConversationStore::of(config, keys).map(|store| store.side_chats()) {
+            match chats {
                 Some(Ok(chats)) => others.extend(
                     chats
                         .into_iter()
@@ -85,6 +104,12 @@ impl Finds {
             Self::Of { here, others, .. } => here == chat || others.contains(chat),
         }
     }
+}
+
+/// The side chats there are: none where the operator gave the conversation no
+/// store.
+fn listed(config: &Config, keys: &dyn OpensStores) -> Option<Result<Vec<Listed>, String>> {
+    ConversationStore::of(config, keys).map(|store| store.side_chats())
 }
 
 /// Whether what the owner writes in the chat `config` is of is written apart:

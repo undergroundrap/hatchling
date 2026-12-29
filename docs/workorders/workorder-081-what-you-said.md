@@ -22,7 +22,7 @@ Three slices, each released alone, in this order.
 **Not in scope:**
 
 - Search by meaning. A question that shares no word with the message finds nothing.
-- The agent's answers, files and pages. "What did you tell me last week?" stays unanswered.
+- The agent's answers, files and pages. "What did you tell me last week?" stays unanswered. Since #1494, what it answered in another chat's open conversation comes with the message it answered.
 - Messages from connected apps, and hits for schedules.
 - Making memories of old messages. A search answers; it doesn't grow memory.
 - Editing a message, or deleting one sentence of it.

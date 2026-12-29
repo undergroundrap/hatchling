@@ -225,6 +225,16 @@ export type ActivityEvent = {
     readonly outcome: HarnessOutcome;
 } | {
     /**
+     * The chats those were answered in, each once (v50, #1494): `local`
+     * for the main one, and otherwise a chat's id. Never a name.
+     */
+    readonly answered_in?: readonly (string)[];
+    /**
+     * How many pieces of the agent's own earlier answers its searches
+     * were given beside those (v50, #1494): never what they say.
+     */
+    readonly answers?: number;
+    /**
      * The session's cell.
      */
     readonly cell_id: string;
@@ -4550,10 +4560,29 @@ export type RunsResult = {
     readonly result: 'failed';
 };
 /**
+ * A piece of what the agent answered to one of the owner's earlier messages
+ * (#1494).
+ */
+export type SaidAnswer = {
+    /**
+     * The piece: data, and no words of the owner's.
+     */
+    readonly text: string;
+    /**
+     * The message's id, one of those given with it.
+     */
+    readonly to: string;
+};
+/**
  * What a search found of the owner's own earlier messages (WO-081): a
  * record of what they sent, never a request, and never their word now.
  */
 export type SaidFound = {
+    /**
+     * What the agent answered to some of those, where they were sent in
+     * another chat (v47, #1494): never the owner's word.
+     */
+    readonly answered?: readonly (SaidAnswer)[];
     /**
      * How many are kept that weren't searched: they went to another model
      * server than the run's, and the owner hasn't allowed it them.

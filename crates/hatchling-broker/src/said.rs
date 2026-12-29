@@ -400,17 +400,24 @@ pub(crate) fn holds_secret(
 ///
 /// Where they can't be held for the later ones, the run counts as one that
 /// read from outside, and its conversation with it.
-pub fn hold(config: &Config, keys: &dyn OpensStores, cell: &str, words: &str) {
+///
+/// Whether that put them on the disk, as far as can be told: a run that isn't
+/// given them after all has them let go of there
+/// ([`ConversationStore::unhold`]).
+pub(crate) fn hold(config: &Config, keys: &dyn OpensStores, cell: &str, words: &str) -> bool {
     crate::conversation_taint::held(cell, words);
     let Some((hub, sent_in)) = crate::follow_ups::sent_in(cell) else {
         crate::conversation_taint::unheld(cell);
-        return;
+        return false;
     };
-    if let Err(error) = hold_in(config, keys, &hub, sent_in, words) {
+    let new = hold_by(config, keys, (&hub, sent_in), words, true).unwrap_or_else(|error| {
         tracing::warn!(%error, "words that aren't the owner's own can't be held for the conversation: it counts as one that read from outside");
         crate::conversation_taint::unheld(cell);
-    }
+        // A write can fail in its last step, with them there.
+        true
+    });
     begun(config, keys, &hub, sent_in);
+    new
 }
 
 /// Whether the conversation `sent_in` is still the one open in the chat `hub`
@@ -434,7 +441,7 @@ fn begun(config: &Config, keys: &dyn OpensStores, hub: &LocalHub, sent_in: u64) 
 }
 
 /// Holds `words` in the conversation `sent_in` of `hub`'s, for its runs from
-/// the next on, and past a restart.
+/// the next on, and past a restart. Whether the disk didn't have them already.
 ///
 /// # Errors
 ///
@@ -445,12 +452,24 @@ pub fn hold_in(
     hub: &LocalHub,
     sent_in: u64,
     words: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    hold_by(config, keys, (hub, sent_in), words, false)
+}
+
+/// [`hold_in`], with `by_run` of what a run was given
+/// ([`ConversationStore::hold_for`]).
+fn hold_by(
+    config: &Config,
+    keys: &dyn OpensStores,
+    (hub, sent_in): (&LocalHub, u64),
+    words: &str,
+    by_run: bool,
+) -> Result<bool, String> {
     if !hub.hold_words(sent_in, words) {
         return Err(String::from("more are held than fit"));
     }
-    ConversationStore::of(config, keys).map_or(Ok(()), |store| {
-        store.hold_if(|| is_open(hub, sent_in), words)
+    ConversationStore::of(config, keys).map_or(Ok(false), |store| {
+        store.hold_for(|| is_open(hub, sent_in), words, by_run)
     })
 }
 
@@ -603,7 +622,8 @@ impl InRun {
     /// none: whether it has room for those it hadn't already, within
     /// [`MOST_A_RUN`].
     pub fn give(&mut self, passages: &[(u64, &str)]) -> bool {
-        let new: Vec<(u64, String)> = passages
+        // Each once, though an answer may say what its message does.
+        let new: BTreeSet<(u64, String)> = passages
             .iter()
             .filter(|(id, passage)| {
                 !self

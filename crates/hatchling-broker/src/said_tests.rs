@@ -335,6 +335,30 @@ fn what_the_app_put_is_held_though_its_changed() {
     assert!(crate::conversation_taint::clean(&cell), "not tainted");
 }
 
+/// What a run was given is held with that one has begun there, in one write: no
+/// stop between the two leaves it taken for what the app put in the box.
+#[test]
+fn that_a_run_has_begun_is_held_with_its_words() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let owner = Owner::new("held-begun");
+    let cell = owner.sends("a", "Hello.");
+    fail_nth(Step::Rename, 1);
+    hold(&owner.config, &owner.key, &cell, "Somebody else's.");
+    let _ = fail_no_more();
+    let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+    assert_eq!(store.held_begun(), Ok(true));
+}
+
+/// What a search gives twice at once counts once: an answer may say what its
+/// message does.
+#[test]
+fn the_same_twice_counts_once() {
+    let mut run = InRun::default();
+    let text = "x".repeat(MOST_A_RUN);
+    assert!(run.give(&[(7, &text), (7, &text)]));
+    assert!(!run.give(&[(8, "y")]));
+}
+
 /// Words that can't be held for the conversation's later runs taint it.
 #[test]
 fn words_that_cant_be_held_taint_the_conversation() {

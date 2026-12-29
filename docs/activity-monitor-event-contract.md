@@ -172,6 +172,8 @@ the agent says it did, and never what a request carried.
 | `chat_id` | string, optional | The chat a chat run answered, v16: the composer's meter shows only the chat in view. Absent for background work. |
 | `context_parts` | object, optional | What filled the largest call's prompt, v16 (WO-056): `system`, `tools`, `memory` and `conversation`, in tokens. The broker measures each part's bytes in the request it forwarded, in the shape of the API it speaks: chat completions, Messages or Responses (the system prompt, wherever that API puts it; the `tools` definitions; the recalled memory block, known by its label, `[RECALLED-MEMORY` and a space; and everything else). It splits the server's count in proportion, by largest remainder, so each is about right and they sum to `peak_input_tokens` exactly. Never what the agent says. Absent when the broker couldn't read the largest call. |
 | `looked_in` | array, optional | The other chats a separate chat's run was given something from (#1494): each by its id, `local` for the main one, and `shared` for what the shared chats remember with what the owner wrote in them. Never a name. Absent when there's none. |
+| `answers` | integer, optional | How many pieces of its own answers in other chats the run's memory searches gave it (#1494), from the broker's record. Absent when 0. |
+| `answered_in` | array, optional | The chats those were given in (#1494), each once: by its id, `local` for the main one. Never a name. Absent when there's none. |
 
 `tool` is one of `goals_read`, `goals_write`, `memory_recall`,
 `memory_propose`, `memory_write`, `schedule_read`, `schedule_write`,

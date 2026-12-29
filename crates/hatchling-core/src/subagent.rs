@@ -431,6 +431,14 @@ pub enum SubagentEvent {
         /// (v50, WO-081), as the broker counted them: never what they say.
         #[serde(default, skip_serializing_if = "is_zero")]
         said: u32,
+        /// How many pieces of the agent's own earlier answers its searches
+        /// were given beside those (v50, #1494): never what they say.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        answers: u32,
+        /// The chats those were answered in, each once (v50, #1494): `local`
+        /// for the main one, and otherwise a chat's id. Never a name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answered_in: Vec<String>,
         /// The chats besides its own that it was given something from (v50,
         /// #1494), which its owner lets it read: each once, `shared` for
         /// what the shared ones remember, and otherwise a chat's id. Never a
@@ -471,7 +479,7 @@ pub enum SubagentEvent {
         /// the broker forwarded. The parts sum to `peak_input_tokens`;
         /// `None` without a model call the broker could read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        context_parts: Option<ContextParts>,
+        context_parts: Option<Box<ContextParts>>,
     },
     /// A file the owner began sending into the Room's inbox (WO-041),
     /// once it ended: the inbox's name for it, its size, and how it
@@ -811,6 +819,8 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            answers: 0,
+            answered_in: Vec::new(),
             looked_in: Vec::new(),
         };
         let did = Did {
@@ -863,12 +873,14 @@ mod tests {
             memory_low: false,
             model: Some(String::from("gemma4:12b")),
             chat_id: Some(String::from("main")),
-            context_parts: Some(ContextParts {
+            context_parts: Some(Box::new(ContextParts {
                 system: 30,
                 tools: 20,
                 memory: 10,
                 conversation: 40,
-            }),
+            })),
+            answers: 2,
+            answered_in: vec![String::from("local")],
             looked_in: Vec::new(),
         };
         let wire = serde_json::json!({
@@ -876,7 +888,8 @@ mod tests {
             "model_calls": 1, "model_calls_refused": 0, "peak_input_tokens": 100,
             "output_tokens": 5, "context_window": 65536, "model": "gemma4:12b",
             "chat_id": "main",
-            "context_parts": {"system": 30, "tools": 20, "memory": 10, "conversation": 40}
+            "context_parts": {"system": 30, "tools": 20, "memory": 10, "conversation": 40},
+            "answers": 2, "answered_in": ["local"]
         });
         assert_eq!(serde_json::to_value(&summary).unwrap(), wire);
         assert_eq!(
@@ -884,7 +897,13 @@ mod tests {
             summary
         );
         let mut before = wire;
-        for gone in ["model", "chat_id", "context_parts"] {
+        for gone in [
+            "model",
+            "chat_id",
+            "context_parts",
+            "answers",
+            "answered_in",
+        ] {
             before.as_object_mut().unwrap().remove(gone);
         }
         let read = serde_json::from_value::<SubagentEvent>(before.clone()).unwrap();
@@ -894,6 +913,7 @@ mod tests {
                 model: None,
                 chat_id: None,
                 context_parts: None,
+                answers: 0,
                 ..
             }
         ));
@@ -927,6 +947,8 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            answers: 0,
+            answered_in: Vec::new(),
             looked_in: Vec::new(),
         };
         let wire = serde_json::to_value(summary(2)).unwrap();
@@ -975,6 +997,8 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            answers: 0,
+            answered_in: Vec::new(),
             looked_in: Vec::new(),
         };
         let wire = serde_json::json!({
@@ -1171,6 +1195,8 @@ mod tests {
             model: None,
             chat_id: None,
             context_parts: None,
+            answers: 0,
+            answered_in: Vec::new(),
             looked_in: Vec::new(),
         });
         assert_eq!(
@@ -1270,6 +1296,8 @@ mod tests {
                     model: None,
                     chat_id: None,
                     context_parts: None,
+                    answers: 0,
+                    answered_in: Vec::new(),
                     looked_in: Vec::new(),
                 }),
                 json!({"event": "run_summary", "event_id": "ev-1", "ts": "2026-10-03T12:00:00Z",

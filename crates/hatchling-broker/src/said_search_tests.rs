@@ -353,36 +353,6 @@ fn a_search_is_one_line_in_the_access_log() {
     assert_eq!(lines(), before + 1);
 }
 
-/// One the owner deletes while a search ranks what it read isn't given, nor
-/// one that was to go with all the others and is still there.
-#[test]
-fn a_message_deleted_meanwhile_isnt_given() {
-    let owner = Owner::new("search-meanwhile");
-    owner.sends("a", "Ines has gymnastics on Mondays.");
-    owner.sends("b", "Ines swims on Fridays.");
-    let store = Said::of(&owner.config, &owner.key).unwrap();
-    let messages = owner.kept();
-    let hits = || -> Vec<Hit> {
-        let of = |at| Hit {
-            at,
-            passage: 0..4,
-            newer: None,
-        };
-        vec![of(1), of(0)]
-    };
-    let places = || -> Vec<usize> {
-        let there = still_there(&store, &messages, hits(), |kept| kept).unwrap();
-        there.into_iter().map(|hit| hit.at).collect()
-    };
-    assert_eq!(places(), [1, 0]);
-    store.forget(|message| message.id == 0).unwrap();
-    assert_eq!(places(), [1]);
-    owner.plants("said-going", b"{}");
-    assert!(places().is_empty());
-    owner.plants("said-0", b"{");
-    assert!(still_there(&store, &messages, hits(), |kept| kept).is_err());
-}
-
 /// An older message whose newer one can't be checked for a secret isn't
 /// given without it, and that some weren't is said.
 #[test]
@@ -568,7 +538,8 @@ fn a_search_gives_no_more_than_its_bound() {
             })
             .collect()
     };
-    let given = within_bounds(&cell, &messages, &hits(&[]), "gymnastics");
+    let mut room = crate::conversation_taint::said(&cell, |run| run.clone()).unwrap();
+    let given = within_bounds(&mut room, &messages, &hits(&[]), "gymnastics");
     let bytes: usize = given.passages.iter().map(|(_, text)| text.len()).sum();
     assert!(!given.spent && MOST_HITS * (MOST_OF_ONE - 11) > MOST_A_SEARCH);
     assert!(given.more, "what doesn't fit is said");
@@ -576,20 +547,20 @@ fn a_search_gives_no_more_than_its_bound() {
     assert!(bytes > MOST_A_SEARCH - MOST_OF_ONE, "{bytes}");
     // Seven fit. The first's newer is the last found: it comes with it, and
     // one whose newer doesn't fit isn't given.
-    let numbers = |given: &Given<'_>| -> Vec<u64> {
+    let numbers = |given: &Chosen<'_>| -> Vec<u64> {
         given
             .passages
             .iter()
             .map(|(message, _)| message.id)
             .collect()
     };
-    let given = within_bounds(&cell, &messages, &hits(&[(0, 7)]), "gymnastics");
+    let given = within_bounds(&mut room, &messages, &hits(&[(0, 7)]), "gymnastics");
     assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
-    let given = within_bounds(&cell, &messages, &hits(&[(6, 7)]), "gymnastics");
+    let given = within_bounds(&mut room, &messages, &hits(&[(6, 7)]), "gymnastics");
     assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
     assert!(given.more);
     // One that has a newer that has a newer is given with both, or not.
-    let given = within_bounds(&cell, &messages, &hits(&[(5, 6), (6, 7)]), "gymnastics");
+    let given = within_bounds(&mut room, &messages, &hits(&[(5, 6), (6, 7)]), "gymnastics");
     assert_eq!(numbers(&given), [7, 6, 4, 3, 2, 1, 0]);
     assert!(given.more);
 }
