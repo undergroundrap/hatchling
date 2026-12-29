@@ -552,7 +552,7 @@ pub const SECTIONS: &[Section] = &[
     Section {
         name: "steering-interruption",
         domain: "session",
-        text: "When the user sends a message while you're working, take each one this way:\n\n- If it refines, redirects, or stops the current work, adjust accordingly.\n- If it is a separate task, do it in this run too, after the work in progress.\n- If it cannot move forward without user input, ask the user for the missing information or decision.\n\nDo not silently drop anything the user still wants, including the work already in progress. Handle what you can now and clearly state anything that still requires the user's input.\n\nA message doesn't cancel the work in progress: it changes what you do next. Any tool call already made may have partially or fully applied; check what actually happened before redoing it.",
+        text: "When the user sends a message while you're working, take each one this way:\n\n- If it refines, redirects, or stops the current work, adjust accordingly.\n- If it is a separate task, do it in this run too, when it fits and before you finish.\n- If it cannot move forward without user input, ask the user for the missing information or decision.\n\nDo not silently drop anything the user still wants, including the work already in progress. Handle what you can now and clearly state anything that still requires the user's input.\n\nA message doesn't cancel the work in progress: it changes what you do next. Any tool call already made may have partially or fully applied; check what actually happened before redoing it.",
     },
     Section {
         name: "subagent-status",
@@ -1670,7 +1670,7 @@ mod tests {
         ),
         (
             "steering-interruption",
-            "When the user sends a message while you're working, take each one this way:\n\n- If it refines, redirects, or stops the current work, adjust accordingly.\n- If it is a separate task, do it in this run too, after the work in progress.\n- If it cannot move forward without user input, ask the user for the missing information or decision.\n\nDo not silently drop anything the user still wants, including the work already in progress. Handle what you can now and clearly state anything that still requires the user's input.\n\nA message doesn't cancel the work in progress: it changes what you do next. Any tool call already made may have partially or fully applied; check what actually happened before redoing it.",
+            "When the user sends a message while you're working, take each one this way:\n\n- If it refines, redirects, or stops the current work, adjust accordingly.\n- If it is a separate task, do it in this run too, when it fits and before you finish.\n- If it cannot move forward without user input, ask the user for the missing information or decision.\n\nDo not silently drop anything the user still wants, including the work already in progress. Handle what you can now and clearly state anything that still requires the user's input.\n\nA message doesn't cancel the work in progress: it changes what you do next. Any tool call already made may have partially or fully applied; check what actually happened before redoing it.",
         ),
         (
             "subagent-status",
