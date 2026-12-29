@@ -1236,7 +1236,7 @@ fn check_side_chats(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
                 "the list of your side chats can't be read: none is shown, opened or deleted, and nothing of theirs was removed. The main chat works",
             ),
             fix: String::from(
-                "The service's log says why (journalctl -u hatchling). If the disk was at fault, mend it and restart the service. A damaged list doesn't mend itself: if you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then",
+                "The service's log says why (journalctl -u hatchling). If the disk was at fault, mend it and restart the service. A damaged list doesn't mend itself: if you have a backup, `hatchling-broker restore <backup>` puts back your side chats as they were then, and the rest of what's in it",
             ),
         },
         Err(error) => Finding::Unchecked(format!(
@@ -1296,7 +1296,7 @@ fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
                 "no site is blocked, but the store for them can't be opened, so none can be",
             ),
             fix: format!(
-                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
+                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then, but the agent may ask you again for a site you'd allowed. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
             ),
         },
         Ok(LastRead::Damaged) => Finding::Waits {
@@ -1304,7 +1304,7 @@ fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
                 "the agent can't open any site: Hatchling can't read which ones you blocked",
             ),
             fix: format!(
-                "The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then. Without one, delete the file {store}/blocked: that lifts every block, so block those sites again in the app. It's read again at the next visit, or when you open the app"
+                "The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>`, run as root, puts back all that's in it, as it was then, the sites you'd blocked by then too, but none of those it allowed: the agent asks you for each. Without one, delete the file {store}/blocked: that lifts every block, so block those sites again in the app. It's read again at the next visit, or when you open the app"
             ),
         },
         Err(error) => Finding::Unchecked(format!("whether the list reads: {error}")),

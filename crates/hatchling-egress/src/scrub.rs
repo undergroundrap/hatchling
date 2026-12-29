@@ -176,7 +176,8 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
 /// very assemblers the agent uses ([`chat_stream::assemble`],
 /// [`messages_stream::assemble`] and [`responses_stream::assemble`],
 /// each, WO-066), anything
-/// else read as JSON. Each string of that is looked for each of the
+/// else read as JSON. What either says in pieces that a client shows as one
+/// is read joined, too. Each string of that is looked for each of the
 /// secret's [`Forms`], decoded, one at a time.
 ///
 /// A string the agent decodes again is read again: a tool call's
@@ -206,26 +207,16 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
             Ok(reply) => says(reply, &forms),
             Err(error) => says(Value::String(error.to_string()), &forms),
         };
-        // A Messages reply's text blocks are read joined too, and its
-        // thinking: a client shows them as one answer.
+        // A Messages one (WO-066) and a Responses one (slice 3) are read
+        // joined too.
         let messages = messages_stream::assemble(body);
-        let joined = messages.as_ref().is_ok_and(|reply| {
-            says(Value::String(blocks_joined(reply, "text")), &forms)
-                || says(Value::String(blocks_joined(reply, "thinking")), &forms)
-        });
-        // And a Responses one (slice 3), its answer's text and refusal
-        // parts, its reasoning summaries and its reasoning text each joined
-        // the same way.
+        let joined = messages
+            .as_ref()
+            .is_ok_and(|reply| joined_says(reply, &forms));
         let responses = responses_stream::assemble(body);
-        let answered = responses.as_ref().is_ok_and(|reply| {
-            [
-                ("message", "content"),
-                ("reasoning", "summary"),
-                ("reasoning", "content"),
-            ]
-            .into_iter()
-            .any(|(kind, list)| says(Value::String(parts_joined(reply, kind, list)), &forms))
-        });
+        let answered = responses
+            .as_ref()
+            .is_ok_and(|reply| joined_says(reply, &forms));
         // And each event whole, as JSON: what a reader that shows a stream
         // as it comes sees, whatever an assembler leaves out of the reply
         // it makes (an item as it was added, a text's own end, an end's
@@ -237,8 +228,28 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
             || answered
             || events_say(body, &forms)
     } else {
-        serde_json::from_slice::<Value>(body).is_ok_and(|reply| says(reply, &forms))
+        // Joined as a stream's is: the agent reads both alike.
+        serde_json::from_slice::<Value>(body)
+            .is_ok_and(|reply| joined_says(&reply, &forms) || says(reply, &forms))
     }
+}
+
+/// Whether what `reply` says in pieces says a form of the secret once they're
+/// joined, as a client shows them: a Messages reply's text blocks, and its
+/// thinking; a Responses one's answer, text and refusal parts, its reasoning
+/// summaries and its reasoning text. A chat-completions reply says each as
+/// one string.
+fn joined_says(reply: &Value, forms: &Forms) -> bool {
+    ["text", "thinking"]
+        .into_iter()
+        .any(|field| says(Value::String(blocks_joined(reply, field)), forms))
+        || [
+            ("message", "content"),
+            ("reasoning", "summary"),
+            ("reasoning", "content"),
+        ]
+        .into_iter()
+        .any(|(kind, list)| says(Value::String(parts_joined(reply, kind, list)), forms))
 }
 
 /// The `field` of each of a Messages reply's content blocks that has one,
@@ -1281,6 +1292,70 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"s
             let mut bytes = joined.clone();
             assert!(!scrub(&mut bytes, KEY), "no string holds it whole");
             assert!(echoed_in_reply(&joined, KEY));
+        }
+    }
+
+    /// A reply that isn't a stream is read joined as a stream's is: halves in
+    /// two of what a client shows as one, for each API, and none for what it
+    /// keeps apart.
+    #[test]
+    fn a_reply_that_isnt_a_stream_is_read_joined_too() {
+        let messages = |blocks: Value| serde_json::json!({"type": "message", "content": blocks});
+        let responses = |items: Value| serde_json::json!({"status": "completed", "output": items});
+        // An item of a Responses reply, its `list` holding each of `parts`.
+        let item = |kind: &str, list: &str, field: &str, parts: &[&str]| {
+            let parts: Vec<Value> = parts
+                .iter()
+                .map(|part| serde_json::json!({field: part}))
+                .collect();
+            serde_json::json!({"type": kind, list: parts})
+        };
+        let (one, two) = ("sk-real-", "key-123");
+        for reply in [
+            messages(serde_json::json!([{"type": "text", "text": one},
+                {"type": "tool_use", "input": {}}, {"type": "text", "text": two}])),
+            messages(serde_json::json!([{"type": "thinking", "thinking": one},
+                {"type": "text", "text": "no"}, {"type": "thinking", "thinking": two}])),
+            responses(serde_json::json!([item(
+                "message",
+                "content",
+                "text",
+                &[one, two]
+            )])),
+            responses(serde_json::json!([
+                item("message", "content", "text", &[one]),
+                item("reasoning", "summary", "text", &["no"]),
+                item("message", "content", "refusal", &[two])
+            ])),
+            responses(serde_json::json!([item(
+                "reasoning",
+                "summary",
+                "text",
+                &[one, two]
+            )])),
+            responses(serde_json::json!([item(
+                "reasoning",
+                "content",
+                "text",
+                &[one, two]
+            )])),
+            // A chat completion says it in one string.
+            serde_json::json!({"choices": [{"message": {"content": "sk-real-key-123"}}]}),
+        ] {
+            let said = echoed_in_reply(reply.to_string().as_bytes(), KEY);
+            assert!(said, "{reply}");
+        }
+        for reply in [
+            messages(serde_json::json!([{"type": "thinking", "thinking": one},
+                {"type": "text", "text": two}])),
+            responses(serde_json::json!([
+                item("reasoning", "summary", "text", &[one]),
+                item("message", "content", "text", &[two])
+            ])),
+            serde_json::json!({"choices": [{"message": {"content": "sk-real and key-123"}}]}),
+        ] {
+            let said = echoed_in_reply(reply.to_string().as_bytes(), KEY);
+            assert!(!said, "{reply}");
         }
     }
 

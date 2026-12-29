@@ -336,7 +336,7 @@ test('each reset says what it clears, that it can’t be undone, that it asks, a
     const said = at(install(), 'data-reset');
     assert.match(said, /A reset can’t be undone\. Each one asks you to confirm and makes a backup first\./u);
     assert.match(said, /doesn’t hold the files in your agent’s computer/u);
-    for (const words of ['Clears the main chat and every side chat, what you wrote in earlier conversations, and the records of what the model was sent', 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals', 'sudo hatchling-broker reset conversation', 'sudo hatchling-broker reset agent', 'sudo hatchling-broker reset everything', 'the Library, and everything in its computer: the files you gave it too', 'your sign-ins and what opens your vault'])
+    for (const words of ['Clears the main chat and every side chat, what you wrote in earlier conversations, and the records of what the model was sent', 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals', 'sudo hatchling-broker reset conversation', 'sudo hatchling-broker reset agent', 'sudo hatchling-broker reset everything', 'the Library, and everything in its computer: the files you gave it too', 'your sign-ins, the sites you allowed or blocked', 'and what opens your vault'])
         assert.ok(said.includes(words), words);
     assert.match(at(install({ windows: true }), 'data-reset'), /open PowerShell from the Start menu yourself.*wsl -d hatchling-wsl -u root -- hatchling-broker reset agent/u);
 });

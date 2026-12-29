@@ -1,0 +1,1 @@
+- **A model's reply is checked for the key it was called with in the same way, streamed or not** ([#1551](https://github.com/undergroundrap/hatchling/pull/1551)). For each provider, its answer and its thinking are each read as one text, however many pieces they come in.

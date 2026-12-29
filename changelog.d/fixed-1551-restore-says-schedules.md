@@ -1,0 +1,1 @@
+- **A restore says that the schedules are the backup's** ([#1551](https://github.com/undergroundrap/hatchling/pull/1551)). Schedules and hooks come back as the backup has them, ones you've removed since included, and `restore` now tells you so and where to look.

@@ -80,9 +80,13 @@ install), then retry the command. It confirms the decrypted mapping has
 gone before starting the change and excludes new Room admission until it
 finishes. This refusal does not cancel the running job or erase its files.
 
-Back up every path under **Your data** while the broker is stopped, so no store is part-written. Back up each store whole, `.store-key` included. Keep the master key, or the keyring with what opens it, apart from the stores: the stores alone are ciphertext, and the key alone opens nothing that isn't there.
+**Use `sudo hatchling-broker backup` and `sudo hatchling-broker restore` where you can** ([Back up, restore, and start over](backup-and-reset.md)). What follows is the way by hand, and it does less.
+
+To back up, copy every path under **Your data** while the broker is stopped, so no store is part-written. Back up each store whole, `.store-key` included. Keep the master key, or the keyring with what opens it, apart from the stores: the stores alone are ciphertext, and the key alone opens nothing that isn't there.
 
 To restore, put each path back where its setting points, mode `0700` for directories and `0600` for files, and start the broker. Run as root, the broker gives the vault, its key and its keyring back to `hatchling-keeper` itself, and everything else it keeps back to `hatchling-broker`. A store from before a `rekey-vault` needs the key from before it.
+
+**By hand, everything comes back as the copy has it.** `hatchling-broker restore` stops every script on your schedule, and keeps today's usage limits, blocked sites and pause; putting the files back does neither. So a script you've removed since runs again when it's due, a site you no longer allow is allowed, one you've blocked since isn't, and your limits and what's been counted toward them are the copy's. To keep today's limits and counts, leave `<scheduler dir>.usage/` as it is today and don't put the copy's in its place. Once the broker runs, look through Schedules, your sites and your limits in the app.
 
 ## Uninstall
 
