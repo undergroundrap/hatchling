@@ -512,7 +512,24 @@ pub fn judge(
         stead: found.replaces.clone(),
         its_run: its_run(found, facts),
         opposite: false,
+        in_call: its_exchange(found, facts).is_some_and(|sent| sent.in_call(&found.words)),
     }
+}
+
+/// Whether anything of the owner's that `claim` rests on was said in a call, as
+/// far as is known.
+pub(crate) fn cites_a_call(claim: &LoopClaim, facts: &Facts<'_>) -> bool {
+    let (LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. }) = claim else {
+        return false;
+    };
+    let owners = |cited: &&Cited| cited.handle.ends_with("-owner");
+    cites.iter().filter(owners).any(|cited| {
+        let sent = cited.handle.parse().ok().and_then(|handle| {
+            let number = exchange_of(&handle)?;
+            facts.wishes.sent.as_ref()?.get(&number)
+        });
+        sent.is_some_and(|sent| sent.in_call(cited.quote.as_deref().unwrap_or_default()))
+    })
 }
 
 /// The guidance kept that a wish may be said by already: none that's to be
@@ -650,9 +667,6 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     }
     let (proposal, dated) =
         crate::memory_proposal::check_wish(&found.words).map_err(|_| Dropped::Unfit)?;
-    if (facts.holds_secret)(&proposal.content) {
-        return Err(Dropped::Secret);
-    }
     if (facts.refused)(&proposal) {
         return Err(Dropped::Refused);
     }
@@ -663,6 +677,9 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     };
     if facts.given.memories.values().any(known) || is_said(found, facts) {
         return Err(Dropped::AlreadyKept);
+    }
+    if (facts.holds_secret)(&proposal.content) {
+        return Err(Dropped::Secret);
     }
     Ok((proposal, dated))
 }

@@ -53,7 +53,7 @@ use crate::said_finds::Finds;
 pub const MOST_MARKED: usize = 4096;
 
 /// What stands where a marked message's middle was, a paragraph of its own.
-const LEFT_OUT: &str = "\n\n\u{2026}\n\n";
+pub(crate) const LEFT_OUT: &str = "\n\n\u{2026}\n\n";
 
 /// The most bytes of the owner's messages one run is given by its searches,
 /// in all, whatever it asks for and however often (WO-081).
@@ -197,6 +197,8 @@ pub struct Sent<'t> {
     /// Whether it's given to a run kept apart (WO-082), whatever its chat
     /// shares by now.
     pub apart: bool,
+    /// Whether it was said in a call.
+    pub spoken: bool,
 }
 
 impl std::fmt::Debug for Sent<'_> {
@@ -215,13 +217,18 @@ pub fn chat_of(config: &Config) -> &str {
     config.scheduler.side_chat.as_deref().unwrap_or(MAIN)
 }
 
-/// The model server the chat's runs call, as `config` has it.
+/// The model server the run `config` is of calls.
 fn server_of(config: &Config) -> Option<String> {
-    config
-        .scheduler
-        .model_endpoint
-        .as_deref()
-        .and_then(crate::model_choice::destination)
+    let endpoint = config.scheduler.model_endpoint.as_deref();
+    endpoint.and_then(crate::model_choice::destination)
+}
+
+/// The model server a message whose run couldn't start was meant for: the one a
+/// run started now calls, which the owner may have switched to.
+fn meant_for(config: &Config) -> Option<String> {
+    let server = crate::model_choice::server(&config.scheduler);
+    let endpoint = server.endpoint.as_deref();
+    endpoint.and_then(crate::model_choice::destination)
 }
 
 /// Keeps `sent`, given to a run answering the conversation of `hub`'s it was
@@ -242,7 +249,7 @@ pub fn keep(
     } else if ran {
         begun(config, keys, hub, sent_in);
     }
-    let meant = server_of(config).filter(|_| !ran);
+    let meant = if ran { None } else { meant_for(config) };
     let sent = &Sent {
         to: sent.to.or(meant.as_deref()),
         ..*sent
@@ -280,6 +287,7 @@ pub fn keep_more(config: &Config, keys: &dyn OpensStores, cell: &str, text: &str
         at: hatchling_scheduler::Timestamp::now().as_second(),
         others: others_sent(&hub, sent_in, text),
         apart: false,
+        spoken: crate::follow_ups::was_spoken(cell, text),
     };
     keep(config, keys, &hub, sent_in, &sent);
 }
@@ -336,6 +344,7 @@ fn keep_checked(
             at: sent.at,
             to: sent.to,
             marked,
+            spoken: sent.spoken,
             cut,
             text: &text,
         },
@@ -389,6 +398,32 @@ pub(crate) fn holds_secret(
         cell.as_ref(),
         text.as_bytes(),
     )
+}
+
+/// Whether one of `texts` holds a secret, as `holds` says of one text.
+///
+/// It's asked once, of them all together: that's one line in the vault's
+/// access log. A secret too short to be looked for inside a text is only found
+/// as all of one, so a text as short is asked about by itself.
+///
+/// # Errors
+///
+/// Why that can't be told, of whichever was asked about first.
+pub(crate) fn one_holds_secret(
+    texts: &[&str],
+    holds: impl Fn(&str) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let is_short = |text: &&&str| text.len() < crate::held_check::MIN_SCAN_BYTES;
+    let long: Vec<&str> = texts
+        .iter()
+        .filter(|text| !is_short(text))
+        .copied()
+        .collect();
+    let long = long.join("\n\n");
+    std::iter::once(long.as_str())
+        .chain(texts.iter().filter(is_short).copied())
+        .filter(|text| !text.is_empty())
+        .try_fold(false, |held, text| Ok(held || holds(text)?))
 }
 
 /// Holds `words`, which the run in `cell` was given and aren't the owner's
@@ -520,6 +555,8 @@ pub struct InRun {
     /// owner's own words: what they ask to be remembered is looked for there
     /// ([`crate::memory_asked`]).
     answering: Option<String>,
+    /// Whether that message was said in a call.
+    pub(crate) in_call: bool,
     /// The numbers its own messages are kept by, and whether each asks to
     /// forget something.
     pub(crate) sent: Vec<(u64, bool)>,
@@ -685,6 +722,10 @@ pub const WAITED: &str = " What waited on your Memory page for your OK to rememb
 /// removed.
 pub const MAY_WAIT: &str = " Not all of what waits on your Memory page could be read, so an ask to remember it may still be there.";
 
+/// What the owner is told when what's kept of the cards they decided couldn't
+/// be changed.
+pub const MAY_SHOW: &str = " What's kept of the requests you decided couldn't be changed, so one to remember it may still show its words.";
+
 /// What the owner is told of chats kept apart from the one they forgot in.
 ///
 /// What they wrote there is on a page of theirs. What schedules said there
@@ -695,8 +736,8 @@ pub const NOT_LOOKED_AT: &str = " Chats kept apart from this one weren't looked 
 /// and what's still there is told by name.
 pub const NOT_ALL_LOOKED_AT: &str = " Of the chats kept apart from this one, only those it can read were looked at. Your Memory page has all your messages: search it for this. What schedules said in those chats isn't on that page and stays there.";
 
-/// What the owner is told of what went of their Memory page's asks: nothing
-/// when none waited.
+/// What the owner is told of what went of their Memory page's asks, and of the
+/// cards they decided: nothing when none waited and all could be done.
 #[must_use]
 pub fn told_of(asks: LetGo) -> String {
     let mut told = String::new();
@@ -705,6 +746,9 @@ pub fn told_of(asks: LetGo) -> String {
     }
     if asks.unread {
         told.push_str(MAY_WAIT);
+    }
+    if asks.cards {
+        told.push_str(MAY_SHOW);
     }
     told
 }
@@ -812,6 +856,10 @@ impl<'a> Looked<'a> {
 /// nor does the owner's own of what such a chat has for itself
 /// ([`forget_of_chat`]).
 ///
+/// The cards they decided stay in their history, without its words
+/// ([`crate::decisions::forget_memory`]): from a separate chat's run, those it
+/// asked, and from any other those that no chat asked while it was separate.
+///
 /// What a schedule told them, which is kept in the chat it was said in for a
 /// restart to show again and its runs to be given (#1505, #1494), goes by the
 /// same `finds`: from every chat for the owner, on their own pages, from that
@@ -834,14 +882,18 @@ pub fn forget_with(
     } else {
         asks_that_say(config, keys, words)
     };
+    let went = forget_said(config, keys, words, asking, finds);
     Went {
-        asks,
-        ..forget_said(config, keys, words, asking, finds)
+        asks: LetGo {
+            cards: went.asks.cards,
+            ..asks
+        },
+        ..went
     }
 }
 
-/// [`forget_with`], but for the Memory page: of the messages, and of what a
-/// schedule told them, where `finds` has them.
+/// [`forget_with`], but for the Memory page: of the messages, of what a
+/// schedule told them and of the cards they decided, where `finds` has them.
 fn forget_said(
     config: &Config,
     keys: &dyn OpensStores,
@@ -861,8 +913,36 @@ fn forget_said(
     Went {
         unread: went.unread || left.is_none(),
         beyond: went.beyond || left == Some(true),
+        asks: LetGo {
+            cards: !cards_that_say(config, words, finds),
+            ..went.asks
+        },
         ..went
     }
+}
+
+/// Takes what says `words`, which the owner forgot, out of what's kept of the
+/// memory cards they decided, where `finds` has them: whether that could be
+/// done.
+fn cards_that_say(config: &Config, words: &[String], finds: &Finds) -> bool {
+    let owners = config.scheduler.owners();
+    if !owners.enabled() {
+        return true;
+    }
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let reached = |card: &hatchling_core::ui::DecisionRecord| match finds {
+        Finds::All => true,
+        Finds::Of {
+            here, apart: true, ..
+        } => card.chat_id.as_deref() == Some(here),
+        Finds::Of { apart: false, .. } => !card.apart,
+    };
+    let says = |text: &str| says_one(&looked, text);
+    crate::decisions::forget_memory(&owners.decisions_log(), reached, says)
+        .inspect_err(|error| {
+            tracing::error!(%error, "what the owner forgot may still be on a card they decided");
+        })
+        .is_ok()
 }
 
 /// [`forget_with`], but for the Memory page: of the messages alone.
@@ -934,6 +1014,24 @@ pub fn forget_of_chat(config: &Config, keys: &dyn OpensStores, words: &[String])
     forget_said(config, keys, words, &[], &Finds::All)
 }
 
+/// The owner forgets `words` of the memory `config` keeps in: what says one of
+/// them isn't kept there by a yes they gave before and that isn't acted on yet
+/// ([`crate::memory_yes`]). A yes for another chat's memory stands.
+///
+/// Called before the memory is removed, and not with [`correcting`] held, which
+/// this takes for itself alone, as a yes does while it's kept. So a yes to the
+/// same words has either kept them by now, and they go with the rest, or never
+/// will. A forget that then fails has used it up all the same.
+///
+/// [`correcting`]: crate::memory_keep::correcting
+pub(crate) fn no_yes_keeps(config: &Config, words: &[String]) {
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
+    let board = crate::approval_board::board(config);
+    let _correcting = crate::memory_keep::correcting();
+    let own = config.memory.own.as_ref();
+    board.yeses.forgets(own, |text| says_one(&looked, text));
+}
+
 /// Whether a text says one of `words`, all of it, as what goes with a memory
 /// that's forgotten does ([`forget_with`]), or something near it, as what's
 /// counted then and stays does.
@@ -964,6 +1062,21 @@ fn says_one(looked: &[Looked<'_>], text: &str) -> bool {
     looked.iter().any(|looked| looked.all_in(text, &folded))
 }
 
+/// Whether `shown`, a long memory's beginning as a tidy shows it, breaks off in
+/// the beginning of `words`. The asking to remember them may come before.
+fn begins_in(shown: &str, words: &str) -> bool {
+    /// The least of them that tells.
+    const MIN: usize = 20;
+    let Some(cut) = shown.strip_suffix('…') else {
+        return false;
+    };
+    let last = cut.len().saturating_sub(MIN);
+    cut.char_indices()
+        .take_while(|(at, _)| *at <= last)
+        .filter_map(|(at, _)| cut.get(at..))
+        .any(|rest| words.starts_with(rest))
+}
+
 /// Takes what schedules told the owner in the chats `of` that says `words`,
 /// which they forgot, out of what a restart shows again. Whether some of what
 /// schedules told them is left in other chats, or none when not all of what says
@@ -991,14 +1104,17 @@ fn asks_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> L
     let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let is_gone = |id: &str| crate::memory_keep::is_gone(config, id);
     let says = |text: &str| says_one(&looked, text);
-    crate::review_queue::let_go_of_what_says(&config.scheduler.owners(), keys, &says, &is_gone)
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "an ask to remember what the owner forgot may still wait on the Memory page");
+    let shows = |text: &str| says(text) || words.iter().any(|words| begins_in(text, words));
+    let owners = config.scheduler.owners();
+    crate::review_queue::let_go_of_what_says(&owners, keys, &says, &shows, &is_gone).unwrap_or_else(
+        |error| {
+            tracing::error!(%error, "what the owner forgot may still be on the Memory page");
             LetGo {
-                waited: 0,
                 unread: true,
+                ..LetGo::default()
             }
-        })
+        },
+    )
 }
 
 #[cfg(test)]

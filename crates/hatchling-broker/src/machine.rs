@@ -14,7 +14,8 @@
 //! The broker's last [`MAX_DECISIONS`] egress decisions are kept too
 //! ([`decided`]): when, which cell, the destination it named (bounded to
 //! [`MAX_DESTINATION_CHARS`]) and the verdict; never a path, a header, a
-//! body or an answer.
+//! body or an answer. One cell's many never push out all the others'
+//! ([`MAX_OF_ONE_CELL`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +28,13 @@ use hatchling_core::ui::operator::{
 
 /// How many egress decisions are kept: the most recent.
 pub const MAX_DECISIONS: usize = 200;
+
+/// How many of them a cell has when, once they're full, its own oldest goes
+/// for its newest, and not another's.
+///
+/// A coding tool makes hundreds of calls to one API, and they would leave
+/// nothing of where the rest went.
+pub const MAX_OF_ONE_CELL: usize = 100;
 
 /// The most of a destination a decision keeps, in characters: the cell
 /// chose it, so it is bounded.
@@ -141,7 +149,7 @@ fn decisions_now() -> MutexGuard<'static, VecDeque<EgressDecision>> {
 }
 
 /// Keeps the broker's `verdict` on `cell_id`'s request to `destination`,
-/// made now, dropping the oldest past [`MAX_DECISIONS`].
+/// made now, dropping an older one past [`MAX_DECISIONS`].
 pub fn decided(cell_id: &str, destination: &str, verdict: EgressVerdict) {
     let decision = EgressDecision {
         at: hatchling_scheduler::Timestamp::now().to_string(),
@@ -149,10 +157,26 @@ pub fn decided(cell_id: &str, destination: &str, verdict: EgressVerdict) {
         destination: destination.chars().take(MAX_DESTINATION_CHARS).collect(),
         verdict,
     };
-    let mut kept = decisions_now();
+    keep(&mut decisions_now(), decision);
+}
+
+/// Adds `decision` to `kept`. When that's full, the oldest goes: its own
+/// cell's, once that cell has [`MAX_OF_ONE_CELL`] there.
+fn keep(kept: &mut VecDeque<EgressDecision>, decision: EgressDecision) {
     // One in at a time, so one out at most keeps the bound.
     if kept.len() >= MAX_DECISIONS {
-        kept.pop_front();
+        let mut own = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, older)| older.cell_id == decision.cell_id)
+            .map(|(place, _)| place);
+        let oldest = own.next().unwrap_or(0);
+        let goes = if own.count() + 1 >= MAX_OF_ONE_CELL {
+            oldest
+        } else {
+            0
+        };
+        kept.remove(goes);
     }
     kept.push_back(decision);
 }
@@ -383,13 +407,58 @@ mod tests {
             );
         }
         assert!(decisions().len() <= MAX_DECISIONS);
-        assert!(
-            mine("machine-egress").is_empty(),
-            "pushed out by newer ones"
-        );
         let flood = mine("machine-egress-flood");
         assert_eq!(flood.last().map(|kept| kept.0.as_str()), Some("200"));
         assert!(!flood.iter().any(|kept| kept.0 == "0"));
+    }
+
+    /// Full, the list lets its oldest go; but a cell that already has its
+    /// share there gives up its own, so its hundreds of calls leave the
+    /// others' standing.
+    #[test]
+    fn one_cells_many_decisions_dont_push_out_the_others() {
+        let mut kept = VecDeque::new();
+        let mut add = |cell: &str, n: usize| {
+            let decision = EgressDecision {
+                at: String::new(),
+                cell_id: cell.to_owned(),
+                destination: n.to_string(),
+                verdict: EgressVerdict::Allowed,
+            };
+            keep(&mut kept, decision);
+            assert!(kept.len() <= MAX_DECISIONS);
+            let of = |cell: &str| -> Vec<String> {
+                kept.iter()
+                    .filter(|older| older.cell_id == cell)
+                    .map(|older| older.destination.clone())
+                    .collect()
+            };
+            (of("others"), of("tool"))
+        };
+        for n in 0..MAX_DECISIONS {
+            let _ = add("others", n);
+        }
+        // Below its share, the oldest of all goes.
+        for n in 0..MAX_OF_ONE_CELL {
+            let (others, tool) = add("tool", n);
+            assert_eq!(others.len(), MAX_DECISIONS - n - 1);
+            assert_eq!(tool.len(), n + 1);
+        }
+        // At it, its own oldest, however many more come.
+        for n in MAX_OF_ONE_CELL..MAX_DECISIONS * 3 {
+            let _ = add("tool", n);
+        }
+        let (others, tool) = add("tool", 1000);
+        assert_eq!(others.first().map(String::as_str), Some("100"));
+        assert_eq!(others.last().map(String::as_str), Some("199"));
+        assert_eq!(tool.len(), MAX_OF_ONE_CELL);
+        assert_eq!(tool.first().map(String::as_str), Some("501"));
+        assert_eq!(tool.last().map(String::as_str), Some("1000"));
+        // One that has nothing there takes the place of the oldest.
+        let _ = add("new", 0);
+        let (others, tool) = add("new", 1);
+        assert_eq!(others.first().map(String::as_str), Some("102"));
+        assert_eq!(tool.len(), MAX_OF_ONE_CELL);
     }
 
     #[test]

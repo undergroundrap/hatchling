@@ -632,6 +632,8 @@ fn what_a_script_printed_is_in_no_later_runs_input() {
     assert!(given.earlier.is_empty(), "it's in what was said before");
     assert!(kept.records().unwrap().is_empty(), "it's in a run's record");
     assert!(kept.described().unwrap().is_empty(), "it's in a summary");
+    let answers = kept.schedules_said().unwrap();
+    assert!(answers.is_empty(), "it's among what schedules said");
     // And a search of its own finds it nowhere: it's no message of the owner's
     // (WO-081).
     let owners = crate::conversation_store::said::Said::of(&world.config, &world.key);

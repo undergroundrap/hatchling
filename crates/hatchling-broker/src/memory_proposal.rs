@@ -103,6 +103,17 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// All that's kept of it that somebody wrote: its words, why, when it
+    /// applies and what it's about.
+    pub(crate) fn said(&self) -> Vec<&str> {
+        [&self.why, &self.how_to_apply, &self.description]
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&self.content))
+            .map(String::as_str)
+            .collect()
+    }
+
     /// A fact about the owner, in `content`, with nothing else said.
     #[cfg(test)]
     pub(crate) fn owner(content: &str) -> Self {

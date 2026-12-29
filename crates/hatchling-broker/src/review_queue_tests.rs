@@ -219,9 +219,14 @@ fn a_full_queue_lets_only_a_decided_item_go() {
         propose(&scheduler, &key, &proposal("one more", &cited), at(T0)).unwrap(),
         Proposed::Full
     );
+    // The same is told before it's proposed.
+    let turned = |change: &str| turned_down(&scheduler, &key, &proposal(change, &cited)).unwrap();
+    assert_eq!(turned("one more"), Some(Proposed::Full));
+    assert!(matches!(turned(""), Some(Proposed::Refused(_))));
     // Decide the second-oldest: it, not the oldest waiting one, gives way.
     let second = ids.get(1).unwrap();
     let _ = decide(&scheduler, &key, second, false, at(T0)).unwrap();
+    assert_eq!(turned("one more"), None);
     let newest = queued(propose(&scheduler, &key, &proposal("one more", &cited), at(T0)).unwrap());
     let kept = list(&scheduler, &key).unwrap();
     assert_eq!(kept.len(), MAX_ITEMS);
@@ -599,10 +604,11 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
         asks(Remember, "milk"),
     ];
     let is_tea = |text: &str| text == "tea";
-    let let_go = || let_go_of_what_says(&scheduler, &key, &is_tea, &|id| id == "m5").unwrap();
+    let let_go =
+        || let_go_of_what_says(&scheduler, &key, &is_tea, &is_tea, &|id| id == "m5").unwrap();
     let two = LetGo {
         waited: 2,
-        unread: false,
+        ..LetGo::default()
     };
     assert_eq!(let_go(), two);
     let mut left = list(&scheduler, &key).unwrap();
@@ -628,12 +634,13 @@ fn what_says_a_forgotten_memory_goes_from_the_page() {
     let one = LetGo {
         waited: 1,
         unread: true,
+        ..LetGo::default()
     };
     assert_eq!(let_go(), one);
     assert!(detail(&scheduler, &key, &last).unwrap().is_none());
     // With scheduling off there's no page.
     let off = SchedulerConfig::disabled();
-    let off = let_go_of_what_says(&off, &key, &is_tea, &|_| true).unwrap();
+    let off = let_go_of_what_says(&off, &key, &is_tea, &is_tea, &|_| true).unwrap();
     assert_eq!(off, LetGo::default());
 }
 
@@ -811,4 +818,57 @@ fn what_several_asked_goes_with_the_last_of_them() {
     decide(&scheduler, &key, &run, true, at(T0 + 1)).unwrap();
     assert!(!joins(&run, &from("u", Some("c"))), "it's decided");
     assert_eq!(left(), [is("run", "run:t")]);
+}
+
+/// A tidy of the page, waiting or decided, stays when one of the memories it
+/// proposes is forgotten, with nothing of that one's words. Those still kept are
+/// shown, though they say the same: a press there forgets them. It's no ask to
+/// remember it, so none is counted.
+#[test]
+fn a_tidy_says_nothing_of_a_forgotten_memory() {
+    let (_root, scheduler) = store("tidy-goes");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    let cited = [String::from("memory:x")];
+    let proposes = |of: &str| {
+        let shown = [("gone", "tea"), ("same", "tea"), ("more", "milk in tea")];
+        let candidates = shown.map(|(id, words)| TidyCandidate {
+            memory: format!("user/{of}-{id}"),
+            words: words.to_owned(),
+            why: hatchling_core::ui::TidyWhy::Duplicate,
+            choice: None,
+        });
+        let asked = Proposal {
+            kind: ReviewKind::Tidy,
+            target: None,
+            ..proposal(of, &cited)
+        };
+        let detail = serde_json::json!({});
+        let put = propose_tidy(&scheduler, &key, &asked, candidates.into(), &detail, at(T0));
+        queued(put.unwrap())
+    };
+    let decided = proposes("decided");
+    let choices = [TidyChoice::Kept; 3];
+    let exist = ["gone", "same", "more"].map(|id| format!("user/decided-{id}"));
+    let exist = std::collections::BTreeSet::from(exist);
+    let choice = record_tidy(&scheduler, &key, &decided, &choices, &exist, at(T0 + 1));
+    assert!(matches!(choice.unwrap(), ReviewResult::Decided { .. }));
+    let _waits = proposes("waits");
+    let shown = || -> Vec<(bool, Vec<String>)> {
+        let items = list(&scheduler, &key).unwrap().into_iter();
+        items
+            .map(|item| {
+                let words = item.candidates.into_iter().map(|one| one.words);
+                (item.state == ReviewState::Waiting, words.collect())
+            })
+            .collect()
+    };
+    let is_tea = |text: &str| text.contains("tea");
+    let never = |_: &str| false;
+    let is_gone = |id: &str| id.ends_with("-gone");
+    let went = let_go_of_what_says(&scheduler, &key, &never, &is_tea, &is_gone).unwrap();
+    assert_eq!(went, LetGo::default());
+    let left = [crate::decisions::FORGOTTEN_SINCE, "tea", "milk in tea"];
+    let left = left.map(String::from).to_vec();
+    let left = [(true, left.clone()), (false, left)];
+    assert!(shown() == left, "the wrong words are left");
 }

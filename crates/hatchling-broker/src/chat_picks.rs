@@ -219,6 +219,8 @@ pub struct Reads {
     /// The chats whose answers were given ([`crate::said_answers`]), which
     /// takes no pick: as the setting names them too.
     answered: BTreeSet<String>,
+    /// Whether what the owner picked couldn't be read, so it reads nothing.
+    unread: bool,
 }
 
 /// The list of side chats, in the store that has the memory `own` of one.
@@ -253,7 +255,10 @@ impl Reads {
         }
         Self::of_chat(config, list).unwrap_or_else(|error| {
             tracing::error!(%error, "what a separate chat may read can't be read: it reads nothing of another's");
-            Self::default()
+            Self {
+                unread: true,
+                ..Self::default()
+            }
         })
     }
 
@@ -311,6 +316,11 @@ impl Reads {
             sharing,
             ..Self::default()
         })
+    }
+
+    /// Whether there may be more to read than it says.
+    pub(crate) const fn is_unread(&self) -> bool {
+        self.unread
     }
 
     /// The pick that gives `message`, if one does.

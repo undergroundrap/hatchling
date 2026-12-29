@@ -21,16 +21,19 @@ Hatchling is a personal AI agent that runs on the owner's own Linux machine, or 
 
 ## What leaves the machine
 
-Hatchling sends nothing anywhere on its own: no telemetry, crash reports, update checks, analytics or license checks. When it runs a vendor's coding CLI, it turns that CLI's own telemetry off. Every connection out is one of these, and each needs the operator to configure it or the owner to allow it:
+Hatchling sends nothing anywhere on its own: no telemetry, crash reports, update checks, analytics or license checks. A vendor's coding CLI runs in a cell that reaches only its vendor's API, through a relay that refuses anything else, so its telemetry to any other host can't leave. Once installed, every connection out is one of these, and each needs the operator to configure it or the owner to allow it:
 
 | What | Where it goes | What it carries | Who turns it on |
 | --- | --- | --- | --- |
-| Model requests | The model endpoint the operator configures: a hosted provider, or a model on the same machine | The conversation, the agent's tool results and anything recalled from memory. No cell can read a secret the vault holds, so the agent has none to put in a request; the request itself isn't checked for one ([what the secret check misses](../your-security.md)). When an OpenRouter reply fails partway or doesn't say what it cost, Hatchling asks OpenRouter, by the call's id alone. Before a paid call to an OpenRouter model it has no price for, it asks OpenRouter the model's price, by the model's name alone. | The operator ([Hosted models](../hosted-models.md)) |
+| Model requests | The model endpoint the operator configures: a hosted provider, or a model on the same machine | The conversation, the agent's tool results and anything recalled from memory. No cell can read a secret the vault holds, so the agent has none to put in a request; the request itself isn't checked for one ([what the secret check misses](../your-security.md)). When an OpenRouter reply fails partway or doesn't say what it cost, Hatchling asks OpenRouter, by the call's id alone. Before a paid call to an OpenRouter model it has no price for, it asks OpenRouter the model's price, by the model's name alone. An endpoint on plain `http`, as a model on the same machine is, is also asked which models it has and how one is loaded, with no credential. | The operator ([Hosted models](../hosted-models.md)) |
 | Web search | The search provider (Brave), through the egress authority | The agent's search queries | The operator (`HATCHLING_SEARCH`) |
 | Reading a page | The site, once the owner allows it | A `GET` for the page's address, which the agent chose. No credential is sent. | The operator turns the web on (`HATCHLING_WEB`); the owner allows each site |
 | The agent's browser | The sites the owner allows, and the sites of a signed-in profile they kept | What the agent types and clicks. With a kept sign-in, pressing Enter, choosing an option and clicking anything but a real link wait for the owner. Typing, following links and arrow keys proceed without another approval: see [the browser rail and its limits](../your-security.md#the-wall). | The operator sets up the browser; the owner allows sites and keeps profiles |
 | Coding CLIs | The CLI vendor's API, through a relay that swaps a surrogate for the real key | The files the agent names for the task, and the CLI's own requests | The operator configures each CLI |
+| The speech models | `huggingface.co`, and where it redirects to, when the operator runs `voice on` | A request for each pinned file: no credential, and nothing the owner says | The operator (`voice on`) |
 | Destinations the operator grants | Each allowlisted host, through the egress proxy | What the agent sends there; the credential is attached at the boundary | The operator (`HATCHLING_EGRESS_ALLOWLIST`) |
+
+**An install or an update fetches its own files, before Hatchling runs:** the release's files and their provenance from GitHub, `cryptsetup-bin` by apt if it's missing, and the model you choose for this machine, by Ollama. Windows Setup also gets Ubuntu with `wsl --install` and, after your yes, zstd and Ollama. Item 7 of the checklist, below, says what's checked of each.
 
 The release security checklist's [item 7](../release-security-checklist.md#7-egress-has-one-way-out) lists every outbound path in the code, and each release checks that list again.
 
@@ -51,7 +54,7 @@ The release security checklist's [item 7](../release-security-checklist.md#7-egr
 | The activity log | `<scheduler dir>.activity` | Every call to the local API, by connection; subagent activity |
 | The vault's access log | `.access.log` in the vault directory; read it with `hatchling-broker vault-audit log` | Every read of a secret, allowed or denied, by purpose and requester, and every check of a text for one, with what it was for and the run it was in. Also the secrets added or replaced with `hatchling-broker secret add`, by name. Past 64 alike in an hour, the rest share one line, with how many there were and when the last was: for those that gave nothing, whatever names they asked for |
 | The output gate's audit log | `audit.log` in the redaction directory; review it with `hatchling-broker redactions list` | Each message redacted before it reached a person, and why |
-| Egress decisions | The operator socket's `egress` (the last 200) | Each request out: the cell, the destination and the verdict; never a body or a header |
+| Egress decisions | The operator socket's `egress` (the last 200; once full, a cell with 100 of them or more gives up its own oldest, not another's) | Each request out: the cell, the destination and the verdict; never a body or a header. Hatchling's own questions about a model (its price, what a call cost, its window) aren't in the list |
 
 The activity log and the access log each move to an older copy at 16 MiB, the same name with `.1` after it, and the copy before that goes. So each holds at least its newest 16 MiB once it's that long. To keep either as evidence, copy both files.
 

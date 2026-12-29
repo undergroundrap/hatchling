@@ -74,6 +74,17 @@ pub fn append_within<T: Serialize>(
     Ok(())
 }
 
+/// Whether a record could be added to the log at `path`, which is there: it
+/// reads, and it opens to be written.
+///
+/// # Errors
+///
+/// Why not.
+pub(crate) fn goes_on(path: &Path) -> std::io::Result<()> {
+    lines(path)?;
+    OpenOptions::new().append(true).open(path).map(drop)
+}
+
 /// Puts `lines` in place of all the log at `path` has, whole or not at all.
 fn replace(path: &Path, lines: &[String]) -> std::io::Result<()> {
     let next = next_path(path);

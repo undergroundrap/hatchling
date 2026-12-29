@@ -54,6 +54,7 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::cell::{agent_identity, env_value};
 use crate::config::Config;
+use crate::redactions::{AUDIT_FILE, OVERRIDES_FILE};
 use crate::vault_keyring::{self as ring, Ask, Devices, KeyringConfig};
 
 mod carried;
@@ -103,10 +104,10 @@ impl Level {
                 "This clears the main chat and every side chat, and what a separate chat remembers. Shared memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
-                "This clears the main chat and every side chat, memory, goals, schedules, what the agent made and any file that waits for your yes. Your API keys, sign-ins, security keys and backup codes stay, and so do your usage limits and what's been counted toward them."
+                "This clears the main chat and every side chat, memory, goals, schedules, what the agent made, the list of addresses it opened and any file that waits for your yes, and turns off the skills you turned on. Your API keys, sign-ins, security keys and backup codes stay, and so do your usage limits and what's been counted toward them."
             }
             Self::Everything => {
-                "This erases everything: the agent's data, your API keys and sign-ins in the vault, the sites you allowed or blocked, and your usage limits with what's been counted toward them. Security keys aren't changed, and work again once you register them."
+                "This erases everything: the agent's data, the list of addresses it opened, your API keys and sign-ins in the vault, the sites you allowed or blocked, the output gate's log and your overrides of it, and your usage limits with what's been counted toward them. Security keys aren't changed, and work again once you register them."
             }
         }
     }
@@ -170,6 +171,34 @@ fn places(config: &Config) -> Result<Vec<Place>, Error> {
         }
     }
     Ok(found)
+}
+
+/// The logs that no backup holds: a reset clears them, and a restore leaves
+/// today's.
+///
+/// The addresses that the owner's standing grants covered are what the agent
+/// did, so they go with it as its activity log does, though the grants stay.
+/// They're kept with the owner's records, one of the [`places`]; these are
+/// what's beside the grants, as with no scheduler, or left by an older
+/// broker. The output gate's log and its overrides go only with everything;
+/// its phrase categories are a setting, and stay.
+fn logs(config: &Config) -> Result<Vec<Place>, Error> {
+    let covered = crate::covered::beside(config)
+        .into_iter()
+        .flat_map(|log| [crate::kept_log::next_path(&log), log])
+        .map(|path| (Part::Mind, path));
+    let gate = crate::vault_ops::redaction_config(config)?
+        .into_iter()
+        .flat_map(|gate| [AUDIT_FILE, OVERRIDES_FILE].map(|name| gate.dir.join(name)))
+        .map(|path| (Part::Keys, path));
+    Ok(covered
+        .chain(gate)
+        .map(|(part, path)| Place {
+            name: path.display().to_string(),
+            path,
+            part,
+        })
+        .collect())
 }
 
 /// The `places` a backup holds: all of them but the runs' traces, which
@@ -412,8 +441,26 @@ fn clear_tree(path: &Path, owner: u32, owners: &[u32]) -> Result<(), Error> {
     }
 }
 
+/// Whether each of the [`logs`] that `level` clears can be cleared: looked at
+/// before a reset touches anything, as a link in the place of one stops it.
+fn logs_can_go(config: &Config, level: Level) -> Result<(), Error> {
+    let owners = owners(config);
+    // Never through a link: one to a directory stops it too.
+    let is_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|there| there.is_dir());
+    let stops = logs(config)?.into_iter().find(|log| {
+        log.part.cleared_by(level) && !is_dir(&log.path) && !gives_way(&log.path, &owners)
+    });
+    stops.map_or(Ok(()), |log| {
+        Err(left_at(
+            &log.path,
+            &"it isn't a file of Hatchling's. Nothing was reset: look at it, move it away, and run the reset again",
+        ))
+    })
+}
+
 /// Clears what `level` clears of `config`'s stores, for the users `config`
-/// clears for ([`owners`]).
+/// clears for ([`owners`]). The [`logs`] first: they're single files, where
+/// a link in the place of one stops it all while every store is whole.
 ///
 /// What's told by an exchange's number goes with the conversation, at every
 /// level, as a new conversation's begin at 0: when the owner last went through
@@ -422,7 +469,9 @@ fn clear_tree(path: &Path, owner: u32, owners: &[u32]) -> Result<(), Error> {
 /// did. They go last, as they hold for the words that are still there.
 fn clear_for(config: &Config, level: Level) -> Result<(), Error> {
     let owners = owners(config);
-    clear_level(&places(config)?, level, &owners)?;
+    let places = places(config)?;
+    clear_level(&logs(config)?, level, &owners)?;
+    clear_level(&places, level, &owners)?;
     if !config.scheduler.enabled() {
         return Ok(());
     }
@@ -905,15 +954,20 @@ pub fn run_backup(config: &Config, to: Option<&Path>) -> Result<(), Error> {
     let made = make_backup(config, &key, to);
     drop(alone);
     let started = service("start");
-    let made = made?;
+    // Said before a start that fails: the backup is made all the same.
+    let _ = writeln!(std::io::stdout().lock(), "{}", backed_up_words(&made?));
     started?;
-    let _ = writeln!(
-        std::io::stdout().lock(),
-        "Backed up to {}.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>\n{}",
-        made.display(),
-        crate::windows_setup::here(after_restart(needs_a_person(&keyring)))
-    );
+    let next = crate::windows_setup::here(after_restart(needs_a_person(&keyring)));
+    let _ = writeln!(std::io::stdout().lock(), "{next}");
     Ok(())
+}
+
+/// What `backup` prints of the file it `made`.
+fn backed_up_words(made: &Path) -> String {
+    format!(
+        "Backed up to {}.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>",
+        made.display()
+    )
 }
 
 /// `restore <file>`.
@@ -1188,6 +1242,7 @@ pub fn run_reset(config: &Config, args: &[String]) -> Result<(), Error> {
     let room = crate::room_disk::here()?;
     let alone = stopped_alone(service, || alone(config, STILL_SERVING, Making::Nothing))?;
     let done = (|| {
+        logs_can_go(config, level)?;
         if let Some(key) = &key {
             let made = make_backup(config, key, None)?;
             let _ = writeln!(
@@ -1219,14 +1274,35 @@ pub fn run_reset(config: &Config, args: &[String]) -> Result<(), Error> {
 }
 
 /// What opens the vault goes too, for a start from nothing.
+///
+/// Each file is tried before any failure is told, and none left behind is
+/// taken for a new key: a key file still there would be loaded as one.
 fn erase_keys(config: &Config, keyring: &KeyringConfig) -> Result<(), Error> {
-    if let Some(path) = keyring.keyring.as_deref() {
-        let _ = fs::remove_file(path);
-        let _ = fs::remove_file(crate::key_setup::codes_marker(path));
-        crate::key_seen::erase(path);
+    let ring = keyring.keyring.as_deref();
+    let keys = [
+        Some(config.vault.key_file.clone()),
+        Some(keyring.kek_file(&config.vault)),
+        ring.map(Path::to_path_buf),
+    ];
+    let notes = ring.into_iter().flat_map(|path| {
+        let [seen, off] = crate::key_seen::kept_for(path);
+        [crate::key_setup::codes_marker(path), seen, off]
+    });
+    let keys = still_there(keys.into_iter().flatten());
+    let notes = still_there(notes);
+    if !keys.is_empty() || !notes.is_empty() {
+        let old = if keys.is_empty() {
+            ""
+        } else {
+            ", and the old key is still there"
+        };
+        return Err(Error::Usage {
+            reason: format!(
+                "the reset isn't finished{old}: {}. No new key was made. Remove what's named, then run: sudo hatchling-broker reset everything --no-backup",
+                [keys, notes].concat().join("; ")
+            ),
+        });
     }
-    let _ = fs::remove_file(keyring.kek_file(&config.vault));
-    let _ = fs::remove_file(&config.vault.key_file);
     // A new key, for stores with nothing in them to seal.
     drop(
         FileKey::new(config.vault.key_file.clone())
@@ -1237,6 +1313,19 @@ fn erase_keys(config: &Config, keyring: &KeyringConfig) -> Result<(), Error> {
         ring::init(&config.vault, keyring)?;
     }
     Ok(())
+}
+
+/// Removes each of `files`, and says which wouldn't go and why. One that
+/// was never there is gone.
+fn still_there(files: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    files
+        .filter_map(|path| match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Some(left_at(&path, &error).to_string())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether a restart leaves a vault at `tier` locked: only one that needs
@@ -2602,6 +2691,161 @@ pub(crate) mod tests {
         );
     }
 
+    /// A key that can't be erased stops the reset and is named, with the
+    /// rest gone and no key made: a reset that said "Done" would have gone on
+    /// with the old one.
+    #[test]
+    fn a_key_that_cant_be_erased_stops_the_reset() {
+        let scratch = Scratch::new("erase-keys");
+        let dir = scratch.0.join("ring");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.vault.key_file = dir.join("key");
+        let keyring = KeyringConfig {
+            keyring: Some(dir.join("keyring")),
+            kek_file: Some(dir.join("kek")),
+            ..KeyringConfig::default()
+        };
+        let keys = ["key", "kek", "keyring"];
+        let notes = [
+            "keyring.codes-unconfirmed",
+            "keyring.seen",
+            "keyring.no-reminders",
+        ];
+        let files = || keys.iter().chain(&notes).copied();
+        for stuck in files() {
+            for file in files() {
+                let _ = fs::remove_file(dir.join(file));
+                fs::write(dir.join(file), b"old").unwrap();
+            }
+            // A directory at the name can't be removed as a file.
+            fs::remove_file(dir.join(stuck)).unwrap();
+            fs::create_dir(dir.join(stuck)).unwrap();
+            let told = erase_keys(&config, &keyring).unwrap_err().to_string();
+            let named = format!("{} wasn't removed", dir.join(stuck).display());
+            assert!(told.contains(&named), "{told}");
+            assert!(told.ends_with(": sudo hatchling-broker reset everything --no-backup"));
+            let old_key = told.contains("the old key is still there");
+            assert_eq!(old_key, keys.contains(&stuck), "{told}");
+            let left: Vec<_> = files().filter(|file| dir.join(file).exists()).collect();
+            assert_eq!(left, [stuck], "more was left, or a key was made");
+            fs::remove_dir(dir.join(stuck)).unwrap();
+        }
+        // With nothing in the way, or nothing there, it starts anew.
+        erase_keys(&config, &keyring).unwrap();
+        assert!(dir.join("keyring").is_file());
+        fs::write(dir.join("keyring.seen"), b"old").unwrap();
+        erase_keys(&config, &keyring).unwrap();
+        assert!(!dir.join("keyring.seen").exists());
+    }
+
+    /// The logs no backup holds: the addresses the owner's grants covered go
+    /// with the agent, whose doing they are, and with what a cut left beside
+    /// them, while the grants stay; the output gate's log and overrides go
+    /// with everything, and the owner's own phrases stay.
+    #[test]
+    fn a_reset_clears_the_logs_no_backup_holds() {
+        let scratch = Scratch::new("reset-logs");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.web.grants = scratch.0.join("sites");
+        config.channel_ingress = Some("/nowhere/ingress.sock".parse().unwrap());
+        let covered = ["sites.covered", "sites.covered.next"];
+        let gate = ["vault.redactions/audit.log", "vault.redactions/overrides"];
+        let stays = "vault.redactions/categories";
+        let written = || {
+            for file in covered.iter().chain(&gate).chain(&["sites/grant", stays]) {
+                scratch.write(file, b"kept");
+            }
+        };
+        let left = |files: &[&str]| files.iter().filter_map(|file| scratch.read(file)).count();
+        written();
+        clear_for(&config, Level::Conversation).unwrap();
+        assert_eq!((left(&covered), left(&gate)), (2, 2));
+        clear_for(&config, Level::Agent).unwrap();
+        assert_eq!((left(&covered), left(&gate)), (0, 2));
+        assert_eq!(left(&["sites/grant", stays]), 2);
+        written();
+        clear_for(&config, Level::Everything).unwrap();
+        assert_eq!((left(&covered), left(&gate)), (0, 0));
+        assert_eq!((left(&["sites/grant"]), left(&[stays])), (0, 1));
+        // Nothing there is nothing to clear.
+        clear_for(&config, Level::Everything).unwrap();
+        // A backup, and a restore, take none of them.
+        let logs = logs(&config).unwrap();
+        assert_eq!(logs.len(), 4);
+        for place in places(&config).unwrap() {
+            assert!(logs.iter().all(|log| !log.path.starts_with(&place.path)));
+        }
+        // A link where one should be stops a reset before any store is
+        // cleared, and isn't followed.
+        scratch.write("sites/grant", b"kept");
+        scratch.write("outside", b"not ours");
+        let link = scratch.0.join("sites.covered");
+        logs_can_go(&config, Level::Everything).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("outside"), &link).unwrap();
+        // It's told before anything is touched, by the levels that clear it.
+        logs_can_go(&config, Level::Conversation).unwrap();
+        for level in [Level::Agent, Level::Everything] {
+            let told = logs_can_go(&config, level).unwrap_err().to_string();
+            assert!(told.contains("sites.covered"), "{told}");
+            assert!(told.contains("Nothing was reset"), "{told}");
+        }
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("sites"), &link).unwrap();
+        logs_can_go(&config, Level::Agent).unwrap_err();
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("outside"), &link).unwrap();
+        let refused = clear_for(&config, Level::Everything).unwrap_err();
+        assert!(refused.to_string().contains("sites.covered"), "{refused}");
+        assert!(fs::symlink_metadata(&link).is_ok(), "the link went");
+        assert_eq!(scratch.read("outside").unwrap(), b"not ours");
+        assert_eq!(left(&["sites/grant"]), 1, "a store was cleared first");
+    }
+
+    /// The addresses the owner's grants covered, kept with the owner's
+    /// records, are in a backup, go with the agent and not the conversation,
+    /// and are cleared once, with those records. A reset says it takes them,
+    /// and what of the output gate's it takes.
+    #[test]
+    fn the_covered_addresses_go_with_the_owners_records() {
+        let scratch = Scratch::new("reset-covered");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.web.grants = scratch.0.join("sites");
+        config.scheduler.root = scratch.0.join("schedules");
+        config.web.records = config.scheduler.owner_dir();
+        let log = crate::covered::log_path(&config).unwrap();
+        let held = |place: &Place| log.starts_with(&place.path);
+        assert_eq!(
+            backed_up(places(&config).unwrap())
+                .iter()
+                .filter(|place| held(place))
+                .count(),
+            1
+        );
+        assert!(!logs(&config).unwrap().iter().any(held));
+        for (level, stays) in [
+            (Level::Conversation, true),
+            (Level::Agent, false),
+            (Level::Everything, false),
+        ] {
+            scratch.write("schedules.owner/covered", b"kept");
+            scratch.write("sites.covered", b"left by an older broker");
+            clear_for(&config, level).unwrap();
+            assert_eq!(log.exists(), stays);
+            assert_eq!(scratch.read("sites.covered").is_some(), stays);
+            let said = level.takes();
+            assert_eq!(said.contains("the list of addresses it opened"), !stays);
+            assert_eq!(
+                said.contains("the output gate's log and your overrides"),
+                matches!(level, Level::Everything)
+            );
+        }
+    }
+
     /// The conversation's reset takes when the owner last went through their
     /// memory and how far the memory loop read with it, as numbers of the
     /// exchanges that went (WO-081), and leaves the rest of what they chose and
@@ -2864,6 +3108,14 @@ pub(crate) mod tests {
         bench.switch("keep-mapped", true);
         let said = close_room(&bench.disk).unwrap_err().to_string();
         assert!(said.contains("still open"), "{said}");
+    }
+
+    #[test]
+    fn a_backup_names_its_file_and_the_way_back() {
+        assert_eq!(
+            backed_up_words(Path::new("/media/usb/a.backup")),
+            "Backed up to /media/usb/a.backup.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>"
+        );
     }
 
     /// Backup, lock, reset and restore are root's: run as anyone else,

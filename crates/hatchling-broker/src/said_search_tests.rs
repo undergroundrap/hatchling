@@ -1,9 +1,12 @@
 //! WO-081: what a memory search gives a run of the owner's earlier
 //! messages, and what it doesn't. No message is in an assertion's output.
 
+use hatchling_core::ui::ChatMemory;
+
 use super::*;
 use crate::conversation_store::side::SideChats;
 use crate::said::tests::Owner;
+use crate::said_answers::tests::Chat;
 
 /// A day, in seconds.
 const DAY: i64 = 86_400;
@@ -436,6 +439,7 @@ fn another_chats_message_is_said_to_be() {
     let sides = SideChats::at_start(&owner.config, &owner.key, &owner.hub);
     let side = sides.open("Mondays").unwrap().id;
     let new = crate::conversation_store::said::New {
+        spoken: false,
         chat: &side,
         at: NOW,
         to: Some("api.example:443"),
@@ -467,6 +471,7 @@ fn a_search_and_a_run_are_bounded() {
         for each in 0..10 {
             let text = format!("Topic{topic} note{each} {filler}");
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: NOW,
                 to: Some("api.example:443"),
@@ -512,6 +517,7 @@ fn a_search_gives_no_more_than_its_bound() {
     let cell = owner.sends("a", "Hello.");
     let text = "gymnastics ".repeat(90);
     let message = |id| Message {
+        spoken: false,
         id,
         at: NOW,
         conversation: 0,
@@ -587,6 +593,26 @@ fn what_cant_be_read_is_never_nothing_found() {
     owner.config.scheduler.conversation = file;
     let found = searched(&owner, &cell, "gymnastics");
     assert_eq!(found.state, SaidState::Unreadable);
+    // Which chats there are, for a run that may look in others: the main chat,
+    // a side chat that shares, and a separate one whose owner picked the main
+    // chat for it. A separate one with no pick misses nothing.
+    let owner = Owner::new("search-no-list");
+    let main = Chat::main(&owner);
+    let [shares, mut picks, mut alone] =
+        ["Shares", "Picks", "Alone"].map(|title| Chat::side(&owner, title));
+    picks.has_memory(ChatMemory::Separate, &[String::from("local")]);
+    alone.has_memory(ChatMemory::Separate, &[]);
+    owner.plants("chats", b"{");
+    for (chat, unread) in [
+        (&main, true),
+        (&shares, true),
+        (&picks, true),
+        (&alone, false),
+    ] {
+        let found = chat.searches("gymnastics");
+        assert_eq!((found.state, found.unread), (SaidState::Searched, unread));
+        assert!(found.own.is_empty());
+    }
 }
 
 /// No word asked for or found is in a log line.
@@ -687,6 +713,7 @@ fn the_shortest_that_can_be_scanned_are_checked_together() {
     ] {
         let messages: Vec<Message> = (0..2)
             .map(|id| Message {
+                spoken: false,
                 id,
                 at: NOW,
                 conversation: 0,

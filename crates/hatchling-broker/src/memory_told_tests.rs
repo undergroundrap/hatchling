@@ -42,10 +42,17 @@ fn a_notice_says_the_wish_and_its_day() {
     let whole =
         "From now on: \u{201c}Write prices as 40 euros.\u{201d} (you said so on 18 December).";
     assert!(said == whole, "the wish, its day and nothing else");
+    let mut heard = item.clone();
+    heard.record.as_mut().unwrap().in_call = true;
+    let said = text(&heard, Beside::Nothing, now());
+    assert!(said.ends_with("(you said so in a call on 18 December)."));
     let mut undated = item;
     undated.record.as_mut().unwrap().said_at_secs = Some(0);
     let said = text(&undated, Beside::Nothing, now());
     assert!(said.ends_with("(you said so in the chat)."));
+    undated.record.as_mut().unwrap().in_call = true;
+    let said = text(&undated, Beside::Nothing, now());
+    assert!(said.ends_with("(you said so in a call)."));
 }
 
 /// Two that share a word may not go together: it says the other, the newest of

@@ -6,7 +6,8 @@
 // and whenever the owner opens the Memory page; approved or rejected there, one
 // at a time. A decision is recorded, not applied: the loop that proposed it
 // applies an approved one, after checking that what it would change hasn't
-// changed. A memory is the exception: the broker keeps it as it's approved.
+// changed. A memory is the exception: the broker keeps it as it's approved, or
+// says in the chat why it didn't.
 import type { CommandResult } from '../../protocol/models.js';
 import type { ReviewEntry, ReviewList, ReviewPort, TidyEntry } from '../../session/review.js';
 import type { LiveClient } from './client.js';
@@ -51,9 +52,12 @@ const OUTCOMES: Readonly<Record<ReviewItem['state'], string>> = {
     stale: 'This isn’t needed any more: it has been kept since, or what it would change has changed.',
 };
 const APPROVED = 'Approved. It’s applied the next time that work runs.';
-/** A memory approved: the broker kept it as it was approved. */
-const REMEMBERED_OUTCOME = 'You approved it, so it’s remembered: the agent is given it from now on.';
-const REMEMBERED = 'Approved. It’s remembered.';
+/**
+ * A memory approved: the broker keeps it if it holds no secret the owner has
+ * saved since, and says in the chat what became of it.
+ */
+const REMEMBERED_OUTCOME = 'You approved it. The chat says whether it was kept; if it was, the agent is given it from now on.';
+const REMEMBERED = 'Approved. The chat says whether it was kept.';
 /**
  * A forget approved (WO-068): the broker forgets it if it's still as it was
  * shown, and says in the chat what became of it.
@@ -91,6 +95,8 @@ const REFUSED = 'This connection may not read or decide what waits for you.';
 const UNEXPECTED = 'Hatchling answered with something else, so nothing is confirmed. Open Memory again to check.';
 const OFF = 'Hatchling keeps nothing for you to review here: scheduled work is off.';
 const FAILED = 'Hatchling couldn’t read or change what waits for you. `hatchling-broker doctor`, run as root, checks the install.';
+/** The same of a decision: the broker made none. */
+const NOT_DECIDED = 'Hatchling couldn’t do that, so it still waits for you. Try again in a moment. If it happens again, `hatchling-broker doctor`, run as root, checks the install.';
 /** A proposal as the page shows it. */
 export function entryOf(item: ReviewItem): ReviewEntry {
     const at = new Date(item.proposed_at);
@@ -167,7 +173,7 @@ export class LiveReview implements ReviewPort {
             await this.refresh();
         if (outcome.result === 'decided')
             return { ok: true, message: approve ? approvedSaid(outcome.item) : REJECTED };
-        return { ok: false, message: this.#says(outcome) };
+        return { ok: false, message: outcome.result === 'failed' ? NOT_DECIDED : this.#says(outcome) };
     }
     async tidy(id: string, forget: readonly number[]): Promise<CommandResult> {
         const outcome = await this.#ask({ op: 'tidy', item_id: id, forget: [...forget] });

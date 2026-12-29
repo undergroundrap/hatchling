@@ -738,12 +738,16 @@ fi
 [ -z "$WINDOWS_SETUP" ] || exit 0
 # Shown only on a terminal: in a file or a pipe it would be kept, and a log
 # sent to get help would hold a key to the agent (#1046).
-if [ -t 1 ]; then
+# The host's own program says it, and only when what serves the port is the
+# owner's: with nothing there, or another account's program, it says why not.
+if [ -t 1 ] && address=$(env -i /usr/local/bin/hatchling-host url); then
   echo "Open the app in a browser on this machine (the address is a key to your agent: don't share it):"
   echo
-  echo "  http://127.0.0.1:7340/#hatchling-ui=$(cat "$TOKEN")"
+  echo "  $address"
   echo
   echo "Each start of the broker makes a new one. To see it again, as $OWNER_NAME:"
+elif [ -t 1 ]; then
+  echo "Hatchling is installed, but the app can't be opened yet, as said above. Once that's put right, to see its address, as $OWNER_NAME:"
 else
   echo "Open the app in a browser on this machine. Its address is a key to your agent, so it isn't written here. To see it, as $OWNER_NAME:"
 fi

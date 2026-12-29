@@ -34,6 +34,7 @@ impl Owner {
     /// The owner sends `text` at `at`, and the run `run` answers it.
     fn sends_to(&mut self, run: &str, text: &str, at: i64) {
         let sent = New {
+            spoken: false,
             chat: "",
             apart: false,
             at,
@@ -95,13 +96,13 @@ impl Owner {
         };
         let heard = crate::memory_keep::Heard::Clean;
         let proposal = proposed(kind, words, unix_now());
-        let asked = crate::memory_keep::wait_for_review(
-            &self.config,
-            self.key,
+        let asked = crate::memory_keep::wait_for_review_said(
+            (&self.config, self.key),
             &proposal,
             &from,
-            heard,
+            (heard, None, false),
             false,
+            &|| None,
         );
         assert!(asked.is_some());
     }
@@ -646,6 +647,7 @@ fn a_wish_said_twice_that_isnt_written_keeps_its_ask() {
     let owner = Owner::new("once-unwritten");
     owner.asks_for(FIRST, ITS_WORDS);
     let judged = |verdict| Judged {
+        in_call: false,
         claim: hatchling_core::memory_loop::LoopClaim::Keep {
             words: String::from(CELSIUS),
             kind: hatchling_core::memory_loop::Kind::Guidance,
@@ -751,6 +753,7 @@ fn what_the_owner_approved_or_a_message_not_kept_says_no_wish() {
             owner.sends_to(FIRST, CELSIUS, SAID);
         } else {
             let sent = New {
+                spoken: false,
                 chat: "",
                 apart: false,
                 at: SAID,

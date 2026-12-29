@@ -4,7 +4,8 @@
 //! ([`hatchling_core::messages::MemoryOp::Forget`]). The broker forgets it
 //! at once only for the chat's own run, in a conversation that read nothing
 //! from outside and was given no paste, when the owner's last message
-//! names it ([`crate::memory_loop::names`]) in one line that quotes no one.
+//! names it ([`crate::memory_loop::names`]) in one line that quotes no one,
+//! and they typed it: what's said in a call is only what was heard.
 //! Otherwise it waits on the owner's Memory page, and is forgotten only if
 //! they approve.
 //!
@@ -56,6 +57,12 @@ pub enum Waits {
     /// someone: words too short to count as a paste may still not be
     /// theirs.
     Quoted,
+    /// The owner's last message was said in a call: what's heard may not be
+    /// what they said, nor said by them.
+    Heard,
+    /// They typed it, and the run was given something said in a call since:
+    /// which of the two asked can't be told.
+    MaybeHeard,
 }
 
 impl Waits {
@@ -68,6 +75,8 @@ impl Waits {
             Self::Pasted => "the conversation was given a paste",
             Self::Unnamed => "the owner's last message doesn't name it",
             Self::Quoted => "the owner's last message isn't one line of their own",
+            Self::Heard => "the owner's last message was said in a call",
+            Self::MaybeHeard => "the run was given something said in a call",
         }
     }
 
@@ -89,6 +98,10 @@ impl Waits {
             }
             Self::Quoted => {
                 "Your last message has more than one line or quotes someone, so it's forgotten only if you approve it."
+            }
+            Self::Heard => "It was asked for in a call, so it's forgotten only if you approve it.",
+            Self::MaybeHeard => {
+                "Something you said in a call may have asked for it, so it's forgotten only if you approve it."
             }
         }
     }
@@ -115,7 +128,22 @@ pub fn waits(cell: &str, chat: bool, ask: Option<&str>, words: &str) -> Option<W
     if quoted(ask) {
         return Some(Waits::Quoted);
     }
-    None
+    if crate::conversation_taint::answers_a_call(cell) {
+        return Some(Waits::Heard);
+    }
+    crate::conversation_taint::in_call(cell).then_some(Waits::MaybeHeard)
+}
+
+/// What the owner is told, of a forget that waits because `waits`, asked by
+/// the run in `cell`: that it may have been said in a call too, when it may.
+fn told_why(waits: Waits, cell: &str) -> String {
+    let told = waits.told();
+    if matches!(waits, Waits::Heard | Waits::MaybeHeard)
+        || !crate::conversation_taint::in_call(cell)
+    {
+        return told.to_owned();
+    }
+    format!("{told} Something you said in a call may have asked for it.")
 }
 
 /// What breaks a message into lines: a newline, a carriage return, and
@@ -221,6 +249,10 @@ pub const MAX_WAITING_FORGETS: usize = 8;
 pub const REJECTED: &str =
     "the owner said no to forgetting this memory: it's forgotten only at their own word now";
 
+/// The agent is told: the owner rejected forgetting it, and what's said in a
+/// call doesn't change that.
+pub const REJECTED_IN_CALL: &str = "the owner said no to forgetting this memory before, and what's said in a call doesn't change that: tell them to type it in the chat, or to forget it on their Memory page";
+
 /// The agent is told: as many forgotten memories are kept to be restored
 /// as may be.
 pub const KEPT_FULL: &str = "as many forgotten memories as are kept for the owner to restore already are: the owner can forget it from their Memory page";
@@ -274,7 +306,9 @@ fn refused_apart(waits: Waits) -> MemoryResult {
     );
     unasked(match waits {
         Waits::Unnamed | Waits::Quoted => ASK_IN_ONE_LINE,
-        Waits::ByRun | Waits::Outside | Waits::Pasted => ONLY_THE_OWNER,
+        Waits::ByRun | Waits::Outside | Waits::Pasted | Waits::Heard | Waits::MaybeHeard => {
+            ONLY_THE_OWNER
+        }
     })
 }
 
@@ -449,6 +483,7 @@ pub fn forget_asked(
                 target: &format!("memory:{}", item.id),
                 change: &item.content,
                 asks: &format!("forget “{}”?", item.content),
+                why: &told_why(waits, cell),
             };
             wait(config, key, &what, &asked, from, waits)
         }
@@ -503,11 +538,12 @@ fn forget_with_messages(
     (asking, finds): (&[u64], &Finds),
 ) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
     let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
+    let says = words.as_deref().unwrap_or_default();
+    crate::said::no_yes_keeps(config, says);
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key
         .filter(|_| forgot == Forgot::Done)
         .map(|key| {
-            let says = words.as_deref().unwrap_or_default();
             let mut went = crate::said::forget_with(config, key, says, asking, finds);
             // With words that couldn't be read, one that says it may be left.
             went.unread |= words.is_none();
@@ -578,6 +614,7 @@ fn forget_message(
             target: &id,
             change: A_MESSAGE,
             asks: &format!("delete the message you wrote on {day}?"),
+            why: &told_why(waits, cell),
         };
         return wait(config, Some(key), &what, &asked, from, waits);
     }
@@ -691,7 +728,8 @@ fn shown_in_review(text: &str) -> String {
 }
 
 /// What waits on the owner's Memory page: what the log calls it, what it's
-/// of, its words as they're shown, and what the owner is asked in the chat.
+/// of, its words as they're shown, what the owner is asked in the chat, and
+/// why it waits.
 struct Waiting<'a> {
     /// The numbers of the owner's messages that asked: they go with it.
     asking: &'a [u64],
@@ -699,6 +737,7 @@ struct Waiting<'a> {
     target: &'a str,
     change: &'a str,
     asks: &'a str,
+    why: &'a str,
 }
 
 /// When `item` was proposed, in Unix milliseconds: the earliest there is
@@ -819,7 +858,7 @@ fn wait(
             kind: ReviewKind::Forget,
             target: Some(what.target),
             change: what.change,
-            why: waits.told(),
+            why: what.why,
             evidence: &evidence,
         },
         Some(&detail),
@@ -833,11 +872,7 @@ fn wait(
                 "a forget waits for the owner"
             );
             if from.chat.is_some() {
-                let text = format!(
-                    "Waiting on your Memory page: {} {}",
-                    what.asks,
-                    waits.told()
-                );
+                let text = format!("Waiting on your Memory page: {} {}", what.asks, what.why);
                 board(config).tell_from_run(from.chat.as_deref(), &text, None);
             }
             crate::memory_keep::waits_unless_deleted(config, key, from)
@@ -848,7 +883,12 @@ fn wait(
                 memory_id = what.log,
                 "a forget wasn't asked: the owner said no to it"
             );
-            unasked(REJECTED)
+            unasked(match waits {
+                Waits::Heard | Waits::MaybeHeard => REJECTED_IN_CALL,
+                Waits::ByRun | Waits::Outside | Waits::Pasted | Waits::Unnamed | Waits::Quoted => {
+                    REJECTED
+                }
+            })
         }
         Ok(crate::review_queue::Proposed::Refused(why)) => {
             tracing::warn!(why, "a forget couldn't wait on the Review page");

@@ -198,6 +198,7 @@ pub mod memory_told;
 pub mod memory_turned;
 pub mod memory_usage;
 pub mod memory_wish;
+pub mod memory_yes;
 pub mod metered;
 pub mod model_add;
 pub mod model_choice;

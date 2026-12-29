@@ -52,12 +52,13 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
 fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     let words = crate::memory_keep::words_of(config, id);
     let its = crate::memory_keep::config_of_its_chat(config, id);
+    // With words that couldn't be read, one that says it may be left.
+    let says = words.as_deref().unwrap_or_default();
+    crate::said::no_yes_keeps(its.as_ref().unwrap_or(config), says);
     let forgot = tidied(config, key, id);
     if forgot != KeptResult::FORGOTTEN {
         return forgot;
     }
-    // With words that couldn't be read, one that says it may be left.
-    let says = words.as_deref().unwrap_or_default();
     let went = if crate::memory_keep::is_of_a_chat(id) {
         crate::said::forget_of_chat(config, key, says)
     } else {
@@ -122,13 +123,7 @@ fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult 
             text,
             version,
             confirm,
-        } => {
-            let saved = crate::memory_document::save(config, key, text, version, *confirm);
-            if matches!(saved, KeptResult::Saved { .. }) {
-                crate::memory_curated::mark_now(config, key);
-            }
-            return saved;
-        }
+        } => return crate::memory_document::save(config, key, text, version, *confirm),
     };
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;

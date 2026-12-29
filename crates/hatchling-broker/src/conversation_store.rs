@@ -62,10 +62,12 @@ use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::error::damaged_at;
 use crate::in_flight::{Interrupted, Note, Waited};
 
 use crate::Config;
 use crate::api_stream::Bus;
+use crate::app_stream::AppStream;
 use crate::chat_run::Keeps;
 
 #[path = "conversation_answers.rs"]
@@ -314,6 +316,8 @@ pub struct AtStart {
     /// The messages in it that no answer is kept to, and where they stood
     /// (#1271).
     left: Vec<unanswered::Place>,
+    /// Those of the owner's messages in it that were said in a call.
+    spoken: Vec<said::Message>,
     /// How much of the conversation a run that shares is given (WO-082): none
     /// when all of it is, as in the main chat, and in one kept separate.
     fresh: Option<given::Fresh>,
@@ -334,6 +338,7 @@ impl Default for AtStart {
             unanswered: None,
             waited: None,
             left: Vec::new(),
+            spoken: Vec::new(),
             fresh: None,
             unseen: unseen::Unseen::default(),
         }
@@ -512,6 +517,9 @@ struct Unread {
 pub struct ConversationStore<'k> {
     root: &'k Path,
     keys: &'k dyn OpensStores,
+    /// Where the broker's vault is, which says whose app is told of a deletion:
+    /// none for a run's note alone.
+    vault: Option<&'k Path>,
     /// Whether exchanges taken out are set aside for the memory loop: only
     /// when scheduling is on, as the loop runs only then (#797).
     aside: bool,
@@ -580,6 +588,7 @@ impl<'k> ConversationStore<'k> {
         (!root.as_os_str().is_empty()).then_some(Self {
             root,
             keys,
+            vault: Some(config.vault.root.as_path()),
             aside: config.scheduler.enabled(),
             side: None,
         })
@@ -607,8 +616,17 @@ impl<'k> ConversationStore<'k> {
         Self {
             root,
             keys,
+            vault: None,
             aside: false,
             side: None,
+        }
+    }
+
+    /// Does `with` the stream to the owner's app, where there is one. The store
+    /// may be locked: the stream takes no lock of the store's.
+    fn on_the_stream(&self, with: impl FnOnce(&AppStream)) {
+        if let Some(vault) = self.vault {
+            with(&crate::app_stream::stream_of(vault));
         }
     }
 
@@ -678,8 +696,12 @@ impl<'k> ConversationStore<'k> {
     ///
     /// Why they never will be one.
     fn index_of(bytes: &[u8]) -> Result<Index, String> {
-        let index: Index = serde_json::from_slice(bytes)
-            .map_err(|error| format!("the conversation's index is corrupt: {error}"))?;
+        let index: Index = serde_json::from_slice(bytes).map_err(|error| {
+            format!(
+                "the conversation's index is corrupt: {}",
+                damaged_at(&error)
+            )
+        })?;
         if index.slots != SLOTS && index.slots != LEGACY_SLOTS {
             return Err(String::from(
                 "the conversation's index names slots no store has",
@@ -829,11 +851,23 @@ impl<'k> ConversationStore<'k> {
         Self::slot_entries(slot).try_for_each(|name| Self::remove(vault, &name))
     }
 
+    /// The names of the store's entries, of every chat, as they're stored.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be listed.
+    fn stored(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        crate::vault_access::stored_names(self.root)
+            .map(|names| names.into_iter().collect())
+            .map_err(|_| String::from("the conversation's entries can't be listed"))
+    }
+
     /// The names of the chat's entries that are there of exchanges its open
     /// conversation doesn't hold: an earlier one's, that couldn't be cleared
     /// when it ended. With an index that will never read, all of them are.
     /// So are those set aside for the memory loop that its list doesn't name:
-    /// a stop between writing the two leaves them.
+    /// a stop between writing the two leaves them. And so is what schedules
+    /// said there that was to go and couldn't ([`Self::told_unnamed`]).
     ///
     /// # Errors
     ///
@@ -844,15 +878,12 @@ impl<'k> ConversationStore<'k> {
             ..index.next)
             .map(|number| slot(number, index.slots))
             .collect();
-        let there: std::collections::BTreeSet<String> =
-            crate::vault_access::stored_names(self.root)
-                .map_err(|_| String::from("the conversation's entries can't be listed"))?
-                .into_iter()
-                .collect();
+        let there = self.stored()?;
         Ok((0..SLOTS)
             .filter(|slot| !held.contains(slot))
             .flat_map(Self::slot_entries)
             .chain(Self::aside_unnamed(vault)?)
+            .chain(Self::told_unnamed(vault)?)
             .filter(|name| there.contains(&vault.raw(name)))
             .collect())
     }
@@ -917,6 +948,14 @@ impl<'k> ConversationStore<'k> {
             why: format!("the conversation's {side} isn't text"),
             may_pass: false,
         })
+    }
+
+    /// [`Self::read_judged`], made once more after a failure that may pass.
+    fn read_twice(vault: &Entries<'_>, side: &str) -> Result<Option<String>, Unread> {
+        match Self::read_judged(vault, side) {
+            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
+            judged => judged,
+        }
     }
 
     /// The conversation kept, oldest first; nothing when none is.
@@ -1083,6 +1122,9 @@ impl<'k> ConversationStore<'k> {
         if self.aside {
             self.set_aside_logged(&vault, &index, number - index.kept..next - kept);
         }
+        let gone = number - index.kept..next - kept;
+        let gone: Vec<u64> = gone.map(|gone| slot(gone, index.slots)).collect();
+        self.let_go_of_answers(&vault, &gone);
         // The run that answered each exchange kept, and the server it went
         // to: those before, as the index says them, and the newest's, kept
         // with it in this one write. With none kept, they're none.
@@ -1102,8 +1144,8 @@ impl<'k> ConversationStore<'k> {
             },
         )?;
         // The exchanges the conversation no longer holds.
-        for gone in number - index.kept..next - kept {
-            Self::clear_slot(&vault, slot(gone, index.slots))?;
+        for gone in gone {
+            Self::clear_slot(&vault, gone)?;
         }
         // The run that answered it is done, once its exchange is kept: a
         // stop before this leaves a note whose run is kept, which the
@@ -1270,9 +1312,16 @@ impl<'k> ConversationStore<'k> {
             .map(|number| {
                 let name = Self::record_entry(slot(number, index.slots));
                 match vault.fetch(&vault.name(&name)?) {
-                    Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                        .map(Some)
-                        .map_err(|error| format!("the conversation's {name} is corrupt: {error}")),
+                    Ok(secret) => {
+                        serde_json::from_slice(secret.as_bytes())
+                            .map(Some)
+                            .map_err(|error| {
+                                format!(
+                                    "the conversation's {name} is corrupt: {}",
+                                    damaged_at(&error)
+                                )
+                            })
+                    }
                     Err(hatchling_vault::Error::NotFound { .. }) => Ok(None),
                     Err(error) => Err(format!("the conversation's {name} can't be read: {error}")),
                 }
@@ -1383,11 +1432,7 @@ impl<'k> ConversationStore<'k> {
         vault: &Entries<'_>,
         side: &str,
     ) -> Result<Option<Result<T, String>>, String> {
-        let judged = match Self::read_judged(vault, side) {
-            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
-            judged => judged,
-        };
-        let text = match judged {
+        let text = match Self::read_twice(vault, side) {
             Ok(Some(text)) => text,
             Ok(None) => return Ok(None),
             Err(unread) if unread.may_pass => return Err(unread.why),
@@ -1395,10 +1440,8 @@ impl<'k> ConversationStore<'k> {
         };
         Ok(Some(serde_json::from_str(&text).map_err(|error| {
             format!(
-                "the conversation's {side} is corrupt: {:?} at line {} column {}",
-                error.classify(),
-                error.line(),
-                error.column()
+                "the conversation's {side} is corrupt: {}",
+                damaged_at(&error)
             )
         })))
     }
@@ -1967,6 +2010,12 @@ impl<'k> ConversationStore<'k> {
                 .saturating_add(u64::from(last.kept == 0 && !unreadable)),
             ..Index::default()
         };
+        // Read before any of it goes.
+        let deleted = if stays {
+            Vec::new()
+        } else {
+            self.of_the_open(&vault)
+        };
         let going = (before, ahead);
         let mut gone = self.another_said(&vault, &last, empty.next, going)?;
         // What its runs did goes before it does: a stop between the two
@@ -1974,6 +2023,7 @@ impl<'k> ConversationStore<'k> {
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
         unseen(&vault)?;
+        self.let_go_of_answers(&vault, &(0..SLOTS).collect::<Vec<_>>());
         // Should this stop here, the last conversation goes on without what
         // was held in it: as one that read from outside, then.
         let had = Self::read_json::<HeldWords>(&vault, HELD_WORDS)?.is_some();
@@ -2003,7 +2053,7 @@ impl<'k> ConversationStore<'k> {
             let Some(mut open) = open else {
                 return Ok(());
             };
-            Self::drop_deleted(&vault, &mut open)?;
+            self.drop_deleted(&vault, &mut open)?;
             self.write_open(&vault, &open)
         });
         if let Err(error) = tidied {
@@ -2015,6 +2065,10 @@ impl<'k> ConversationStore<'k> {
                 gone.unread |= !stays;
             }
         }
+        self.on_the_stream(|stream| {
+            stream.unsay_exchanges(self.chat(), &deleted);
+            stream.begins(self.chat());
+        });
         start();
         Ok(gone)
     }
@@ -2154,6 +2208,7 @@ impl AtStart {
             }
             Resumed::Unreadable => Vec::new(),
         };
+        let spoken = store.spoken();
         Self {
             resumed,
             runs,
@@ -2163,6 +2218,7 @@ impl AtStart {
             unanswered,
             waited,
             left,
+            spoken,
             fresh: None,
             unseen: unseen::Unseen::default(),
         }
@@ -2211,27 +2267,37 @@ fn resumes_tainted_after(store: Option<&ConversationStore<'_>>, hold_failed: boo
 /// Nothing when none was. What no app was sent yet comes last, under a
 /// notice of its own ([`unseen`]).
 pub fn show(bus: &Bus, resumed: &Resumed) {
-    let at = AT_START.get();
+    show_main(bus, resumed, AT_START.get());
+    unseen::show_at_start(bus);
+}
+
+/// [`show`], of what the main chat's store held `at` the start, but for what no
+/// app was sent yet.
+fn show_main(bus: &Bus, resumed: &Resumed, at: Option<&AtStart>) {
     let runs = at.map_or(&[][..], |at| at.runs.as_slice());
     let left = at.map_or(&[][..], |at| at.left.as_slice());
-    show_with(bus, resumed, runs, left, None);
+    let on = On {
+        spoken: at.map_or(&[][..], |at| at.spoken.as_slice()),
+        ..On::from(bus)
+    };
+    show_with(on, resumed, runs, left, None);
     show_unanswered(
-        bus,
+        on,
         at.and_then(|at| at.unanswered.as_ref()),
         at.and_then(|at| at.interrupted.as_ref()),
     );
-    show_waited(bus, at.and_then(|at| at.waited.as_ref()));
-    unseen::show_at_start(bus);
+    show_waited(on, at.and_then(|at| at.waited.as_ref()));
 }
 
 /// Shows the app what was kept across a restart of `side`, a side chat, there
 /// (WO-078), as [`show`] does the main one's.
 pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
+    let at = side.start.as_ref();
     let on = On {
         bus,
         chat: &side.id,
+        spoken: &at.spoken,
     };
-    let at = side.start.as_ref();
     show_with(on, &at.resumed, &at.runs, &at.left, at.fresh);
     show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
     show_waited(on, at.waited.as_ref());
@@ -2244,6 +2310,8 @@ pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
 struct On<'a> {
     bus: &'a Bus,
     chat: &'a str,
+    /// The owner's messages there that were said in a call.
+    spoken: &'a [said::Message],
 }
 
 impl<'a> From<&'a Bus> for On<'a> {
@@ -2251,6 +2319,7 @@ impl<'a> From<&'a Bus> for On<'a> {
         Self {
             bus,
             chat: crate::api_ops::LOCAL_CHAT,
+            spoken: &[],
         }
     }
 }
@@ -2296,8 +2365,10 @@ fn show_waited<'a>(on: impl Into<On<'a>>, waited: Option<&Waited>) {
 }
 
 /// Shows the app `text`, said by `author` in the chat `on`, with the run that
-/// said it if one did.
+/// said it if one did: as said in a call, when any of the owner's messages it's
+/// made of was.
 fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
+    let spoken = author == ChatAuthor::User && on.spoken.iter().any(|message| message.is_in(text));
     match crate::approval::random_hex("msg-") {
         Ok(message_id) => {
             on.bus.push(
@@ -2310,7 +2381,7 @@ fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
                     out_of_steps: false,
                     remembered: None,
                     brings_back: None,
-                    spoken: false,
+                    spoken,
                     text: text.to_owned(),
                 }),
             );
@@ -5184,6 +5255,32 @@ pub(crate) mod tests {
         let reason = store.records().unwrap_err();
         assert!(reason.contains("record-0 is corrupt"), "{reason}");
         assert_eq!(store.resume().unwrap(), first);
+    }
+
+    /// A damaged record's error says which and where, never what it holds:
+    /// it may be the owner's words.
+    #[test]
+    fn a_damaged_records_error_says_nothing_it_holds() {
+        use crate::error::marked;
+        let (config, _scratch, key) = kept("records-unsaid");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let first = holding(&[exchange("q0", "a0")]);
+        let record = record_of(1, "a.md");
+        assert!(
+            store
+                .keep_if(|| true, &first, Some(&run(1)), Some(&record), None)
+                .unwrap()
+        );
+        let vault = store.vault().unwrap();
+        for entry in [ConversationStore::record_entry(0), String::from(CARRIED)] {
+            let spoilt = marked::record().as_bytes().to_vec();
+            ConversationStore::write(&vault, &entry, spoilt).unwrap();
+        }
+        marked::is_unsaid_in(&store.records().unwrap_err(), "record-0 is corrupt");
+        let carried = ConversationStore::read_whole::<Carried>(&vault, CARRIED);
+        marked::is_unsaid_in(&carried.map(drop).unwrap_err(), "carried is corrupt");
+        let index = ConversationStore::index_of(marked::record().as_bytes());
+        marked::is_unsaid_in(&index.map(drop).unwrap_err(), "index is corrupt");
     }
 
     /// The chat's keep keeps the record of the run it's given with the

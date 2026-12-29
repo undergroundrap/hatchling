@@ -58,6 +58,7 @@ use hatchling_space::{
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
+use crate::error::damaged_at;
 use crate::schedule_ops::{SCHEDULE_ID_PREFIX, SealedScheduleStore, held_grants};
 use crate::{Config, Error};
 
@@ -513,7 +514,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
         Ok(secret) => serde_json::from_slice(secret.as_bytes())
             .map(Some)
             .map_err(|e| Error::SpaceStore {
-                reason: format!("entry {name} is corrupt: {e}"),
+                reason: format!("entry {name} is corrupt: {}", damaged_at(&e)),
             }),
         Err(hatchling_vault::Error::NotFound { .. }) => Ok(None),
         Err(source) => Err(Error::Vault { source }),
@@ -1105,6 +1106,19 @@ mod tests {
             "{error:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A damaged entry's error says which and where, never what it holds.
+    #[test]
+    fn a_damaged_entrys_error_says_nothing_it_holds() {
+        let scratch = crate::api_auth::tests::scratch("spaces-damaged");
+        let key = MasterKey::generate().unwrap();
+        let store = SealedSpaceStore::new(&scratch.0, &key);
+        let vault = store.vault().unwrap();
+        let name = entry_secret_name("space-1").unwrap();
+        vault.store(&name, &crate::error::marked::record()).unwrap();
+        let error = read_json::<Vec<String>>(&vault, "space-1").unwrap_err();
+        crate::error::marked::is_unsaid_in(&error.to_string(), "space-1");
     }
 
     /// The broker's device key is made once, sealed, and the same key on

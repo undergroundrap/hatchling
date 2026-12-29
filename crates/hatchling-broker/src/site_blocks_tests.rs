@@ -360,6 +360,18 @@ fn a_list_not_read_yet_refuses_every_site() {
     assert!(!blocks.refuses("other.example:443"));
 }
 
+/// A damaged list's error says where, never what it holds.
+#[test]
+fn a_damaged_lists_error_says_nothing_it_holds() {
+    let (config, _scratch, keys) = kept("damaged-unsaid");
+    let vault = SealedVault::open_in(&config.web.grants, &keys, Store::SITES).unwrap();
+    vault
+        .store(&name().unwrap(), &crate::error::marked::record())
+        .unwrap();
+    let error = read(&vault).unwrap_err();
+    crate::error::marked::is_unsaid_in(&error, "the blocked sites are corrupt");
+}
+
 /// A damaged list refuses every site, the app's list fails, nothing is
 /// written over it, and doctor's note says so, until it's mended: seen
 /// without a restart.

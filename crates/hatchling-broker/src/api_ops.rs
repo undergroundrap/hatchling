@@ -1290,8 +1290,8 @@ impl<'a> Ops<'a> {
     }
 
     /// As [`Self::send`], queued with `queue`: when it isn't, nothing is
-    /// sent, and why is the answer. `spoken`, it was said in a call, and is
-    /// shown so.
+    /// sent, and why is the answer. `spoken`, it was said in a call: it's
+    /// shown so, and what's kept because of it says so ([`crate::call::SENDER`]).
     fn send_as(
         &self,
         chat_id: &str,
@@ -1323,8 +1323,9 @@ impl<'a> Ops<'a> {
             },
             |side| &side.hub,
         );
+        let from = if spoken { crate::call::SENDER } else { "api" };
         let message = Message {
-            sender: SenderId(String::from("api")),
+            sender: SenderId(String::from(from)),
             channel: ChannelId::local(),
             text: text.to_owned(),
         };
@@ -3165,6 +3166,7 @@ mod tests {
             feed: None,
             creator: Creator::Owner,
             task_shown: false,
+            from_outside: false,
             keeps_running: false,
             asked_by: None,
             asked_in: None,
@@ -3252,6 +3254,7 @@ mod tests {
                 feed: None,
                 creator: Creator::Agent,
                 task_shown: false,
+                from_outside: false,
                 keeps_running: false,
                 asked_by: None,
                 asked_in: None,
@@ -8958,6 +8961,8 @@ mod tests {
             sent,
             [(ChatAuthor::User, String::from("What is on today?"), true)]
         );
+        let taken = hub.take().map(|message| message.sender.0);
+        assert_eq!(taken.as_deref(), Some(crate::call::SENDER));
 
         let mark = chat.last();
         assert!(mark.is_some());

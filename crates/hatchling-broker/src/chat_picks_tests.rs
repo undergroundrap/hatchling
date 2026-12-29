@@ -231,6 +231,7 @@ impl Run {
 
     fn writes(&self, text: &str, marked: bool) {
         let new = New {
+            spoken: false,
             chat: crate::said::chat_of(&self.config),
             apart: self.config.memory.own.is_some(),
             at: Timestamp::now().as_second(),
@@ -280,7 +281,7 @@ impl Run {
             config,
             Some(keys()),
             "task-1",
-            &self.cell,
+            (&self.cell, &crate::held_check::HeldHit::default()),
             true,
             &asked,
             self.from(),
@@ -666,6 +667,7 @@ fn a_count_tells_nothing_of_a_chat_that_isnt_picked() {
     }
     // One that went to another model server is counted, but not here.
     let elsewhere = New {
+        spoken: false,
         chat: &diary,
         apart: true,
         at: 5,
@@ -1414,7 +1416,7 @@ fn a_note_of_a_picked_chats_schedule_isnt_found_from_here() {
     };
     let now = Timestamp::now().as_second();
     let when = (&daily, "every day at 9:00");
-    let asked = board.propose_schedule(when, TASK, &[], session, (true, None), now);
+    let asked = board.propose_schedule(when, TASK, &[], session, (true, None, None), now);
     let asked = asked.unwrap();
     drop((there, by));
     let shown = (asked.revision, &*asked.digest);

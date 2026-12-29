@@ -8,6 +8,45 @@ use thiserror::Error;
 
 use hatchling_core::{PeerUid, SocketPath};
 
+/// Where `error` found a kept record damaged, and of what kind: never what
+/// the record holds, which serde's own words may quote.
+pub(crate) fn damaged_at(error: &serde_json::Error) -> String {
+    format!(
+        "{:?} at line {} column {}",
+        error.classify(),
+        error.line(),
+        error.column()
+    )
+}
+
+/// A record of the wrong shape, holding a word made up for it, to test that
+/// a store's error says which record it is and nothing it holds.
+#[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub` here is refused as unreachable (`unreachable_pub`)"
+)]
+pub(crate) mod marked {
+    const WORD: &str = "marmalade-77";
+
+    /// The record: a string, where every store keeps a list or an object.
+    pub(crate) fn record() -> hatchling_vault::Secret {
+        hatchling_vault::Secret::new(format!("\"{WORD}\"").into_bytes()).unwrap()
+    }
+
+    /// Holds `error` to naming `entry` and where it's damaged, without the
+    /// record's word.
+    #[track_caller]
+    pub(crate) fn is_unsaid_in(error: &str, entry: &str) {
+        assert!(error.contains(entry), "the error doesn't name {entry}");
+        assert!(
+            error.contains("Data at line 1 column 14"),
+            "the error doesn't say where {entry} is damaged"
+        );
+        assert!(!error.contains(WORD), "the error says what {entry} holds");
+    }
+}
+
 /// All errors producible by `hatchling-broker`.
 #[derive(Debug, Error)]
 pub enum Error {

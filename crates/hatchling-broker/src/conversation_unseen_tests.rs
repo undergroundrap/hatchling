@@ -911,3 +911,55 @@ fn the_newest_no_goes_for_no_newer_note() {
     }
     assert_eq!(store.schedules_said().unwrap().len(), MOST_TOLD);
 }
+
+/// A forget that couldn't remove what it forgot says so, and the next one
+/// finishes it: what the list of those told names no more is on the disk no
+/// more either, though that has nothing left to forget. One that stays keeps
+/// none of the others there.
+#[test]
+fn a_forget_that_failed_is_finished_by_the_next() {
+    let mut stayed = 0;
+    for nth in 0.. {
+        let (dir, key) = fresh(&format!("told-again-{nth}"));
+        let store = ConversationStore::at(&dir.0, &key);
+        for text in ["the dentist", "a dentist's bill", "the bread"] {
+            let number = store.hold_unseen(&answer(text, 1)).unwrap();
+            store.seen(&[number]).unwrap();
+        }
+        assert_eq!(told_files(&dir.0), 3);
+        let forgets = || store.forget_told(ToldIn::Every, |text| text.contains("dentist"));
+        fail_nth(Step::Remove, nth);
+        let forgot = forgets();
+        let failed = fail_no_more();
+        assert_eq!(forgot.is_err(), failed, "{nth}");
+        assert_eq!(told(&store), ["the bread"], "{nth}");
+        stayed += usize::from(told_files(&dir.0) == 2);
+        assert!(forgets().is_ok(), "{nth}");
+        assert_eq!(told_files(&dir.0), 1, "{nth}");
+        assert_eq!(told(&store), ["the bread"], "{nth}");
+        if !failed {
+            break;
+        }
+    }
+    assert_eq!(stayed, 2, "each of the two, and never both");
+}
+
+/// With a list that doesn't read, nothing says what may stay: a forget leaves
+/// none of what was told.
+#[test]
+fn a_forget_with_a_damaged_list_leaves_nothing_told() {
+    let (dir, key) = fresh("told-damaged");
+    let store = ConversationStore::at(&dir.0, &key);
+    for text in ["the dentist", "the bread"] {
+        let number = store.hold_unseen(&answer(text, 1)).unwrap();
+        store.seen(&[number]).unwrap();
+    }
+    let vault = store.vault().unwrap();
+    let name = ConversationStore::name(TOLD_LIST).unwrap();
+    let damaged = Secret::new(b"{".to_vec()).unwrap();
+    vault.store(&name, &damaged).unwrap();
+    drop(vault);
+    let forgot = store.forget_told(ToldIn::Every, |text| text.contains("dentist"));
+    assert!(forgot.is_ok());
+    assert_eq!(told_files(&dir.0), 0);
+}

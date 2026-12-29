@@ -90,6 +90,7 @@ function Invoke-Setup([string[]] $Arguments, [string] $Fail = '', [string] $Upda
             if ($call -match 'scripts/install\.sh.*--windows-setup ?(.*)$') { "install $($Matches[1])".Trim() }
             elseif ($call -match 'use-hosted (\w+) --add') { "add $($Matches[1])" }
             elseif ($call -match 'systemctl restart') { 'restart' }
+            elseif ($call -match 'hatchling-broker backup$') { 'backup' }
         }) -join ', '
     return [pscustomobject] @{ Code = $code; Out = ($out | Out-String); Calls = $calls; Steps = $steps }
 }
@@ -207,6 +208,25 @@ try {
         $run = Invoke-Setup @() -Updating 'yes' -Group 'populated 1'
         Assert-Same 0 $run.Code 'exit, updating'
         Assert-Same 'install --keep-model' $run.Steps 'steps, updating'
+    }
+    Test-Case 'a backup asked for comes before the update, whether Hatchling is up, starting or stopped' {
+        foreach ($active in @('active', 'activating', 'inactive', 'failed')) {
+            $run = Invoke-Setup @('-Backup') -Updating 'yes' -Active $active
+            Assert-Same 0 $run.Code "exit, $active"
+            Assert-Same 'backup, install --keep-model' $run.Steps "steps, $active"
+        }
+    }
+    Test-Case 'a backup that fails stops the update, and Setup says how to go on without one' {
+        $run = Invoke-Setup @('-Backup') -Updating 'yes' -Fail 'hatchling-broker backup'
+        Assert-Same 1 $run.Code 'exit'
+        Assert-Same 'backup' $run.Steps 'steps'
+        Assert-Said 'nothing was updated' $run
+        Assert-Said 'To update without one, run this setup again and leave the backup out.' $run
+    }
+    Test-Case 'an update nobody asked a backup for makes none' {
+        $run = Invoke-Setup @() -Updating 'yes'
+        Assert-Same 0 $run.Code 'exit'
+        Assert-Same 'install --keep-model' $run.Steps 'steps'
     }
     Test-Case 'a provider that cannot be added stops Setup before WSL' {
         foreach ($add in @('elsewhere', 'openrouter', 'openai,openai')) {

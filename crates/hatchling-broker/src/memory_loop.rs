@@ -969,6 +969,8 @@ pub struct Judged {
     /// Whether it may say the opposite of what the owner said: its card says so,
     /// whatever else it waits for ([`crate::memory_turned`]).
     pub opposite: bool,
+    /// Whether any of what it rests on was said in a call, as far as is known.
+    pub in_call: bool,
 }
 
 /// What `kind` is called where the proposal check reads it.
@@ -1006,18 +1008,17 @@ fn proposal_of(
     let proposal = checked.map_err(|unfit| match unfit {
         Unfit::Words | Unfit::Said(_) | Unfit::Dated(_) => Dropped::Unfit,
     })?;
-    if [&proposal.why, &proposal.how_to_apply]
-        .into_iter()
-        .flatten()
-        .chain(std::iter::once(&proposal.content))
-        .any(|words| (facts.holds_secret)(words))
-    {
-        return Err(Dropped::Secret);
-    }
     if (facts.refused)(&proposal) {
         return Err(Dropped::Refused);
     }
     Ok(proposal)
+}
+
+/// Whether one of `texts` holds a secret the vault holds. It's asked last, and
+/// once for a finding: only of what would be kept or shown.
+fn holds_secret(texts: &[&str], facts: &Facts<'_>) -> bool {
+    let holds = |text: &str| Ok((facts.holds_secret)(text));
+    crate::said::one_holds_secret(texts, holds).unwrap_or(true)
 }
 
 /// What the rule makes of a claim: its verdict, and for a correct or a
@@ -1097,6 +1098,9 @@ fn judge_correct(
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
+    if holds_secret(&proposal.said(), facts) {
+        return (Verdict::Drop(Dropped::Secret), None);
+    }
     // By the store's own id, as a correction the agent asks for names it.
     proposal.supersedes = Some(Replaced {
         id: old.id.to_string(),
@@ -1175,6 +1179,9 @@ fn judge_keep(
     }) {
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
+    if holds_secret(&proposal.said(), facts) {
+        return (Verdict::Drop(Dropped::Secret), None);
+    }
     // What a skill's description says, in its words or its reasons, is
     // its signer's (WO-069).
     let from_description = described(
@@ -1216,7 +1223,7 @@ fn judge_keep(
 /// loop's own words, which its page shows them and its record keeps, so they
 /// hold no secret, as said or as shown.
 fn judge_check(said: &str, why: &str, facts: &Facts<'_>) -> Verdict {
-    if (facts.holds_secret)(why) || (facts.holds_secret)(&crate::memory_apply::reason_shown(why)) {
+    if holds_secret(&[why, &crate::memory_apply::reason_shown(why)], facts) {
         Verdict::Drop(Dropped::Secret)
     } else if facts.tainted {
         Verdict::Drop(Dropped::LeftForClean)
@@ -1370,6 +1377,7 @@ impl Judging<'_> {
             }
         }
         let proposal = proposal.filter(|_| !matches!(verdict, Verdict::Drop(_)));
+        let in_call = crate::memory_wish::cites_a_call(&claim, facts);
         Judged {
             claim,
             verdict,
@@ -1378,6 +1386,7 @@ impl Judging<'_> {
             stead: None,
             its_run: None,
             opposite,
+            in_call,
         }
     }
 
@@ -1632,6 +1641,7 @@ pub fn judge(
         stead: None,
         its_run: None,
         opposite: false,
+        in_call: false,
     }));
     judged
 }

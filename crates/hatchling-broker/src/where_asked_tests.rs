@@ -566,6 +566,7 @@ fn what_is_forgotten_goes_from_what_the_chats_that_share_it_were_told() {
         here: here.to_owned(),
         apart,
         others: others.iter().map(|chat| (*chat).to_owned()).collect(),
+        unread: false,
     };
     say("own");
     assert_eq!(given(), [2; 4]);
@@ -651,4 +652,52 @@ fn a_forget_in_one_chat_says_whether_others_were_told_something() {
         let_go(&store, hub);
         assert_eq!(left(&broker), after, "{id}, that an app was sent");
     }
+}
+
+/// What a script on a schedule printed is shown to the owner where they asked
+/// for it, and given to no run, though the broker knows no run for it: not in
+/// the main chat, nor in a side chat, nor once that was deleted. An agent's
+/// answer whose run isn't known any more is given as ever.
+#[test]
+fn what_a_script_printed_is_given_to_no_run() {
+    let (config, _scratch, key) = kept("asked-script");
+    let broker = Broker::started(&config, &key);
+    let side = broker.open("Taxes");
+    let asked = |chat: &str, deleted: Option<&str>| hatchling_scheduler::AskedIn {
+        chat_id: chat.to_owned(),
+        deleted: deleted.map(str::to_owned),
+        apart: Some(false),
+        back: None,
+    };
+    let main = broker.store(None);
+    let given = || {
+        [None, Some(&*side.id)].map(|chat| {
+            let said = broker.store(chat).schedules_said().unwrap().into_iter();
+            said.map(|said| said.text).collect::<Vec<_>>()
+        })
+    };
+    let there = asked(&side.id, None);
+    let gone = asked("chat-gone", Some("Trip"));
+    for asked_in in [None, Some(&there), Some(&gone)] {
+        broker.shown();
+        for is_printed in [true, false] {
+            let delivery = HubDelivery::new(Some(&broker.main))
+                .beside(Some(&broker.sides))
+                .held_until_seen(Some(&main));
+            let text = format!("zebra {is_printed}");
+            let shown = if is_printed {
+                delivery.deliver_printed("local", &text, asked_in)
+            } else {
+                delivery.deliver_scheduled("local", &text, None, asked_in)
+            };
+            assert_eq!(shown, Ok(true));
+            let shown = broker.shown();
+            assert!(
+                shown.iter().any(|(_, said)| said.contains(&text)),
+                "{asked_in:?}: the owner isn't shown it"
+            );
+        }
+    }
+    let agents = vec![String::from("zebra false")];
+    assert_eq!(given(), [agents.clone(), agents]);
 }

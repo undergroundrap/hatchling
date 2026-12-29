@@ -88,6 +88,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::browser_credentials::{Credentials, SignInAnswer, SignInRequest};
+use crate::error::damaged_at;
 use crate::held_check::CheckFor;
 use crate::own_processes::start_thread;
 use crate::secrets::Secrets;
@@ -1318,7 +1319,7 @@ fn read_released(config: &Config, keys: &StoreKeys) -> Result<BTreeSet<String>, 
         .map_err(|source| Error::Vault { source })?;
     match vault.fetch(&name) {
         Ok(record) => serde_json::from_slice(record.as_bytes()).map_err(|e| Error::Keeper {
-            reason: format!("the released record doesn't read: {e}"),
+            reason: format!("the released record doesn't read: {}", damaged_at(&e)),
         }),
         Err(hatchling_vault::Error::NotFound { .. }) => Ok(BTreeSet::new()),
         Err(source) => Err(Error::Vault { source }),
@@ -3743,6 +3744,16 @@ mod tests {
             .unwrap();
         let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
         assert!(read_released(&config, &keys).unwrap().is_empty());
+        // One that's damaged says where, never what it holds.
+        hatchling_vault::SealedVault::open(&config.vault.root, &keys)
+            .unwrap()
+            .store(
+                &RELEASED_RECORD.parse().unwrap(),
+                &crate::error::marked::record(),
+            )
+            .unwrap();
+        let error = read_released(&config, &keys).unwrap_err().to_string();
+        crate::error::marked::is_unsaid_in(&error, "the released record doesn't read");
         let releases = Releases::of(&config, BTreeSet::new());
         let mut kept = Kept {
             config,

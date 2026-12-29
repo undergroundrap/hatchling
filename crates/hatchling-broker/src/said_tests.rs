@@ -59,8 +59,32 @@ impl Owner {
     /// The same, kept with `key`: the process's own, where what a side chat
     /// remembers for itself is kept beside it (WO-082).
     pub(crate) fn sends_by(&self, key: &dyn OpensStores, run: &str, text: &str, at: i64) -> String {
+        self.starts(key, run, (text, false), at)
+    }
+
+    /// [`Self::sends`], of what they say in a call.
+    pub(crate) fn calls(&self, run: &str, text: &str) -> String {
+        self.starts(&self.key, run, (text, true), 1_000)
+    }
+
+    fn starts(
+        &self,
+        key: &dyn OpensStores,
+        run: &str,
+        (text, spoken): (&str, bool),
+        at: i64,
+    ) -> String {
         let cell = format!("run-said-{}-{run}", self.name);
-        crate::conversation_taint::began(&cell, false, false);
+        let given = crate::conversation_taint::Given {
+            tainted: false,
+            files: false,
+            told: false,
+            said: &[],
+            answers: None,
+            in_call: spoken,
+            held: &[],
+        };
+        crate::conversation_taint::begun(&cell, given);
         crate::conversation_taint::given(&cell, text);
         crate::follow_ups::began(&cell, &self.hub, self.hub.conversation());
         let to = self
@@ -76,6 +100,7 @@ impl Owner {
             at,
             others: false,
             apart: false,
+            spoken,
         };
         let sent_in = self.hub.conversation();
         keep(&self.config, key, &self.hub, sent_in, &sent);
@@ -210,6 +235,43 @@ fn a_message_is_kept_as_it_was_sent_and_the_owner_told_once() {
     assert_eq!(owner.told(), [NOW_KEPT], "once");
 }
 
+/// One whose run couldn't start is kept as meant for the server a run would have
+/// called then: the one the owner switched to, not the first the broker was
+/// started with.
+#[test]
+fn one_with_no_run_was_meant_for_the_server_in_use() {
+    let mut owner = Owner::new("meant");
+    let scheduler = &mut owner.config.scheduler;
+    scheduler.usage = scheduler.root.with_extension("usage");
+    scheduler.model_name = Some(String::from("m"));
+    scheduler.other_models = vec![crate::config::OtherModel {
+        label: String::from("other"),
+        endpoint: String::from("https://other.example/v1"),
+        name: String::from("o"),
+        reasoning: hatchling_core::ModelReasoning::Disabled,
+        api: hatchling_core::ModelApi::Responses,
+        context_window: None,
+    }];
+    let sends = |text: &str| {
+        let sent = Sent {
+            cell: "",
+            text,
+            to: None,
+            at: 1_000,
+            others: false,
+            apart: false,
+            spoken: false,
+        };
+        let sent_in = owner.hub.conversation();
+        keep(&owner.config, &owner.key, &owner.hub, sent_in, &sent);
+    };
+    sends("The car is a Fiat.");
+    crate::model_choice::switch(&owner.config.scheduler, true, &|_| true).unwrap();
+    sends("The dentist is on Friday.");
+    let to: Vec<String> = owner.kept().into_iter().map(|kept| kept.to).collect();
+    assert_eq!(to, ["api.example:443", "other.example:443"]);
+}
+
 /// Pressing "keep going" isn't something they said.
 #[test]
 fn a_press_of_a_button_isnt_kept() {
@@ -277,6 +339,31 @@ fn a_message_added_while_a_run_works_is_kept() {
     assert!(owner.has_kept(&["Plan the trip.", "And Ines comes too."]));
     let kept = owner.kept();
     assert!(kept.iter().all(|kept| kept.to == "api.example:443"));
+}
+
+/// So is one said in a call, as one that was, and nothing is written of it for
+/// one that was typed.
+#[test]
+fn a_message_said_in_a_call_while_a_run_works_is_kept_as_one() {
+    let owner = Owner::new("more-heard");
+    let cell = owner.sends("a", "Plan the trip.");
+    let _ = owner.hub.inject(hatchling_channel::Message {
+        sender: hatchling_channel::SenderId(String::from(crate::call::SENDER)),
+        channel: hatchling_channel::ChannelId::local(),
+        text: String::from("And Ines comes too."),
+    });
+    assert!(!crate::conversation_taint::in_call(&cell));
+    assert_eq!(crate::follow_ups::more(&cell).len(), 1);
+    assert!(crate::conversation_taint::in_call(&cell), "not known of");
+    keep_more(&owner.config, &owner.key, &cell, "And Ines comes too.");
+    let kept = owner.kept();
+    let marks: Vec<bool> = kept.iter().map(|kept| kept.spoken).collect();
+    assert_eq!(marks, [false, true]);
+    let written: Vec<bool> = kept
+        .iter()
+        .map(|kept| serde_json::to_string(kept).unwrap().contains("spoken"))
+        .collect();
+    assert_eq!(written, [false, true]);
 }
 
 /// Words known not to be the owner's are held in their conversation as a
@@ -383,6 +470,7 @@ fn a_run_has_what_it_was_given() {
     run.given("Hi");
     run.sent.push((7, false));
     let message = |id, text: &str, cut| Message {
+        spoken: false,
         id,
         at: 0,
         conversation: 0,
@@ -691,11 +779,23 @@ fn the_owner_is_told_what_went() {
     };
     assert_eq!(beyond.told(), NOT_LOOKED_AT);
     let asks = |waited, unread| Went {
-        asks: LetGo { waited, unread },
+        asks: LetGo {
+            waited,
+            unread,
+            cards: false,
+        },
         ..Went::default()
     };
     assert_eq!(asks(1, false).told(), WAITED);
     assert_eq!(asks(0, true).told(), MAY_WAIT);
+    let cards = Went {
+        asks: LetGo {
+            cards: true,
+            ..LetGo::default()
+        },
+        ..Went::default()
+    };
+    assert_eq!(cards.told(), MAY_SHOW);
 }
 
 /// When what says a forgotten memory can't be deleted, it's still kept, and
@@ -724,6 +824,7 @@ fn the_owner_is_told_when_what_they_forgot_may_still_be_kept() {
 #[test]
 fn a_debug_form_says_which_and_never_the_words() {
     let sent = Sent {
+        spoken: false,
         cell: "run-1",
         text: WORDS,
         to: None,
@@ -830,6 +931,7 @@ fn a_message_is_found_past_one_that_begins_as_it_does() {
     let mut run = InRun::default();
     run.given("The hall is shut today. The hall is free tomorrow.");
     let message = |id, text: &str| Message {
+        spoken: false,
         id,
         at: 0,
         conversation: 0,
@@ -845,4 +947,40 @@ fn a_message_is_found_past_one_that_begins_as_it_does() {
         message(2, "The hall is gone."),
     ]);
     assert_eq!(has, [true, false]);
+}
+
+/// A tidy's card shows a long memory's beginning: it's the message's where the
+/// two agree for long enough to tell, and not where they only end alike.
+#[test]
+fn a_shown_beginning_is_told_from_another_memorys() {
+    let words = "The spare key hangs behind the blue door, on the left.";
+    for (shown, begins) in [
+        ("The spare key hangs behind…", true),
+        ("Please remember: The spare key hangs behind…", true),
+        ("The spare key hangs behind", false),
+        ("The spare key…", true),
+        ("Please remember: The spare key…", false),
+        ("The car is parked behind the old station…", false),
+        ("…", false),
+    ] {
+        assert_eq!(begins_in(shown, words), begins, "{shown}");
+    }
+}
+
+/// Texts long enough to be looked through are asked about as one, and each
+/// shorter one by itself, as a secret that short is only found as all of it.
+#[test]
+fn texts_are_asked_about_together_but_for_the_short() {
+    let least = "l".repeat(crate::held_check::MIN_SCAN_BYTES);
+    let short = "s".repeat(crate::held_check::MIN_SCAN_BYTES - 1);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let held = one_holds_secret(&[&short, "a longer text", &least], |text| {
+        asked.borrow_mut().push(text.to_owned());
+        Ok(false)
+    });
+    assert_eq!(held, Ok(false));
+    assert_eq!(
+        asked.into_inner(),
+        [format!("a longer text\n\n{least}"), short]
+    );
 }

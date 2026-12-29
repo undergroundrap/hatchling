@@ -49,6 +49,15 @@
 //! holding a secret isn't the agent's guess: a harness refuses that, and
 //! the run goes on. Neither is a check that couldn't be answered: nothing
 //! is delivered, and nothing was found.
+//!
+//! **A memory that holds one isn't kept, and the run goes on.** The owner may
+//! have typed the secret in the chat, and the agent only repeats it. It's told
+//! that the memory holds a secret, never which. That is an answer to a guess,
+//! too, so a run gets few of them. It's asked last: a guess that's wrong is
+//! kept, waits or is on a card, where the owner sees it. The first that's right
+//! is told to the owner, and is the last that the run is answered
+//! ([`HeldHit::found_in_memory`]). No run asks more than
+//! [`MOST_ASKED_OF_MEMORY`] times ([`HeldHit::asks_of_memory`]).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -79,6 +88,14 @@ pub const MIN_SCAN_BYTES: usize = 8;
 /// byte of both trees twice over with a sign before each line, and room
 /// for each file's headers.
 pub const MAX_CHECK_BYTES: u64 = 40 * 1024 * 1024;
+
+/// How often one run, with its subagents, may have the vault asked about what it
+/// wants remembered. Tried again, a run counts anew.
+pub const MOST_ASKED_OF_MEMORY: u32 = 20;
+
+/// Stands for how often one was asked that has nothing more to ask: something it
+/// wanted remembered held a secret.
+const HELD_ONE: u32 = u32::MAX;
 
 /// A check too long to be a run's fails, and so stops what asked it.
 const _: () = assert!(4 * MAX_WORK_BYTES < MAX_CHECK_BYTES);
@@ -112,7 +129,8 @@ pub enum CheckFor {
     MemoryEdit,
     /// A message of the owner's (WO-081): before it's kept, when one that
     /// holds a secret isn't, and before a search gives it, when one that
-    /// holds one saved since is deleted instead.
+    /// holds one saved since is deleted instead. And a memory, before it's
+    /// kept or put to them. A hit ends no run: the owner may have typed it.
     Said,
 }
 
@@ -179,6 +197,9 @@ struct Tree {
     /// Whether what its run was given isn't noted yet
     /// ([`HeldHit::waits_for_marks`]).
     unmarked: bool,
+    /// How often the vault was asked about what it wants remembered:
+    /// [`HELD_ONE`] once that held a secret.
+    asked_of_memory: u32,
 }
 
 /// What a tree's model call was turned away for by its provider, when that
@@ -328,6 +349,30 @@ impl HeldHit {
         tree.serving = tree.serving.saturating_add(1);
         drop(tree);
         Serving(self.clone())
+    }
+
+    /// Whether nothing more that the run asks to remember is looked at: one held
+    /// a secret, or it has asked as often as it may.
+    pub(crate) fn asked_enough_of_memory(&self) -> bool {
+        self.tree().asked_of_memory >= MOST_ASKED_OF_MEMORY
+    }
+
+    /// Counts one more question to the vault about what the run asks to
+    /// remember: whether it may be asked.
+    pub(crate) fn asks_of_memory(&self) -> bool {
+        let mut tree = self.tree();
+        let may = tree.asked_of_memory < MOST_ASKED_OF_MEMORY;
+        if may {
+            tree.asked_of_memory += 1;
+        }
+        may
+    }
+
+    /// What the run asked to remember holds a secret: it's answered no other
+    /// such question. Whether that's the first.
+    pub(crate) fn found_in_memory(&self) -> bool {
+        let mut tree = self.tree();
+        std::mem::replace(&mut tree.asked_of_memory, HELD_ONE) != HELD_ONE
     }
 
     /// Where the hit was on its way to, once there's been one.
@@ -906,6 +951,24 @@ mod tests {
         assert!(dies(&parent), "the cell that was running");
         assert!(dies(&child), "the rest of its tree");
         assert_eq!(elsewhere.try_wait().unwrap(), None, "another run's");
+    }
+
+    /// A run and its subagents share how often the vault is asked about what
+    /// they'd have remembered. Once one of those held a secret it's asked no
+    /// more, and only the first is news.
+    #[test]
+    fn a_tree_asks_so_often_of_its_memories() {
+        let (hit, other) = (HeldHit::default(), HeldHit::default());
+        let tree = [hit.clone(), hit];
+        let asked = tree.iter().cycle().take_while(|run| run.asks_of_memory());
+        let most = usize::try_from(MOST_ASKED_OF_MEMORY).unwrap();
+        assert_eq!(asked.take(most + 1).count(), most);
+        assert!(tree.iter().all(HeldHit::asked_enough_of_memory));
+        assert!(other.asks_of_memory());
+        assert!(other.found_in_memory());
+        assert!(other.asked_enough_of_memory() && !other.asks_of_memory());
+        assert!(!other.found_in_memory());
+        assert_eq!(other.seen(), None, "its run goes on");
     }
 
     /// A cell started as the hit lands can't slip through: held after it,

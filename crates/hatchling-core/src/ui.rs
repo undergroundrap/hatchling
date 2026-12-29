@@ -2420,8 +2420,8 @@ pub enum KeptOp {
     /// what the agent is given about them, by kind, each bullet with its
     /// memory's reference. The owner's alone.
     Document,
-    /// Save the owner's edit of it (v25, WO-059): applied all or nothing,
-    /// and only when `version` is the document's now. Unconfirmed, it says
+    /// Save the owner's edit of it (v25, WO-059): applied only when all of it
+    /// can be, and `version` is the document's now. Unconfirmed, it says
     /// what it would do and changes nothing. The owner's alone.
     SaveDocument {
         /// The document as they edited it.
@@ -2774,6 +2774,8 @@ pub enum LoopNothing {
     NotStarted,
     /// What it found couldn't be kept.
     NotKept,
+    /// What it found couldn't be checked for the secrets Hatchling keeps.
+    Unchecked,
     /// The model in use then couldn't take in enough at once for it.
     TooSmall,
     /// The model's provider refused Hatchling's key.
@@ -2973,8 +2975,10 @@ pub enum KeptResult {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stayed: Vec<SaidKept>,
     },
-    /// The memories changed since the version saved from (v25): nothing
-    /// is applied. The document as it is now.
+    /// The memories aren't what the version saved from says any more (v25):
+    /// the document as it is now. They changed before the save, and nothing
+    /// of it is applied, or it failed part way, and the changes before that
+    /// are made.
     ChangedSince {
         /// It.
         text: String,

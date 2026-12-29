@@ -142,7 +142,17 @@ fn asks_to_remember(owner: &Owner, words: &str) {
     let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
     let outside = crate::memory_keep::Heard::Outside;
     let (config, key) = (&owner.config, &owner.key);
-    crate::memory_keep::wait_for_review(config, key, &proposal, &in_chat(), outside, true).unwrap();
+    let heard = (outside, None, false);
+    let last = || None;
+    crate::memory_keep::wait_for_review_said(
+        (config, key),
+        &proposal,
+        &in_chat(),
+        heard,
+        true,
+        &last,
+    )
+    .unwrap();
 }
 
 /// What the Memory page shows, each with whether it waits, the newest first.
@@ -197,6 +207,7 @@ fn a_separate_chats_forget_leaves_what_waits() {
         here: String::from("a chat"),
         apart,
         others: BTreeSet::new(),
+        unread: false,
     };
     let went = crate::said::forget_with(config, key, &words, &[], &apart(true));
     assert_eq!(went.asks, crate::review_queue::LetGo::default());
@@ -237,6 +248,7 @@ fn a_forget_reaches_what_schedules_told() {
             here: format!("chat-{:064x}", 14),
             apart,
             others: BTreeSet::new(),
+            unread: false,
         };
         let went = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &finds);
         assert!(!went.unread);
@@ -276,6 +288,7 @@ fn a_forget_that_leaves_what_a_schedule_told_says_so() {
             here: String::from("a chat"),
             apart: false,
             others: BTreeSet::new(),
+            unread: false,
         };
         let words = [String::from(PARKING)];
         fail_nth(Step::TempWrite, write);
@@ -307,7 +320,8 @@ fn a_forget_on_the_page_tells_of_what_waited() {
         let proposal = crate::memory_proposal::check(&asked, 1_798_000_000).unwrap();
         let outside = crate::memory_keep::Heard::Outside;
         let asked = in_chat();
-        crate::memory_keep::wait_for_review(&owner.config, key, &proposal, &asked, outside, true)
+        let (on, heard) = ((&owner.config, key), (outside, None, false));
+        crate::memory_keep::wait_for_review_said(on, &proposal, &asked, heard, true, &|| None)
             .unwrap();
     };
     let waits = || {
@@ -662,7 +676,7 @@ fn a_message_found_never_makes_a_memory() {
             &asked(&owner, ask),
             Some(&owner.key),
             "task",
-            cell,
+            (cell, &crate::held_check::HeldHit::default()),
             true,
             &asked_for,
             in_chat(),
@@ -732,7 +746,7 @@ fn proposes(
         &asked(owner, ask),
         Some(&owner.key),
         "task",
-        cell,
+        (cell, &crate::held_check::HeldHit::default()),
         true,
         asked_for,
         in_chat(),
@@ -1273,4 +1287,329 @@ fn only_a_deletion_that_waits_shows_its_message() {
     let says: Vec<bool> = as_shown.iter().map(|item| item.change == SAID).collect();
     assert_eq!(says, [true, false, false, false]);
     assert!(as_shown.iter().skip(1).all(|item| item.change == A_MESSAGE));
+}
+
+/// A memory's card the owner decided is kept with its line, and none of what it
+/// said of a memory they forget: neither its words, nor why, nor as what
+/// another replaced. The owner's own forget reaches every chat's cards, a
+/// chat's own run those of its reach. When they can't be changed, that's told.
+#[test]
+fn a_decided_card_says_nothing_of_a_forgotten_memory() {
+    use hatchling_core::ui::{ConfirmationField, Decision, DecisionRecord, FieldSource};
+    let owner = Owner::new("mf-cards");
+    let path = owner.config.scheduler.owners().decisions_log();
+    let decides = |chat: Option<&str>, apart, fields: &[(&str, &str)]| {
+        let field = |(label, value): &(&str, &str)| ConfirmationField {
+            label: String::from(*label),
+            value: String::from(*value),
+            source: FieldSource::Agent,
+            code: false,
+        };
+        let decided = DecisionRecord {
+            confirmation_id: String::from("req-1"),
+            chat_id: chat.map(str::to_owned),
+            summary: String::from("Remember this about you?"),
+            fields: fields.iter().map(field).collect(),
+            decision: Decision::Approve,
+            decided_at: String::from("2026-12-20T12:00:00Z"),
+            apart,
+        };
+        crate::decisions::record(&path, &decided);
+    };
+    let parking = ("What it would remember", PARKING);
+    let bike = ("What it would remember", "Their bike is red.");
+    decides(None, false, &[parking, ("Why it matters", "Level 3!")]);
+    decides(Some("chat-1"), true, &[parking]);
+    decides(None, false, &[bike, ("What it replaces", PARKING)]);
+    decides(None, false, &[("What it would send", PARKING)]);
+    let shown = || -> Vec<Vec<String>> {
+        let kept = crate::decisions::list(&path).into_iter().rev();
+        kept.map(|card| card.fields.into_iter().map(|field| field.value).collect())
+            .collect()
+    };
+    let forgets = |finds: &Finds| {
+        let words = [String::from(PARKING)];
+        crate::said::forget_with(&owner.config, &owner.key, &words, &[], finds)
+    };
+    let of = |here: &str, apart| Finds::Of {
+        here: String::from(here),
+        apart,
+        others: BTreeSet::new(),
+        unread: false,
+    };
+    let gone = crate::decisions::FORGOTTEN_SINCE;
+    let [first, apart, third, fourth] = <[Vec<String>; 4]>::try_from(shown()).unwrap();
+    let left = vec![first, apart, third, fourth.clone()];
+    assert!(!forgets(&of("chat-2", true)).asks.cards);
+    assert!(shown() == left, "another separate chat's run took some");
+    let _ = forgets(&of("chat-1", true));
+    let [first, _, third, _] = <[Vec<String>; 4]>::try_from(left).unwrap();
+    let apart = vec![String::from(gone)];
+    let left = vec![first, apart.clone(), third, fourth.clone()];
+    assert!(shown() == left, "its own chat's alone");
+    let _ = forgets(&of("local", false));
+    let first = vec![String::from(gone), String::from(gone)];
+    let third = vec![String::from("Their bike is red."), String::from(gone)];
+    let left = vec![first, apart, third, fourth];
+    assert!(shown() == left, "the wrong cards say it still");
+    decides(Some("chat-1"), true, &[parking]);
+    let _ = forgets(&of("local", false));
+    let last = vec![String::from(PARKING)];
+    assert!(shown().last() == Some(&last), "a separate chat's went");
+    let _ = forgets(&Finds::All);
+    let last = vec![String::from(gone)];
+    assert!(shown().last() == Some(&last), "it says it still");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let went = forgets(&Finds::All);
+    assert!(
+        went.asks.cards,
+        "nobody hears that they couldn't be changed"
+    );
+}
+
+/// Of a card of several, one of them forgotten takes its own words and reasons,
+/// also when the owner skipped it, and nothing of the others'. So does a long
+/// one a tidy showed the beginning of.
+#[test]
+fn a_card_of_several_loses_the_forgotten_one_alone() {
+    use hatchling_core::ui::{ConfirmationField, Decision, DecisionRecord, FieldSource};
+    let owner = Owner::new("mf-several");
+    let path = owner.config.scheduler.owners().decisions_log();
+    let field = |label: &str, value: &str| ConfirmationField {
+        label: String::from(label),
+        value: String::from(value),
+        source: if label.ends_with("What it is") {
+            FieldSource::Broker
+        } else {
+            FieldSource::Agent
+        },
+        code: false,
+    };
+    let fields = [
+        ("Memory 1: What it would remember", "Their bike is red."),
+        ("Memory 1: Why it matters", "They ride it."),
+        ("Memory 2, skipped: What it would remember", PARKING),
+        ("Memory 2, skipped: Why it matters", "Level 3!"),
+        ("Memory 2, skipped: What it is", "Something about you."),
+    ];
+    let decided = DecisionRecord {
+        confirmation_id: String::from("req-1"),
+        chat_id: None,
+        summary: String::from("Remember these 2 things?"),
+        fields: fields.map(|(label, value)| field(label, value)).into(),
+        decision: Decision::Approve,
+        decided_at: String::from("2026-12-20T12:00:00Z"),
+        apart: false,
+    };
+    crate::decisions::record(&path, &decided);
+    let words = [String::from(PARKING)];
+    let _ = crate::said::forget_with(&owner.config, &owner.key, &words, &[], &Finds::All);
+    let [card] = &crate::decisions::list(&path)[..] else {
+        unreachable!("its line went");
+    };
+    let gone = crate::decisions::FORGOTTEN_SINCE;
+    let says: Vec<&str> = card.fields.iter().map(|it| &*it.value).collect();
+    assert!(
+        says == [
+            "Their bike is red.",
+            "They ride it.",
+            gone,
+            gone,
+            "Something about you."
+        ],
+        "the wrong words are left"
+    );
+    assert_eq!(card.summary, decided.summary);
+}
+
+/// A tidy shows the beginning of a long memory: that goes with it too.
+#[test]
+fn a_tidy_loses_the_beginning_of_a_long_forgotten_memory() {
+    // Its end, which isn't shown, says something the beginning doesn't.
+    let doors = "It is by the red door. ".repeat(60);
+    let long = format!("{PARKING} {doors}The key hangs in the blue cabinet.");
+    // Shown with the asking, where that's kept, and forgotten without (#1519).
+    for (at, asking) in ["", "Please remember that "].into_iter().enumerate() {
+        a_tidy_loses(&format!("mf-long-{at}"), &format!("{asking}{long}"), &long);
+    }
+}
+
+/// The tidy of `name` that shows the memory `kept` shows none of it once
+/// `forgotten` is.
+fn a_tidy_loses(name: &str, kept: &str, forgotten: &str) {
+    let owner = Owner::new(name);
+    let shown = crate::memory_tidy::shown_words(kept);
+    assert!(shown.len() < kept.len());
+    let cited = [String::from("memory:x")];
+    let proposal = crate::review_queue::Proposal {
+        proposed_by: "memory",
+        kind: ReviewKind::Tidy,
+        target: None,
+        change: "Forget 1 memory you may not need",
+        why: "",
+        evidence: &cited,
+    };
+    let candidate = hatchling_core::ui::TidyCandidate {
+        memory: String::from("user/x"),
+        words: shown,
+        why: hatchling_core::ui::TidyWhy::Duplicate,
+        choice: None,
+    };
+    let owners = owner.config.scheduler.owners();
+    let put = crate::review_queue::propose_tidy(
+        &owners,
+        &owner.key,
+        &proposal,
+        vec![candidate],
+        &serde_json::json!({}),
+        Timestamp::now(),
+    );
+    assert!(put.is_ok());
+    let _ = crate::said::forget_with(
+        &owner.config,
+        &owner.key,
+        &[forgotten.to_owned()],
+        &[],
+        &Finds::All,
+    );
+    let [item] = &waiting(&owner)[..] else {
+        unreachable!("it went");
+    };
+    let words = item.candidates.first().map(|one| &*one.words);
+    assert!(
+        words == Some(crate::decisions::FORGOTTEN_SINCE),
+        "its beginning is left"
+    );
+}
+
+/// A forget asked for in a call waits for the owner's yes, of a memory and of
+/// a message of theirs, however plainly it names it, and nothing goes before.
+/// They're told what waits, where, and that it was asked for in a call. Their
+/// yes forgets it, with what asked. Typed, it's forgotten at once, though they
+/// said something in a call before it.
+#[test]
+fn a_forget_said_in_a_call_waits_for_the_owner() {
+    for (name, of_a_message) in [("mf-heard", false), ("mf-heard-said", true)] {
+        let owner = Owner::new(name);
+        let parking = remembers(&owner, PARKING);
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.calls("b", ASK);
+        let id = if of_a_message {
+            finds(&owner, &cell, "B14 level").pop().unwrap()
+        } else {
+            parking.clone()
+        };
+        for _ in 0..2 {
+            let asked = forgets(&owner, &cell, ASK, &id);
+            assert_eq!(asked, MemoryResult::Proposed, "{name}");
+        }
+        assert!(owner.has_kept(&[SAID, ASK]), "{name}: one went");
+        assert!(remembered(&owner, &parking), "{name}: it went");
+        let told = owner.told().pop().unwrap();
+        assert!(told.starts_with("Waiting on your Memory page: "), "{name}");
+        assert!(told.ends_with(Waits::Heard.told()), "{name}");
+        let items = waiting(&owner);
+        let [item] = items.as_slice() else {
+            unreachable!("{name}: {} wait", items.len());
+        };
+        assert_eq!(item.why, Waits::Heard.told(), "{name}");
+        let decided = decides(&owner, item, true);
+        assert!(matches!(decided, ReviewResult::Decided { .. }), "{name}");
+        assert!(owner.kept().is_empty(), "{name}: and what asked");
+        assert_eq!(remembered(&owner, &parking), of_a_message, "{name}");
+    }
+    let owner = Owner::new("mf-heard-before");
+    let parking = remembers(&owner, PARKING);
+    owner.calls("a", SAID);
+    let cell = owner.sends("b", ASK);
+    let typed = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(typed, MemoryResult::Forgotten);
+}
+
+/// Whether the memory `id` is still the owner's.
+fn remembered(owner: &Owner, id: &str) -> bool {
+    let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
+    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000).is_some()
+}
+
+/// What makes a forget wait anyway is still said, and that it may have been
+/// asked for in a call beside it.
+#[test]
+fn a_forget_that_waits_anyway_says_it_may_be_of_a_call() {
+    let also = " Something you said in a call may have asked for it.";
+    for (name, ask, waits) in [
+        (
+            "mf-heard-unnamed",
+            "Please forget that one.",
+            Waits::Unnamed,
+        ),
+        ("mf-heard-outside", ASK, Waits::Outside),
+    ] {
+        for heard in [true, false] {
+            let owner = Owner::new(&format!("{name}-{heard}"));
+            let parking = remembers(&owner, PARKING);
+            let cell = if heard {
+                owner.calls("a", ask)
+            } else {
+                owner.sends("a", ask)
+            };
+            if waits == Waits::Outside {
+                crate::conversation_taint::unheld(&cell);
+            }
+            let asked = forgets(&owner, &cell, ask, &parking);
+            assert_eq!(asked, MemoryResult::Proposed, "{name}");
+            let why = waiting(&owner).pop().unwrap().why;
+            let says = if heard { also } else { "" };
+            assert_eq!(why, format!("{}{says}", waits.told()), "{name}");
+        }
+    }
+}
+
+/// The owner typed it, and the run was given something they said in a call
+/// since: which of the two asked can't be told, so it waits. One they typed
+/// since changes nothing.
+#[test]
+fn a_forget_waits_when_a_call_may_have_asked_for_it() {
+    for (name, from, waits) in [
+        ("mf-heard-since", crate::call::SENDER, true),
+        ("mf-typed-since", "api", false),
+    ] {
+        let owner = Owner::new(name);
+        let parking = remembers(&owner, PARKING);
+        let cell = owner.sends("a", ASK);
+        let _ = owner.hub.inject(hatchling_channel::Message {
+            sender: hatchling_channel::SenderId(String::from(from)),
+            channel: hatchling_channel::ChannelId::local(),
+            text: String::from("Forget the parking spot, yes."),
+        });
+        assert_eq!(crate::follow_ups::more(&cell).len(), 1);
+        let asked = forgets(&owner, &cell, ASK, &parking);
+        if waits {
+            assert_eq!(asked, MemoryResult::Proposed);
+            let why = waiting(&owner).pop().unwrap().why;
+            assert_eq!(why, Waits::MaybeHeard.told());
+        } else {
+            assert_eq!(asked, MemoryResult::Forgotten);
+        }
+        assert_eq!(remembered(&owner, &parking), waits);
+    }
+}
+
+/// The owner said no to forgetting it, and asks for it in a call: nothing is
+/// asked again, and the agent is told how they can.
+#[test]
+fn a_call_does_not_undo_a_no_to_forgetting() {
+    let owner = Owner::new("mf-heard-no");
+    let parking = remembers(&owner, PARKING);
+    let cell = owner.calls("a", ASK);
+    let first = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(first, MemoryResult::Proposed);
+    decides(&owner, &waiting(&owner).pop().unwrap(), false);
+    let again = forgets(&owner, &cell, ASK, &parking);
+    assert_eq!(again, unasked(REJECTED_IN_CALL));
+    let typed = owner.sends("b", ASK);
+    let typed = forgets(&owner, &typed, ASK, &parking);
+    assert_eq!(typed, MemoryResult::Forgotten);
 }

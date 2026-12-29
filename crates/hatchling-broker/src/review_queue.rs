@@ -25,7 +25,8 @@
 //! - What says a memory the owner asks to forget goes with it, waiting or
 //!   decided ([`let_go_of_what_says`]): the page would show them its words
 //!   again, or offer to keep them. So does a forget that waits, of a memory
-//!   that's gone. Choosing one in a tidy isn't asking that: its words may stay.
+//!   that's gone. A tidy that shows its words stays, without them.
+//!   Choosing one in a tidy isn't asking that: its words may stay.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -218,6 +219,39 @@ pub fn propose_tidy(
     propose_item(scheduler, key, proposal, candidates, Some(detail), now)
 }
 
+/// The place in `index` of the item that gives way to a new one: the oldest
+/// decided one. A waiting one never does.
+fn gives_way(vault: &SealedVault<'_>, index: &[String]) -> Result<Option<usize>, Error> {
+    for (at, id) in index.iter().enumerate() {
+        let kept: Option<ReviewItem> = read_json(vault, &entry(id))?;
+        if kept.is_none_or(|item| item.state != ReviewState::Waiting) {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
+/// Why `proposal`, no forget, wouldn't wait, before it's proposed: it breaks a
+/// bound, or nothing more can wait. None when it would.
+///
+/// # Errors
+///
+/// [`Error`] when the store can't be opened or read.
+pub fn turned_down(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    proposal: &Proposal<'_>,
+) -> Result<Option<Proposed>, Error> {
+    if let Some(why) = refusal(proposal) {
+        return Ok(Some(Proposed::Refused(why)));
+    }
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+    let full = index.len() >= MAX_ITEMS && gives_way(&vault, &index)?.is_none();
+    Ok(full.then_some(Proposed::Full))
+}
+
 fn propose_item(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
@@ -247,16 +281,7 @@ fn propose_item(
     }
     let mut index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
     if index.len() >= MAX_ITEMS {
-        // The oldest decided item gives way; a waiting one never does.
-        let mut gone = None;
-        for (at, id) in index.iter().enumerate() {
-            let kept: Option<ReviewItem> = read_json(&vault, &entry(id))?;
-            if kept.is_none_or(|item| item.state != ReviewState::Waiting) {
-                gone = Some(at);
-                break;
-            }
-        }
-        let Some(at) = gone else {
+        let Some(at) = gives_way(&vault, &index)? else {
             return Ok(Proposed::Full);
         };
         let id = index.remove(at);
@@ -621,6 +646,9 @@ pub struct LetGo {
     pub waited: u32,
     /// Whether one couldn't be read, so one that says it may still be there.
     pub unread: bool,
+    /// Whether what's kept of the cards they decided couldn't be changed
+    /// ([`crate::decisions::forget_memory`]), so one may still say it.
+    pub cards: bool,
 }
 
 /// Removes what `says` a memory the owner forgets, and the forgets that wait
@@ -633,6 +661,11 @@ pub struct LetGo {
 /// go on showing its words. A forget that waits of a memory that's still kept
 /// stays: they're still to say whether that goes.
 ///
+/// A tidy proposes several memories, so it stays, waiting or decided: in it,
+/// [`crate::decisions::FORGOTTEN_SINCE`] stands for the words of each that
+/// `shows` one of those forgotten and that `is_gone` itself. One that's still
+/// kept is shown, whatever it says: a press there would forget it.
+///
 /// # Errors
 ///
 /// When the store can't be opened, read or written: some may have gone.
@@ -640,6 +673,7 @@ pub fn let_go_of_what_says(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
     says: &dyn Fn(&str) -> bool,
+    shows: &dyn Fn(&str) -> bool,
     is_gone: &dyn Fn(&str) -> bool,
 ) -> Result<LetGo, Error> {
     if !scheduler.enabled() {
@@ -648,8 +682,20 @@ pub fn let_go_of_what_says(
     let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(scheduler, key)?;
     let mut waited = 0_u32;
-    let unread = let_go(&vault, |_, item| {
+    let unread = let_go(&vault, |id, mut item| {
         let waits = item.state == ReviewState::Waiting;
+        let mut blanks = false;
+        for candidate in &mut item.candidates {
+            let its = candidate.memory.strip_prefix("user/");
+            if shows(&candidate.words) && its.is_some_and(is_gone) {
+                candidate.words = String::from(crate::decisions::FORGOTTEN_SINCE);
+                blanks = true;
+            }
+        }
+        if blanks {
+            write_json(&vault, &entry(id), &item)?;
+            return Ok(false);
+        }
         let forgets = matches!(item.kind, ReviewKind::Forget);
         if forgets && waits {
             let target = item.target.as_deref();
@@ -663,7 +709,11 @@ pub fn let_go_of_what_says(
         }
         Ok(goes)
     })?;
-    Ok(LetGo { waited, unread })
+    Ok(LetGo {
+        waited,
+        unread,
+        cards: false,
+    })
 }
 
 /// Removes each item `goes` says does, given its id, and those that are in the
@@ -809,6 +859,12 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
                     .collect(),
             ),
         }),
+        // A memory that can't be checked isn't approved yet: it waits.
+        ReviewOp::Decide { item_id, approve }
+            if *approve && crate::memory_keep::yes_must_wait(config, key, item_id) =>
+        {
+            return ReviewResult::Failed;
+        }
         ReviewOp::Decide { item_id, approve } => {
             decide(&config.scheduler, key, item_id, *approve, Timestamp::now()).inspect(|decided| {
                 // A memory is applied as it's decided: kept, or its words

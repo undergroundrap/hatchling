@@ -62,6 +62,23 @@ impl Statuses {
         say_changed(&mut self.held(), answers, say);
     }
 
+    /// The owner deleted what they said in the chat `id`, or with none in every
+    /// one: where the status of what it works on `goes`, it says it no more.
+    pub(crate) fn unsay(&self, id: Option<&str>, goes: impl Fn(&str) -> bool) {
+        for (chat, of) in self.held().iter_mut() {
+            if id.is_some_and(|id| id != chat) {
+                continue;
+            }
+            let now = of.now.iter_mut().map(|(text, _)| text);
+            let told = of.told.iter_mut().flatten().map(|(text, _)| text);
+            for text in now.chain(told) {
+                if goes(&status_detail(text)) {
+                    text.clear();
+                }
+            }
+        }
+    }
+
     /// The chat `id` is gone: nothing more is said of it, and none waits for
     /// it.
     pub(crate) fn forget(&self, id: &str, say: impl FnMut(UiEventBody)) {
@@ -181,6 +198,30 @@ mod tests {
             row(None, "", None),
             "watched again, it's said again"
         );
+    }
+
+    /// What's deleted in one chat is let go of there: another that works on
+    /// the same words keeps them, until all is deleted.
+    #[test]
+    fn whats_deleted_in_one_chat_stays_in_another() {
+        let of = Statuses::new();
+        for id in [LOCAL_CHAT, "chat-1"] {
+            of.watched(id);
+            of.tell(id, Some(waits("same")), |_| {});
+        }
+        let kept = |id: &str| {
+            of.held().get(id).map(|chat| {
+                let told = chat.told.iter().flatten().map(|(text, _)| text.clone());
+                let now = chat.now.iter().map(|(text, _)| text.clone());
+                now.chain(told).collect::<Vec<_>>()
+            })
+        };
+        let both = |text: &str| Some(vec![text.to_owned(); 2]);
+        of.unsay(Some("chat-1"), |detail| detail == "same");
+        assert_eq!(kept("chat-1"), both(""));
+        assert_eq!(kept(LOCAL_CHAT), both("same"));
+        of.unsay(None, |_| true);
+        assert_eq!(kept(LOCAL_CHAT), both(""));
     }
 
     /// A message that waits for another chat's run says whose, from when that

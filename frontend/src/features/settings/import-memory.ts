@@ -221,10 +221,10 @@ async function add(ctx: AppContext, port: MemoryDetailsPort, chosen: Kind, given
         ctx.toast(`Added ${counted(saved.kept)}.`);
         return true;
     }
-    if (saved.kind === 'failed') {
+    if (saved.kind === 'failed' || saved.kind === 'changed_since') {
         // What was written before it failed is on the Memory page once it's read again.
         void port.opened();
-        ctx.toast(`The save didn’t finish, and some memories may have been added. Look at the Memory page before you try again. ${saved.message}`, true);
+        ctx.toast(`The save didn’t finish, and some memories may have been added. Look at the Memory page before you try again.${saved.kind === 'failed' ? ` ${saved.message}` : ''}`, true);
         return false;
     }
     ctx.toast(saved.kind === 'would' ? 'Hatchling answered with something else, so nothing is confirmed. Open Memory to check.' : refused(saved, kept.text, memories), true);

@@ -47,7 +47,7 @@ The broker owns both the document and its reading. The app sends only the edited
   - **A bullet moved to another heading** changes its kind.
 - **Every word saved passes the proposal check** (`memory_proposal::check`), as the agent's do: not empty, within its bound, and no relative date. It also passes the secret check: words that hold a secret the vault holds are refused, and the save says which bullet. The owner's own words are trusted for what they say, never for what they may hold.
 - **It's compare-and-write:** the save names the document's version, a fingerprint of the memories it was made from. If any changed since, because of the memory loop, the agent or another tab, nothing is applied, and the owner is shown the document as it now is, with their edit kept to redo.
-- **It applies all or nothing:** a refused bullet refuses the save, and says which and why.
+- **A refused bullet refuses the whole save,** and says which and why: nothing is applied. When a change can't be written, on a full disk say, those before it stay. The owner is told in the chat, and shown the document as it then is.
 
 ### Wire shape (for the maintainer's approval)
 

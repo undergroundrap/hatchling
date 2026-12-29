@@ -563,6 +563,7 @@ fn what_was_said_is_found_after_a_night_and_a_restart() {
     let mut owner = Owner::new("found-later");
     let passing = "Book the dentist, and by the way Ines has gymnastics on Mondays.";
     let sent = New {
+        spoken: false,
         chat: "",
         at: 1_797_500_000,
         to: Some(LOCAL),
@@ -1721,6 +1722,7 @@ fn what_is_left_out_is_counted_by_why() {
             cites: Vec::new(),
         };
         let judged = Judged {
+            in_call: false,
             claim,
             verdict: Verdict::Drop(reason),
             proposal: None,
@@ -1767,6 +1769,7 @@ fn what_is_left_out_is_counted_by_why() {
             Dropped::LosesWords,
         ] {
             let merge = Judged {
+                in_call: false,
                 claim: hatchling_core::memory_loop::LoopClaim::Merge {
                     memories: vec![String::from("memory:user/kept-1")],
                     keep: String::from("memory:user/kept-2"),
@@ -1819,3 +1822,66 @@ mod wishes;
 
 #[path = "memory_night_nothing_tests.rs"]
 mod nothing;
+
+/// The night keeps nothing that holds a secret the vault holds, in its words or
+/// in why, nor has it wait, whether that was said in a clean conversation or
+/// not. It's named by no setting: the vault itself is asked. When that can't
+/// be, nothing comes of the night.
+#[test]
+fn a_find_that_holds_a_secret_is_dropped() {
+    const HELD: &str = "zorgvuldig-4711";
+    let said = format!("The cat feeder opens with {HELD}.");
+    let says = format!("The owner's cat feeder opens with {HELD}.");
+    for (marked, broken) in [(false, false), (true, false), (false, true)] {
+        let mut owner = Owner::new(&format!("held-{marked}-{broken}"));
+        owner.says(&said);
+        owner.says("My dog is called Rook.");
+        if marked {
+            owner.reads_outside();
+        }
+        let vault = hatchling_vault::SealedVault::open(&owner.config.vault.root, owner.key);
+        let held = hatchling_vault::Secret::new(HELD.as_bytes().to_vec()).unwrap();
+        let name = "token".parse().unwrap();
+        vault.unwrap().store(&name, &held).unwrap();
+        if broken {
+            owner.config.vault.root = owner.config.vault.root.join("none");
+            std::fs::write(&owner.config.vault.root, b"").unwrap();
+        }
+        let run = owner.run();
+        if broken {
+            let came = run.judge_said(&line(&rook(1)), NOW).map(|_| ());
+            assert_eq!(came, Err(NothingCame::Unchecked));
+            continue;
+        }
+        let mut why = rook(1);
+        because(&mut why, &format!("The feeder's {HELD} is its name."));
+        let dropped = [Verdict::Drop(Dropped::Secret)];
+        assert!(verdicts(&run, &keep(&says, 0, &said)) == dropped, "words");
+        assert!(verdicts(&run, &why) == dropped, "why");
+        let clean = if marked { WAITS } else { APPLY };
+        assert_eq!(verdicts(&run, &rook(1)), [clean]);
+    }
+}
+
+/// The night asks about a text once, though it's judged again, and about none
+/// after a question that wasn't answered: that may take the keeper minutes.
+#[test]
+fn the_night_asks_about_each_text_once_and_not_after_no_answer() {
+    let asked = std::cell::Cell::new(0);
+    let answers = |answer: Result<bool, String>| {
+        let asked = &asked;
+        move |_: &str| {
+            asked.set(asked.get() + 1);
+            answer.clone()
+        }
+    };
+    let secrets = Secrets::default();
+    assert!(!secrets.holds("a cat", answers(Ok(false))));
+    assert!(!secrets.holds("a cat", answers(Ok(true))));
+    assert!(secrets.holds("a pin", answers(Ok(true))));
+    assert_eq!(asked.get(), 2);
+    assert!(secrets.holds("a dog", answers(Err(String::from("no answer")))));
+    assert!(secrets.holds("a fox", answers(Ok(false))));
+    assert_eq!(asked.get(), 3);
+    assert!(!secrets.holds("a cat", answers(Ok(true))), "known before");
+}

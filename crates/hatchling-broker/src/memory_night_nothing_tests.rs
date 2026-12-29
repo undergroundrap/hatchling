@@ -215,6 +215,47 @@ fn a_run_none_of_whose_finds_could_be_written_came_to_nothing() {
     assert_eq!(owner.state().applied.kept, 1);
 }
 
+/// A night whose finds couldn't be checked for a secret came to nothing, and
+/// says so: nothing of it is kept or dropped, however often it happens. The next
+/// that gets an answer is given the same messages, and keeps what's in them.
+#[test]
+fn a_run_whose_finds_couldnt_be_checked_is_read_again() {
+    let mut owner = Owner::new("nothing-unchecked");
+    owner.says("My dog is called Rook.");
+    owner.says("My cat is called Pip.");
+    let there = owner.config.vault.root.clone();
+    let broken = owner.config.scheduler.root.with_extension("no-vault");
+    std::fs::write(&broken, b"").unwrap();
+    owner.config.vault.root.clone_from(&broken);
+    let given = |owner: &Owner| -> Vec<u64> {
+        let run = owner.run();
+        run.reads.unread.iter().map(|(number, _)| *number).collect()
+    };
+    let first = given(&owner);
+    assert_eq!(first.len(), 2);
+    // More often than a window that's refused is read (#799).
+    for _ in 0..4 {
+        let outcome = ends(&mut owner.run(), "nothing-unchecked", &line(&rook(0)));
+        assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(
+            owner.noted(),
+            Some((LoopNothing::Unchecked, 1)),
+            "one night's"
+        );
+        let state = owner.state();
+        assert_eq!((state.last_run, state.read_to), (None, None));
+        assert_eq!((state.skipped.len(), state.left.len()), (0, 0));
+        assert_eq!(given(&owner), first);
+    }
+    let page = owner.page_says().map(|failed| failed.why);
+    assert_eq!(page, Some(LoopNothing::Unchecked));
+    std::fs::remove_file(&broken).unwrap();
+    owner.config.vault.root = there;
+    let outcome = ends(&mut owner.run(), "nothing-unchecked", &line(&rook(0)));
+    assert_eq!((outcome, owner.noted()), (Outcome::Done, None));
+    assert_eq!(owner.state().applied.kept, 1);
+}
+
 /// Runs refused for a window are in a row only while none between them had its
 /// output taken, though nothing of that could be written: the window isn't
 /// skipped unread (#799).
