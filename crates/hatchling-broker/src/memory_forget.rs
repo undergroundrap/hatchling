@@ -549,7 +549,9 @@ fn forget_with_messages(
     (asking, finds): (&[u64], &Finds),
 ) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
     let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
-    let says = words.as_deref().unwrap_or_default();
+    // With what it had replaced unread, what it says itself is known (#1538).
+    let own = [crate::memory_keep::own_words(item)];
+    let says = words.as_deref().unwrap_or(&own);
     crate::said::no_yes_keeps(config, says);
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key

@@ -914,6 +914,35 @@ fn a_save_that_wrote_nothing_doesnt_say_it_did() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A correction whose new words are kept, and what it corrects can't be put
+/// away, isn't told as saved: the agent may still be given both (#1538).
+#[test]
+fn a_correction_that_leaves_the_old_words_isnt_saved() {
+    let (config, dir) = broker("half-corrected");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&config).attach(std::sync::Arc::clone(&bus));
+    let york = "The owner lives in York.";
+    kept(&config, york, MemoryKind::Owner, None, 20);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let ids = listed(&store, &principal, 100).unwrap();
+    let (_, old) = ids.first().unwrap();
+    let (text, version) = now_reads(&config);
+    let moved = text.replace("York", "Leeds");
+    assert_ne!(moved, text);
+    let begins = || crate::memory_sealed::damage(config.memory.place(), &old.id).unwrap();
+    let never = |_: &str| false;
+    let answer = save_checked(&config, &moved, &version, true, &never, &begins, &none);
+    assert!(!matches!(answer, KeptResult::Saved { .. }), "{answer:?}");
+    let told = bus.after(None).into_iter().any(|event| {
+        matches!(
+            event.body,
+            hatchling_core::ui::UiEventBody::ChatMessage(message) if message.text == NOT_WRITTEN
+        )
+    });
+    assert!(told, "the owner isn't told");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Whoever is told that a save begins hears it before anything is changed, and
 /// not of a preview, nor of a save that isn't made.
 #[test]

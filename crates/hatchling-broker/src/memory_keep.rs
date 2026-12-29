@@ -2001,13 +2001,17 @@ pub(crate) fn words_of(config: &Config, listed: &str) -> Option<Vec<String>> {
     // A wish set aside for this one doesn't go with it, so what said it stays.
     let stays = crate::memory_stead::all_behind(&store, &principal, &item, now).ok()?;
     replaced.retain(|old| !stays.contains(old));
-    // One asked for in so many words says what it says without the asking.
-    let without = |item: hatchling_memory::MemoryItem| {
-        crate::memory_asked::what_of(&item.content)
-            .map(str::to_owned)
-            .unwrap_or(item.content)
-    };
-    Some(std::iter::once(item).chain(replaced).map(without).collect())
+    Some(
+        std::iter::once(&item)
+            .chain(&replaced)
+            .map(own_words)
+            .collect(),
+    )
+}
+
+/// What `item` says: one asked for in so many words, without the asking.
+pub(crate) fn own_words(item: &hatchling_memory::MemoryItem) -> String {
+    crate::memory_asked::what_of(&item.content).map_or_else(|| item.content.clone(), str::to_owned)
 }
 
 /// Adds what `item`'s record names as replaced or merged to `named`, by
