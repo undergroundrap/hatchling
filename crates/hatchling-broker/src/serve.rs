@@ -8637,8 +8637,8 @@ pub(crate) mod recall_ask_tests {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
-    /// #612, end to end: a run isn't told of a file that waits for the
-    /// owner's word, but may find it in its inbox. However it looks there,
+    /// #612, end to end: a run may find a file in its inbox that it wasn't
+    /// told of, as after a restart. However it looks there,
     /// it's marked before it's answered: what it then says is the owner's
     /// waits for them, and the chat is told.
     #[test]

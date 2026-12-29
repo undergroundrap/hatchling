@@ -1575,11 +1575,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     }
 
     /// What a run is asked: the owner's `text`, under the files `given` with
-    /// it, whether one `holds` for their word, and what they're still `untold`.
-    fn task(&self, text: &str, given: &[(String, String)], holds: bool, untold: bool) -> String {
+    /// it, and what they're still `untold`.
+    fn task(&self, text: &str, given: &[(String, String)], untold: bool) -> String {
         let mut told = Vec::new();
         if !given.is_empty() {
-            told.push(crate::file_in::told(given, holds));
+            told.push(crate::file_in::told(given));
         }
         if untold {
             told.push(untold_note(&self.untold));
@@ -1657,7 +1657,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             .chain(earlier.iter().cloned())
             .collect();
         let given = notes.take();
-        let task = self.task(&message.text, &given, notes.holds(), untold);
+        let task = self.task(&message.text, &given, untold);
         let request = RunRequest {
             schedule_id: String::from(CHAT_LABEL),
             task,
@@ -1761,8 +1761,6 @@ pub trait Notes {
     /// Gives back `notes`, taken for a run that didn't start or didn't
     /// answer.
     fn give_back(&self, notes: Vec<(String, String)>);
-    /// Whether one waits for the owner's word, and so isn't taken (#612).
-    fn holds(&self) -> bool;
 }
 
 /// No notes.
@@ -1772,10 +1770,6 @@ impl Notes for () {
     }
 
     fn give_back(&self, _notes: Vec<(String, String)>) {}
-
-    fn holds(&self) -> bool {
-        false
-    }
 }
 
 /// The notes the local channel's hub keeps.
@@ -1786,10 +1780,6 @@ impl Notes for LocalHub {
 
     fn give_back(&self, notes: Vec<(String, String)>) {
         self.give_back_notes(notes);
-    }
-
-    fn holds(&self) -> bool {
-        self.holds_notes()
     }
 }
 
@@ -2369,23 +2359,6 @@ mod tests {
         chat.step(|| None, 0, launches, answers, now)
     }
 
-    /// Whether one waits for the owner's word, asked of the hub, which is
-    /// what a run's own notes are told by.
-    #[test]
-    fn a_run_hears_that_a_note_is_held_only_while_one_is() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let held = |notes: &dyn Notes| notes.holds();
-        assert!(!held(&()) && !held(&hub), "nothing was held");
-        hub.hold_note(
-            String::from("file-1"),
-            String::from("0001-a"),
-            String::from("a file"),
-        );
-        assert!(held(&hub) && !held(&()), "the hub holds one");
-        assert!(hub.allow_note("file-1"));
-        assert!(!held(&hub), "held after the owner's yes");
-    }
-
     /// A run that starts is given the broker's notes before the owner's
     /// words, in its task alone: what the owner said is kept as theirs.
     /// A run that can't start gives the notes back, and they are given
@@ -2509,99 +2482,6 @@ mod tests {
             [
                 "[note a]\n[note b]\n\nRead my notes.",
                 "[note a]\n[note c]\n\nAgain?",
-                "And then?"
-            ]
-        );
-    }
-
-    /// Many files beside one with a secret (#612): the run is told where each
-    /// of the others is, so it needn't look through the inbox for them, and
-    /// nothing of that one.
-    #[test]
-    fn a_run_beside_a_held_file_is_told_where_each_of_the_others_is() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let names: Vec<String> = (1..=20).map(|n| format!("{n:04}-a.txt")).collect();
-        for name in &names {
-            hub.note(name.clone(), crate::file_in::note(name, 3));
-        }
-        hub.hold_note(
-            String::from("file-21"),
-            String::from("0021-key.txt"),
-            crate::file_in::note("0021-key.txt", 3),
-        );
-        let launches = Launches::default();
-        launches
-            .outcomes
-            .borrow_mut()
-            .extend([Ok(answering("Yes."))]);
-        let mut chat = Chat::new(vec![send_local()]);
-        let started = chat.step_noted(
-            || Some((message("Read them"), 0)),
-            &hub,
-            0,
-            &launches,
-            &Answers::default(),
-            Timestamp::now(),
-        );
-        assert_eq!(started, Step::Started);
-        let requests = launches.requests.borrow();
-        let task = &requests.first().unwrap().task;
-        for name in &names {
-            assert!(task.contains(name.as_str()), "{name}: {task}");
-        }
-        assert!(!task.contains("0021"), "{task}");
-        assert!(!task.contains("List it"), "{task}");
-    }
-
-    /// A file with a secret (#612): a run that starts before the owner
-    /// allows it isn't told of it, however many do; the next one after is,
-    /// once.
-    #[test]
-    fn a_run_is_told_of_a_held_file_only_once_the_owner_allows_it() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let launches = Launches::default();
-        launches
-            .outcomes
-            .borrow_mut()
-            .extend((0..4).map(|_| Ok(answering("Yes."))));
-        let answers = Answers::default();
-        let mut chat = Chat::new(vec![send_local()]);
-        let now = Timestamp::now();
-        let mut said = |text: &str| {
-            let started = chat.step_noted(
-                || Some((message(text), 0)),
-                &hub,
-                0,
-                &launches,
-                &answers,
-                now,
-            );
-            assert_eq!(started, Step::Started);
-            let ended = chat.step_noted(|| None, &hub, 0, &launches, &answers, now);
-            assert_eq!(ended, Step::Answered);
-        };
-        hub.hold_note(
-            String::from("file-1"),
-            String::from("0001-a"),
-            String::from("[note a]"),
-        );
-        said("Under way as it landed");
-        said("And another");
-        assert!(hub.allow_note("file-1"));
-        said("Read it");
-        said("And then?");
-        let tasks: Vec<String> = launches
-            .requests
-            .borrow()
-            .iter()
-            .map(|request| request.task.clone())
-            .collect();
-        assert_eq!(
-            tasks,
-            [
-                "Under way as it landed",
-                "And another",
-                "[note a]\n\nRead it",
                 "And then?"
             ]
         );
@@ -5863,22 +5743,6 @@ mod tests {
         assert!(chat.is_tainted(), "at hand-over");
         assert_eq!(*recorded.2.borrow(), [7]);
         assert!(!crate::conversation_taint::clean("run-wo057-files"));
-        // One held isn't given to the run beside it, which is marked only
-        // if it reads (`serve`'s own tests).
-        hub.hold_note(
-            String::from("file-2"),
-            String::from("0002-b"),
-            String::new(),
-        );
-        let mut beside = Chat::resuming(vec![send_local()], 9, Conversation::default(), ());
-        let found = OneAnswersIn(RefCell::new(Some(AnswersIn("run-612-held"))));
-        assert_eq!(
-            beside.step_noted(|| Some((message("hi"), 9)), &hub, 9, &found, &answers, now),
-            Step::Started
-        );
-        assert!(!beside.is_tainted(), "it was given no file");
-        assert!(crate::conversation_taint::clean("run-612-held"));
-        hub.forget_note("0002-b");
         // With no file, a clean conversation's run starts clean.
         let mut clean = Chat::resuming(vec![send_local()], 8, Conversation::default(), ());
         let plain = OneAnswersIn(RefCell::new(Some(AnswersIn("run-wo057-plain"))));

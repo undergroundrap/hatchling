@@ -37,9 +37,9 @@
 //! - **Unknown is tainted.** A cell the chat didn't register, or one let go
 //!   to make room, is never clean.
 //! - **Files sent in** taint at hand-over: the chat marks the conversation
-//!   when it gives a run their notes. One that holds a secret isn't told of
-//!   until the owner allows it (#612), and marks nothing till then: a run
-//!   that finds it in its inbox is marked as it reads ([`read`]).
+//!   when it gives a run their notes. One that waits for the owner's yes
+//!   isn't in the inbox (#1525), and marks nothing till then. A run that
+//!   finds one there it wasn't told of is marked as it reads ([`read`]).
 //! - **Pasted text is recognized, not tainting** (#794). What the owner
 //!   pastes into the chat (a page, an email, a prompt) arrives as their
 //!   message, but it may not be their words. A message shaped like a paste
