@@ -13,8 +13,10 @@
 //! reaches it.
 //!
 //! **A save** ([`save`], slice 2) reads the edited document back
-//! ([`parse`]), works out what it changes ([`plan`]), and applies it all or
-//! nothing, only when the memories are still what its version says. A
+//! ([`parse`]), works out what it changes ([`plan`]), and makes those changes
+//! one after the other, only when all of them can be made and the memories are
+//! still what its version says. When one can't be written after all, those
+//! before it stand: the owner is told so, and given the document as it is. A
 //! changed bullet is the owner's correction, which retires the old memory;
 //! a removed one is forgotten, as Forget does; a new one is kept as the
 //! owner's own words; a moved one changes kind. Every word it keeps is
@@ -522,6 +524,9 @@ pub fn plan(bullets: &[Bullet], current: &[(String, MemoryItem)]) -> Result<Plan
 /// It's applied only when nothing changed since `version`, every bullet
 /// can be read and kept, and no memory it would keep holds a secret
 /// Hatchling keeps. Otherwise nothing is.
+///
+/// Before the first change it's marked that the owner curated their memory
+/// ([`crate::memory_curated`]), so a stop or a fault part way leaves that said.
 #[must_use]
 pub fn save(
     config: &Config,
@@ -554,18 +559,27 @@ pub fn save(
         }
         went
     };
-    save_checked(config, text, version, confirm, &holds, &took_out)
+    let begins = || crate::memory_curated::mark_now(config, key);
+    save_checked(config, text, version, confirm, &holds, &begins, &took_out)
 }
 
+/// What the owner is told, in the chat, of a save that failed part way.
+const SAVED_IN_PART: &str = "Your edited memory file was saved only in part, because Hatchling couldn't write every change. Your Memory page shows what it remembers now. The broker's log says why.";
+
+/// The same, when not one change was made whole.
+const NOT_WRITTEN: &str = "Hatchling couldn't write the changes in your edited memory file. Your Memory page shows what it remembers now. The broker's log says why.";
+
 /// [`save`], with `holds` saying whether words hold a secret Hatchling keeps,
-/// and `took_out` given the words of the memories it forgot, if it did any:
-/// what became of the owner's messages that say them.
+/// `begins` called right before the first change, and `took_out` given the
+/// words of the memories it forgot, if it did any: what became of the owner's
+/// messages that say them.
 fn save_checked(
     config: &Config,
     text: &str,
     version: &str,
     confirm: bool,
     holds: &dyn Fn(&str) -> bool,
+    begins: &dyn Fn(),
     took_out: &dyn Fn(&[String]) -> crate::said::Went,
 ) -> KeptResult {
     if config.memory.root.as_os_str().is_empty() {
@@ -621,15 +635,35 @@ fn save_checked(
         Ok(again) => return changed_since(&again),
         Err(result) => return result,
     }
+    let store = (&store, &principal);
+    made(config, store, (&planned, version), now, begins, took_out)
+}
+
+/// Makes the changes `planned`, which the owner confirmed, to their memory in
+/// `store`, at `now`, when its document's version is `before`: the save's
+/// answer. `begins` and `took_out` are [`save_checked`]'s.
+///
+/// When one can't be written, the changes before it are made. The words of what
+/// they forgot go all the same, the owner is told in the chat, and the answer
+/// is the document as it is now. When none is made, it's that it failed.
+fn made(
+    config: &Config,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    (planned, before): (&Plan, &str),
+    now: u64,
+    begins: &dyn Fn(),
+    took_out: &dyn Fn(&[String]) -> crate::said::Went,
+) -> KeptResult {
     let Some(out) = planned
         .changes
         .iter()
         .filter_map(|change| match change {
-            Change::Forget { id } => Some(crate::memory_keep::words_of(config, id)),
+            Change::Forget { id } => {
+                Some(crate::memory_keep::words_of(config, id).map(|words| (id, words)))
+            }
             Change::Keep { .. } | Change::Correct { .. } | Change::Rekind { .. } => None,
         })
-        .collect::<Option<Vec<Vec<String>>>>()
-        .map(|out| out.concat())
+        .collect::<Option<Vec<(&String, Vec<String>)>>>()
     else {
         tracing::error!("the owner's memory file wasn't saved: what it leaves out can't be read");
         return KeptResult::Failed;
@@ -637,16 +671,38 @@ fn save_checked(
     // Before anything changes: what a run is asked to keep may be what they
     // correct here.
     crate::conversation_taint::forgot(config.scheduler.owners().owner_dir());
-    if let Err(error) = apply(config, &store, &principal, &planned, now) {
-        tracing::error!(%error, "the owner's memory file was saved only in part");
-        return KeptResult::Failed;
-    }
+    let says: Vec<String> = out.iter().flat_map(|(_, words)| words.clone()).collect();
+    crate::said::no_yes_keeps(config, &says);
+    begins();
+    let applied = apply(config, store, principal, planned, now);
+    let is_out = |id: &str| {
+        let bare = id.strip_prefix("user/").unwrap_or(id);
+        applied.is_ok() || crate::memory_keep::is_gone(config, bare)
+    };
+    let gone = out.into_iter().filter(|(id, _)| is_out(id));
+    let out: Vec<String> = gone.flat_map(|(_, words)| words).collect();
     let went = if out.is_empty() {
         crate::said::Went::default()
     } else {
         took_out(&out)
     };
-    match listed(&store, &principal, now) {
+    let after = listed(store, principal, now);
+    if let Err((made, error)) = applied {
+        tracing::error!(%error, "a change to the owner's memory file couldn't be made, nor those after it");
+        let answer = match after {
+            Ok(after) if version(&after) == before => return KeptResult::Failed,
+            Ok(after) => changed_since(&after),
+            Err(result) => result,
+        };
+        crate::approval_board::board(config).tell_owner(if made == 0 {
+            NOT_WRITTEN
+        } else {
+            SAVED_IN_PART
+        });
+        return answer;
+    }
+    let (kept, changed, forgotten) = planned.counts();
+    match after {
         Ok(after) => {
             let (text, version) = render(&after);
             let room = crate::memory_keep::PAGE_BYTES
@@ -717,59 +773,65 @@ fn listed(
 ///
 /// # Errors
 ///
-/// The first write that failed: what came before it is kept.
+/// The first write that failed, with how many changes were made before it.
 fn apply(
     config: &Config,
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     planned: &Plan,
     now: u64,
+) -> Result<(), (usize, String)> {
+    for (made, change) in planned.changes.iter().enumerate() {
+        apply_one(config, (store, principal), change, now).map_err(|error| (made, error))?;
+    }
+    Ok(())
+}
+
+/// Applies one `change` of [`apply`]'s.
+fn apply_one(
+    config: &Config,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    change: &Change,
+    now: u64,
 ) -> Result<(), String> {
-    let at = i64::try_from(now).unwrap_or(i64::MAX);
-    for change in &planned.changes {
-        match change {
-            Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
-                crate::memory_keep::keep_as(
-                    config,
-                    proposal,
-                    KeptRecord::owner_words(now),
-                    at,
-                    None,
-                )
+    match change {
+        Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
+            let record = KeptRecord::owner_words(now);
+            let at = i64::try_from(now).unwrap_or(i64::MAX);
+            crate::memory_keep::keep_as(config, proposal, record, at, None)
                 .map_err(|error| error.to_string())?;
-            }
-            Change::Rekind { id, kind } => {
-                let bare = bare_id(id)?;
-                let item = store
-                    .recall(principal, &MemoryScope::User, &bare, now)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| String::from("a memory to move is gone"))?;
-                let record = item
-                    .record
-                    .clone()
-                    .ok_or_else(|| String::from("a memory to move has no record"))?;
-                let moved = KeptRecord {
-                    kind: Some(*kind),
-                    ..record
-                };
-                match store
-                    .rerecord(principal, &MemoryScope::User, &item, moved)
-                    .map_err(|error| error.to_string())?
-                {
-                    hatchling_memory::Rewrite::Done => {}
-                    hatchling_memory::Rewrite::Changed | hatchling_memory::Rewrite::Gone => {
-                        return Err(String::from("a memory to move changed meanwhile"));
-                    }
+        }
+        Change::Rekind { id, kind } => {
+            let bare = bare_id(id)?;
+            let item = store
+                .recall(principal, &MemoryScope::User, &bare, now)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| String::from("a memory to move is gone"))?;
+            let record = item
+                .record
+                .clone()
+                .ok_or_else(|| String::from("a memory to move has no record"))?;
+            let moved = KeptRecord {
+                kind: Some(*kind),
+                ..record
+            };
+            match store
+                .rerecord(principal, &MemoryScope::User, &item, moved)
+                .map_err(|error| error.to_string())?
+            {
+                hatchling_memory::Rewrite::Done => {}
+                hatchling_memory::Rewrite::Changed | hatchling_memory::Rewrite::Gone => {
+                    return Err(String::from("a memory to move changed meanwhile"));
                 }
             }
-            Change::Forget { id } => {
-                let forgot = crate::memory_keep::handle_kept_op(
-                    config,
-                    &hatchling_core::ui::KeptOp::Forget { id: id.clone() },
-                );
-                if !matches!(forgot, KeptResult::Forgotten { .. } | KeptResult::NotFound) {
-                    return Err(String::from("a memory to forget wasn't forgotten"));
-                }
+        }
+        Change::Forget { id } => {
+            let forgot = crate::memory_keep::handle_kept_op(
+                config,
+                &hatchling_core::ui::KeptOp::Forget { id: id.clone() },
+            );
+            if !matches!(forgot, KeptResult::Forgotten { .. } | KeptResult::NotFound) {
+                return Err(String::from("a memory to forget wasn't forgotten"));
             }
         }
     }

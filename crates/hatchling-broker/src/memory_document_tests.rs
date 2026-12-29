@@ -608,6 +608,17 @@ fn none(_: &[String]) -> crate::said::Went {
     crate::said::Went::default()
 }
 
+/// [`save_checked`], whose first change nobody waits for and with no messages.
+fn saves(
+    config: &Config,
+    text: &str,
+    version: &str,
+    confirm: bool,
+    holds: &dyn Fn(&str) -> bool,
+) -> KeptResult {
+    save_checked(config, text, version, confirm, holds, &|| (), &none)
+}
+
 /// End to end: the preview changes nothing; confirmed, an edit is the
 /// owner's correction and the old memory retired, a new bullet is kept as
 /// theirs from their file, a removed one is forgotten and its words
@@ -654,7 +665,7 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         });
     let never = |_: &str| false;
     assert_eq!(
-        save_checked(&config, &edit, &version, false, &never, &none),
+        saves(&config, &edit, &version, false, &never),
         KeptResult::WouldSave {
             kept: 1,
             changed: 2,
@@ -662,7 +673,7 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         }
     );
     assert_eq!(now_reads(&config).1, version, "a preview changes nothing");
-    let saved = save_checked(&config, &edit, &version, true, &never, &none);
+    let saved = saves(&config, &edit, &version, true, &never);
     let (after, now) = if let KeptResult::Saved {
         kept,
         changed,
@@ -744,7 +755,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let never = |_: &str| false;
     // Made from an older version: the document as it is now.
     assert_eq!(
-        save_checked(&config, &edit, "an-older-version", true, &never, &none),
+        saves(&config, &edit, "an-older-version", true, &never),
         KeptResult::ChangedSince {
             text,
             version: version.clone()
@@ -752,7 +763,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     );
     // A preview from an older version is told so too.
     assert!(matches!(
-        save_checked(&config, &edit, "an-older-version", false, &never, &none),
+        saves(&config, &edit, "an-older-version", false, &never),
         KeptResult::ChangedSince { .. }
     ));
     // Changed after the plan, before the writes (the vault's check runs
@@ -767,7 +778,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
         );
         false
     };
-    let raced = save_checked(&config, &edit, &version, true, &racing, &none);
+    let raced = saves(&config, &edit, &version, true, &racing);
     let (now_text, now_version) = now_reads(&config);
     assert_eq!(
         raced,
@@ -784,7 +795,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let edit = text.replace("York", "Leeds");
     // Holding a secret: refused, naming the bullet, never the secret.
     let holds = |words: &str| words.contains("Leeds");
-    let (bullet, reason) = refusal(save_checked(&config, &edit, &version, false, &holds, &none));
+    let (bullet, reason) = refusal(saves(&config, &edit, &version, false, &holds));
     assert_eq!(bullet, 1);
     assert!(
         reason.starts_with("it holds something Hatchling keeps as a secret"),
@@ -793,35 +804,23 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     assert!(!reason.contains("Leeds"));
     // Unchanged words aren't checked again.
     assert_eq!(
-        save_checked(&config, &text, &version, false, &|_: &str| true, &none),
+        saves(&config, &text, &version, false, &|_: &str| true),
         KeptResult::WouldSave {
             kept: 0,
             changed: 0,
             forgotten: 0
         }
     );
-    let (bullet, reason) = refusal(save_checked(
-        &config,
-        &"x".repeat(MAX_SAVE_BYTES + 1),
-        &version,
-        true,
-        &never,
-        &none,
-    ));
+    let long = "x".repeat(MAX_SAVE_BYTES + 1);
+    let (bullet, reason) = refusal(saves(&config, &long, &version, true, &never));
     assert_eq!(bullet, 0);
     assert!(reason.starts_with("it's over 48 KiB"), "{reason}");
     // At the bound, it's read: refused for what it says, not its size.
-    let (_, at_bound) = refusal(save_checked(
-        &config,
-        &"x".repeat(MAX_SAVE_BYTES),
-        &version,
-        true,
-        &never,
-        &none,
-    ));
+    let full = "x".repeat(MAX_SAVE_BYTES);
+    let (_, at_bound) = refusal(saves(&config, &full, &version, true, &never));
     assert!(!at_bound.starts_with("it's over"), "{at_bound}");
     assert!(matches!(
-        save_checked(&config, "Stray words.\n", &version, true, &never, &none),
+        saves(&config, "Stray words.\n", &version, true, &never),
         KeptResult::NotSaved { bullet: 0, .. }
     ));
     assert_eq!(
@@ -831,10 +830,7 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     );
     let mut off = config;
     off.memory.root = std::path::PathBuf::new();
-    assert_eq!(
-        save_checked(&off, &edit, &version, true, &never, &none),
-        KeptResult::Off
-    );
+    assert_eq!(saves(&off, &edit, &version, true, &never), KeptResult::Off);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -865,5 +861,82 @@ fn the_save_asks_the_vault() {
             forgotten: 0
         }
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save whose first change can't be made, while another memory was kept: the
+/// owner isn't told that some of theirs was saved.
+#[test]
+fn a_save_that_wrote_nothing_doesnt_say_it_did() {
+    let (config, dir) = broker("none-written");
+    let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::approval_board::board(&config).attach(std::sync::Arc::clone(&bus));
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    // With no record, it can't be moved to another heading.
+    let (id, tag) = ("mem-older".parse().unwrap(), Tag::from_str("recall"));
+    let (scope, stays) = (MemoryScope::User, RetentionPolicy::Keep);
+    store
+        .write(
+            &principal,
+            &scope,
+            &id,
+            "An older note.",
+            &[tag.unwrap()],
+            stays,
+            10,
+        )
+        .unwrap();
+    let (text, version) = now_reads(&config);
+    let moved = text.replace("## Other", "## About your work");
+    assert_ne!(moved, text);
+    let begins = || {
+        let york = "The owner lives in York.";
+        kept(&config, york, MemoryKind::Owner, None, 20);
+    };
+    let never = |_: &str| false;
+    let answer = save_checked(&config, &moved, &version, true, &never, &begins, &none);
+    assert!(
+        matches!(answer, KeptResult::ChangedSince { .. }),
+        "{answer:?}"
+    );
+    let told: Vec<String> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let hatchling_core::ui::UiEventBody::ChatMessage(message) = event.body {
+                Some(message.text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(told, [NOT_WRITTEN]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whoever is told that a save begins hears it before anything is changed, and
+/// not of a preview, nor of a save that isn't made.
+#[test]
+fn a_save_says_it_begins_before_its_first_change() {
+    let (config, dir) = broker("begins");
+    kept(
+        &config,
+        "The owner lives in York.",
+        MemoryKind::Owner,
+        None,
+        10,
+    );
+    let (text, version) = now_reads(&config);
+    let edit = text.replace("York", "Leeds");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let begins = || seen.borrow_mut().push(now_reads(&config).1);
+    let never = |_: &str| false;
+    for (from, confirm) in [(&*version, false), ("an-older-version", true)] {
+        let _ = save_checked(&config, &edit, from, confirm, &never, &begins, &none);
+        assert!(seen.borrow().is_empty());
+    }
+    let saved = save_checked(&config, &edit, &version, true, &never, &begins, &none);
+    assert!(matches!(saved, KeptResult::Saved { .. }));
+    assert_eq!(*seen.borrow(), [version]);
     let _ = std::fs::remove_dir_all(&dir);
 }

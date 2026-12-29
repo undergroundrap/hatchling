@@ -571,3 +571,82 @@ fn the_report_says_that_the_last_try_came_to_nothing() {
     assert_eq!(said(&KeptOp::Loop).failed, failed(None), "paused");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keeps `words` where nothing says who had them kept, so they can't be moved
+/// to another heading.
+fn kept_with_no_record(config: &Config, words: &str) {
+    let (principal, store) = crate::memory_keep::open(config).unwrap();
+    let written = store.write(
+        &principal,
+        &hatchling_memory::MemoryScope::User,
+        &"mem-older".parse().unwrap(),
+        words,
+        &[crate::memory_keep::RECALL_TAG.parse().unwrap()],
+        hatchling_memory::RetentionPolicy::Keep,
+        now(),
+    );
+    assert!(written.is_ok());
+}
+
+fn document(config: &Config, key: &MasterKey) -> (String, String) {
+    if let KeptResult::Document { text, version } = handle(config, key, &KeptOp::Document) {
+        Some((text, version))
+    } else {
+        None
+    }
+    .unwrap()
+}
+
+/// A save of the memory file that fails half way: what it forgot is gone with
+/// what says it, that the owner curated their memory is kept, they're told that
+/// it was saved in part, and the app is given the document as it is now.
+#[test]
+fn a_save_that_fails_half_way_finishes_what_it_began_and_says_so() {
+    let owner = crate::said::tests::Owner::new("save-in-part");
+    let (config, key) = (&owner.config, &owner.key);
+    let mut chat = hatchling_core::conversation::Conversation::default();
+    chat.push(
+        hatchling_core::conversation::ChatExchange {
+            user: String::from("Hello."),
+            assistant: String::from("Hello."),
+        },
+        &hatchling_core::conversation::Bounds::MOST,
+    );
+    let store = crate::conversation_store::ConversationStore::of(config, key).unwrap();
+    assert!(store.keep_if(|| true, &chat, None, None, None).unwrap());
+    owner.sends("a", "My parking spot is B14.");
+    owner.sends("b", "The dentist is on Friday.");
+    let _ = kept_as(
+        config,
+        "Their parking spot is B14.",
+        KeptRecord::owner_words(now()),
+    );
+    kept_with_no_record(config, "An older note.");
+    let (text, version) = document(config, key);
+    let curated = || crate::memory_curated::before(&config.scheduler.owners());
+    assert_eq!(curated(), None);
+    let moved = text.replace("## Other", "## About your work");
+    assert_ne!(moved, text);
+    let hands_in = |text: &str| {
+        let op = KeptOp::SaveDocument {
+            text: text.to_owned(),
+            version: version.clone(),
+            confirm: true,
+        };
+        handle(config, key, &op)
+    };
+    let in_part = |told: &String| told.contains("was saved only in part");
+    // Nothing of it was made: that's all there's to say.
+    let told = owner.told().len();
+    assert_eq!(hands_in(&moved), KeptResult::Failed);
+    assert_eq!(owner.told().len(), told);
+    let lines = moved.lines().filter(|line| !line.contains("parking"));
+    let edit = lines.fold(String::new(), |all, line| all + line + "\n");
+    let answer = hands_in(&edit);
+    let (text, version) = document(config, key);
+    assert!(!text.contains("parking") && text.contains("An older note."));
+    assert_eq!(answer, KeptResult::ChangedSince { text, version });
+    assert!(owner.has_kept(&["The dentist is on Friday."]));
+    assert_eq!(owner.told().iter().filter(|told| in_part(told)).count(), 1);
+    assert_eq!(curated(), Some(1));
+}

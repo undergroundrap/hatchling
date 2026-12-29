@@ -225,6 +225,9 @@ pub struct SchedulerConfig {
     /// this was asked for (#1494). Only for what the owner approved, by
     /// [`crate::schedule_proposals::create`]: a run's session never has it.
     pub asked_back: Option<hatchling_scheduler::AskedIn>,
+    /// Beside them, whether the run that asked for this had read from outside
+    /// before. As [`Self::asked_back`], only for what the owner approved.
+    pub asked_from_outside: bool,
     /// For a separate chat's own run only: what else the owner picked for it to
     /// read (#1494), as it started. Each look asks the list again
     /// ([`crate::chat_picks::Reads`]). A subagent's has its parent's, for what
@@ -354,6 +357,7 @@ impl SchedulerConfig {
             asked_in: None,
             asked_apart: false,
             asked_back: None,
+            asked_from_outside: false,
             uses: crate::chat_picks::Picks::default(),
             used_others: false,
             conversation: PathBuf::new(),
@@ -1679,6 +1683,7 @@ fn parse_scheduler(
         asked_in: None,
         asked_apart: false,
         asked_back: None,
+        asked_from_outside: false,
         uses: crate::chat_picks::Picks::default(),
         conversation: PathBuf::new(),
         library: PathBuf::new(),

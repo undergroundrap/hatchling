@@ -13,7 +13,7 @@
 //! later run is given it. Its record (WO-048) says it's something the owner
 //! approved, and where it came from: the run and chat that proposed it, as
 //! the broker knows them ([`ProposedIn`]), and the approval it was kept by.
-//! Only [`keep`] writes one. Before records, the tag
+//! Only [`keep_approved`] writes one. Before records, the tag
 //! [`hatchling_memory::LEGACY_APPROVED_TAG`] said so, and a run can't write
 //! that tag (#736).
 //!
@@ -46,6 +46,7 @@ use crate::Config;
 use crate::approval_board::{CardRefusal, board};
 use crate::approvals::Refusal;
 use crate::config::MemoryAction;
+use crate::held_check::HeldHit;
 use crate::memory_sealed::Place;
 
 /// The tag a run's recall reads: what's kept is given to later runs.
@@ -229,9 +230,12 @@ struct Turn<'a> {
     bare: Option<crate::memory_proposal::Asked<'a>>,
     /// Whether it's the chat's own run, answering the owner.
     own: bool,
+    /// What its run's tree shares: how often the vault was asked for it.
+    tree: &'a HeldHit,
 }
 
-/// A proposal from the run in `cell`, as its session hands it over.
+/// A proposal from the run in `cell`, one of `tree`'s, as its session hands it
+/// over.
 ///
 /// `chat` when it's the chat's own run. Where its words come from
 /// ([`heard`]), then kept, waiting or on a card ([`propose_heard`]), with
@@ -242,7 +246,7 @@ pub fn propose_asked(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
     task: &str,
-    cell: &str,
+    (cell, tree): (&str, &HeldHit),
     chat: bool,
     asked: &crate::memory_proposal::Asked<'_>,
     from: ProposedIn,
@@ -260,6 +264,7 @@ pub fn propose_asked(
         ask,
         bare,
         own: chat,
+        tree,
     };
     propose_from(config, key, task, asked, from, whole, Some(turn))
 }
@@ -437,24 +442,15 @@ fn propose_from(
         tracing::info!("a memory proposal was refused: this session may not propose memories");
         return MemoryResult::Denied;
     }
+    if turn.is_some_and(|turn| turn.tree.asked_enough_of_memory()) {
+        return unasked(NOT_LOOKED_AT);
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let mut proposal = match crate::memory_proposal::check(asked, now) {
         Ok(proposal) => proposal,
-        Err(unfit) => {
-            tracing::info!(
-                reason = unfit.logged(),
-                "a memory proposal was refused by its check"
-            );
-            return match unfit {
-                crate::memory_proposal::Unfit::Words => MemoryResult::MemoryError,
-                crate::memory_proposal::Unfit::Said(_)
-                | crate::memory_proposal::Unfit::Dated(_) => MemoryResult::Unasked {
-                    reason: unfit.told(),
-                },
-            };
-        }
+        Err(unfit) => return isnt_fit(&unfit),
     };
     // What the owner already approved isn't asked again (#596). A store
     // that can't be read asks: keeping checks again. A correction to words
@@ -500,12 +496,22 @@ fn propose_from(
     let asks =
         crate::memory_mode::mode(&config.scheduler.owners()) == crate::memory_mode::Mode::Ask;
     let automatic = !asks && !refused;
+    // Asked last, where nothing else keeps it from being kept, waiting or on a
+    // card: so a guess at a secret that's wrong is there for the owner to see.
+    let run = from.clone();
+    let held = |of: &crate::memory_proposal::Checked| {
+        held_back((config, key), of, &run, turn.map(|turn| turn.tree))
+    };
     if automatic && (clean || bare.is_some()) && keeps_left(config, now) > 0 {
         if let Some(bare) = bare {
             leave_out(&mut proposal, &bare);
         }
-        return keep_at_once((config, key), &proposal, &from, now, Rule::Clean);
+        return held(&proposal)
+            .unwrap_or_else(|| keep_at_once((config, key), &proposal, &from, now, Rule::Clean));
     }
+    // Once, though it's a card after it couldn't wait on their page.
+    let looked = std::cell::OnceCell::new();
+    let last = || looked.get_or_init(|| held(&proposal)).clone();
     if automatic && !clean {
         if let Some(kept) = keep_as_asked((config, key), &proposal, &from, now, (heard, turn)) {
             return kept;
@@ -521,19 +527,174 @@ fn propose_from(
         // isn't caught by its words.
         let unpasted =
             turn.is_some_and(|turn| !crate::conversation_taint::given_others_words(turn.cell));
-        if let Some(waits) =
-            key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard, unpasted))
-        {
+        let heard = (heard, None, false);
+        if let Some(waits) = key.and_then(|key| {
+            wait_for_review_said((config, key), &proposal, &from, heard, unpasted, &last)
+        }) {
             return waits;
         }
     }
-    let now = i64::try_from(now).unwrap_or(i64::MAX);
     let waits = asks_because((refused, asks), from.chat.is_some(), heard);
+    ask_on_card(config, (&proposal, waits), task, from, now, &last)
+}
+
+/// Puts `proposal` on `task`'s card, saying why it `waits`, unless `last` says
+/// what the agent is told instead: that's asked once the card would take it.
+fn ask_on_card(
+    config: &Config,
+    (proposal, waits): (&crate::memory_proposal::Checked, &'static str),
+    task: &str,
+    from: ProposedIn,
+    now: u64,
+    last: &dyn Fn() -> Option<MemoryResult>,
+) -> MemoryResult {
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
     let own = config.memory.own.as_ref();
-    match board(config).propose_memory((&proposal, waits), own, task, from, now) {
+    let board = board(config);
+    match board.would_ask_memory(proposal, own, task, now) {
+        // The same words are on it already.
+        Ok(false) => return MemoryResult::Proposed,
+        Ok(true) => {}
+        Err(refusal) => return unasked(card_refused(&refusal)),
+    }
+    if let Some(told) = last() {
+        return told;
+    }
+    match board.propose_memory((proposal, waits), own, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
         Err(refusal) => unasked(card_refused(&refusal)),
     }
+}
+
+/// What the agent is told of words that are `unfit` to be a memory.
+fn isnt_fit(unfit: &crate::memory_proposal::Unfit) -> MemoryResult {
+    tracing::info!(
+        reason = unfit.logged(),
+        "a memory proposal was refused by its check"
+    );
+    match unfit {
+        crate::memory_proposal::Unfit::Words => MemoryResult::MemoryError,
+        crate::memory_proposal::Unfit::Said(_) | crate::memory_proposal::Unfit::Dated(_) => {
+            MemoryResult::Unasked {
+                reason: unfit.told(),
+            }
+        }
+    }
+}
+
+/// Whether what the run `from` says asks to have remembered holds a secret the
+/// vault holds, in any of `texts`, while it `may_ask` the vault.
+///
+/// Every run is given what's remembered, so it goes to the model's server each
+/// time. A card or a waiting item would show it, too.
+fn holds_one(
+    (config, key): (&Config, Option<&dyn hatchling_vault::OpensStores>),
+    texts: &[&str],
+    from: &ProposedIn,
+    may_ask: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    crate::said::one_holds_secret(texts, |text| {
+        if !may_ask() {
+            return Err(String::from("its run has asked as often as it may"));
+        }
+        if let Some(key) = key {
+            return crate::said::holds_secret(config, key, from.run.as_deref(), text);
+        }
+        // Only of an empty vault is it known without a key to open it.
+        match crate::vault_access::stored_names(&config.vault.root) {
+            Ok(names) if names.is_empty() => Ok(false),
+            _ => Err(String::from("there's no key to open the vault with")),
+        }
+    })
+}
+
+/// What the agent is told when `proposal`, which the run `from` says asks for,
+/// may not be kept or put to the owner for a secret in it. None when it holds
+/// none.
+///
+/// What's told is an answer to a guess, so a run's `tree` gets few: no more
+/// than [`crate::held_check::MOST_ASKED_OF_MEMORY`] questions, and none after
+/// one that was right, of which the owner is told.
+fn held_back(
+    (config, key): (&Config, Option<&dyn hatchling_vault::OpensStores>),
+    proposal: &crate::memory_proposal::Checked,
+    from: &ProposedIn,
+    tree: Option<&HeldHit>,
+) -> Option<MemoryResult> {
+    let may_ask = || tree.is_none_or(HeldHit::asks_of_memory);
+    match holds_one((config, key), &proposal.said(), from, &may_ask) {
+        Ok(false) => None,
+        Ok(true) => {
+            if tree.is_none_or(HeldHit::found_in_memory) {
+                board(config).tell_from_run(from.chat.as_deref(), HELD_ONE_TOLD, None);
+            }
+            Some(unasked(HOLDS_SECRET))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "a memory couldn't be checked for a secret of the vault's, so it isn't kept");
+            Some(unasked(SECRET_UNKNOWN))
+        }
+    }
+}
+
+/// What the owner is told when `proposal`, which they approved and the run
+/// `from` says asked for, isn't kept after all: it holds a secret they saved
+/// since, or that can't be told. None when it's to be kept.
+pub(crate) fn holds_one_since(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    proposal: &crate::memory_proposal::Checked,
+    from: &ProposedIn,
+) -> Option<&'static str> {
+    match holds_one((config, Some(key)), &proposal.said(), from, &|| true) {
+        Ok(false) => None,
+        Ok(true) => {
+            Some("Approved, but it wasn't kept: it holds a secret you've saved in Hatchling.")
+        }
+        Err(error) => {
+            tracing::error!(%error, "an approved memory couldn't be checked for a secret of the vault's, so it isn't kept");
+            Some(
+                "Approved, but it wasn't kept: Hatchling couldn't check it for the secrets you've saved in it. The broker's log says why. Ask the agent to remember it again.",
+            )
+        }
+    }
+}
+
+/// Whether the owner's yes to `id`, on the Memory page, can't be taken yet:
+/// it's a memory waiting there, and the keeper doesn't say whether it holds a
+/// secret they saved since. They're told, and it goes on waiting. Asked before
+/// it's decided, as a decided one can't be approved again; [`reviewed`] asks
+/// once more.
+pub(crate) fn yes_must_wait(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    id: &str,
+) -> bool {
+    use hatchling_core::ui::{ReviewKind, ReviewState};
+    let items = crate::review_queue::list(&config.scheduler, key).unwrap_or_default();
+    let is_it = |item: &hatchling_core::ui::ReviewItem| {
+        item.item_id == id
+            && item.kind == ReviewKind::Remember
+            && item.state == ReviewState::Waiting
+    };
+    let Some(item) = items.into_iter().find(is_it) else {
+        return false;
+    };
+    let Some(waiting) = waiting(&config.scheduler, key, id) else {
+        return false;
+    };
+    let from = first_asker(&item, &waiting);
+    let Err(error) = holds_one(
+        (config, Some(key)),
+        &waiting.proposal.said(),
+        &from,
+        &|| true,
+    ) else {
+        return false;
+    };
+    tracing::error!(%error, "a memory couldn't be checked for a secret of the vault's, so the owner's yes isn't taken yet");
+    board(config).tell_in(from.chat.as_deref(), YES_WAITS);
+    true
 }
 
 /// Keeps what the owner asks to be remembered in so many words, in their own,
@@ -696,6 +857,25 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
 /// deleted (WO-078): there's no one left to ask, nor a place to say it.
 pub(crate) const CHAT_DELETED: &str = "the owner deleted the chat it was asked in";
 
+/// What a proposal that holds a secret of the vault's is told: not which, nor
+/// in which of its words. It's the last its run is told of any.
+const HOLDS_SECRET: &str = "it holds a secret that Hatchling keeps for the owner, so it isn't kept, and nothing more that this run asks to remember is. The owner was told";
+
+/// What a run's proposals are told once no more of them is looked at for a
+/// secret: one held one, or it asked as often as it may.
+const NOT_LOOKED_AT: &str = "nothing more that this run asks to remember is looked at, so it isn't kept. Tell the owner what isn't";
+
+/// What the owner is told of a run that asked to remember a secret of theirs:
+/// not which, nor its words.
+const HELD_ONE_TOLD: &str = "The agent asked to remember something that holds a secret you've saved in Hatchling. It wasn't kept, and nothing more it asks to remember while it works on this will be. If you wanted something remembered, ask again without the secret.";
+
+/// What the owner is told of a yes on the Memory page that can't be taken yet
+/// ([`yes_must_wait`]).
+const YES_WAITS: &str = "The memory you approved isn't kept yet: Hatchling couldn't check it for the secrets you've saved in it. It still waits on your Memory page, so approve it there again in a moment. The broker's log says why.";
+
+/// What the agent is told, when that couldn't be checked.
+const SECRET_UNKNOWN: &str = "Hatchling couldn't check it for the secrets it keeps for the owner, so it isn't kept. Its log says why";
+
 /// What a proposal of something already kept is told.
 const ALREADY_KEPT: &str = "it's already kept: the agent is given it in every run";
 
@@ -721,25 +901,70 @@ fn unasked(reason: &str) -> MemoryResult {
     }
 }
 
-/// Keeps `content`, which the owner approved, at `now` (Unix seconds).
+/// Acts on the owner's yes to `proposal`, in the request or the item
+/// `approval`, at `now` (Unix seconds): what they're told, either way.
+///
+/// `asks` says once more why it isn't to be kept, if it isn't
+/// ([`holds_one_since`]). That can take minutes, so what they asked to have
+/// forgotten meanwhile isn't kept either ([`crate::memory_yes`]): looked at
+/// right before it's written, and under the same lock as a forget takes it out.
 ///
 /// # Errors
 ///
-/// Why the store couldn't be written.
-pub fn keep(
+/// What they're told when it isn't kept.
+pub(crate) fn keep_approved(
+    config: &Config,
+    proposal: &crate::memory_proposal::Checked,
+    (approval, from): (&str, &ProposedIn),
+    now: i64,
+    asks: impl FnOnce() -> Option<&'static str>,
+) -> Result<String, String> {
+    if let Some(told) = asks() {
+        return Err(String::from(told));
+    }
+    let correcting = correcting();
+    if !board(config).yeses.stands(approval, &proposal.content) {
+        tracing::info!(%approval, "an approved memory was forgotten before it was kept, so it isn't");
+        return Err(String::from(FORGOTTEN_MEANWHILE));
+    }
+    let record = approved(Some(approval), from, now);
+    let kept = keep_alone(config, proposal, record, now, None);
+    drop(correcting);
+    kept.map(|keeping| said(config.memory.place(), &proposal.content, &keeping))
+        .map_err(|error| {
+            tracing::error!(%approval, %error, "an approved memory wasn't kept");
+            String::from(
+                "Approved, but it wasn't kept: the memory store couldn't be written. The broker's log says why.",
+            )
+        })
+}
+
+/// What the owner is told of a memory they approved, and asked to have forgotten
+/// before it was kept: also when that forget then failed.
+const FORGOTTEN_MEANWHILE: &str =
+    "Approved, but it wasn't kept: you asked to have it forgotten in the meantime.";
+
+/// The record of what the owner approved in `approval`, asked for in `from`.
+fn approved(approval: Option<&str>, from: &ProposedIn, now: i64) -> KeptRecord {
+    KeptRecord::agent_words(
+        approval.map(str::to_owned),
+        from.run.clone(),
+        from.chat.clone(),
+        u64::try_from(now).unwrap_or(0),
+    )
+}
+
+/// Keeps `proposal`, which the owner approved, at `now` (Unix seconds), with
+/// nothing asked of it.
+#[cfg(test)]
+pub(crate) fn keep(
     config: &Config,
     proposal: &crate::memory_proposal::Checked,
     approval: Option<&str>,
     from: &ProposedIn,
     now: i64,
 ) -> Result<Keeping, hatchling_memory::Error> {
-    let record = KeptRecord::agent_words(
-        approval.map(str::to_owned),
-        from.run.clone(),
-        from.chat.clone(),
-        u64::try_from(now).unwrap_or(0),
-    );
-    keep_as(config, proposal, record, now, None)
+    keep_as(config, proposal, approved(approval, from, now), now, None)
 }
 
 /// By which rule a memory is kept at once.
@@ -1047,27 +1272,6 @@ pub(crate) fn waits_unless_deleted(
     unasked(CHAT_DELETED)
 }
 
-/// Puts `proposal` on the owner's Review page, asked where `from` says,
-/// from words `heard` so, in a conversation given no paste when
-/// `unpasted`, with the store `key` opens: what the agent is told, or none
-/// when it couldn't be, and it's a card instead.
-pub(crate) fn wait_for_review(
-    config: &Config,
-    key: &dyn hatchling_vault::OpensStores,
-    proposal: &crate::memory_proposal::Checked,
-    from: &ProposedIn,
-    heard: Heard,
-    unpasted: bool,
-) -> Option<MemoryResult> {
-    wait_for_review_said(
-        (config, key),
-        proposal,
-        from,
-        (heard, None, false),
-        unpasted,
-    )
-}
-
 /// Why `proposal` waits, as its card says it: when the owner said it, when
 /// that's to be shown, what kept it from being kept, that it may say the
 /// `opposite` of what they said, and the agent's reason.
@@ -1090,6 +1294,37 @@ fn why_it_waits(
         why.push_str(reason);
     }
     why
+}
+
+/// Why a memory asked in a chat, `heard` so, waits on the owner's page, as that
+/// chat says it.
+const fn waits_there(heard: Heard) -> &'static str {
+    match heard {
+        Heard::Pasted => {
+            "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
+        }
+        Heard::Described => {
+            "It repeats what a skill's description says, which are its signer's words, not yours, so it's kept only if you approve it there."
+        }
+        Heard::Earlier => {
+            "Your last message doesn't say all of this, so it's kept only if you approve it there: check its words."
+        }
+        Heard::Replaces => {
+            "It would replace something you approved, so it's kept only if you approve it there."
+        }
+        Heard::MaybeAnothers => {
+            "It's from a conversation that read something from outside, or its words can't all be told to be yours. They may be somebody else's, so it's kept only if you approve it there."
+        }
+        Heard::Clean
+        | Heard::Outside
+        | Heard::IdeasUnread
+        | Heard::Dated
+        | Heard::Against
+        | Heard::Turned
+        | Heard::Opposite => {
+            "This conversation read from outside, so it's kept only if you approve it there."
+        }
+    }
 }
 
 /// Whether `item` waits for the owner to have `content` kept.
@@ -1167,15 +1402,24 @@ pub(crate) fn no_longer_waits(
     }
 }
 
-/// [`wait_for_review`], of what the owner said at `said_at`, in Unix seconds,
-/// when that's to be shown beside it: a lasting wish's (WO-081). One that may
-/// say the `opposite` of what they said says so whatever else it waits for.
+/// Puts `proposal` on the owner's Review page, asked where `from` says,
+/// from words `heard` so, in a conversation given no paste when
+/// `unpasted`, with the store `key` opens: what the agent is told, or none
+/// when it couldn't be, and it's a card instead.
+///
+/// What the owner said at `said_at`, in Unix seconds, when that's to be shown
+/// beside it: a lasting wish's (WO-081). One that may say the `opposite` of
+/// what they said says so whatever else it waits for.
+///
+/// `last` is asked once nothing else keeps it from waiting there: what it says
+/// is told instead, and it doesn't wait.
 pub(crate) fn wait_for_review_said(
     (config, key): (&Config, &dyn hatchling_vault::OpensStores),
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
     (heard, said_at, opposite): (Heard, Option<u64>, bool),
     unpasted: bool,
+    last: &dyn Fn() -> Option<MemoryResult>,
 ) -> Option<MemoryResult> {
     // A separate chat's is a card in it (WO-082): the page shows what's kept
     // for every chat, where what was said there has no place.
@@ -1216,53 +1460,33 @@ pub(crate) fn wait_for_review_said(
             && (heard == Heard::Replaces || (heard == Heard::Earlier && unpasted)),
     })
     .ok()?;
-    let queued = crate::review_queue::propose_with(
-        scheduler,
-        key,
-        &crate::review_queue::Proposal {
-            proposed_by: if from.chat.is_some() {
-                ASKED_IN_CHAT
-            } else {
-                ASKED_BY_RUN
-            },
-            kind: hatchling_core::ui::ReviewKind::Remember,
-            target: target.as_deref(),
-            change: &proposal.content,
-            why: &why_it_waits(proposal, from, (heard, said_at, opposite)),
-            evidence: &evidence,
+    let asked = crate::review_queue::Proposal {
+        proposed_by: if from.chat.is_some() {
+            ASKED_IN_CHAT
+        } else {
+            ASKED_BY_RUN
         },
-        Some(&detail),
-        hatchling_scheduler::Timestamp::now(),
-    );
+        kind: hatchling_core::ui::ReviewKind::Remember,
+        target: target.as_deref(),
+        change: &proposal.content,
+        why: &why_it_waits(proposal, from, (heard, said_at, opposite)),
+        evidence: &evidence,
+    };
+    let queued = match crate::review_queue::turned_down(scheduler, key, &asked) {
+        Ok(Some(turned_down)) => Ok(turned_down),
+        Ok(None) => {
+            if let Some(told) = last() {
+                return Some(told);
+            }
+            let now = hatchling_scheduler::Timestamp::now();
+            crate::review_queue::propose_with(scheduler, key, &asked, Some(&detail), now)
+        }
+        Err(error) => Err(error),
+    };
     match queued {
         Ok(crate::review_queue::Proposed::Queued(_)) => {
             if from.chat.is_some() {
-                let why = match heard {
-                    Heard::Pasted => {
-                        "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
-                    }
-                    Heard::Described => {
-                        "It repeats what a skill's description says, which are its signer's words, not yours, so it's kept only if you approve it there."
-                    }
-                    Heard::Earlier => {
-                        "Your last message doesn't say all of this, so it's kept only if you approve it there: check its words."
-                    }
-                    Heard::Replaces => {
-                        "It would replace something you approved, so it's kept only if you approve it there."
-                    }
-                    Heard::MaybeAnothers => {
-                        "It's from a conversation that read something from outside, or its words can't all be told to be yours. They may be somebody else's, so it's kept only if you approve it there."
-                    }
-                    Heard::Clean
-                    | Heard::Outside
-                    | Heard::IdeasUnread
-                    | Heard::Dated
-                    | Heard::Against
-                    | Heard::Turned
-                    | Heard::Opposite => {
-                        "This conversation read from outside, so it's kept only if you approve it there."
-                    }
-                };
+                let why = waits_there(heard);
                 let text = format!("Waiting on your Memory page: “{}” {why}", proposal.content);
                 board(config).tell_from_run(from.chat.as_deref(), &text, None);
             }
@@ -1320,6 +1544,18 @@ fn waiting(
     serde_json::from_value(detail).ok()
 }
 
+/// The first who asked for `item`, which waits as `waiting`, and whose chat is
+/// still there (WO-078).
+fn first_asker(item: &hatchling_core::ui::ReviewItem, waiting: &Waiting) -> ProposedIn {
+    crate::review_queue::askers(&item.evidence)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| ProposedIn {
+            run: waiting.run.clone(),
+            chat: waiting.chat.clone(),
+        })
+}
+
 /// Applies the owner's decision on `item`, a memory that waited on their
 /// Review page (WO-057).
 ///
@@ -1331,6 +1567,19 @@ pub fn reviewed(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
     item: &hatchling_core::ui::ReviewItem,
+) {
+    reviewed_asking(config, key, item, |proposal, from| {
+        holds_one_since(config, key, proposal, from)
+    });
+}
+
+/// [`reviewed`], with `asks` saying why an approved one isn't to be kept, if it
+/// isn't.
+fn reviewed_asking(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    item: &hatchling_core::ui::ReviewItem,
+    asks: impl FnOnce(&crate::memory_proposal::Checked, &ProposedIn) -> Option<&'static str>,
 ) {
     let Some(waiting) = waiting(&config.scheduler, key, &item.item_id) else {
         tracing::error!(item = %item.item_id, "a memory on the Review page has no proposal to keep");
@@ -1353,31 +1602,16 @@ pub fn reviewed(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    // The first who asked and whose chat is still there (WO-078).
-    let from = crate::review_queue::askers(&item.evidence)
-        .into_iter()
-        .next()
-        .unwrap_or(ProposedIn {
-            run: waiting.run,
-            chat: waiting.chat,
-        });
-    let told = keep(
-        config,
-        &waiting.proposal,
-        Some(&item.item_id),
-        &from,
-        i64::try_from(now).unwrap_or(i64::MAX),
-    )
-    .map_or_else(
-        |error| {
-            tracing::error!(%error, "an approved memory wasn't kept");
-            String::from(
-                "Approved, but it wasn't kept: the memory store couldn't be written. The broker's log says why.",
-            )
-        },
-        |keeping| said(config.memory.place(), &waiting.proposal.content, &keeping),
-    );
-    board(config).tell_in(from.chat.as_deref(), &told);
+    let from = first_asker(item, &waiting);
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let (id, board) = (&item.item_id, board(config));
+    let own = config.memory.own.as_ref();
+    board.yeses.given(id, own, &waiting.proposal.content);
+    let (Ok(told) | Err(told)) = keep_approved(config, &waiting.proposal, (id, &from), now, || {
+        asks(&waiting.proposal, &from)
+    });
+    board.yeses.over(id);
+    board.tell_in(from.chat.as_deref(), &told);
 }
 
 /// What the owner is told of `content`, kept at `place` as `keeping` says.
@@ -1858,7 +2092,7 @@ fn rename(
     Naming::Not
 }
 
-/// What [`keep`] did.
+/// What [`keep_as`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Keeping {
     /// It's kept now, as `id`.

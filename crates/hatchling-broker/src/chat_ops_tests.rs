@@ -209,7 +209,7 @@ impl World<'_> {
             what,
             &[posts()],
             task,
-            (apart, None),
+            (apart, None, None),
             now(),
         );
         asked.unwrap().id
@@ -2408,8 +2408,13 @@ impl World<'_> {
         config.scheduler.asked_in = Some(chat.to_owned());
         let task = format!("later {what}");
         let asks = crate::serve::asks_from(&config, &task).0;
-        let _put =
-            crate::schedule_proposals::propose((&config, self.key), &task, "every", "15m", what);
+        let _put = crate::schedule_proposals::propose(
+            (&config, self.key),
+            (&task, None),
+            "every",
+            "15m",
+            what,
+        );
         drop(asks);
         let card = self.cards().pop().unwrap();
         let mut fields = card.fields.into_iter();

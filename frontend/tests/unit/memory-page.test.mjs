@@ -646,7 +646,7 @@ test('approving asks what it does: keeps a memory, forgets one, or deletes a mes
     };
     assert.equal(asked(entry('memory')), 'Forget this? It’s forgotten at once, and the agent isn’t given it from the next chat on. You can restore it here for 30 days. Your messages that say all of it are deleted for good.');
     assert.equal(asked(entry('message')), 'Delete this message of yours? It’s deleted at once, for good, and can’t be restored. What the model already read in the conversation that’s open, and an older backup, still have it.');
-    assert.match(asked(entry(null)), /^Remember this\? It’s kept at once/u);
+    assert.match(asked(entry(null)), /^Remember this\? Unless it holds a secret you’ve saved in Hatchling, it’s kept at once/u);
     assert.match(asked(entry(null, false)), /^Approve this change\? Hatchling applies it the next time/u);
 });
 test('forgetting a memory says beforehand that the messages that say all of it go too, and a tidy says nothing of messages', () => {

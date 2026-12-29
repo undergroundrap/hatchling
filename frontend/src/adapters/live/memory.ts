@@ -103,6 +103,7 @@ const NOTHING_CAME: ReadonlyMap<string, string> = new Map([
     ['unreadable', 'Hatchling couldn’t read what it needed for it'],
     ['not_started', 'it couldn’t be started'],
     ['not_kept', 'what it found couldn’t be kept'],
+    ['unchecked', 'Hatchling couldn’t check what it found for the secrets you’ve saved in it'],
     ['too_small', 'the model in use then couldn’t take in enough at once for it'],
     ['key_refused', 'the model’s provider refused Hatchling’s key'],
     ['calls_used_up', 'the model’s calls were used up'],
@@ -573,7 +574,11 @@ export class LiveMemory implements MemoryDetailsPort {
             }
             case 'changed_since':
                 this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
-                this.#changed();
+                // Some of a confirmed one may be made: the page is read again.
+                if (confirm)
+                    await this.#moved();
+                else
+                    this.#changed();
                 return { kind: 'changed_since', text: outcome.text, version: outcome.version };
             case 'not_saved':
                 return { kind: 'not_saved', bullet: outcome.bullet, reason: outcome.reason };

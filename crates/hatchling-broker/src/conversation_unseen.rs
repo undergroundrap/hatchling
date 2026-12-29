@@ -38,6 +38,7 @@
 //! Each chat has its own (#1494), as a schedule is answered in the chat it was
 //! asked in. The chat's own answers aren't here: the conversation keeps those.
 
+use std::collections::BTreeSet;
 use std::sync::{OnceLock, PoisonError};
 
 use hatchling_channel::LocalHub;
@@ -45,7 +46,7 @@ use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
 use hatchling_scheduler::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Entries, On, STORE};
+use super::{ConversationStore, Entries, On, PARTS, STORE};
 use crate::api_stream::Bus;
 
 /// The most kept.
@@ -257,6 +258,22 @@ impl ConversationStore<'_> {
         (0..NOTE_SLOTS).try_for_each(|slot| Self::remove_side(vault, &told_entry(slot)))
     }
 
+    /// The entries, there or not, of the slots of those told that their list
+    /// doesn't name: what's there of them couldn't be removed as it was let go
+    /// or forgotten. With a list that doesn't read, all of them are.
+    ///
+    /// # Errors
+    ///
+    /// Why the store couldn't read the list.
+    pub(super) fn told_unnamed(
+        vault: &Entries<'_>,
+    ) -> Result<impl Iterator<Item = String>, String> {
+        let kept = Self::told_list(vault)?.kept;
+        Ok((0..NOTE_SLOTS)
+            .filter(move |slot| kept.iter().all(|(_, kept)| kept != slot))
+            .flat_map(|slot| (0..PARTS).map(move |part| Self::part(&told_entry(slot), part))))
+    }
+
     /// What's listed of those told: none when the list can't be read, whose
     /// slots are used again.
     fn told_list(vault: &Entries<'_>) -> Result<Told, String> {
@@ -393,6 +410,8 @@ impl ConversationStore<'_> {
     pub fn forget_told(&self, of: ToldIn<'_>, says: impl Fn(&str) -> bool) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.install()?;
+        let there = self.stored()?;
+        let forget = |vault: &Entries<'_>| Self::forget_told_in(vault, &there, &says);
         let has_any = |vault: &Entries<'_>| -> Result<bool, String> {
             Ok(!Self::told_list(vault)?.kept.is_empty()
                 || !Self::unseen_list(vault)?.kept.is_empty())
@@ -405,12 +424,8 @@ impl ConversationStore<'_> {
                 vec![id.to_owned()],
                 all.is_err() || has_any(&vault).unwrap_or(true),
             ),
-            ToldIn::Every => (Self::forget_told_in(&vault, &says), all.clone()?, false),
-            ToldIn::Sharing => (
-                Self::forget_told_in(&vault, &says),
-                Self::sharing_ids(&vault)?,
-                false,
-            ),
+            ToldIn::Every => (forget(&vault), all.clone()?, false),
+            ToldIn::Sharing => (forget(&vault), Self::sharing_ids(&vault)?, false),
         };
         for id in all.iter().flatten().filter(|id| !sides.contains(id)) {
             let theirs = Entries {
@@ -424,24 +439,27 @@ impl ConversationStore<'_> {
                 side: Some(id),
                 ..self.install()?
             };
-            let gone = Self::forget_told_in(&theirs, &says);
+            let gone = forget(&theirs);
             went = went.and(gone);
         }
         went.map(|()| is_left)
     }
 
-    /// [`Self::forget_told`], of the chat of `vault`.
-    fn forget_told_in(vault: &Entries<'_>, says: impl Fn(&str) -> bool) -> Result<(), String> {
+    /// [`Self::forget_told`], of the chat of `vault`, with the names of what's
+    /// `there` in the store.
+    ///
+    /// Each time, all that's there and that the list doesn't name goes too:
+    /// what couldn't be removed before is named nowhere else.
+    fn forget_told_in(
+        vault: &Entries<'_>,
+        there: &BTreeSet<String>,
+        says: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
         let mut list = Self::told_list(vault)?;
         let before = list.kept.len();
-        let mut gone = Vec::new();
         list.kept.retain(|(_, slot)| {
-            let is_kept = Self::read_whole::<Said>(vault, &told_entry(*slot))
-                .is_ok_and(|said| said.is_some_and(|said| !said.says(&says)));
-            if !is_kept {
-                gone.push(*slot);
-            }
-            is_kept
+            Self::read_whole::<Said>(vault, &told_entry(*slot))
+                .is_ok_and(|said| said.is_some_and(|said| !said.says(&says)))
         });
         let unseen = Self::unseen_list(vault)?.kept.into_iter();
         let forgotten: Vec<u64> = unseen
@@ -456,8 +474,11 @@ impl ConversationStore<'_> {
             list.forgotten = forgotten;
             Self::write_json(vault, TOLD_LIST, &list)?;
         }
-        gone.into_iter()
-            .try_for_each(|slot| Self::remove_side(vault, &told_entry(slot)))
+        let unnamed = Self::told_unnamed(vault)?;
+        Self::remove_all(
+            vault,
+            unnamed.filter(|name| there.contains(&vault.raw(name))),
+        )
     }
 
     /// Has what schedules said in the chat of `vault` until now given to no

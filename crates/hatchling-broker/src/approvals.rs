@@ -398,6 +398,33 @@ impl<A: Clone> Approvals<A> {
             .revise(id, proposal, digest, fingerprint, parts, now)
     }
 
+    /// Why a request of `task`'s with this `fingerprint` and `items` would be
+    /// refused at `now`, before it's made: a new one, or a changed one it
+    /// `revises`. None when it wouldn't be.
+    #[must_use]
+    pub fn would_refuse(
+        &self,
+        (task, revises): (&str, bool),
+        fingerprint: &Value,
+        items: &[Value],
+        now: i64,
+    ) -> Option<Refusal> {
+        let whole = action::digest(fingerprint).map_err(Refusal::from);
+        let (fingerprint, parts) = match whole.and_then(|whole| Ok((whole, digests(items)?))) {
+            Ok(digested) => digested,
+            Err(refusal) => return Some(refusal),
+        };
+        let mut ledger = self.ledger();
+        ledger.expire(now);
+        if ledger.refuses(&fingerprint, &parts) {
+            Some(Refusal::Denied)
+        } else if !revises && ledger.is_full(task) {
+            Some(Refusal::QueueFull)
+        } else {
+            ledger.paused_at(task, now).then_some(Refusal::Paused)
+        }
+    }
+
     /// The owner's `decision` on request `id`, at the `revision` and with
     /// the action `digest` they were shown, at `now`.
     ///
@@ -677,16 +704,7 @@ impl<A: Clone> Ledger<A> {
                 grant_key: waiting.grant_key.clone(),
             });
         }
-        let pending: Vec<&Request<A>> = ledger
-            .requests
-            .values()
-            .filter(|request| request.state == State::Pending)
-            .collect();
-        let of_task = pending
-            .iter()
-            .filter(|request| request.task == proposal.task)
-            .count();
-        if pending.len() >= MAX_PENDING || of_task >= MAX_PENDING_PER_TASK {
+        if ledger.is_full(&proposal.task) {
             return Err(Refusal::QueueFull);
         }
         while ledger
@@ -729,6 +747,17 @@ impl<A: Clone> Ledger<A> {
             scopes: proposal.scopes,
             grant_key: proposal.grant_key,
         })
+    }
+
+    /// Whether as many requests wait as may, of all or of `task`'s.
+    fn is_full(&self, task: &str) -> bool {
+        let pending: Vec<&Request<A>> = self
+            .requests
+            .values()
+            .filter(|request| request.state == State::Pending)
+            .collect();
+        let of_task = pending.iter().filter(|request| request.task == task);
+        pending.len() >= MAX_PENDING || of_task.count() >= MAX_PENDING_PER_TASK
     }
 
     /// Whether `task` may not ask at `now`: paused by a denial of its own,

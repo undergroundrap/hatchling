@@ -21,6 +21,7 @@ fn watched() -> (Board, Arc<Bus>) {
         decisions: std::sync::Mutex::new(None),
         chats: std::sync::Mutex::new(super::Chats::new()),
         told: crate::schedule_told::Told::new(),
+        yeses: crate::memory_yes::Yeses::new(),
     };
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));

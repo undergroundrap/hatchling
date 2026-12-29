@@ -829,11 +829,23 @@ impl<'k> ConversationStore<'k> {
         Self::slot_entries(slot).try_for_each(|name| Self::remove(vault, &name))
     }
 
+    /// The names of the store's entries, of every chat, as they're stored.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be listed.
+    fn stored(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        crate::vault_access::stored_names(self.root)
+            .map(|names| names.into_iter().collect())
+            .map_err(|_| String::from("the conversation's entries can't be listed"))
+    }
+
     /// The names of the chat's entries that are there of exchanges its open
     /// conversation doesn't hold: an earlier one's, that couldn't be cleared
     /// when it ended. With an index that will never read, all of them are.
     /// So are those set aside for the memory loop that its list doesn't name:
-    /// a stop between writing the two leaves them.
+    /// a stop between writing the two leaves them. And so is what schedules
+    /// said there that was to go and couldn't ([`Self::told_unnamed`]).
     ///
     /// # Errors
     ///
@@ -844,15 +856,12 @@ impl<'k> ConversationStore<'k> {
             ..index.next)
             .map(|number| slot(number, index.slots))
             .collect();
-        let there: std::collections::BTreeSet<String> =
-            crate::vault_access::stored_names(self.root)
-                .map_err(|_| String::from("the conversation's entries can't be listed"))?
-                .into_iter()
-                .collect();
+        let there = self.stored()?;
         Ok((0..SLOTS)
             .filter(|slot| !held.contains(slot))
             .flat_map(Self::slot_entries)
             .chain(Self::aside_unnamed(vault)?)
+            .chain(Self::told_unnamed(vault)?)
             .filter(|name| there.contains(&vault.raw(name)))
             .collect())
     }

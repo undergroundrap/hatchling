@@ -210,6 +210,42 @@ fn a_message_is_kept_as_it_was_sent_and_the_owner_told_once() {
     assert_eq!(owner.told(), [NOW_KEPT], "once");
 }
 
+/// One whose run couldn't start is kept as meant for the server a run would have
+/// called then: the one the owner switched to, not the first the broker was
+/// started with.
+#[test]
+fn one_with_no_run_was_meant_for_the_server_in_use() {
+    let mut owner = Owner::new("meant");
+    let scheduler = &mut owner.config.scheduler;
+    scheduler.usage = scheduler.root.with_extension("usage");
+    scheduler.model_name = Some(String::from("m"));
+    scheduler.other_models = vec![crate::config::OtherModel {
+        label: String::from("other"),
+        endpoint: String::from("https://other.example/v1"),
+        name: String::from("o"),
+        reasoning: hatchling_core::ModelReasoning::Disabled,
+        api: hatchling_core::ModelApi::Responses,
+        context_window: None,
+    }];
+    let sends = |text: &str| {
+        let sent = Sent {
+            cell: "",
+            text,
+            to: None,
+            at: 1_000,
+            others: false,
+            apart: false,
+        };
+        let sent_in = owner.hub.conversation();
+        keep(&owner.config, &owner.key, &owner.hub, sent_in, &sent);
+    };
+    sends("The car is a Fiat.");
+    crate::model_choice::switch(&owner.config.scheduler, true, &|_| true).unwrap();
+    sends("The dentist is on Friday.");
+    let to: Vec<String> = owner.kept().into_iter().map(|kept| kept.to).collect();
+    assert_eq!(to, ["api.example:443", "other.example:443"]);
+}
+
 /// Pressing "keep going" isn't something they said.
 #[test]
 fn a_press_of_a_button_isnt_kept() {
@@ -691,11 +727,23 @@ fn the_owner_is_told_what_went() {
     };
     assert_eq!(beyond.told(), NOT_LOOKED_AT);
     let asks = |waited, unread| Went {
-        asks: LetGo { waited, unread },
+        asks: LetGo {
+            waited,
+            unread,
+            cards: false,
+        },
         ..Went::default()
     };
     assert_eq!(asks(1, false).told(), WAITED);
     assert_eq!(asks(0, true).told(), MAY_WAIT);
+    let cards = Went {
+        asks: LetGo {
+            cards: true,
+            ..LetGo::default()
+        },
+        ..Went::default()
+    };
+    assert_eq!(cards.told(), MAY_SHOW);
 }
 
 /// When what says a forgotten memory can't be deleted, it's still kept, and

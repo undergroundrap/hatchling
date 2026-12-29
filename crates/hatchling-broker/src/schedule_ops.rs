@@ -1890,6 +1890,7 @@ fn create_schedule(
     schedule.creator = creator;
     // The owner's own words, shown back to them in a listing.
     schedule.task_shown = creator == Creator::Owner;
+    schedule.from_outside = config.scheduler.asked_from_outside;
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
     // With it, in the one write: the chat may be deleted right after.
     let asked_in = config.scheduler.side_ask();
@@ -2112,6 +2113,9 @@ pub struct HubDelivery<'a> {
     /// Whether what it says is given to no run of the chat it's said in: only
     /// a schedule's answer, in the chat it was asked for in, is.
     aside: bool,
+    /// Whether it's what a script printed (WO-079): that's given to no run,
+    /// in no chat.
+    is_printed: bool,
     /// In a side chat, whether that was kept separate as this was asked for,
     /// if that's known ([`ConversationStore::hold_unseen_in`]).
     asked_apart: Option<bool>,
@@ -2132,6 +2136,7 @@ impl<'a> HubDelivery<'a> {
             pausing: None,
             unseen: None,
             aside: true,
+            is_printed: false,
             asked_apart: None,
             sides: None,
         }
@@ -2157,7 +2162,7 @@ impl<'a> HubDelivery<'a> {
     ) -> T {
         let Some(asked) = asked_in else {
             let main = Self {
-                aside: false,
+                aside: self.is_printed,
                 ..*self
             };
             return say(&main, text);
@@ -2210,7 +2215,7 @@ impl<'a> HubDelivery<'a> {
     /// same then.
     fn hold(&self, hub: &LocalHub, cleared: &hatchling_channel::Cleared) -> Option<u64> {
         let origin = cleared.origin();
-        // A script isn't known there, nor is any run after a restart.
+        // No run is known there after a restart, and a script is none.
         let (from_outside, asked) = origin
             .run
             .as_deref()
@@ -2224,8 +2229,10 @@ impl<'a> HubDelivery<'a> {
             from_outside,
             aside: self.aside,
         };
+        // In a side chat, with that not known, no run is given it.
+        let asked_apart = self.asked_apart.filter(|_| !self.is_printed);
         self.unseen?
-            .hold_unseen_in(hub, said, self.asked_apart)
+            .hold_unseen_in(hub, said, asked_apart)
             .inspect_err(|error| {
                 tracing::error!(%error, "what's said in the chat can't be held until an app is open: a restart may lose it");
             })
@@ -2481,6 +2488,19 @@ impl Delivery for HubDelivery<'_> {
         self.answering((asked_in, channel == "local"), text, |there, text| {
             there.deliver_answer(channel, text, run, false)
         })
+    }
+
+    fn deliver_printed(
+        &self,
+        channel: &str,
+        text: &str,
+        asked_in: Option<&AskedIn>,
+    ) -> Result<bool, String> {
+        let printed = Self {
+            is_printed: true,
+            ..*self
+        };
+        printed.deliver_scheduled(channel, text, None, asked_in)
     }
 
     fn deliver_kept(
@@ -3431,6 +3451,7 @@ mod tests {
             feed: None,
             creator: Creator::Agent,
             task_shown: false,
+            from_outside: false,
             keeps_running: false,
             asked_by: None,
             asked_in: None,

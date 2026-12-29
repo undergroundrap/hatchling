@@ -2,6 +2,8 @@
 //! in a chat that read from outside ([`crate::memory_asked`]): in their words,
 //! and in none of the run's. Over the broker's own stores.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hatchling_channel::{ChannelId, LocalHub, Message, OutputGate, SenderId};
@@ -10,6 +12,7 @@ use hatchling_core::ui::{
     KeptFrom, KeptOp, KeptResult, ReviewItem, ReviewOp, ReviewResult, ReviewState,
 };
 use hatchling_memory::{KeptBy, KeptRecord, MemoryItem, MemoryKind};
+use hatchling_scheduler::Timestamp;
 use hatchling_vault::{SealedVault, Secret};
 
 use super::{MAX_AUTOMATIC_PER_DAY, ProposedIn, propose_asked};
@@ -17,6 +20,7 @@ use crate::Config;
 use crate::approval_board::board;
 use crate::config::{MemoryAction, MemoryGrant};
 use crate::conversation_taint::Given;
+use crate::held_check::{HeldHit, MOST_ASKED_OF_MEMORY};
 use crate::memory_proposal::Asked;
 
 const SUPPLIER: &str = "My flour supplier is called Miller & Sons, please remember that";
@@ -34,6 +38,8 @@ struct Chat {
     name: String,
     /// Where the owner's messages wait for its runs.
     hub: LocalHub,
+    /// What each of its runs has asked of the vault, by its cell.
+    trees: RefCell<BTreeMap<String, HeldHit>>,
 }
 
 impl Chat {
@@ -64,6 +70,7 @@ impl Chat {
             bus,
             name: name.to_owned(),
             hub: LocalHub::new(OutputGate::disabled()),
+            trees: RefCell::default(),
         }
     }
 
@@ -122,11 +129,13 @@ impl Chat {
             run: Some(cell.to_owned()),
             chat: Some(String::from("local")),
         };
+        let mut trees = self.trees.borrow_mut();
+        let tree = trees.entry(cell.to_owned()).or_default().clone();
         propose_asked(
             &self.config,
             Some(self.key),
             "task",
-            cell,
+            (cell, &tree),
             true,
             asked,
             from,
@@ -623,7 +632,7 @@ fn asked_for_the_owners_other_rules_stand() {
         &chat.config,
         Some(chat.key),
         "task",
-        &cell,
+        (&cell, &HeldHit::default()),
         false,
         &its,
         ProposedIn::default(),
@@ -751,4 +760,347 @@ fn asked_for_with_an_idea_beside_or_in_it_or_a_quote_it_waits() {
     ideas("Sharpen the knives before the summer");
     let whole = format!("{SUPPLIER}.");
     assert_eq!(chat.asks("other", &table, its), Became::theirs(&whole));
+}
+
+/// A secret the tests' vaults hold.
+const HELD: &str = "zorgvuldig-4711";
+
+/// Saves [`HELD`] in the vault of `chat`.
+fn saves_secret(chat: &Chat) {
+    SealedVault::open(&chat.config.vault.root, chat.key)
+        .unwrap()
+        .store(
+            &"token".parse().unwrap(),
+            &Secret::new(HELD.as_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
+}
+
+/// A memory of a feeder, with `held` in the part of it numbered `part`: its
+/// words, why, how to apply it, or its description.
+fn feeder(held: &str, part: usize) -> Asked<'_> {
+    let has = |nth| if nth == part { Some(held) } else { None };
+    Asked {
+        why: has(1),
+        how_to_apply: has(2),
+        description: has(3),
+        ..Asked::about_owner(has(0).unwrap_or("The owner has a cat feeder."))
+    }
+}
+
+/// What holds a secret the vault holds isn't kept and doesn't wait, whichever
+/// part of it does, in a chat that read from outside and in one that didn't.
+/// The agent is told so, not which, and so is the owner, once. Whatever else its
+/// run asks to remember is answered without a look at it; the next run's isn't.
+#[test]
+fn what_holds_a_secret_is_neither_kept_nor_waits() {
+    let held = format!("The cat feeder opens with {HELD} at home.");
+    let not_looked_at = Became::Told(String::from(super::NOT_LOOKED_AT));
+    for read in [false, true] {
+        let chat = Chat::new(&format!("held-{read}"));
+        saves_secret(&chat);
+        for part in 0..4 {
+            let cell = chat.gives(&format!("a{part}"), &held, (read, false), &[]);
+            let became = Became::of(chat.proposes(&cell, &feeder(&held, part)));
+            let told = Became::Told(String::from(super::HOLDS_SECRET));
+            assert!(became == told, "{read}, {part}: it isn't refused");
+            for next in [part, 4] {
+                let became = Became::of(chat.proposes(&cell, &feeder(&held, next)));
+                assert!(became == not_looked_at, "{read}, {part}: it's answered");
+            }
+            let told = chat.told();
+            let all = told.iter().all(|(text, _)| text == super::HELD_ONE_TOLD);
+            assert!(
+                all && told.len() == part + 1,
+                "{read}, {part}: it isn't told once"
+            );
+        }
+        assert!(chat.kept().is_empty() && chat.waiting().is_empty());
+        for text in [super::HOLDS_SECRET, super::HELD_ONE_TOLD] {
+            assert!(!text.contains("token"), "it's named");
+        }
+        let cards = chat.bus.after(None).into_iter();
+        let is_card = |event: &hatchling_core::ui::UiEvent| {
+            matches!(event.body, hatchling_core::ui::UiEventBody::Confirmation(_))
+        };
+        assert_eq!(cards.filter(is_card).count(), 0, "the owner is asked");
+        let cell = chat.gives("b", &held, (read, false), &[]);
+        let clean = chat.proposes(&cell, &feeder(&held, 4));
+        assert!(!matches!(clean, MemoryResult::Unasked { .. }), "{clean:?}");
+    }
+}
+
+/// A run asks the vault about so many memories and no more, each of which the
+/// owner has seen; the next run asks anew.
+#[test]
+fn a_run_has_only_so_many_memories_looked_at() {
+    let chat = Chat::new("held-tries");
+    saves_secret(&chat);
+    let cell = chat.gives("a", "I have cat feeders.", (true, false), &[]);
+    let words = |at: u32| format!("The owner has cat feeder number {at}.");
+    for at in 0..MOST_ASKED_OF_MEMORY {
+        let became = Became::of(chat.proposes(&cell, &Asked::about_owner(&words(at))));
+        assert_eq!(became, Became::Waits, "{at}");
+    }
+    let seen = usize::try_from(MOST_ASKED_OF_MEMORY).unwrap();
+    assert_eq!(chat.waiting().len(), seen);
+    for last in [words(20), format!("The feeder opens with {HELD}.")] {
+        let became = Became::of(chat.proposes(&cell, &Asked::about_owner(&last)));
+        let told = Became::Told(String::from(super::NOT_LOOKED_AT));
+        assert!(became == told, "it's looked at");
+    }
+    assert_eq!(chat.waiting().len(), seen);
+    assert!(
+        chat.told()
+            .iter()
+            .all(|(text, _)| text != super::HELD_ONE_TOLD)
+    );
+    let next = chat.gives("b", "I have cat feeders.", (true, false), &[]);
+    let became = Became::of(chat.proposes(&next, &Asked::about_owner(&words(20))));
+    assert_eq!(became, Became::Waits);
+}
+
+/// What wouldn't be kept, wait or be put on a card for another reason is told
+/// that one, and the vault isn't asked: a guess that's wrong is always there for
+/// the owner to see. Here the vault can't be asked, which would be told.
+#[test]
+fn the_vault_is_asked_after_every_other_refusal() {
+    const CAT: &str = "The owner has a cat feeder.";
+    const DOG: &str = "The owner walks a dog.";
+    const BIRD: &str = "The owner feeds a bird.";
+    const fn guess(words: &str) -> Asked<'_> {
+        Asked {
+            why: Some("It may open with 4711."),
+            ..Asked::about_owner(words)
+        }
+    }
+    let chat = Chat::new("held-last");
+    let vault = &chat.config.vault.root;
+    let breaks = || std::fs::write(vault, b"").unwrap();
+    chat.approves(MemoryKind::Owner, CAT);
+    let cell = chat.gives("a", "I have pets.", (true, false), &[]);
+    assert_eq!(Became::of(chat.proposes(&cell, &guess(DOG))), Became::Waits);
+    breaks();
+    let says = |chat: &Chat, asked: &Asked<'_>| match Became::of(chat.proposes(&cell, asked)) {
+        Became::Told(reason) => reason,
+        other @ (Became::Its | Became::Theirs(_) | Became::Waits) => format!("{other:?}"),
+    };
+    let unknown = super::SECRET_UNKNOWN;
+    assert_eq!(says(&chat, &guess(BIRD)), unknown);
+    assert_eq!(says(&chat, &guess(DOG)), "Waits", "it waits already");
+    assert!(says(&chat, &guess(CAT)).starts_with(super::ALREADY_KEPT));
+    let corrects = Asked {
+        supersedes: Some("mem-none"),
+        ..guess(BIRD)
+    };
+    assert!(says(&chat, &corrects).starts_with(super::CORRECTS_NONE_TOLD));
+    // On a card: what the owner said no to, what's on it, and one it has no
+    // more room for.
+    let no = crate::memory_proposal::check(&Asked::about_owner(BIRD), now()).unwrap();
+    board(&chat.config).deny_memory(&no);
+    let denied = "the owner said no to keeping this";
+    assert_eq!(says(&chat, &guess(BIRD)), denied);
+    crate::memory_mode::set(&chat.config.scheduler, crate::memory_mode::Mode::Ask).unwrap();
+    std::fs::remove_file(vault).unwrap();
+    let words = |at: usize| format!("The owner has fish number {at}.");
+    for at in 0..crate::approval_board::MAX_BATCH {
+        assert_eq!(says(&chat, &guess(&words(at))), "Waits", "{at}");
+    }
+    breaks();
+    assert_eq!(
+        says(&chat, &guess(&words(0))),
+        "Waits",
+        "it's on it already"
+    );
+    let full = says(&chat, &guess(&words(9)));
+    assert!(full.starts_with("the card waiting for the owner"), "{full}");
+}
+
+/// A secret saved while a memory waited, on the Memory page or on a card: the
+/// owner's yes doesn't keep it, and they're told why, without the words.
+#[test]
+fn a_secret_saved_before_the_yes_isnt_kept() {
+    use hatchling_core::ui::{Decision, UiEventBody};
+    let held = format!("The cat feeder opens with {HELD} at home.");
+    let told = "Approved, but it wasn't kept: it holds a secret you've saved in Hatchling.";
+    for part in 0..4 {
+        let chat = Chat::new(&format!("held-since-{part}"));
+        let cell = chat.gives("a", "I have a cat feeder.", (true, false), &[]);
+        assert_eq!(
+            Became::of(chat.proposes(&cell, &feeder(&held, part))),
+            Became::Waits
+        );
+        crate::memory_mode::set(&chat.config.scheduler, crate::memory_mode::Mode::Ask).unwrap();
+        assert_eq!(
+            Became::of(chat.proposes(&cell, &feeder(&held, part))),
+            Became::Waits
+        );
+        saves_secret(&chat);
+        let (config, key) = (&chat.config, chat.key);
+        let item = crate::review_queue::list(&config.scheduler, key)
+            .unwrap()
+            .remove(0);
+        let yes = ReviewOp::Decide {
+            item_id: item.item_id,
+            approve: true,
+        };
+        let _ = crate::review_queue::handle(config, key, &yes);
+        assert!(
+            chat.told().iter().any(|(text, _)| text == told),
+            "{part}: the page"
+        );
+        let mut cards = chat.bus.after(None).into_iter().filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        let card = cards.next().unwrap();
+        let (id, shown) = (&card.confirmation_id, (card.revision, &*card.digest));
+        crate::approval_board::decide_as_owner(config, key, id, shown, Decision::Approve, None, 1)
+            .unwrap();
+        let skills = crate::Skills::default();
+        let said =
+            crate::approval_board::run_approved(&board(config), id, config, key, &skills, None, 1);
+        assert!(said == told, "{part}: the card");
+        assert!(chat.kept().is_empty(), "{part}: it's kept");
+    }
+}
+
+/// While the vault doesn't answer, the owner's yes on the Memory page isn't
+/// taken: it goes on waiting, and they're told to try again. Once it answers,
+/// two at the same moment keep it once. A card can't wait: they're told to ask
+/// again.
+#[test]
+fn a_yes_that_cant_be_checked_goes_on_waiting() {
+    use hatchling_core::ui::{Decision, ReviewResult, ReviewState, UiEventBody};
+    let chat = Chat::new("yes-waits");
+    let (config, key) = (&chat.config, chat.key);
+    let cell = chat.gives("a", "I have a cat feeder.", (true, false), &[]);
+    let became = Became::of(chat.proposes(&cell, &feeder("", 4)));
+    assert_eq!(became, Became::Waits);
+    crate::memory_mode::set(&config.scheduler, crate::memory_mode::Mode::Ask).unwrap();
+    let other = Asked::about_owner("The owner feeds the cat at noon.");
+    assert_eq!(Became::of(chat.proposes(&cell, &other)), Became::Waits);
+    let _ = std::fs::remove_dir_all(&config.vault.root);
+    std::fs::write(&config.vault.root, b"").unwrap();
+
+    let on_page = || crate::review_queue::list(&config.scheduler, key).unwrap();
+    let yes = ReviewOp::Decide {
+        item_id: on_page().remove(0).item_id,
+        approve: true,
+    };
+    let press = || crate::review_queue::handle(config, key, &yes);
+    for pressed in 1..3 {
+        assert_eq!(press(), ReviewResult::Failed);
+        assert_eq!(on_page().remove(0).state, ReviewState::Waiting);
+        let told = chat.told();
+        let waits = told.iter().filter(|(text, _)| text == super::YES_WAITS);
+        assert_eq!(waits.count(), pressed);
+    }
+    let card = chat.bus.after(None).into_iter().find_map(|event| {
+        if let UiEventBody::Confirmation(card) = event.body {
+            Some(card)
+        } else {
+            None
+        }
+    });
+    let card = card.unwrap();
+    let (id, shown) = (&card.confirmation_id, (card.revision, &*card.digest));
+    crate::approval_board::decide_as_owner(config, key, id, shown, Decision::Approve, None, 1)
+        .unwrap();
+    let skills = crate::Skills::default();
+    let said =
+        crate::approval_board::run_approved(&board(config), id, config, key, &skills, None, 1);
+    assert!(said.ends_with("Ask the agent to remember it again."));
+    assert!(chat.kept().is_empty(), "it's kept unchecked");
+
+    std::fs::remove_file(&config.vault.root).unwrap();
+    let both = std::thread::scope(|scope| {
+        let presses = [scope.spawn(press), scope.spawn(press)];
+        presses.map(|pressed| pressed.join().unwrap())
+    });
+    let decided = |result: &&ReviewResult| matches!(result, ReviewResult::Decided { .. });
+    assert_eq!(both.iter().filter(decided).count(), 1);
+    assert_eq!(chat.kept().len(), 1);
+}
+
+/// What the owner has forgotten since their yes to it isn't kept by that yes, on
+/// the Memory page or on a card, and they're told so. A yes to something else
+/// stands.
+#[test]
+fn a_yes_keeps_nothing_forgotten_since() {
+    use hatchling_core::ui::{Decision, UiEventBody};
+    let words = ["The owner has a cat feeder.", "The owner has a dog flap."];
+    // Forgotten each time: the same words, then others.
+    for (at, forgotten) in [words, ["The owner has a parrot."; 2]]
+        .into_iter()
+        .enumerate()
+    {
+        let chat = Chat::new(&format!("yes-forgotten-{at}"));
+        let (config, key) = (&chat.config, chat.key);
+        // One that's kept already, on their Memory page.
+        let forgets = |words: &str| {
+            let of = chat.kept().into_iter().find(|item| item.content == words);
+            let id = format!("user/{}", of.unwrap().id);
+            let forgot = crate::memory_loop_report::handle(config, key, &KeptOp::Forget { id });
+            assert!(matches!(forgot, KeptResult::Forgotten { .. }));
+        };
+        let its = |told: &str| told == super::FORGOTTEN_MEANWHILE;
+        let cell = chat.gives("a", "I have a cat feeder.", (true, false), &[]);
+        let became = Became::of(chat.proposes(&cell, &Asked::about_owner(words[0])));
+        assert_eq!(became, Became::Waits);
+        let id = crate::review_queue::list(&config.scheduler, key)
+            .unwrap()
+            .remove(0)
+            .item_id;
+        let decided =
+            crate::review_queue::decide(&config.scheduler, key, &id, true, Timestamp::now());
+        let ReviewResult::Decided { item } = decided.unwrap() else {
+            unreachable!("it isn't decided");
+        };
+        chat.approves(MemoryKind::Owner, forgotten[0]);
+        super::reviewed_asking(config, key, &item, |_, _| {
+            forgets(forgotten[0]);
+            None
+        });
+        assert_eq!(chat.kept().len(), at, "the page");
+        assert_eq!(chat.told().iter().any(|(text, _)| its(text)), at == 0);
+
+        crate::memory_mode::set(&config.scheduler, crate::memory_mode::Mode::Ask).unwrap();
+        let became = Became::of(chat.proposes(&cell, &Asked::about_owner(words[1])));
+        assert_eq!(became, Became::Waits);
+        let mut cards = chat.bus.after(None).into_iter().filter_map(|event| {
+            if let UiEventBody::Confirmation(card) = event.body {
+                Some(card)
+            } else {
+                None
+            }
+        });
+        let card = cards.next().unwrap();
+        let (id, shown) = (&card.confirmation_id, (card.revision, &*card.digest));
+        crate::approval_board::decide_as_owner(config, key, id, shown, Decision::Approve, None, 1)
+            .unwrap();
+        chat.approves(MemoryKind::Owner, forgotten[1]);
+        forgets(forgotten[1]);
+        let skills = crate::Skills::default();
+        let said =
+            crate::approval_board::run_approved(&board(config), id, config, key, &skills, None, 1);
+        assert_eq!(its(&said), at == 0, "the card");
+        assert_eq!(chat.kept().len(), 2 * at, "the card");
+    }
+}
+
+/// When the vault can't be asked, that counts as holding one: the agent is told
+/// that it couldn't be checked.
+#[test]
+fn what_cant_be_checked_for_a_secret_isnt_kept() {
+    let mut chat = Chat::new("held-unknown");
+    chat.config.vault.root = chat.dir.join("file");
+    std::fs::write(&chat.config.vault.root, b"").unwrap();
+    let cell = chat.gives("a", "I have a cat feeder.", (false, false), &[]);
+    let became = Became::of(chat.proposes(&cell, &feeder("", 4)));
+    assert_eq!(became, Became::Told(String::from(super::SECRET_UNKNOWN)));
+    assert!(chat.kept().is_empty() && chat.waiting().is_empty());
 }

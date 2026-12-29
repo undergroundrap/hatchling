@@ -1013,6 +1013,8 @@ impl Writer<'_> {
             &from,
             (heard, said_at, judged.opposite),
             false,
+            // The night asked about each before it judged them.
+            &|| None,
         ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
             _ => Did::Failed,

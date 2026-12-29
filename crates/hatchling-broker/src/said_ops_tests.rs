@@ -317,6 +317,44 @@ fn answers_as(
     assert!(store.keep_if(|| true, talk, run, None, None).unwrap());
 }
 
+/// What a schedule told them and couldn't be removed is there still, though
+/// nothing names it: their page offers to delete everything, with none of their
+/// messages left, and that takes it.
+#[test]
+fn deleting_them_all_takes_what_a_schedule_told_that_stayed() {
+    use crate::conversation_store::unseen::{Said, ToldIn};
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("ops-told");
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
+    let store = store.unwrap();
+    let said = Said {
+        at: hatchling_scheduler::Timestamp::now().to_string(),
+        notice: false,
+        run: None,
+        text: String::from("The hall is free."),
+        asked: None,
+        from_outside: false,
+        aside: false,
+    };
+    let number = store.hold_unseen(&said).unwrap();
+    store.seen(&[number]).unwrap();
+    let is_there = || {
+        let files = std::fs::read_dir(&owner.config.scheduler.conversation).unwrap();
+        let mut names = files.map(|file| file.unwrap().file_name());
+        names.any(|name| name.to_string_lossy().contains("told-at-"))
+    };
+    let is_shown = || page(&owner, None, None).3;
+    assert!(is_there() && !is_shown());
+    // Past what's removed as the list is written.
+    let past = crate::conversation_store::PARTS - 1;
+    fail_from(Step::Remove, past, usize::MAX);
+    let forgot = store.forget_told(ToldIn::Every, |_| true);
+    assert!(fail_no_more() && forgot.is_err());
+    assert!(is_there() && is_shown(), "nobody hears that it's there yet");
+    assert!(deletes_all(&owner));
+    assert!(!is_there() && !is_shown());
+}
+
 /// Whichever step of deleting them all fails, once, for a moment or from
 /// then on, and whatever is answered: no later run learns from what was
 /// there, what a search looks through has none of it, the owner is shown that

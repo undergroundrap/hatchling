@@ -329,6 +329,14 @@ test('the file as it is now, over an edit, shows its hidden characters as code p
     assert.match(said, /York⟨U\+200B⟩\./);
     assert.ok(![...said].some(character => [0x200b, 0x202e].includes(character.codePointAt(0))), said);
 });
+test('a save made only in part, once confirmed, says so and shows the file as it is now', async () => {
+    const NOW = '# Memory\n\n## About you\n\n- The owner lives in York. <!-- m:user/m1 -->\n';
+    const { toasts, opened, area, saved } = await saving({ saves: [{ kind: 'would', kept: 1, changed: 1, forgotten: 1 }, { kind: 'changed_since', text: NOW, version: 'v9' }], answers: [true, true] }, EDITED);
+    assert.deepEqual(toasts, [['Not all of your edit was saved: your memory changed meanwhile, or a change couldn’t be written. It’s shown as it is now: check it, then save your edit again.', true]]);
+    assert.match(text(opened[0][1]), /The owner lives in York\./);
+    assert.equal(area()?.value, EDITED, 'the edit is kept to redo');
+    assert.equal(saved.length, 2);
+});
 /** Opens the file, edits its source to `edited`, and clicks Save. */
 async function saving(options, edited) {
     const opened = panel(options);
@@ -357,7 +365,7 @@ test('a save says what it would do, is confirmed, forgetting on its own, and the
     }, EDITED);
     assert.deepEqual(saved, [[EDITED, 'v1', false], [EDITED, 'v1', true]]);
     assert.deepEqual(confirms, [
-        ['Save your memory?', 'Keep 1, change 1, forget 1. Hatchling makes every change at once, or none.', 'Save', false],
+        ['Save your memory?', 'Keep 1, change 1, forget 1. If a change can’t be written, Hatchling says so, and shows your memory as it is then.', 'Save', false],
         ['Forget 1 memory?', 'The agent won’t be given it any more, and Hatchling won’t ask to keep the same words again. Your messages that say all of it are deleted for good. This can’t be undone.', 'Forget 1 memory', true],
     ]);
     assert.deepEqual(toasts, [['Saved: keep 1, change 1, forget 1. One message of yours went too, for good.', undefined]]);

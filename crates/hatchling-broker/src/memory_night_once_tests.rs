@@ -95,13 +95,13 @@ impl Owner {
         };
         let heard = crate::memory_keep::Heard::Clean;
         let proposal = proposed(kind, words, unix_now());
-        let asked = crate::memory_keep::wait_for_review(
-            &self.config,
-            self.key,
+        let asked = crate::memory_keep::wait_for_review_said(
+            (&self.config, self.key),
             &proposal,
             &from,
-            heard,
+            (heard, None, false),
             false,
+            &|| None,
         );
         assert!(asked.is_some());
     }

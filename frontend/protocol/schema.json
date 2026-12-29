@@ -6907,7 +6907,7 @@
           "type": "object"
         },
         {
-          "description": "Save the owner's edit of it (v25, WO-059): applied all or nothing,\nand only when `version` is the document's now. Unconfirmed, it says\nwhat it would do and changes nothing. The owner's alone.",
+          "description": "Save the owner's edit of it (v25, WO-059): applied only when all of it\ncan be, and `version` is the document's now. Unconfirmed, it says\nwhat it would do and changes nothing. The owner's alone.",
           "properties": {
             "confirm": {
               "description": "Whether to apply it: false asks what it would do.",
@@ -7235,7 +7235,7 @@
           "type": "object"
         },
         {
-          "description": "The memories changed since the version saved from (v25): nothing\nis applied. The document as it is now.",
+          "description": "The memories aren't what the version saved from says any more (v25):\nthe document as it is now. They changed before the save, and nothing\nof it is applied, or it failed part way, and the changes before that\nare made.",
           "properties": {
             "result": {
               "const": "changed_since",

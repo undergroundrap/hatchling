@@ -380,6 +380,8 @@ struct FakeDelivery {
     delivered: RefCell<Vec<(String, String)>>,
     /// Where each answer it was given was asked for.
     asked_in: RefCell<Vec<Option<hatchling_scheduler::AskedIn>>>,
+    /// What it was given as printed by a script.
+    printed: RefCell<Vec<String>>,
     attempts: RefCell<usize>,
     fail: usize,
     /// Each wait for memory it told of.
@@ -403,6 +405,16 @@ impl Delivery for FakeDelivery {
         // by whoever delivers it.
         let text = asked_in.map_or_else(|| text.to_owned(), |asked| asked.told(text));
         self.deliver_answer(channel, &text, run, false)
+    }
+
+    fn deliver_printed(
+        &self,
+        channel: &str,
+        text: &str,
+        asked_in: Option<&hatchling_scheduler::AskedIn>,
+    ) -> Result<bool, String> {
+        self.printed.borrow_mut().push(text.to_owned());
+        self.deliver_scheduled(channel, text, None, asked_in)
     }
 
     fn deliver(&self, channel: &str, text: &str) -> Result<(), String> {
@@ -1006,6 +1018,7 @@ fn a_scripts_schedule_runs_the_script_and_no_agent() {
     world.launcher.run(0).finish(Ok("dry"));
     assert_eq!(world.tick("2026-09-21T13:01:00Z").delivered, ["s"]);
     assert_eq!(world.delivery.delivered.borrow().len(), 1);
+    assert_eq!(*world.delivery.printed.borrow(), ["dry"], "as an agent's");
     // The next one prints nothing: it's over, and the chat hears nothing.
     let _ = world.tick("2026-09-21T14:00:00Z");
     world.launcher.run(1).finish(Ok(""));
@@ -2060,14 +2073,21 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
 
 /// #1506: a run is told whether its task is the owner's own, and the delivery
 /// that an answer was asked for in no side chat, with its schedule there and
-/// once that's gone.
+/// once that's gone. A task they approved that a run proposed after it had read
+/// from outside isn't.
 #[test]
 fn an_answer_says_where_it_was_asked_and_its_run_by_whom() {
-    for (theirs, removed) in [(true, false), (false, true)] {
+    for (shown, outside, removed) in [
+        (true, false, false),
+        (false, false, true),
+        (true, true, false),
+    ] {
+        let theirs = shown && !outside;
         let mut world = World::new();
         let hourly = cron("0 * * * *", "UTC");
         let mut asked = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
-        asked.task_shown = theirs;
+        asked.task_shown = shown;
+        asked.from_outside = outside;
         let _ = world.store.schedules.borrow_mut().insert("s".into(), asked);
         world.tick("2026-09-21T13:00:00Z");
         let [run]: [RunRequest; 1] = world.requests().try_into().unwrap();
@@ -2083,6 +2103,7 @@ fn an_answer_says_where_it_was_asked_and_its_run_by_whom() {
         world.launcher.run(0).finish(Ok("the summary"));
         world.tick("2026-09-21T13:01:00Z");
         assert_eq!(*world.delivery.asked_in.borrow(), [None]);
+        assert!(world.delivery.printed.borrow().is_empty(), "as a script's");
     }
 }
 

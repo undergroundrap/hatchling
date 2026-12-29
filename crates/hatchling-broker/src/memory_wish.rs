@@ -650,9 +650,6 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     }
     let (proposal, dated) =
         crate::memory_proposal::check_wish(&found.words).map_err(|_| Dropped::Unfit)?;
-    if (facts.holds_secret)(&proposal.content) {
-        return Err(Dropped::Secret);
-    }
     if (facts.refused)(&proposal) {
         return Err(Dropped::Refused);
     }
@@ -663,6 +660,9 @@ fn proposed(found: &Found, facts: &Facts<'_>) -> Result<(Checked, bool), Dropped
     };
     if facts.given.memories.values().any(known) || is_said(found, facts) {
         return Err(Dropped::AlreadyKept);
+    }
+    if (facts.holds_secret)(&proposal.content) {
+        return Err(Dropped::Secret);
     }
     Ok((proposal, dated))
 }

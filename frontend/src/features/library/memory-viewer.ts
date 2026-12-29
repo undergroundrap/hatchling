@@ -10,6 +10,8 @@ import { revealedRun, revealedText } from '../approvals/fields.js';
 const MEMORY_ABOUT = '**About this file.** This is your memory: what Hatchling keeps about you and gives the agent, by kind. Under each memory is where it came from.\n\nYou can change it here at any time: edit, add, move or remove memories, and Save says what will change first. The agent can’t edit this file. It can ask to keep or forget something, and the memory loop tidies what’s kept: the Memory page says what waits for you and whether memory is automatic. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is.\n\nThis note is not part of the file.';
 /** What a save that found the memories changed says. */
 const CHANGED_SINCE = 'Your memory changed since you opened it, so nothing was saved. It’s shown as it is now: check it, then save your edit again.';
+/** The same, once they said yes: it may have changed, or a change couldn't be written after others were. */
+const NOT_ALL = 'Not all of your edit was saved: your memory changed meanwhile, or a change couldn’t be written. It’s shown as it is now: check it, then save your edit again.';
 /** Asks the owner `title`, saying `body`: whether they chose `label`. */
 function asked(ctx: AppContext, title: string, body: string, label: string, danger: boolean): Promise<boolean> {
     return new Promise((resolve) => { ctx.dialogs.confirm(title, body, () => resolve(true), { label, danger, cancelled: () => resolve(false) }); });
@@ -40,21 +42,21 @@ async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, 
         ctx.toast('Nothing to change.');
         return true;
     }
-    if (!await asked(ctx, 'Save your memory?', `${saveSaid(preview)}. Hatchling makes every change at once, or none.`, 'Save', false))
+    if (!await asked(ctx, 'Save your memory?', `${saveSaid(preview)}. If a change can’t be written, Hatchling says so, and shows your memory as it is then.`, 'Save', false))
         return false;
     const many = preview.forgotten === 1 ? '1 memory' : `${preview.forgotten} memories`;
     if (preview.forgotten > 0 && !await asked(ctx, `Forget ${many}?`, `The agent won’t be given ${preview.forgotten === 1 ? 'it' : 'them'} any more, and Hatchling won’t ask to keep the same words again. Your messages that say all of ${preview.forgotten === 1 ? 'it' : 'one of them'} are deleted for good. This can’t be undone.`, `Forget ${many}`, true))
         return false;
     const saved = await port.saveDocument(text, version, true);
     if (saved.kind !== 'saved')
-        return said(ctx, port, saved, seen);
+        return said(ctx, port, saved, seen, NOT_ALL);
     await readOrigins(port, saved.text);
     seen(saved.version, saved.text);
     ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.${saved.messages === undefined ? '' : ` ${saved.messages}`}`);
     return true;
 }
-/** What a save that wasn't applied says. Never saved. */
-async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, seen: (version: string, text: string) => void): Promise<boolean> {
+/** What a save that wasn't applied, or not all of it, says: `since`, when the memories aren't what it was made from. Never saved. */
+async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, seen: (version: string, text: string) => void, since = CHANGED_SINCE): Promise<boolean> {
     switch (save.kind) {
         case 'would':
         case 'saved':
@@ -64,7 +66,7 @@ async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, 
             await readOrigins(port, save.text);
             seen(save.version, save.text);
             openNow(ctx, port, save.text);
-            ctx.toast(CHANGED_SINCE, true);
+            ctx.toast(since, true);
             return false;
         case 'not_saved':
             // The reason can quote the owner's line: its hidden characters show.

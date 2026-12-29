@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use hatchling_core::ui::DecisionRecord;
+use hatchling_core::ui::{ConfirmationField, DecisionRecord, FieldSource};
 
 pub use crate::kept_log::{MAX_KEPT, MAX_LINES};
 
@@ -59,10 +59,73 @@ pub(crate) fn without_words(record: &DecisionRecord) -> DecisionRecord {
     }
 }
 
+/// The field of a memory's card that has its words. In a card of several, each
+/// one's fields are named by its place first.
+pub(crate) const REMEMBERS: &str = "What it would remember";
+
+/// What stands in place of a memory's words once the owner forgot it.
+pub const FORGOTTEN_SINCE: &str = "Forgotten since";
+
+/// Lets go of what the memory cards at `path` that are `reached` say of a
+/// memory the owner forgot, as `says` tells it.
+///
+/// The memory's words go, and what the agent said of it beside them. So does
+/// any other field of such a card that says it: what a correction replaces.
+/// That there was a card, what was decided, and when, stay.
+///
+/// # Errors
+///
+/// Returns the error if they can't be read or written: the words may still be
+/// there.
+pub fn forget_memory(
+    path: &Path,
+    reached: impl Fn(&DecisionRecord) -> bool,
+    says: impl Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    crate::kept_log::change(path, |record: &DecisionRecord| {
+        let fields = reached(record).then(|| without_memory(&record.fields, &says))??;
+        Some(DecisionRecord {
+            fields,
+            ..record.clone()
+        })
+    })
+}
+
+/// `fields` without what they say of a memory `says` tells of: none when none
+/// of them does, or they aren't a memory card's.
+fn without_memory(
+    fields: &[ConfirmationField],
+    says: impl Fn(&str) -> bool,
+) -> Option<Vec<ConfirmationField>> {
+    // How the labels of each memory's fields begin, and whether it's that one.
+    let memories: Vec<(&str, bool)> = fields
+        .iter()
+        .filter_map(|field| Some((field.label.strip_suffix(REMEMBERS)?, says(&field.value))))
+        .collect();
+    let mut any = false;
+    let fields = fields.iter().map(|field| {
+        let of = memories
+            .iter()
+            .find(|(begins, _)| field.label.starts_with(begins));
+        let of_it = of.is_some_and(|(_, is_it)| *is_it) && field.source == FieldSource::Agent;
+        if of.is_none() || !(of_it || says(&field.value)) {
+            return field.clone();
+        }
+        any = true;
+        ConfirmationField {
+            value: String::from(FORGOTTEN_SINCE),
+            source: FieldSource::Broker,
+            ..field.clone()
+        }
+    });
+    let fields = fields.collect();
+    any.then_some(fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hatchling_core::ui::{ConfirmationField, Decision, FieldSource};
+    use hatchling_core::ui::Decision;
 
     fn decided(id: usize, decision: Decision) -> DecisionRecord {
         DecisionRecord {

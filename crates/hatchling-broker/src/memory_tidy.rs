@@ -63,7 +63,7 @@ struct Detail {
 }
 
 /// `words`, cut at a character's end past [`MAX_WORDS_BYTES`].
-fn shown_words(words: &str) -> String {
+pub(crate) fn shown_words(words: &str) -> String {
     if words.len() <= MAX_WORDS_BYTES {
         return words.to_owned();
     }

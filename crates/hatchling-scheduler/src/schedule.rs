@@ -448,6 +448,11 @@ pub struct Schedule {
     /// recorded, which may be a cell's.
     #[serde(default)]
     pub task_shown: bool,
+    /// Whether the run that proposed it had read from outside before, so its
+    /// task may hold words from there, though the owner approved it.
+    /// Broker-set; never on the wire. Off for one stored before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_outside: bool,
     /// Whether the owner marked it to keep running while Hatchling is
     /// paused for their being away (WO-070): only on one they created.
     /// Their own pause still pauses it. Off for one stored before.
@@ -493,10 +498,11 @@ impl Schedule {
             .map_or(self.task.as_str(), |script| script.name.as_str())
     }
 
-    /// The channel its answers go to, and the side chat it was asked in, if in
-    /// one.
-    pub(crate) fn answers_to(&self) -> (&str, Option<&AskedIn>) {
-        (&self.channel, self.asked_in.as_ref())
+    /// The channel its answers go to, the side chat it was asked in, if in one,
+    /// and whether they're what a script printed.
+    pub(crate) fn answers_to(&self) -> (&str, Option<&AskedIn>, bool) {
+        let is_printed = self.script.is_some();
+        (&self.channel, self.asked_in.as_ref(), is_printed)
     }
 
     /// Makes `words` what its owner is shown it by.
@@ -768,6 +774,7 @@ pub fn validate(
         feed: None,
         creator: Creator::Owner,
         task_shown: false,
+        from_outside: false,
         keeps_running: false,
         asked_by: None,
         asked_in: None,

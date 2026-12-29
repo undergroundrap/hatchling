@@ -280,7 +280,7 @@ impl Run {
             config,
             Some(keys()),
             "task-1",
-            &self.cell,
+            (&self.cell, &crate::held_check::HeldHit::default()),
             true,
             &asked,
             self.from(),
@@ -1414,7 +1414,7 @@ fn a_note_of_a_picked_chats_schedule_isnt_found_from_here() {
     };
     let now = Timestamp::now().as_second();
     let when = (&daily, "every day at 9:00");
-    let asked = board.propose_schedule(when, TASK, &[], session, (true, None), now);
+    let asked = board.propose_schedule(when, TASK, &[], session, (true, None, None), now);
     let asked = asked.unwrap();
     drop((there, by));
     let shown = (asked.revision, &*asked.digest);

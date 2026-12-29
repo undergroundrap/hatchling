@@ -503,11 +503,12 @@ fn forget_with_messages(
     (asking, finds): (&[u64], &Finds),
 ) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
     let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
+    let says = words.as_deref().unwrap_or_default();
+    crate::said::no_yes_keeps(config, says);
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key
         .filter(|_| forgot == Forgot::Done)
         .map(|key| {
-            let says = words.as_deref().unwrap_or_default();
             let mut went = crate::said::forget_with(config, key, says, asking, finds);
             // With words that couldn't be read, one that says it may be left.
             went.unread |= words.is_none();
