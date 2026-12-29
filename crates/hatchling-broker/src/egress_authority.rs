@@ -2640,6 +2640,29 @@ mod tests {
         }
     }
 
+    /// The key a cell holds in place of a real one is the one the authority
+    /// made, for the user, the place and the time asked.
+    #[test]
+    fn a_minted_surrogate_is_the_authoritys_own() {
+        let (broker, theirs) = UnixStream::pair().unwrap();
+        let answering = std::thread::spawn(move || {
+            let asked = read_frame(&theirs).unwrap();
+            let surrogate_b64 = String::from("bWFkZSB0aGVyZQ");
+            send(&theirs, &Reply::Surrogate { surrogate_b64 }).unwrap();
+            asked
+        });
+        let link = link_waiting(broker, Duration::from_secs(10));
+        let minted = link.mint(1000, "localhost:443", 60);
+        assert_eq!(minted.as_deref(), Ok("bWFkZSB0aGVyZQ"));
+        let asked = Request::Mint {
+            peer_uid: 1000,
+            destination: String::from("localhost:443"),
+            ttl_secs: 60,
+        };
+        let asked = serde_json::to_vec(&asked).unwrap();
+        assert_eq!(answering.join().unwrap(), asked);
+    }
+
     /// An answer that doesn't come in the time waited is said as that, and
     /// not as an authority that can't be reached: it took the request and
     /// is still there. The link is lost all the same, and nothing more is

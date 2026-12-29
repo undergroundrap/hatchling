@@ -954,15 +954,20 @@ pub fn run_backup(config: &Config, to: Option<&Path>) -> Result<(), Error> {
     let made = make_backup(config, &key, to);
     drop(alone);
     let started = service("start");
-    let made = made?;
+    // Said before a start that fails: the backup is made all the same.
+    let _ = writeln!(std::io::stdout().lock(), "{}", backed_up_words(&made?));
     started?;
-    let _ = writeln!(
-        std::io::stdout().lock(),
-        "Backed up to {}.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>\n{}",
-        made.display(),
-        crate::windows_setup::here(after_restart(needs_a_person(&keyring)))
-    );
+    let next = crate::windows_setup::here(after_restart(needs_a_person(&keyring)));
+    let _ = writeln!(std::io::stdout().lock(), "{next}");
     Ok(())
+}
+
+/// What `backup` prints of the file it `made`.
+fn backed_up_words(made: &Path) -> String {
+    format!(
+        "Backed up to {}.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>",
+        made.display()
+    )
 }
 
 /// `restore <file>`.
@@ -3103,6 +3108,14 @@ pub(crate) mod tests {
         bench.switch("keep-mapped", true);
         let said = close_room(&bench.disk).unwrap_err().to_string();
         assert!(said.contains("still open"), "{said}");
+    }
+
+    #[test]
+    fn a_backup_names_its_file_and_the_way_back() {
+        assert_eq!(
+            backed_up_words(Path::new("/media/usb/a.backup")),
+            "Backed up to /media/usb/a.backup.\nIt opens with what opens your vault today. To bring it back: sudo hatchling-broker restore <file>"
+        );
     }
 
     /// Backup, lock, reset and restore are root's: run as anyone else,

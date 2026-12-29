@@ -99,10 +99,12 @@ if ($updating -and $Version) {
         Stop-Setup "Hatchling $had is installed, which is newer than this setup ($Version). Nothing was changed."
     }
 }
-if ($updating -and $Backup -and (Get-FromWsl $Distro @('systemctl', 'is-active', 'hatchling')) -eq 'active') {
+if ($updating -and $Backup) {
+    # Whether Hatchling is up, still starting or stopped: the backup opens the
+    # vault itself, and stops the service while it copies (#1555).
     Say 'Making a backup first. A vault protected by a security key asks for your PIN and a touch'
     & wsl.exe -d $Distro -u root --exec hatchling-broker backup
-    if ($LASTEXITCODE -ne 0) { Stop-Setup 'The backup didn''t finish, so nothing was updated. The lines above say why.' }
+    if ($LASTEXITCODE -ne 0) { Stop-Setup "The backup didn't end well, so nothing was updated. The lines above say why.`nTo update without one, run this setup again and leave the backup out." }
 }
 
 & wsl.exe -d $Distro -u root --exec sh -c "id -u $Owner > /dev/null 2>&1 || useradd -m -s /bin/bash $Owner"
@@ -110,7 +112,7 @@ if ($LASTEXITCODE -ne 0) { Stop-Setup "Couldn't make the account '$Owner' in $Di
 $ownerUid = Get-FromWsl $Distro @('id', '-u', $Owner)
 
 # Applied by restarting the distro, so it's in place before the broker first
-# starts. An update comes after its backup, which needs the broker running.
+# starts. An update's backup comes first: when it fails, nothing is changed.
 $seal = 'grep -q ^.automount /etc/wsl.conf 2>/dev/null || printf ''\n[automount]\nenabled=false\n\n[interop]\nenabled=false\nappendWindowsPath=false\n'' >> /etc/wsl.conf'
 if ((Get-FromWsl $Distro @('sh', '-c', 'test -e /mnt/c/Windows && echo open')) -eq 'open') {
     Say 'Sealing the distro off from Windows'

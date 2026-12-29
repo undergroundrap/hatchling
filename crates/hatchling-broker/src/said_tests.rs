@@ -948,3 +948,39 @@ fn a_message_is_found_past_one_that_begins_as_it_does() {
     ]);
     assert_eq!(has, [true, false]);
 }
+
+/// A tidy's card shows a long memory's beginning: it's the message's where the
+/// two agree for long enough to tell, and not where they only end alike.
+#[test]
+fn a_shown_beginning_is_told_from_another_memorys() {
+    let words = "The spare key hangs behind the blue door, on the left.";
+    for (shown, begins) in [
+        ("The spare key hangs behind…", true),
+        ("Please remember: The spare key hangs behind…", true),
+        ("The spare key hangs behind", false),
+        ("The spare key…", true),
+        ("Please remember: The spare key…", false),
+        ("The car is parked behind the old station…", false),
+        ("…", false),
+    ] {
+        assert_eq!(begins_in(shown, words), begins, "{shown}");
+    }
+}
+
+/// Texts long enough to be looked through are asked about as one, and each
+/// shorter one by itself, as a secret that short is only found as all of it.
+#[test]
+fn texts_are_asked_about_together_but_for_the_short() {
+    let least = "l".repeat(crate::held_check::MIN_SCAN_BYTES);
+    let short = "s".repeat(crate::held_check::MIN_SCAN_BYTES - 1);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let held = one_holds_secret(&[&short, "a longer text", &least], |text| {
+        asked.borrow_mut().push(text.to_owned());
+        Ok(false)
+    });
+    assert_eq!(held, Ok(false));
+    assert_eq!(
+        asked.into_inner(),
+        [format!("a longer text\n\n{least}"), short]
+    );
+}

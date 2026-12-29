@@ -211,6 +211,11 @@ const DEFAULT_TOOLS: [&str; 46] = [
 /// when the cell is stopped ends on its own.
 const RELAY_GRACE: Duration = Duration::from_secs(30);
 
+/// How long the relay of a run that may take `run` serves it.
+fn relay_time(run: Duration) -> Duration {
+    run + RELAY_GRACE
+}
+
 /// What a harness run needs from the vault.
 pub trait HarnessVault {
     /// A harness's vendor key, the vault secret it names, for its relay,
@@ -1455,7 +1460,7 @@ impl Harnesses {
             return report.failed(&reason);
         }
         let relay = relaying
-            .map(|relaying| relaying.start(self.timeout + RELAY_GRACE, &self.usage, &cell.cell_id));
+            .map(|relaying| relaying.start(relay_time(self.timeout), &self.usage, &cell.cell_id));
         let ran = run_cell(
             &runtime
                 .clone()
@@ -3252,6 +3257,12 @@ mod tests {
         );
         assert!(Harnesses::default().vendors().is_empty());
         assert!(Harnesses::default().tools.is_empty());
+    }
+
+    #[test]
+    fn a_relay_outlives_its_run() {
+        let run = Duration::from_secs(60);
+        assert_eq!(relay_time(run), Duration::from_secs(90));
     }
 
     #[test]

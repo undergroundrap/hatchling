@@ -446,12 +446,26 @@ fn next_of(schedule: &hatchling_core::ScheduleSummary, tz: &str) -> String {
             String::from("held: Hatchling stopped a run that tried to send a saved secret")
         }
         Some(_) => String::from("held: a run was cut short when Hatchling stopped"),
-        None if schedule.script.as_ref().is_some_and(|it| it.stopped) => format!(
-            "stopped: its script kept failing (`hatchling-broker schedule retry {}` starts it)",
-            short(&schedule.id)
-        ),
+        None if schedule.script.as_ref().is_some_and(|it| it.stopped) => {
+            let failures = schedule.script.as_ref().map_or(0, |it| it.failures);
+            format!(
+                "stopped: {} (`hatchling-broker schedule retry {}` starts it)",
+                why_stopped(failures),
+                short(&schedule.id)
+            )
+        }
         None => hatchling_scheduler::local_time(schedule.next_due, tz)
             .map_or_else(|| String::from("not scheduled"), |at| format!("next {at}")),
+    }
+}
+
+/// Why a script is stopped, by its `failures` in a row: with too few of them to
+/// stop it, it came back from a backup.
+const fn why_stopped(failures: u32) -> &'static str {
+    if failures < hatchling_scheduler::SCRIPT_FAILURES {
+        "it came back from a backup, and you may have removed it since"
+    } else {
+        "its script kept failing"
     }
 }
 
@@ -1033,30 +1047,40 @@ mod tests {
         }
     }
 
-    /// A script that kept failing is listed as stopped, with what starts it
-    /// (WO-079), not with a time that won't come.
+    /// A script that's stopped is listed so, with why and what starts it
+    /// (WO-079), not with a time that won't come: it kept failing, or a restore
+    /// brought it back.
     #[test]
     fn a_stopped_script_is_listed_as_stopped() {
-        let mut script = summary(Some("Rain check"), false);
-        script.script = Some(hatchling_core::ScriptSummary {
-            path: String::from("/workspace/rain.py"),
-            sha256: String::from("ab"),
-            bytes: 9,
-            limit_secs: 120,
-            last: None,
-            failures: 3,
-            stopped: true,
-        });
-        let listed = ScheduleResult::Listed {
-            schedules: vec![script],
-            next: None,
-        };
-        let kept = report(&Command::List, listed).unwrap();
-        let says = "stopped: its script kept failing (`hatchling-broker schedule retry sch-1` starts it)  Rain check";
-        assert!(
-            kept.first().is_some_and(|line| line.ends_with(says)),
-            "it isn't said to be stopped"
-        );
+        let came_back = "it came back from a backup, and you may have removed it since";
+        for (failures, why) in [
+            (3, "its script kept failing"),
+            (2, came_back),
+            (0, came_back),
+        ] {
+            let mut script = summary(Some("Rain check"), false);
+            script.script = Some(hatchling_core::ScriptSummary {
+                path: String::from("/workspace/rain.py"),
+                sha256: String::from("ab"),
+                bytes: 9,
+                limit_secs: 120,
+                last: None,
+                failures,
+                stopped: true,
+            });
+            let listed = ScheduleResult::Listed {
+                schedules: vec![script],
+                next: None,
+            };
+            let kept = report(&Command::List, listed).unwrap();
+            let says = format!(
+                "stopped: {why} (`hatchling-broker schedule retry sch-1` starts it)  Rain check"
+            );
+            assert!(
+                kept.first().is_some_and(|line| line.ends_with(&says)),
+                "it isn't said why it's stopped after {failures} failures"
+            );
+        }
     }
 
     #[test]

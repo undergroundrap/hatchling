@@ -1455,6 +1455,29 @@ mod tests {
         bus.push(ts, body);
     }
 
+    /// Where each message that says it is younger than the deleted one, as after
+    /// a restart, the first of them goes, and one by itself before one sent
+    /// with others.
+    #[test]
+    fn of_messages_shown_again_the_first_by_itself_goes() {
+        let bus = Bus::starting_at(1);
+        for (text, at) in [("one\n\nsame", 10), ("same", 20), ("same", 30)] {
+            says_at(&bus, "local", (ChatAuthor::User, text), at);
+        }
+        let left = || -> Vec<i64> {
+            let shown = bus.after(None);
+            let at = shown.iter().map(|event| event.ts.parse::<Timestamp>());
+            at.map(|ts| ts.unwrap().as_second()).collect()
+        };
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(left(), [10, 30]);
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(left(), [10]);
+        assert_eq!(said_in(&bus, "local"), ["one\n\nsame"]);
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(said_in(&bus, "local"), ["one"]);
+    }
+
     /// A deleted message goes, in its chat alone: of those that say the same,
     /// the newest there was when a run was given it. One sent with others
     /// leaves them.

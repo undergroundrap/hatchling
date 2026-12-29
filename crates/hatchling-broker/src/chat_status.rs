@@ -200,6 +200,30 @@ mod tests {
         );
     }
 
+    /// What's deleted in one chat is let go of there: another that works on
+    /// the same words keeps them, until all is deleted.
+    #[test]
+    fn whats_deleted_in_one_chat_stays_in_another() {
+        let of = Statuses::new();
+        for id in [LOCAL_CHAT, "chat-1"] {
+            of.watched(id);
+            of.tell(id, Some(waits("same")), |_| {});
+        }
+        let kept = |id: &str| {
+            of.held().get(id).map(|chat| {
+                let told = chat.told.iter().flatten().map(|(text, _)| text.clone());
+                let now = chat.now.iter().map(|(text, _)| text.clone());
+                now.chain(told).collect::<Vec<_>>()
+            })
+        };
+        let both = |text: &str| Some(vec![text.to_owned(); 2]);
+        of.unsay(Some("chat-1"), |detail| detail == "same");
+        assert_eq!(kept("chat-1"), both(""));
+        assert_eq!(kept(LOCAL_CHAT), both("same"));
+        of.unsay(None, |_| true);
+        assert_eq!(kept(LOCAL_CHAT), both(""));
+    }
+
     /// A message that waits for another chat's run says whose, from when that
     /// run starts until it's over, and the chat whose run it is waits for
     /// none.
