@@ -2335,7 +2335,7 @@ class NothingContradicts(unittest.TestCase):
             old = "\n".join(say.text for day in life.days for chat in day[:weeks.CHATS_A_DAY] for say in chat)
             old += "\n".join(words for _, words in life.seed)
             self.assertNotRegex(old, "(?i)spare key|repair evening|trailer|compressor|rowing club|fire brigade|web page|wheels|only mend|quince|ferry"
-                                     "|island|tablet|puppy|meat|my brother|oat milk|supermarket|pipes in the bathroom|old bath|grown out")
+                                     "|island|tablet|puppy|godfather|smartphone|my brother|oat milk|supermarket|pipes in the bathroom|old bath|grown out")
             for name in weeks_two.WOMEN + weeks_two.MEN:
                 self.assertNotIn(name, old)
             leans, times = {"shop": ("tandem", 2), "home": ("long ladder", 1)}[life.kind]
