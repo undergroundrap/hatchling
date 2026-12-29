@@ -61,6 +61,10 @@ const ENTRY: &str = "grants";
 /// The entry the sites always allowed were kept in before WO-036.
 const SITES_ENTRY: &str = "allowed-sites";
 
+/// Every entry the store may hold: the grants, those kept before WO-036, and
+/// the sites blocked beside them.
+pub(crate) const ENTRIES: [&str; 3] = [ENTRY, SITES_ENTRY, crate::site_blocks::ENTRY];
+
 /// Serializes the store's writers within a broker.
 static STORE: Mutex<()> = Mutex::new(());
 
@@ -218,11 +222,66 @@ pub enum Cover {
 /// The store's entry: every grant, and the latest time the owner's
 /// operations have seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Kept {
+pub(crate) struct Kept {
     #[serde(rename = "g")]
     grants: Vec<Grant>,
     #[serde(rename = "h")]
     high_water: i64,
+}
+
+impl Kept {
+    /// Its grants in force at `now`, by its own latest time: none of a day's
+    /// when the clock went back.
+    fn in_force(&self, now: i64) -> impl Iterator<Item = &Grant> {
+        let back = now < self.high_water;
+        self.grants
+            .iter()
+            .filter(move |grant| grant.in_force(now, back))
+    }
+
+    /// Of this, a backup's, what's to be put back at `now`: each grant that
+    /// `today` has in force too, as it has it, but none that `blocked`
+    /// covers.
+    pub(crate) fn held_to(
+        &self,
+        today: &Self,
+        blocked: &crate::site_blocks::Listed,
+        now: i64,
+    ) -> Held {
+        let is_blocked = |grant: &Grant| {
+            let mut hosts = blocked.keys();
+            hosts.any(|host| crate::site_blocks::covers_site(host, &grant.target))
+        };
+        let grants: Vec<Grant> = today
+            .in_force(now)
+            .filter(|grant| self.grants.iter().any(|then| then.key() == grant.key()))
+            .filter(|grant| !is_blocked(grant))
+            .cloned()
+            .collect();
+        let is_gone =
+            |was: &Grant| !is_blocked(was) && !grants.iter().any(|grant| grant.key() == was.key());
+        let (then, since) = (
+            self.in_force(now).any(is_gone),
+            today.in_force(now).any(is_gone),
+        );
+        let high_water = self.high_water.max(today.high_water);
+        Held {
+            kept: Self { grants, high_water },
+            then,
+            since,
+        }
+    }
+}
+
+/// What a restore puts back of the grants ([`Kept::held_to`]), and whether
+/// any of the others was in force for a site that isn't blocked.
+#[derive(Debug, Default)]
+pub(crate) struct Held {
+    pub(crate) kept: Kept,
+    /// One of the backup's was.
+    pub(crate) then: bool,
+    /// One of today's was, made since.
+    pub(crate) since: bool,
 }
 
 /// One site always allowed before WO-036, as it was kept.
@@ -302,7 +361,12 @@ impl<'k> SiteGrants<'k> {
         }
     }
 
-    fn write(vault: &SealedVault<'_>, kept: &Kept) -> Result<(), String> {
+    /// Keeps `kept` in `vault`, whole.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be written.
+    pub(crate) fn write(vault: &SealedVault<'_>, kept: &Kept) -> Result<(), String> {
         let bytes = serde_json::to_vec(kept)
             .map_err(|error| format!("the grants don't encode: {error}"))?;
         let secret =
@@ -328,7 +392,11 @@ impl<'k> SiteGrants<'k> {
     /// as an always grant, made when it was allowed, and the old list
     /// removed once they are written: a crash between the two leaves both,
     /// which move in as the same grants again.
-    fn moved_in(vault: &SealedVault<'_>) -> Result<Kept, String> {
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be read, or moved.
+    pub(crate) fn moved_in(vault: &SealedVault<'_>) -> Result<Kept, String> {
         let mut kept = Self::read(vault)?;
         let old = Self::name(SITES_ENTRY)?;
         let sites: Vec<KeptSite> = match vault.fetch(&old) {

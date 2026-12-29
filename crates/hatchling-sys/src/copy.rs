@@ -308,12 +308,40 @@ pub fn open_regular(path: &Path) -> io::Result<Option<std::fs::File>> {
     const FLAGS: OFlags = OFlags::RDONLY
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
-    let fd = rustix::fs::open(path, FLAGS, Mode::empty())?;
+    regular(path, FLAGS)
+}
+
+/// [`open_regular`], of the file at `path` itself: one that's a link can't
+/// be opened. For a directory another user may put names in.
+///
+/// # Errors
+///
+/// As [`open_regular`], and when `path` is a link.
+pub fn open_regular_itself(path: &Path) -> io::Result<Option<std::fs::File>> {
+    regular(path, SOURCE_FLAGS)
+}
+
+/// The regular file at `path`, opened as `flags` say; `None` when it's
+/// anything else.
+fn regular(path: &Path, flags: OFlags) -> io::Result<Option<std::fs::File>> {
+    let fd = rustix::fs::open(path, flags, Mode::empty())?;
     let stat = rustix::fs::fstat(&fd)?;
     Ok(
         (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
             .then(|| std::fs::File::from(fd)),
     )
+}
+
+/// Has the disk keep all that's written so far to the filesystem that holds
+/// the directory `dir`: for many files at once, where syncing each would be
+/// slow.
+///
+/// # Errors
+///
+/// When it can't be opened, or the disk can't.
+pub fn sync_filesystem(dir: &Path) -> io::Result<()> {
+    let fd = rustix::fs::open(dir, TARGET_DIR_FLAGS, Mode::empty())?;
+    Ok(rustix::fs::syncfs(&fd)?)
 }
 
 /// The regular file at `path`, itself and never a link's target, open to
@@ -430,6 +458,11 @@ mod tests {
         }
         assert!(open_regular(&scratch.0).unwrap().is_none());
         assert!(open_regular(&fifo).unwrap().is_none());
+        assert!(open_regular_itself(&file).unwrap().is_some());
+        assert!(open_regular_itself(&link).is_err());
+        assert!(open_regular_itself(&fifo).unwrap().is_none());
+        sync_filesystem(&scratch.0).unwrap();
+        assert!(sync_filesystem(&file).is_err());
         assert_eq!(
             open_regular(&scratch.0.join("missing")).unwrap_err().kind(),
             io::ErrorKind::NotFound

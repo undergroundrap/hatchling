@@ -1545,14 +1545,20 @@ pub struct Unreadable;
 /// # Errors
 ///
 /// [`Unreadable`], logged, when the file is there and can't be read
-/// whole, or isn't limits the broker keeps, an empty one included.
+/// whole, or isn't limits the broker keeps, an empty one included. So is a
+/// link, or anything else that isn't a file itself: root reads it too, in a
+/// directory the broker's user may put names in.
 pub fn read_limits(dir: &Path) -> Result<UsageLimits, Unreadable> {
     if dir.as_os_str().is_empty() {
         return Ok(UsageLimits::default());
     }
     let path = dir.join(LIMITS_FILE);
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
+    let file = match hatchling_sys::open_regular_itself(&path) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            log_unread(&LIMITS_UNREAD, "the usage limits", &"it isn't a file");
+            return Err(Unreadable);
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && is_missing(&path) => {
             LIMITS_UNREAD.store(false, Ordering::Relaxed);
             return Ok(UsageLimits::default());
