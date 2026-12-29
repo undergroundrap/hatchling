@@ -829,12 +829,10 @@ impl Bus {
     /// Of those that say the same it's the newest one there was by then. One
     /// shown again after a restart is as old as that, and may hold others sent
     /// with it: those stay.
-    pub(crate) fn unsay(
-        &self,
-        chat_id: &str,
-        (at, says): (i64, &str),
-        rest: impl Fn(&str) -> Option<String>,
-    ) {
+    pub(crate) fn unsay<R>(&self, chat_id: &str, (at, says): (i64, &str), rest: R)
+    where
+        R: Fn(&str) -> Option<String>,
+    {
         let shown = crate::api_ops::status_detail(says);
         self.unsay_status(Some(chat_id), |detail| detail == shown);
         let mut state = self.state();

@@ -260,6 +260,7 @@ fn one_with_no_run_was_meant_for_the_server_in_use() {
             at: 1_000,
             others: false,
             apart: false,
+            spoken: false,
         };
         let sent_in = owner.hub.conversation();
         keep(&owner.config, &owner.key, &owner.hub, sent_in, &sent);

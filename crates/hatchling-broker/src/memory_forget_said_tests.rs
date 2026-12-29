@@ -1335,6 +1335,7 @@ fn a_decided_card_says_nothing_of_a_forgotten_memory() {
         here: String::from(here),
         apart,
         others: BTreeSet::new(),
+        unread: false,
     };
     let gone = crate::decisions::FORGOTTEN_SINCE;
     let [first, apart, third, fourth] = <[Vec<String>; 4]>::try_from(shown()).unwrap();
