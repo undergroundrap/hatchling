@@ -755,6 +755,31 @@ fn a_message_being_answered_takes_nothing_held_along() {
     assert_eq!(keeps(&main), (false, true));
 }
 
+/// A note left by a run that's over isn't of the one at work: the message it
+/// says may have been answered, and what's held may be of that answer.
+#[test]
+fn a_note_left_by_another_run_isnt_of_the_one_at_work() {
+    let owner = Owner::new("answers-note-left");
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    boat.says(ASKS, &long_answer());
+    for number in 0..12 {
+        main.says(&format!("Sort letter {number}."), "Sorted.");
+    }
+    assert_eq!(main.searches("kittiwake boat").answered.len(), 1);
+    boat.starts_anew();
+    let forget = "Forget the boat.";
+    main.asks(forget);
+    let note = |run: &str, said: &str| crate::in_flight::Note::new(run, said, 100);
+    let run = "run-0123456789abcdef0123456789abcdef";
+    let now = note(run, "Go on.");
+    main.store().begin_in_flight(&now, || false).unwrap();
+    let left = note("run-fedcba9876543210fedcba9876543210", forget);
+    owner.plants("in-flight", &serde_json::to_vec(&left).unwrap());
+    let said = Said::of(&owner.config, &owner.key).unwrap();
+    said.forget(|message| message.text == forget).unwrap();
+    assert_eq!(keeps(&main), (false, true));
+}
+
 /// An answer that holds a secret the owner saved since isn't given, though the
 /// piece that would be has only half of it, and nor is one that can't be
 /// checked. The run is told that one may be missing.
