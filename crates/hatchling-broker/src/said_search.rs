@@ -173,7 +173,8 @@ pub fn search(
         let talks = run.talks(&read);
         let finds = Finds::to_give(config, keys);
         let messages = store.still_wanted(those(&finds, reads, read.messages))?;
-        Ok((messages, talks, read.unread))
+        let unread = read.unread || finds.is_unread() || reads.is_unread();
+        Ok((messages, talks, unread))
     });
     let (messages, talks, unread) = match read {
         Ok(read) => read,

@@ -481,6 +481,7 @@ impl ConversationStore<'_> {
         }
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
+        self.let_go_of_answers(&vault, &(0..SLOTS).collect::<Vec<_>>());
         for side in [
             IN_FLIGHT,
             INTERRUPTED,

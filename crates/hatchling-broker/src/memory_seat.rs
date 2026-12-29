@@ -805,11 +805,14 @@ impl MemoryRun<'_, '_> {
         );
         let sent = store.as_ref().and_then(|store| self.sent(store));
         let wishes = self.wishes(sent, described.is_ok(), now);
-        // Where it can't be told, there are.
-        let holds_others = store
-            .as_ref()
-            .is_some_and(|store| store.held_words().map_or(true, |held| !held.is_empty()));
         let tainted = self.read_outside() || described.is_err();
+        // Where it can't be told, there are. Ones let go of leave only the
+        // conversation's mark (#1494), which counts where what was read has
+        // none: what has one waits for the owner, who sees its reasons.
+        let holds_others = store.as_ref().is_some_and(|store| {
+            store.held_words().map_or(true, |held| !held.is_empty())
+                || (!tainted && store.tainted().unwrap_or(true))
+        });
         let described = described.unwrap_or_default();
         // So with the ideas of the agent's an owner's message may hold
         // (#1458): said, as nothing's kept until the owner mends it.

@@ -936,6 +936,14 @@ impl<'k> ConversationStore<'k> {
         })
     }
 
+    /// [`Self::read_judged`], made once more after a failure that may pass.
+    fn read_twice(vault: &Entries<'_>, side: &str) -> Result<Option<String>, Unread> {
+        match Self::read_judged(vault, side) {
+            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
+            judged => judged,
+        }
+    }
+
     /// The conversation kept, oldest first; nothing when none is.
     ///
     /// The sides a keep wrote before its index, when the broker stopped
@@ -1100,6 +1108,9 @@ impl<'k> ConversationStore<'k> {
         if self.aside {
             self.set_aside_logged(&vault, &index, number - index.kept..next - kept);
         }
+        let gone = number - index.kept..next - kept;
+        let gone: Vec<u64> = gone.map(|gone| slot(gone, index.slots)).collect();
+        self.let_go_of_answers(&vault, &gone);
         // The run that answered each exchange kept, and the server it went
         // to: those before, as the index says them, and the newest's, kept
         // with it in this one write. With none kept, they're none.
@@ -1119,8 +1130,8 @@ impl<'k> ConversationStore<'k> {
             },
         )?;
         // The exchanges the conversation no longer holds.
-        for gone in number - index.kept..next - kept {
-            Self::clear_slot(&vault, slot(gone, index.slots))?;
+        for gone in gone {
+            Self::clear_slot(&vault, gone)?;
         }
         // The run that answered it is done, once its exchange is kept: a
         // stop before this leaves a note whose run is kept, which the
@@ -1400,11 +1411,7 @@ impl<'k> ConversationStore<'k> {
         vault: &Entries<'_>,
         side: &str,
     ) -> Result<Option<Result<T, String>>, String> {
-        let judged = match Self::read_judged(vault, side) {
-            Err(unread) if unread.may_pass => Self::read_judged(vault, side),
-            judged => judged,
-        };
-        let text = match judged {
+        let text = match Self::read_twice(vault, side) {
             Ok(Some(text)) => text,
             Ok(None) => return Ok(None),
             Err(unread) if unread.may_pass => return Err(unread.why),
@@ -1997,6 +2004,7 @@ impl<'k> ConversationStore<'k> {
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
         unseen(&vault)?;
+        self.let_go_of_answers(&vault, &(0..SLOTS).collect::<Vec<_>>());
         // Should this stop here, the last conversation goes on without what
         // was held in it: as one that read from outside, then.
         let had = Self::read_json::<HeldWords>(&vault, HELD_WORDS)?.is_some();

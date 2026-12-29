@@ -1,9 +1,12 @@
 //! WO-081: what a memory search gives a run of the owner's earlier
 //! messages, and what it doesn't. No message is in an assertion's output.
 
+use hatchling_core::ui::ChatMemory;
+
 use super::*;
 use crate::conversation_store::side::SideChats;
 use crate::said::tests::Owner;
+use crate::said_answers::tests::Chat;
 
 /// A day, in seconds.
 const DAY: i64 = 86_400;
@@ -590,6 +593,26 @@ fn what_cant_be_read_is_never_nothing_found() {
     owner.config.scheduler.conversation = file;
     let found = searched(&owner, &cell, "gymnastics");
     assert_eq!(found.state, SaidState::Unreadable);
+    // Which chats there are, for a run that may look in others: the main chat,
+    // a side chat that shares, and a separate one whose owner picked the main
+    // chat for it. A separate one with no pick misses nothing.
+    let owner = Owner::new("search-no-list");
+    let main = Chat::main(&owner);
+    let [shares, mut picks, mut alone] =
+        ["Shares", "Picks", "Alone"].map(|title| Chat::side(&owner, title));
+    picks.has_memory(ChatMemory::Separate, &[String::from("local")]);
+    alone.has_memory(ChatMemory::Separate, &[]);
+    owner.plants("chats", b"{");
+    for (chat, unread) in [
+        (&main, true),
+        (&shares, true),
+        (&picks, true),
+        (&alone, false),
+    ] {
+        let found = chat.searches("gymnastics");
+        assert_eq!((found.state, found.unread), (SaidState::Searched, unread));
+        assert!(found.own.is_empty());
+    }
 }
 
 /// No word asked for or found is in a log line.

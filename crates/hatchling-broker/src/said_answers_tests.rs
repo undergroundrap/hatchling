@@ -71,13 +71,18 @@ impl<'o> Chat<'o> {
     }
 
     fn asks_at(&self, text: &str, at: i64) {
+        self.writes(text, at, false);
+    }
+
+    /// The owner writes `text` there, `marked` as one that has a paste in it.
+    fn writes(&self, text: &str, at: i64, marked: bool) {
         let new = New {
             spoken: false,
             chat: &self.id,
             at,
             to: Some(SERVER),
             apart: self.config.memory.own.is_some(),
-            marked: false,
+            marked,
             cut: None,
             text,
         };
@@ -107,6 +112,23 @@ impl<'o> Chat<'o> {
         let anew = self.store().start_new(|| self.hub.new_conversation());
         anew.unwrap();
         self.talk.replace(Conversation::default());
+    }
+
+    /// Does `what` while this chat's conversation can't be marked, and so lets
+    /// go of nothing it holds: what a failure then leaves held.
+    fn while_it_cant_let_go(&self, what: impl FnOnce()) {
+        let entry = match self.id.as_str() {
+            "" => String::from("index"),
+            id => format!("{id}-index"),
+        };
+        let file = self.owner.config.scheduler.conversation.join(&entry);
+        let was = std::fs::read(&file).ok();
+        self.owner.plants(&entry, b"{");
+        what();
+        match was {
+            Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
     }
 
     /// A run there, given `text` to answer: its cell.
@@ -316,18 +338,12 @@ fn a_forget_takes_an_answer_from_every_search() {
     let found = main.searches("name boat");
     assert_eq!(counts(&found), (2, 1, false));
     assert!(has_only(&found, "It is."));
-    // Nor is it held once its own chat doesn't have it any more.
     boat.starts_anew();
     boat.says(ASKS, SAYS);
     assert_eq!(main.searches("name boat").answered.len(), 1);
+    assert!(keeps(&main).0);
     boat.starts_anew();
-    let has = || {
-        let held = main.store().held_words().unwrap();
-        held.iter().any(|held| held.contains("Kittiwake"))
-    };
-    assert!(has());
-    forgets();
-    assert!(!has());
+    assert_eq!(keeps(&main), (false, true));
 }
 
 /// A long answer, of which a search for the boat gives a piece from the middle.
@@ -409,6 +425,212 @@ fn what_is_held_of_an_answer_goes_with_it_from_every_chat() {
     }
 }
 
+/// What the owner pasted, of the same boat.
+const PASTED: &str = "Quay rules: moor the boat before dusk.";
+
+/// No answer is held in another chat for longer than its own conversation has
+/// it, however it leaves that: the pieces go from the disk, and the chats that
+/// held one count as having read from outside. What's held of another answer
+/// stays, and so does what those chats were given of the owner's own messages.
+#[test]
+fn what_is_held_of_an_answer_goes_as_its_conversation_lets_it_go() {
+    for how in ["anew", "past-its-bounds", "unreadable", "removed"] {
+        let owner = Owner::new(&format!("answers-ends-{how}"));
+        let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+        let (trip, shop) = (Chat::side(&owner, "Trip"), Chat::side(&owner, "Shop"));
+        boat.says(ASKS, &long_answer());
+        shop.says("Is the boat shop open?", "Till five.");
+        shop.writes(PASTED, 1_000, true);
+        shop.is_answered(PASTED, "Read it.", Some(SERVER));
+        for chat in [&main, &trip] {
+            assert_eq!(counts(&chat.searches("kittiwake boat")), (3, 3, false));
+            assert_eq!(keeps(chat), (true, false), "{how}");
+        }
+        match how {
+            "anew" => boat.starts_anew(),
+            "past-its-bounds" => {
+                for number in 0..7 {
+                    boat.says(&format!("Sort letter {number}."), "Sorted.");
+                    assert_eq!(keeps(&main), (true, false), "{number}");
+                }
+                boat.says("Sort the last.", "Sorted.");
+            }
+            "unreadable" => {
+                owner.plants(&format!("{}-index", boat.id), b"{");
+                let resumed = boat.store().resume_or_start_new();
+                assert!(
+                    matches!(resumed, crate::conversation_store::Resumed::Unreadable),
+                    "{how}"
+                );
+            }
+            _ => {
+                // Its message is no longer listed, as when the oldest went.
+                let page = owner.config.scheduler.conversation.join("said-0");
+                std::fs::remove_file(page).unwrap();
+                goes_from(&owner, &boat, Goes::TheChat).unwrap();
+            }
+        }
+        for chat in [&main, &trip] {
+            assert_eq!(keeps(chat), (false, true), "{how}");
+            let mut held = chat.store().held_words().unwrap();
+            held.sort();
+            assert!(held == [PASTED, "Read it.", "Till five."], "{how}");
+        }
+        assert_eq!(keeps(&shop), (false, false), "{how}");
+    }
+}
+
+/// Stops at its step `stops` what takes an answer out of its conversation, a
+/// new one or, if `for_room`, the turn that leaves no room for it: whether the
+/// chat that held a piece of it was marked and held it still, and whether the
+/// answer had gone.
+fn stops_going(stops: usize, for_room: bool) -> (bool, bool) {
+    let owner = Owner::new(&format!("answers-stop-{for_room}-{stops}"));
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    boat.says(ASKS, &long_answer());
+    assert_eq!(counts(&main.searches("kittiwake boat")), (1, 1, false));
+    if for_room {
+        for number in 0..7 {
+            boat.is_answered(&format!("Sort letter {number}."), "Sorted.", Some(SERVER));
+        }
+        let (user, assistant) = (String::from("Sort the last."), String::from("Sorted."));
+        let mut talk = boat.talk.borrow_mut();
+        talk.push(ChatExchange { user, assistant }, &Bounds::LEAST);
+    }
+    let goes = || {
+        let store = boat.store();
+        if for_room {
+            let kept = store.keep_if(|| true, &boat.talk.borrow(), None, None, Some(SERVER));
+            return kept.map(drop);
+        }
+        store.start_new(|| ()).map(drop)
+    };
+    let index = &owner.config.scheduler.conversation;
+    let index = index.join(format!("{}-index", boat.id));
+    let before = std::fs::read(&index).unwrap();
+    hatchling_vault::fault::stop_at(stops);
+    let done = goes();
+    assert!(fail_no_more() || done.is_ok(), "{for_room} {stops}");
+    let (has, is_marked) = keeps(&main);
+    assert!(has || is_marked, "{for_room} {stops}");
+    let has_gone = std::fs::read(&index).unwrap() != before;
+    assert!(!has || !has_gone, "{for_room} {stops}");
+    goes().unwrap();
+    assert_eq!(keeps(&main), (false, true), "{for_room} {stops}");
+    (has && is_marked, has_gone)
+}
+
+/// Wherever what takes an answer out of its conversation stops part way, a chat
+/// that holds no piece of it any more is marked, and none holds one of an answer
+/// that has gone. Four at a time, as there are many steps.
+fn a_stop_leaves_no_chat_taken_for_clean(for_room: bool) {
+    let (next, between) = (AtomicU64::new(0), AtomicU64::new(0));
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let works = || {
+        while !is_over.load(Ordering::Relaxed) {
+            let stops = usize::try_from(next.fetch_add(1, Ordering::Relaxed)).unwrap();
+            let (is_between, has_gone) = stops_going(stops, for_room);
+            between.fetch_add(u64::from(is_between), Ordering::Relaxed);
+            // Past that it only clears what the conversation no longer has.
+            is_over.fetch_or(has_gone, Ordering::Relaxed);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(works);
+        }
+    });
+    assert!(between.into_inner() > 0, "it's marked first");
+}
+
+#[test]
+fn a_new_conversation_that_stops_leaves_no_chat_taken_for_clean() {
+    a_stop_leaves_no_chat_taken_for_clean(false);
+}
+
+#[test]
+fn a_turn_that_stops_leaves_no_chat_taken_for_clean() {
+    a_stop_leaves_no_chat_taken_for_clean(true);
+}
+
+/// Whichever read fails for a moment as a run searches, it's given what there is
+/// or told that something may be missing.
+#[test]
+fn a_search_whose_read_fails_says_so() {
+    let owner = Owner::new("answers-search-reads");
+    let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+    boat.says(ASKS, SAYS);
+    let mut told = 0;
+    for nth in 0.. {
+        let cell = main.runs(ASKS_FOR_IT);
+        fail_from(Step::Read, nth, 2);
+        let found = main.searches_in(&cell, "name boat").0;
+        let came = fail_no_more();
+        let says_so = found.unread || found.state == SaidState::Unreadable;
+        assert!(says_so || counts(&found) == (1, 1, false), "{nth}");
+        told += usize::from(says_so);
+        if !came {
+            break;
+        }
+    }
+    assert!(told > 3, "{told}");
+}
+
+/// A chat whose store is damaged keeps no new conversation from starting in
+/// another, nor a third one's pieces from going. It holds its own still where it
+/// can't be marked, and where what it holds can't be read, all of that goes.
+#[test]
+fn a_damaged_chat_holds_up_no_new_conversation_elsewhere() {
+    // Each in turn, so whichever is looked at first can't let go once.
+    for cant in ["main", "trip", "shop"] {
+        let owner = Owner::new(&format!("answers-anew-damaged-{cant}"));
+        let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
+        let [trip, shop, quay] = ["Trip", "Shop", "Quay"].map(|title| Chat::side(&owner, title));
+        boat.says(ASKS, &long_answer());
+        for chat in [&main, &trip, &shop, &quay] {
+            assert_eq!(counts(&chat.searches("kittiwake boat")), (1, 1, false));
+        }
+        owner.plants(&format!("{}-held-words", quay.id), b"{");
+        let chats = [("main", &main), ("trip", &trip), ("shop", &shop)];
+        let (_, stuck) = chats.iter().find(|(name, _)| *name == cant).unwrap();
+        stuck.while_it_cant_let_go(|| boat.starts_anew());
+        assert!(boat.store().runs().unwrap().is_empty());
+        for (name, chat) in chats {
+            let is_stuck = name == cant;
+            assert_eq!(keeps(chat), (is_stuck, !is_stuck), "{name}, {cant}");
+        }
+        assert_eq!(keeps(&quay), (false, true), "{cant}");
+    }
+}
+
+/// What the owner pasted of an answer in another chat stays held there, as
+/// their message has it still: also once only their own words of it are kept,
+/// and while a run is at work on it.
+#[test]
+fn an_answer_the_owner_pasted_stays_held() {
+    let pasted = "Kittiwake would suit the boat.";
+    for how in ["answered", "earlier", "at-work"] {
+        let owner = Owner::new(&format!("answers-pasted-{how}"));
+        let (boat, trip) = (Chat::side(&owner, "Boat"), Chat::side(&owner, "Trip"));
+        boat.says(ASKS, &long_answer());
+        assert!(trip.store().hold_if(|| true, pasted).unwrap());
+        if how == "at-work" {
+            let run = "run-0123456789abcdef0123456789abcdef";
+            let note = crate::in_flight::Note::new(run, pasted, 100);
+            trip.store().begin_in_flight(&note, || false).unwrap();
+        } else {
+            trip.says(pasted, "It would.");
+        }
+        if how == "earlier" {
+            for number in 0..8 {
+                trip.says(&format!("Sort letter {number}."), "Sorted.");
+            }
+        }
+        boat.starts_anew();
+        assert_eq!(keeps(&trip), (true, false), "{how}");
+    }
+}
+
 /// A deletion of `what` that's stopped part way, wherever that is, leaves no
 /// piece of the answer on the disk of another chat once it's done again: until
 /// then what the owner deletes is there to delete.
@@ -447,9 +669,12 @@ fn forgets_one_set_aside(name: &str, fails: impl Fn(usize)) {
         let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
         main.says(ASKS, &long_answer());
         assert_eq!(counts(&boat.searches("kittiwake boat")), (1, 1, false));
-        for number in 0..8 {
-            main.says(&format!("Sort letter {number}."), "Sorted.");
-        }
+        boat.while_it_cant_let_go(|| {
+            for number in 0..8 {
+                main.says(&format!("Sort letter {number}."), "Sorted.");
+            }
+        });
+        assert!(keeps(&boat).0);
         fails(stops);
         let done = goes_from(&owner, &main, Goes::AMemory);
         if !fail_no_more() {
@@ -511,13 +736,16 @@ fn an_answer_to_the_same_words_isnt_taken_for_the_lost_one() {
         assert_eq!(counts(&other.searches("cook tonight")), (1, 1, false));
         let has = || other.store().held_words().unwrap() == ["Leek pie."];
         assert!(has(), "{how}");
-        if how == "later" {
-            for number in 0..8 {
-                one.says(&format!("Sort letter {number}."), "Sorted.");
+        other.while_it_cant_let_go(|| {
+            if how == "later" {
+                for number in 0..8 {
+                    one.says(&format!("Sort letter {number}."), "Sorted.");
+                }
+            } else {
+                one.starts_anew();
             }
-        } else {
-            one.starts_anew();
-        }
+        });
+        assert!(has(), "{how}");
         if how == "at-work" {
             one.asks(cook);
             let run = "run-0123456789abcdef0123456789abcdef";
@@ -551,10 +779,12 @@ fn one_set_aside_isnt_taken_for_the_open_conversations() {
     main.says(cook, "Leek pie.");
     boat.searches("cook tonight");
     let has = || boat.store().held_words().unwrap() == ["Leek pie."];
+    boat.while_it_cant_let_go(|| {
+        for number in 0..8 {
+            main.says(&format!("Sort letter {number}."), "Sorted.");
+        }
+    });
     assert!(has());
-    for number in 0..8 {
-        main.says(&format!("Sort letter {number}."), "Sorted.");
-    }
     // The night has read the second, and waits with the first.
     main.store().release(1, &[0]).unwrap();
     let said = Said::of(&owner.config, &owner.key).unwrap();
@@ -575,7 +805,8 @@ fn a_read_that_fails_leaves_nothing_held_of_a_lost_answer() {
         let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
         boat.says(ASKS, &long_answer());
         assert_eq!(counts(&main.searches("kittiwake boat")), (1, 1, false));
-        boat.starts_anew();
+        main.while_it_cant_let_go(|| boat.starts_anew());
+        assert!(keeps(&main).0);
         fail_from(Step::Read, nth, 2);
         let done = goes_from(&owner, &boat, Goes::TheMessage);
         let came = fail_no_more();
@@ -605,7 +836,8 @@ fn damaged_held_words_keep_no_message_from_going() {
     for chat in [&main, &trip] {
         assert_eq!(counts(&chat.searches("kittiwake boat")), (1, 1, false));
     }
-    boat.starts_anew();
+    main.while_it_cant_let_go(|| trip.while_it_cant_let_go(|| boat.starts_anew()));
+    assert!(keeps(&trip).0);
     owner.plants("held-words", b"{");
     goes_from(&owner, &boat, Goes::TheMessage).unwrap();
     for chat in [&main, &trip] {
@@ -640,9 +872,11 @@ fn a_forget_that_writes_nothing_still_keeps_it_from_the_night() {
     let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
     main.says(ASKS, &long_answer());
     assert_eq!(counts(&boat.searches("kittiwake boat")), (1, 1, false));
-    for number in 0..8 {
-        main.says(&format!("Sort letter {number}."), "Sorted.");
-    }
+    boat.while_it_cant_let_go(|| {
+        for number in 0..8 {
+            main.says(&format!("Sort letter {number}."), "Sorted.");
+        }
+    });
     let is_read = || {
         let read = main.store().for_loop().unwrap();
         read.iter()
@@ -671,7 +905,7 @@ fn what_nothing_says_the_source_of_goes_with_a_message_whose_answer_is_gone() {
     assert_eq!(counts(&found), (2, 2, false));
     let of_a_message = "boat shop is open";
     crate::said::hold(&main.config, &owner.key, &cell, of_a_message);
-    boat.starts_anew();
+    main.while_it_cant_let_go(|| boat.starts_anew());
     let said = Said::of(&owner.config, &owner.key).unwrap();
     // One that was never answered takes nothing with it.
     main.asks("Never mind.");
@@ -704,9 +938,12 @@ fn an_answer_that_cant_be_read_takes_what_may_be_held_of_it_along() {
     let (main, boat) = (Chat::main(&owner), Chat::side(&owner, "Boat"));
     boat.says(ASKS, &long_answer());
     assert_eq!(counts(&main.searches("kittiwake boat")), (1, 1, false));
-    for number in 0..8 {
-        boat.says(&format!("Sort letter {number}."), "Sorted.");
-    }
+    main.while_it_cant_let_go(|| {
+        for number in 0..8 {
+            boat.says(&format!("Sort letter {number}."), "Sorted.");
+        }
+    });
+    assert!(keeps(&main).0);
     goes_from(&owner, &boat, Goes::TheMessage).unwrap();
     assert!(!keeps(&main).0);
 
@@ -742,7 +979,7 @@ fn a_message_being_answered_takes_nothing_held_along() {
         main.says(&format!("Sort letter {number}."), "Sorted.");
     }
     assert_eq!(main.searches("kittiwake boat").answered.len(), 1);
-    boat.starts_anew();
+    main.while_it_cant_let_go(|| boat.starts_anew());
     let forget = "Forget the boat.";
     main.asks(forget);
     let run = "run-0123456789abcdef0123456789abcdef";
@@ -767,7 +1004,7 @@ fn a_note_left_by_another_run_isnt_of_the_one_at_work() {
         main.says(&format!("Sort letter {number}."), "Sorted.");
     }
     assert_eq!(main.searches("kittiwake boat").answered.len(), 1);
-    boat.starts_anew();
+    main.while_it_cant_let_go(|| boat.starts_anew());
     let forget = "Forget the boat.";
     main.asks(forget);
     let note = |run: &str, said: &str| crate::in_flight::Note::new(run, said, 100);
