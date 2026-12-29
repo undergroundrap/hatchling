@@ -282,6 +282,12 @@ test('closed while Hatchling is still answering, nothing is asked and nothing is
         nothing(late);
     }
 });
+test('a save made only in part after the yes says that some may have been added, too', async () => {
+    const made = opened({ answers: [would(2), { kind: 'changed_since', text: '', version: 'v2' }] });
+    await made.give('Has a cat.\nLikes tea.');
+    assert.deepEqual(made.toasts, [['The save didn’t finish, and some memories may have been added. Look at the Memory page before you try again.', true]]);
+    assert.deepEqual([made.reads, made.dialog.closed], [['opened'], false]);
+});
 test('a save that fails after the yes may have added some: it says so, and reads the memories again', async () => {
     const made = opened({ answers: [would(1), { kind: 'failed', message: 'Hatchling couldn’t change your memory.' }] });
     await made.give('Has a cat.');

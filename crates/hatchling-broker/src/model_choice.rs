@@ -228,10 +228,13 @@ struct Unread;
 /// isn't there.
 type Held = std::io::Result<Option<Vec<u8>>>;
 
-/// What `file` in `owner_dir` holds, up to a byte past `max`.
+/// What `file` in `owner_dir` holds, up to a byte past `max`. A link, or
+/// anything else that isn't a file itself, can't be read: a restore reads it
+/// as root.
 fn held(owner_dir: &Path, file: &str, max: u64) -> Held {
-    let file = match std::fs::File::open(owner_dir.join(file)) {
-        Ok(file) => file,
+    let file = match hatchling_sys::open_regular_itself(&owner_dir.join(file)) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Err(std::io::Error::other("it isn't a file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -559,6 +562,21 @@ pub fn charged(endpoint: Option<&str>, model: Option<&str>) -> bool {
         .is_some_and(|provider| !model.is_some_and(|model| crate::prices::is_free(provider, model)))
 }
 
+/// Whether calls are [`charged`] for with the choice of model and server kept
+/// in `owner_dir`, `scheduler`'s own or one a restore has staged.
+pub(crate) fn charges(scheduler: &SchedulerConfig, owner_dir: &Path) -> bool {
+    let owner_dir = scheduler.enabled().then_some(owner_dir);
+    let (first, others) = (
+        scheduler.model_endpoint.as_deref(),
+        &scheduler.other_models[..],
+    );
+    let model = named(owner_dir, first, scheduler.model_name.as_deref(), others);
+    charged(
+        endpoint(owner_dir, first, others).as_deref(),
+        model.as_deref(),
+    )
+}
+
 /// Before the owner goes from the model in use to `model` at `endpoint`:
 /// whether the default spend limit was set, as one costs nothing, the
 /// other is charged for and no limit was there (#1465).
@@ -574,9 +592,8 @@ fn limited(
     model: Option<&str>,
 ) -> Result<bool, NotSet> {
     use crate::model_switch::Defaulted;
-    let now = server(scheduler);
     if scheduler.usage.as_os_str().is_empty()
-        || charged(now.endpoint.as_deref(), now.name.as_deref())
+        || charges(scheduler, &scheduler.owner_dir())
         || !charged(endpoint, model)
     {
         return Ok(false);

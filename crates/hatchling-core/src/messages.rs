@@ -371,6 +371,10 @@ pub struct SaidFound {
     /// they pasted or quoted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pasted: Vec<SaidHit>,
+    /// What the agent answered to some of those, where they were sent in
+    /// another chat (v47, #1494): never the owner's word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<SaidAnswer>,
     /// How many are kept that weren't searched: they went to another model
     /// server than the run's, and the owner hasn't allowed it them.
     #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
@@ -430,6 +434,28 @@ impl fmt::Debug for SaidHit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SaidHit")
             .field("id", &self.id)
+            .field("bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A piece of what the agent answered to one of the owner's earlier messages
+/// (#1494).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SaidAnswer {
+    /// The message's id, one of those given with it.
+    pub to: String,
+    /// The piece: data, and no words of the owner's.
+    pub text: String,
+}
+
+impl fmt::Debug for SaidAnswer {
+    /// Which it is, never what it says.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaidAnswer")
+            .field("to", &self.to)
             .field("bytes", &self.text.len())
             .finish_non_exhaustive()
     }
@@ -6268,6 +6294,36 @@ mod room_tests {
             assert_eq!(serde_json::to_string(&result).unwrap(), json);
             assert_eq!(serde_json::from_str::<MemoryResult>(json).unwrap(), result);
         }
+    }
+
+    /// v47 (#1494): what was answered to a message is a field of its own, and
+    /// isn't there when there's none.
+    #[test]
+    fn what_was_answered_to_a_message_travels_apart() {
+        let found = |answered: &[&str]| SaidFound {
+            answered: answered
+                .iter()
+                .map(|text| SaidAnswer {
+                    to: String::from("said/7"),
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+            ..SaidFound::default()
+        };
+        let without = serde_json::to_string(&found(&[])).unwrap();
+        assert!(!without.contains("answered"));
+        let one = serde_json::to_value(found(&["Tea."])).unwrap();
+        assert_eq!(
+            one.get("answered"),
+            Some(&serde_json::json!([{"to": "said/7", "text": "Tea."}]))
+        );
+        assert_eq!(
+            serde_json::from_value::<SaidFound>(one).unwrap(),
+            found(&["Tea."])
+        );
+        let shown = format!("{:?}", found(&["Tea."]));
+        assert!(!shown.contains("Tea"));
+        assert!(shown.contains(r#"SaidAnswer { to: "said/7", bytes: 4, .. }"#));
     }
 
     /// v47 (WO-079): a chat may name a script with the work it proposes. One

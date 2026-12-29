@@ -34,6 +34,7 @@ use hatchling_core::ui::{
 use hatchling_vault::{OpensStores, SealedVault, Store};
 use serde::{Deserialize, Serialize};
 
+use crate::error::damaged_at;
 use crate::run_trace::{Bodies, Call, Recorder, WHOLE_EVERY};
 use crate::sealed_blobs;
 
@@ -498,8 +499,12 @@ impl<'k> TraceStore<'k> {
 
     fn index(vault: &SealedVault<'_>) -> Result<Index, String> {
         match sealed_blobs::read(vault, &index_key()) {
-            Ok(Some(bytes)) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("the trace store's index doesn't read: {error}")),
+            Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|error| {
+                format!(
+                    "the trace store's index doesn't read: {}",
+                    damaged_at(&error)
+                )
+            }),
             Ok(None) => Ok(Index::default()),
             Err(error) => Err(failed("read its index", &error)),
         }
@@ -694,7 +699,7 @@ impl<'k> TraceStore<'k> {
         match sealed_blobs::read(&vault, &head_key(run)) {
             Ok(Some(bytes)) => serde_json::from_slice(&bytes)
                 .map(Some)
-                .map_err(|error| format!("a trace's head doesn't read: {error}")),
+                .map_err(|error| format!("a trace's head doesn't read: {}", damaged_at(&error))),
             Ok(None) => Ok(None),
             Err(error) => Err(failed("read a head", &error)),
         }

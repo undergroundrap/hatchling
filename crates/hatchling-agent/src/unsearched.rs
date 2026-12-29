@@ -2,8 +2,8 @@
 //! that never searched for it.
 //!
 //! A run is given an index of the owner's memory and what best matches the
-//! request. What they said in passing, in this chat or another, isn't in it:
-//! `memory_search` finds that, and its description says to search before
+//! request. What they said in passing, in this chat or another, isn't in it,
+//! nor what the agent answered in another: `memory_search` finds that, and its description says to search before
 //! saying it isn't known. Small models answer "I don't have any record of
 //! that" all the same, of something the owner told them that morning. So code
 //! reads the answer for it, and when nothing was searched in the run, the
@@ -15,7 +15,7 @@
 
 /// What the model is told when its answer says it has no record of something
 /// and it hasn't searched.
-pub const SEARCH_FIRST: &str = "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. It says you don't know something, or have no record of it, but you haven't searched in this turn: what you were given is only part of what they told you. Call memory_search now, with a name or a word of what it's about: it also finds messages they wrote earlier. Then give your whole answer again, with what the search gives. If it gives nothing on it, or it's nothing they could have told you, give the same answer again, whole. Give only the answer, and don't mention this check.";
+pub const SEARCH_FIRST: &str = "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. It says you don't know something, or have no record of it, but you haven't searched in this turn: what you were given is only part of what they told you. Call memory_search now, with a name or a word of what it's about: it also finds messages they wrote earlier, and what you answered to one in another chat. Then give your whole answer again, with what the search gives. If it gives nothing on it, or it's nothing they could have told you, give the same answer again, whole. Give only the answer, and don't mention this check.";
 
 /// Words that say the agent has nothing on something. Matched in lower case,
 /// once [`plain`] has made the ways of saying "not" one.

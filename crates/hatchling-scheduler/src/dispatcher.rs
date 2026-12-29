@@ -162,14 +162,15 @@ impl Past {
 pub enum TaskBy {
     /// The owner's: they wrote it, or approved it as it is.
     Owner,
-    /// Another's, or not known whose: it may be a run's.
+    /// Another's, or not known whose: it may be a run's. So is one they
+    /// approved that a run proposed after it had read from outside.
     Another,
 }
 
 impl TaskBy {
     /// Whose the task of a fire of `schedule` is, if it's one of a schedule.
     fn of(schedule: Option<&Schedule>) -> Self {
-        if schedule.is_some_and(|schedule| schedule.task_shown) {
+        if schedule.is_some_and(|schedule| schedule.task_shown && !schedule.from_outside) {
             Self::Owner
         } else {
             Self::Another
@@ -622,6 +623,23 @@ pub trait Delivery {
         // Only a chat's answer is said to have run out of steps: what a
         // scheduled run was asked is the schedule's, kept already.
         self.deliver_answer(channel, text, run, false)
+    }
+
+    /// Delivers what a script on a schedule printed (WO-079), as
+    /// [`deliver_scheduled`](Self::deliver_scheduled) does an agent's answer:
+    /// it's the owner's to read, and no run is given it. A delivery that gives
+    /// runs what it delivered has to tell the two apart itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver`](Self::deliver).
+    fn deliver_printed(
+        &self,
+        channel: &str,
+        text: &str,
+        asked_in: Option<&AskedIn>,
+    ) -> Result<bool, String> {
+        self.deliver_scheduled(channel, text, None, asked_in)
     }
 
     /// Delivers a run's answer as [`deliver_answer`](Self::deliver_answer)
@@ -2579,13 +2597,13 @@ fn nothing_said(outcome: &Outcome, script: bool) -> bool {
     matches!(outcome, Outcome::Output { text, .. } if script && text.is_empty())
 }
 
-/// What becomes of `outcome`: `None` once delivered on `channel`, where it was
-/// `asked_in`, or the record to park it under. A failure is always kept, and
+/// What becomes of `outcome`, a script's if `is_printed`: `None` once delivered
+/// on `channel`, where it was `asked_in`, or the record to park it under. A failure is always kept, and
 /// [`tell_failed`] tells the person of it: one that isn't told of, as they know of it already
 /// ([`Telling::Known`]), isn't kept either, and never comes here.
 fn undelivered<S, L, D: Delivery>(
     outcome: &Outcome,
-    (channel, asked_in): (&str, Option<&AskedIn>),
+    (channel, asked_in, is_printed): (&str, Option<&AskedIn>, bool),
     services: &Services<'_, S, L, D>,
     parked: &impl Fn(&str, String) -> Parked,
 ) -> Option<Parked> {
@@ -2601,7 +2619,8 @@ fn undelivered<S, L, D: Delivery>(
                 channel: channel.to_owned(),
             };
             if services.held.contains(&send) {
-                deliver_with_retry(services.delivery, (channel, asked_in), text, run.as_deref())
+                let to = (channel, asked_in, is_printed);
+                deliver_with_retry(services.delivery, to, text, run.as_deref())
                     .err()
                     .map(|error| {
                         let text = under_its_chat(asked_in, text);
@@ -2649,7 +2668,7 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
     }
     match undelivered(
         outcome,
-        (&active.channel, active.asked_in.as_ref()),
+        (&active.channel, active.asked_in.as_ref(), active.script),
         services,
         &parked,
     ) {
@@ -2676,20 +2695,26 @@ fn authenticated(event: &HookSource, channels: &BTreeSet<String>) -> bool {
 }
 
 /// Delivers `text`, the output of the run in cell `run` when it ran in
-/// one, retrying once after a logged failure.
+/// one, or what a script printed if `is_printed`, retrying once after a logged
+/// failure.
 fn deliver_with_retry<D: Delivery>(
     delivery: &D,
-    (channel, asked_in): (&str, Option<&AskedIn>),
+    (channel, asked_in, is_printed): (&str, Option<&AskedIn>, bool),
     text: &str,
     run: Option<&str>,
 ) -> Result<(), String> {
-    match delivery.deliver_scheduled(channel, text, run, asked_in) {
+    let deliver = || {
+        if is_printed {
+            delivery.deliver_printed(channel, text, asked_in)
+        } else {
+            delivery.deliver_scheduled(channel, text, run, asked_in)
+        }
+    };
+    match deliver() {
         Ok(_) => Ok(()),
         Err(first) => {
             tracing::warn!(channel, error = %first, "scheduled delivery failed; retrying once");
-            delivery
-                .deliver_scheduled(channel, text, run, asked_in)
-                .map(|_| ())
+            deliver().map(|_| ())
         }
     }
 }
@@ -3443,18 +3468,18 @@ mod tests {
             run: None,
         };
         assert_eq!(
-            undelivered(&failed, ("local", None), &services, &park).map(|p| p.reason),
+            undelivered(&failed, ("local", None, false), &services, &park).map(|p| p.reason),
             Some(String::from("the run failed"))
         );
         assert_eq!(
-            undelivered(&unstarted, ("local", None), &services, &park).map(|p| p.reason),
+            undelivered(&unstarted, ("local", None, false), &services, &park).map(|p| p.reason),
             Some(String::from("the run did not start"))
         );
         assert_eq!(
-            undelivered(&output, ("local", None), &services, &park),
+            undelivered(&output, ("local", None, false), &services, &park),
             None
         );
-        assert!(undelivered(&output, ("elsewhere", None), &services, &park).is_some());
+        assert!(undelivered(&output, ("elsewhere", None, false), &services, &park).is_some());
         // deliver_now: no record to wait in: delivered at once.
         let active = Active::<Done> {
             run: None,
@@ -4105,7 +4130,7 @@ mod tests {
         }
         let flaky = Flaky(RefCell::new(Vec::new()));
         assert_eq!(
-            deliver_with_retry(&flaky, ("local", None), "hi", Some("run-1")),
+            deliver_with_retry(&flaky, ("local", None, false), "hi", Some("run-1")),
             Ok(())
         );
         assert_eq!(

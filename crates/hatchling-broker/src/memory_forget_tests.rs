@@ -237,6 +237,94 @@ fn a_separate_chat_keeps_and_forgets_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A yes that isn't acted on yet goes before the memory it says does, so none
+/// can be kept in between: it has gone when the removal fails, whether they
+/// forget on the Memory page, at their word in the chat, or in the document.
+#[test]
+fn a_yes_goes_before_the_memory_it_says() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let mut left = Vec::new();
+    for way in 0..3 {
+        let (config, dir, _bus) = broker(&format!("yes-first-{way}"), "Please forget that.");
+        let key = crate::held_keys::published().unwrap();
+        let id = format!("user/{}", keep(&config, key, PARKING));
+        let read = crate::memory_keep::handle_kept_op(&config, &KeptOp::Document);
+        let KeptResult::Document { text, version } = read else {
+            unreachable!("{read:?}");
+        };
+        let without: Vec<&str> = text.lines().filter(|line| !line.contains("B14")).collect();
+        let (principal, store) = store_of(&config);
+        let item = kept(&config).remove(0);
+        board(&config).yeses.given("a-yes", None, PARKING);
+        fail_from(Step::Remove, 0, 100);
+        let forgot = match way {
+            0 => {
+                let op = KeptOp::Forget { id };
+                crate::memory_loop_report::handle(&config, key, &op) != KeptResult::Failed
+            }
+            1 => {
+                let (held, at) = ((&store, &principal), (now_secs(), None));
+                forget_with_messages(&config, Some(key), held, &item, at, (&[], &Finds::All))
+                    .is_ok()
+            }
+            _ => {
+                let without = without.join("\n");
+                let saved = crate::memory_document::save(&config, key, &without, &version, true);
+                matches!(saved, KeptResult::Saved { .. })
+            }
+        };
+        assert!(fail_no_more() && !forgot, "{way}: nothing failed");
+        assert_eq!(words(&config), [PARKING], "{way}");
+        left.push(board(&config).yeses.stands("a-yes", PARKING));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert_eq!(left, [false; 3]);
+}
+
+/// Forgetting what a separate chat has for itself takes out the yes for that
+/// chat's memory and no other, and forgetting it of the shared one takes out
+/// that one's (WO-082), on the Memory page or by a run.
+#[test]
+fn a_yes_goes_only_with_the_memory_its_for() {
+    let (mut config, dir, _bus) = broker("yes-whose", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
+    let key = crate::held_keys::published().unwrap();
+    let (one, two) = (apart(&config, 1), apart(&config, 2));
+    let places = [&config, &one, &two];
+    for (at, place) in places.into_iter().enumerate() {
+        for (by_a_run, words) in [(false, PARKING), (true, CAT)] {
+            let id = keep(place, key, words);
+            for (of, place) in places.into_iter().enumerate() {
+                let own = place.memory.own.as_ref();
+                board(&config).yeses.given(&format!("yes-{of}"), own, words);
+            }
+            if by_a_run {
+                let (principal, store) = store_of(place);
+                let (held, since) = ((&store, &principal), (now_secs(), None));
+                let item = kept(place).remove(0);
+                let of = (&[][..], &Finds::All);
+                let forgot = forget_with_messages(place, Some(key), held, &item, since, of);
+                assert_eq!(forgot.unwrap().0, Forgot::Done);
+            } else {
+                let own = place.memory.own.as_ref();
+                let whose = own.map_or("user", |own| own.chat.as_str());
+                let op = KeptOp::Forget {
+                    id: format!("{whose}/{id}"),
+                };
+                let forgot = crate::memory_loop_report::handle(&config, key, &op);
+                assert!(matches!(forgot, KeptResult::Forgotten { .. }), "{forgot:?}");
+            }
+            for of in 0..places.len() {
+                let id = format!("yes-{of}");
+                let stands = board(&config).yeses.stands(&id, words);
+                assert_eq!(stands, of != at, "{at}, {by_a_run}: {of}");
+                board(&config).yeses.over(&id);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What the owner forgets of a separate chat's own memory, from its menu, isn't
 /// a mark that they put the shared one right (WO-082), which the night reads
 /// by. That a separate chat has kept something already is said as of there.
@@ -1265,6 +1353,7 @@ fn asked_for_with_a_forget_of_the_agents_it_waits() {
     assert!(removed.unwrap());
     let cell = "run-asked-for-forget";
     let given = crate::conversation_taint::Given {
+        in_call: false,
         tainted: true,
         files: false,
         told: false,
@@ -1757,6 +1846,8 @@ fn each_wait_is_told_and_logged_in_its_own_words() {
         Waits::Pasted,
         Waits::Unnamed,
         Waits::Quoted,
+        Waits::Heard,
+        Waits::MaybeHeard,
     ];
     for waits in all {
         assert!(
@@ -2547,8 +2638,16 @@ fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
     // The chat was there when the run asked, and is gone as it's queued.
     let proposal = crate::memory_proposal::check(&bike, now_secs()).unwrap();
     let heard = crate::memory_keep::Heard::Outside;
-    let asked =
-        crate::memory_keep::wait_for_review(&config, &key, &proposal, &from, heard, true).unwrap();
+    let heard = (heard, None, false);
+    let asked = crate::memory_keep::wait_for_review_said(
+        (&config, &key),
+        &proposal,
+        &from,
+        heard,
+        true,
+        &|| None,
+    )
+    .unwrap();
     nothing_came_of_it(&asked);
     let item = kept(&config).remove(0);
     let id = item.id.to_string();
@@ -2558,6 +2657,7 @@ fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
         target: &id,
         change: &item.content,
         asks: "forget it",
+        why: Waits::Outside.told(),
     };
     let of = Asked {
         id: id.clone(),

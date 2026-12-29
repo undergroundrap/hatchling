@@ -198,6 +198,7 @@ pub mod memory_told;
 pub mod memory_turned;
 pub mod memory_usage;
 pub mod memory_wish;
+pub mod memory_yes;
 pub mod metered;
 pub mod model_add;
 pub mod model_choice;
@@ -258,7 +259,9 @@ mod room_ops;
 )]
 mod room_session;
 pub mod said;
+pub mod said_answers;
 pub mod said_finds;
+pub mod said_given;
 pub mod said_ops;
 pub mod said_rank;
 pub mod said_search;

@@ -669,6 +669,57 @@ fn loop_asks_the_broker_to_write_and_edit_its_files() {
     }
 }
 
+/// A run the broker started, told its tool groups, is offered none of the
+/// subagents' tools: a call to one is no tool's, and never asked of the
+/// broker. An agent started by hand is offered them (#1556).
+#[test]
+fn a_run_the_broker_started_is_offered_no_subagents() {
+    let every: std::collections::BTreeSet<_> = ToolGroup::ALL.into_iter().collect();
+    for (groups, offered) in [
+        (None, true),
+        (Some(std::collections::BTreeSet::new()), false),
+        (Some(every), false),
+    ] {
+        for (tool, arguments) in [
+            ("spawn_subagent", json!({ "task": "look", "budget": 0 })),
+            ("subagent_result", json!({ "child": "none" })),
+            (
+                "kill_subagent",
+                json!({ "child": "none", "reason": "done" }),
+            ),
+        ] {
+            let broker = FixtureBroker::spawn("loop-subagent", BrokerBehavior::Real).unwrap();
+            let cell = ready_cell_offering(&broker, groups.clone()).unwrap();
+            let model = FakeModel::new(vec![
+                ModelAction::ToolCalls(vec![ToolCall {
+                    name: String::from(tool),
+                    arguments,
+                }]),
+                ModelAction::Text(String::from("done")),
+            ]);
+            let result = cell.run_loop(
+                hatchling_agent::PromptKind::Chat,
+                &model,
+                String::from("have somebody look"),
+                LoopBudget { max_steps: 5 },
+            );
+            assert_eq!(result.unwrap().answer, "done");
+            let seen = model.seen_histories();
+            let turn2 = seen.get(1).expect("model should have a second turn");
+            let results = tool_results(turn2, 2).expect("expected ToolUse at index 2");
+            let [ToolOutput::Err(told)] = results.as_slice() else {
+                unreachable!("no subagent is there, got {results:?}")
+            };
+            assert_eq!(!told.contains("unknown tool"), offered, "{tool}: {told}");
+            // Nor is any run told, in what it reads first, to hand work on.
+            let first = format!("{:?}", seen.first()).to_lowercase();
+            for word in ["to a subagent", "subagent_result", "kill_subagent", "spawn"] {
+                assert!(!first.contains(word), "told of {word}: {first}");
+            }
+        }
+    }
+}
+
 /// The model's `give_file` and `give_folder` reach the broker as Room
 /// ops, offered only where the broker says files may be given: with its
 /// computer and the `files` group. Where they aren't offered, a call to

@@ -395,6 +395,11 @@ fn an_unsound_store_enables_nothing() {
         .store(&name, &Secret::new(b"{not json".to_vec()).unwrap())
         .unwrap();
     assert!(store.enabled().is_err());
+    // Its error says where it's damaged, never what it holds.
+    let vault = store.vault().unwrap();
+    vault.store(&name, &crate::error::marked::record()).unwrap();
+    let error = Enablements::read(&vault).map(drop).unwrap_err();
+    crate::error::marked::is_unsaid_in(&error, "the skills enabled are corrupt");
     // A name at the bound is sound.
     Enablements::write(
         &store.vault().unwrap(),

@@ -170,6 +170,27 @@ fn a_run_is_kept_whole_and_read_back() {
     assert_eq!(traces.bodies("run-z@1", 0).unwrap(), None);
 }
 
+/// A damaged entry's error says which and where, never what it holds.
+#[test]
+fn a_damaged_traces_error_says_nothing_it_holds() {
+    use crate::error::marked;
+    let (config, _scratch, key) = store("damaged-unsaid");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let calls = recorded(&[("ask", Some("answer"))], 1000);
+    traces.keep("run-a", None, 1000, calls, 1001).unwrap();
+    let run = run_name("run-a", 1000);
+    let vault = traces.vault().unwrap();
+    let spoil = |key: &str| {
+        sealed_blobs::write(&vault, key, marked::record().as_bytes()).unwrap();
+    };
+    spoil(&head_key(&run));
+    let error = traces.head(&run).map(drop).unwrap_err();
+    marked::is_unsaid_in(&error, "a trace's head doesn't read");
+    spoil(&index_key());
+    let error = traces.list().map(drop).unwrap_err();
+    marked::is_unsaid_in(&error, "the trace store's index doesn't read");
+}
+
 /// What's kept is sealed: a phrase from a request isn't in any file under
 /// the store's root.
 #[test]

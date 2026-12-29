@@ -170,11 +170,12 @@ test('a try of the memory loop that came to nothing is said: when, why and when 
     assert.equal(says({ at, why: 'unfinished', again: 'after_last_chat' }), 'The last try came to nothing, 2 hours ago: it ended without handing anything back. It’s tried again an hour after your last chat.');
     assert.equal(says({ at, why: 'key_refused', again: 'soon' }), 'The last try came to nothing, 2 hours ago: the model’s provider refused Hatchling’s key. It’s tried again as soon as it can be.');
     const why = word => says({ at, why: word }).replace('The last try came to nothing, 2 hours ago: ', '');
-    assert.deepEqual(['refused', 'unreadable', 'not_started', 'not_kept', 'too_small', 'calls_used_up', 'interrupted'].map(why), [
+    assert.deepEqual(['refused', 'unreadable', 'not_started', 'not_kept', 'unchecked', 'too_small', 'calls_used_up', 'interrupted'].map(why), [
         'what came of it didn’t pass Hatchling’s checks, so none of it was used.',
         'Hatchling couldn’t read what it needed for it.',
         'it couldn’t be started.',
         'what it found couldn’t be kept.',
+        'Hatchling couldn’t check what it found for the secrets you’ve saved in it.',
         'the model in use then couldn’t take in enough at once for it.',
         'the model’s calls were used up.',
         'Hatchling was stopped in the middle of it.',
@@ -805,6 +806,8 @@ test('the MEMORY file is saved or previewed by the broker, and each answer is sa
         memory({ result: 'saved', kept: 1, changed: 0, forgotten: 0, text: after, version: 'v2' }),
         listed(kept('user/n', 'New.')),
         memory({ result: 'changed_since', text: after, version: 'v3' }),
+        listed(kept('user/n', 'New.')),
+        memory({ result: 'changed_since', text: after, version: 'v3' }),
         memory({ result: 'not_saved', bullet: 2, reason: 'why' }),
         memory({ result: 'failed' }),
         { kind: 'unsent', detail: 'Not connected.' },
@@ -818,7 +821,10 @@ test('the MEMORY file is saved or previewed by the broker, and each answer is sa
     assert.deepEqual(live.memoryDocument(), { kind: 'read', text: after, version: 'v2' });
     assert.ok(changes() > before);
     assert.deepEqual(await live.saveDocument('t', 'v2', true), { kind: 'changed_since', text: after, version: 'v3' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'list' } }, 'some of it may be saved, so what is kept is read again');
     assert.deepEqual(live.memoryDocument(), { kind: 'read', text: after, version: 'v3' });
+    await live.saveDocument('t', 'v2', false);
+    assert.equal(client.sent.at(-1).op.op, 'save_document', 'a look at what it would do reads nothing more');
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'not_saved', bullet: 2, reason: 'why' });
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Hatchling couldn’t change your memory. Its log says why.', answered: true });
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Not connected.' });

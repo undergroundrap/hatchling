@@ -186,6 +186,9 @@ MOVES = """() => {
     return { scale: halo.transform === 'none' ? 1 : new DOMMatrix(halo.transform).a, opacity: Number(halo.opacity), turns: turning.length };
 }"""
 
+# How thick the part of the ring is that's drawn for the owner. A browser may give a sum as calc(12px).
+THICK = "() => { const ring = document.querySelector('.call-ring'); return Number(/[\\d.]+/.exec(getComputedStyle(ring.querySelector(ring.dataset.timed === undefined ? '.call-ring-outer' : '.call-ring-done')).strokeWidth)[0]); }"
+
 class CallTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -350,12 +353,16 @@ class CallTests(unittest.TestCase):
         self.context.close()
         self.open('no-preference')
         self.page.evaluate("() => { window.__drawn = 0; new MutationObserver(all => { window.__drawn += all.length; }).observe(document.querySelector('#app'), { childList: true, subtree: true }); }")
-        for phase in ('listening', 'speaking'):
+        self.page.evaluate("() => { window.__call({ ready: { since: performance.now(), usual: 20000 } }); }")
+        for phase in ('getting_ready', 'listening', 'speaking'):
             self.told(phase=phase)
             self.drawn(12)
             self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0})
+            thin = self.page.evaluate(THICK)
             self.page.evaluate('() => { window.__level = 1; window.__drawn = 0; }')
             self.moves('now.scale > 1.15')
+            if phase != 'speaking':
+                self.assertGreater(self.page.evaluate(THICK), thin + 3, 'the ring grows as the owner is heard')
             self.assertEqual(self.page.evaluate('() => window.__drawn'), 0)
             self.page.evaluate('() => { window.__level = 0; }')
             self.moves('now.scale === 1 && now.opacity === 0 && now.turns === 0')
@@ -367,6 +374,28 @@ class CallTests(unittest.TestCase):
             self.page.evaluate('() => { window.__reads = 0; }')
             self.drawn(12)
             self.assertEqual(self.page.evaluate('() => window.__reads'), 0, quiet)
+
+    def test_a_light_goes_round_while_the_agent_thinks_and_the_call_says_for_how_long(self):
+        self.page.evaluate('''() => { const { state } = window.__app; state.threads.unshift({ ...state.threads[0], id: 'now', chatId: 'main', state: 'running', statusTitle: 'Thinking', startedAt: new Date(Date.now() - 65000).toISOString() }); }''')
+        self.told(phase='working')
+        self.assertRegex(self.page.locator('.call-doing').inner_text().strip(), r'^Thinking · 1 min \d+ s$')
+        self.assertEqual(self.page.locator('.call-words [role=status]').text_content(), 'Working on it. You can keep talking.')
+        comet = "() => { const seen = getComputedStyle(document.querySelector('.call-ring-comet')); return [seen.display, seen.stroke]; }"
+        self.assertEqual(self.page.evaluate(comet), ['inline', 'none'])
+        self.told(phase='listening')
+        self.assertEqual(self.page.evaluate(comet)[0], 'none')
+        self.assertEqual(self.page.locator('.call-doing').count(), 0)
+
+    def test_the_ring_fills_as_the_call_gets_ready(self):
+        full = "() => { const done = getComputedStyle(document.querySelector('.call-ring-done')); return done.display === 'none' ? null : parseFloat(done.strokeDasharray); }"
+        for gone, least, most in ((0, 0, 20), (10000, 50, 75), (60000, 114, 114)):
+            self.page.evaluate('gone => window.__call({ phase: "getting_ready", ready: { since: performance.now() - gone, usual: 20000 } })', gone)
+            filled = self.page.evaluate(full)
+            self.assertTrue(least <= filled <= most, (gone, filled))
+        self.page.evaluate('() => window.__call({ ready: { since: performance.now(), usual: null } })')
+        self.assertIsNone(self.page.evaluate(full), 'nobody knows how long it takes')
+        self.page.evaluate('() => window.__call({ phase: "listening", ready: { since: 0, usual: 20000 } })')
+        self.assertIsNone(self.page.evaluate(full), 'it is ready')
 
     def test_with_less_motion_the_ring_changes_and_nothing_moves(self):
         self.page.evaluate('() => { window.__level = 1; }')

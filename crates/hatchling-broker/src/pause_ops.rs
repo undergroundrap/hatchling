@@ -23,7 +23,7 @@ use crate::schedule_ops::{HeldFrom, SealedScheduleStore, read_json, write_json};
 use crate::{Error, SchedulerConfig};
 
 /// The pause's entry in the schedule store.
-const PAUSE: &str = "pause-state";
+pub(crate) const PAUSE: &str = "pause-state";
 
 /// One change to the pause at a time, within this broker.
 static UPDATE: Mutex<()> = Mutex::new(());
@@ -300,6 +300,65 @@ pub fn resume(
     crate::run_launcher::resume_runs(&scheduler.root);
     write_json(&vault, PAUSE, &Kept::default())?;
     Ok(missed)
+}
+
+/// Keeps the pause that `today`'s schedule store holds, on in the one a
+/// restore has `staged`, and what the owner is told: nothing when Hatchling
+/// isn't paused.
+///
+/// One that can't be read held everything back, so it comes back as the
+/// owner's, since `now`, as in [`pause`]; `today` is `None` when its store
+/// can't be opened. The backup's own stays when that's the owner's, or can't
+/// be read: it holds back as much.
+///
+/// # Errors
+///
+/// Returns [`Error`] when it can't be kept: then nothing is to be restored.
+pub(crate) fn stays_on(
+    today: Option<&SealedVault<'_>>,
+    staged: &std::path::Path,
+    key: &dyn OpensStores,
+    now: Timestamp,
+) -> Result<Option<&'static str>, Error> {
+    let kept = today.and_then(|vault| read_json::<Kept>(vault, PAUSE).ok());
+    let (on, told) = match kept {
+        Some(kept) => match kept.and_then(|kept| kept.paused) {
+            Some(on) => (on, "Hatchling was paused, and it still is."),
+            None => return Ok(None),
+        },
+        None => (
+            Pause {
+                since: u64::try_from(now.as_second()).unwrap_or(0),
+                by: PausedBy::Owner,
+                held_from: None,
+            },
+            "Whether Hatchling was paused couldn't be read, so it's paused: resume it when you're ready.",
+        ),
+    };
+    let vault = vault(staged, key)?;
+    let holds_as_much = read_json::<Kept>(&vault, PAUSE).map_or(true, |kept| {
+        kept.and_then(|kept| kept.paused)
+            .is_some_and(|then| then.by == PausedBy::Owner)
+    });
+    if !holds_as_much {
+        write_json(&vault, PAUSE, &Kept { paused: Some(on) })?;
+    }
+    Ok(Some(told))
+}
+
+/// What the owner is told of the pause the schedule store a restore has
+/// `staged` brings back, when today's has none: nothing when it has none
+/// either. One that can't be read holds everything back.
+pub(crate) fn comes_back(staged: &std::path::Path, key: &dyn OpensStores) -> Option<&'static str> {
+    let kept = vault(staged, key).map(|vault| read_json::<Kept>(&vault, PAUSE));
+    match kept {
+        Ok(Ok(kept)) => kept.and_then(|kept| kept.paused).map(|_| {
+            "Hatchling was paused when the backup was made, so it's paused again: resume it when you're ready."
+        }),
+        _ => Some(
+            "Whether Hatchling was paused when the backup was made couldn't be read, so it's paused: resume it when you're ready.",
+        ),
+    }
 }
 
 fn no_store() -> Error {

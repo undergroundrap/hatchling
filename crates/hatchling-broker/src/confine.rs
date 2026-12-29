@@ -65,6 +65,8 @@ fn readable(config: &Config, get: impl Fn(&str) -> Option<String>) -> Result<Vec
             .filter(|path| !path.as_os_str().is_empty())
             .cloned(),
     );
+    // A log an older broker left that couldn't be moved is still listed.
+    paths.extend(crate::covered::left_beside(config));
     let harnesses = Harnesses::parse(config, &get)?;
     paths.extend(harnesses.roots().map(Path::to_path_buf));
     // What a harness run reads again before it starts (WO-019).
@@ -180,6 +182,7 @@ mod tests {
             "/srv/h/memory",
             "/srv/h/schedules",
             "/srv/h/schedules.runs",
+            "/srv/h/schedules.owner",
             "/srv/h/schedules.activity",
             "/srv/h/schedules.activity.1",
             "/dev/null",
@@ -216,6 +219,13 @@ mod tests {
         std::fs::write(&pinned, b"stub harness").unwrap();
         let sha256 = hatchling_skill::CodeHash::of(b"stub harness").to_string();
         let mut config = crate::api_auth::tests::owner_config(None);
+        // A log that couldn't be moved from beside the grants.
+        config.web.grants = dir.0.join("sites");
+        config.web.records = dir.0.join("schedules.owner");
+        let left = dir.0.join("sites.covered");
+        assert!(!readable(&config, |_| None).unwrap().contains(&left));
+        std::fs::write(&left, b"").unwrap();
+        assert!(readable(&config, |_| None).unwrap().contains(&left));
         std::fs::create_dir_all(dir.0.join("workspace")).unwrap();
         config.artifacts.workspace = Some(dir.0.join("workspace"));
         let vars = std::collections::HashMap::from([

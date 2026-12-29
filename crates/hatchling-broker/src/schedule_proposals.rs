@@ -29,10 +29,13 @@ pub const CHANNEL: &str = "local";
 /// Puts `task`, to run as `timing` `value` says, which session task
 /// `asking` proposes, to the owner, from a session configured by
 /// `config`: what the agent is told.
+///
+/// Its card says what the run had read from
+/// outside `before` it asked, when it had.
 #[must_use]
 pub fn propose(
     (config, key): (&Config, &dyn OpensStores),
-    asking: &str,
+    (asking, before): (&str, Option<&str>),
     timing: &str,
     value: &str,
     task: &str,
@@ -43,7 +46,7 @@ pub fn propose(
     let reads = crate::chat_picks::shown(config, key);
     propose_at(
         config,
-        (asking, reads.as_deref()),
+        (asking, before, reads.as_deref()),
         (timing, value),
         task,
         Timestamp::now(),
@@ -75,10 +78,11 @@ fn note_how_it_comes_back((config, key): (&Config, &dyn OpensStores), asking: &s
 }
 
 /// [`propose`], at `now` on the clock of the time zone `zone`: the chat of
-/// `asking` can read `reads` of others, as its card says.
+/// `asking` can read `reads` of others, and its run had read from outside
+/// `before`, as its card says.
 fn propose_at(
     config: &Config,
-    (asking, reads): (&str, Option<&str>),
+    (asking, before, reads): (&str, Option<&str>, Option<&str>),
     (timing, value): (&str, &str),
     task: &str,
     now: Timestamp,
@@ -108,7 +112,7 @@ fn propose_at(
         Err(reason) => return unasked(&reason),
     };
     let now = now.as_second();
-    let given = (apart, reads);
+    let given = (apart, before, reads);
     let put = board(config).propose_schedule((&when, &words), task, &grants, asking, given, now);
     told(put, words)
 }
@@ -286,10 +290,15 @@ pub(crate) fn create_asked(
         task,
         grants,
         script,
+        from_outside,
         by: _,
     } = asked;
     script.as_ref().map_or_else(
-        || create((config, key), when, task, grants, asked_in, now),
+        || {
+            let mut noted = config.clone();
+            noted.scheduler.asked_from_outside = *from_outside;
+            create((&noted, key), when, task, grants, asked_in, now)
+        },
         |script| {
             let of = (task.as_str(), asked_in);
             let created = crate::schedule_ops::script::create((config, key), when, of, script, now);
@@ -444,7 +453,7 @@ mod tests {
         task: &str,
     ) -> ScheduleResult {
         let key = MasterKey::generate().unwrap();
-        super::propose((config, &key), asking, timing, value, task)
+        super::propose((config, &key), (asking, None), timing, value, task)
     }
 
     fn config(name: &str, grants: &[&str]) -> (Config, std::path::PathBuf) {
@@ -572,7 +581,7 @@ mod tests {
         let ask = |timing: &str, value: &str| {
             propose_at(
                 &config,
-                ("task-1", None),
+                ("task-1", None, None),
                 (timing, value),
                 "Water the plants.",
                 noon(),
@@ -639,7 +648,7 @@ mod tests {
         for (task, reads) in [("task-1", None), ("task-2", Some(taxes))] {
             let what = format!("Water the plants, says {task}.");
             let every = ("every", "15m");
-            let put = propose_at(&config, (task, reads), every, &what, noon(), "UTC");
+            let put = propose_at(&config, (task, None, reads), every, &what, noon(), "UTC");
             assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
             let UiEventBody::Confirmation(card) = bus.after(None).pop().unwrap().body else {
                 unreachable!("no card")
@@ -651,6 +660,53 @@ mod tests {
             let wanted: Vec<_> = reads.map(|reads| (broker, reads)).into_iter().collect();
             assert_eq!(says, wanted);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The card of what a run asks to have done later says what it had read from
+    /// outside before, and the yes is bound to that. Approved, the schedule is
+    /// kept as one whose task may hold words from there. One that had read
+    /// nothing has no such line, and is the owner's as it is.
+    #[test]
+    fn its_card_says_what_the_run_had_read_and_its_schedule_keeps_that() {
+        use hatchling_scheduler::Store as _;
+        let (mut config, dir) = config("before", &["localhost:11434"]);
+        config.scheduler.root = dir.join("schedules");
+        config.memory.root = dir.join("memory");
+        config.memory.grants = Vec::new();
+        let key = MasterKey::generate().unwrap();
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        let board = &board(&config);
+        board.attach(std::sync::Arc::clone(&bus));
+        let page = "it had read from outside: a page of a.example.";
+        let mut digests = Vec::new();
+        for (task, before) in [("task-1", None), ("task-2", Some(page))] {
+            let every = ("every", "15m");
+            let what = "Water the plants.";
+            let put = propose_at(&config, (task, before, None), every, what, noon(), "UTC");
+            assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
+            let UiEventBody::Confirmation(card) = bus.after(None).pop().unwrap().body else {
+                unreachable!("no card")
+            };
+            let mut fields = card.fields.iter();
+            let says = fields.find(|field| field.label == "Before it asked");
+            let says = says.map(|field| (field.source, &*field.value));
+            assert_eq!(says, before.map(|before| (FieldSource::Broker, before)));
+            let pending = crate::approvals::State::Pending;
+            let id = board.approvals().find_run(task, pending, |_| true).unwrap();
+            let request = board.approvals().get(&id).unwrap();
+            digests.push(request.digest.clone());
+            let crate::approval_board::Approved::Schedule(asked) = request.run() else {
+                unreachable!("something else is asked")
+            };
+            create_asked((&config, &key), asked, None, noon()).unwrap();
+        }
+        assert_ne!(digests.first(), digests.last(), "a yes to one is to both");
+        let stored = SealedScheduleStore::new(&config.scheduler.root, &key);
+        let mut kept = stored.load().unwrap();
+        kept.sort_by_key(|schedule| schedule.from_outside);
+        let marks = kept.iter().map(|it| (it.task_shown, it.from_outside));
+        assert_eq!(marks.collect::<Vec<_>>(), [(true, false), (true, true)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -678,7 +734,7 @@ mod tests {
         };
         let apart = separate(&config);
         let asked = |config: &Config, task: &str, what: &str| -> (Vec<ScheduleGrant>, bool) {
-            let from = (task, None);
+            let from = (task, None, None);
             let put = propose_at(config, from, ("every", "15m"), what, noon(), "UTC");
             assert!(matches!(put, ScheduleResult::Proposed { .. }), "{put:?}");
             let of = |run: &crate::approval_board::Approved| {

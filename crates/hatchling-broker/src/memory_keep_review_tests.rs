@@ -15,6 +15,7 @@ use super::{Heard, ProposedIn, RECALL_TAG, SUPERSEDED_TAG, propose_heard, propos
 use crate::Config;
 use crate::approval_board::board;
 use crate::config::{MemoryAction, MemoryGrant};
+use crate::held_check::HeldHit;
 use crate::memory_mode::Mode;
 use crate::memory_proposal::Asked;
 
@@ -1294,7 +1295,16 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
     crate::conversation_taint::began(cell, false, false);
     let padded = Asked::about_owner("The owner's parking spot is F11. They said so on 2026-12-10.");
     let propose = |asked: &Asked<'_>| {
-        super::propose_asked(&config, Some(&key), "task-a", cell, true, asked, in_chat())
+        let tree = HeldHit::default();
+        super::propose_asked(
+            &config,
+            Some(&key),
+            "task-a",
+            (cell, &tree),
+            true,
+            asked,
+            in_chat(),
+        )
     };
     let first = propose(&padded);
     let reason = if let MemoryResult::Unasked { reason } = &first {
@@ -1324,7 +1334,7 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
             &config,
             Some(&key),
             "task-a",
-            cell,
+            (cell, &HeldHit::default()),
             false,
             &Asked::about_owner("The owner's locker is G7. Source: the owner."),
             in_background(),
@@ -1342,7 +1352,7 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
             &config,
             Some(&key),
             "task-a",
-            pasted,
+            (pasted, &HeldHit::default()),
             true,
             asked,
             in_chat(),
@@ -1385,7 +1395,7 @@ fn unsaid_words_are_named_only_where_the_memory_would_wait() {
             config,
             Some(&key),
             "task-a",
-            cell,
+            (cell, &HeldHit::default()),
             true,
             &Asked::about_owner(content),
             in_chat(),
@@ -1560,9 +1570,22 @@ fn correct_in_chat(
     chat: bool,
 ) -> MemoryResult {
     let from = if chat { in_chat() } else { in_background() };
-    let first = super::propose_asked(config, Some(key), "task-c", cell, chat, asked, from.clone());
+    let tree = HeldHit::default();
+    let propose = || {
+        let from = from.clone();
+        super::propose_asked(
+            config,
+            Some(key),
+            "task-c",
+            (cell, &tree),
+            chat,
+            asked,
+            from,
+        )
+    };
+    let first = propose();
     if matches!(first, MemoryResult::Unasked { .. }) {
-        super::propose_asked(config, Some(key), "task-c", cell, chat, asked, from)
+        propose()
     } else {
         first
     }

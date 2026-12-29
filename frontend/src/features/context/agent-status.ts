@@ -4,6 +4,7 @@ import type { AppState, DeepReadonly, IconName } from '../../protocol/models.js'
 import type { PauseView } from '../../session/setup.js';
 import type { AppContext } from '../../app/context.js';
 import { pauseOf } from '../../app/pause-note.js';
+import { runIn } from '../chat/side-chats.js';
 export interface AgentStatus {
     label: string;
     detail: string;
@@ -22,7 +23,9 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
         return { label: 'Waiting for approval', detail: approval.description, kind: 'waiting', icon: 'shield', threadId: approval.threadId };
     // What only waits for another chat's run isn't what the agent does.
     const running = state.threads.filter((thread) => thread.state === 'running');
-    const active = running.find((thread) => !isWaiting(thread.chatId ?? '')) ?? running[0];
+    const first = running.find((thread) => !isWaiting(thread.chatId ?? '')) ?? running[0];
+    // On a real install a chat's messages are worked on one after the other, the oldest first.
+    const active = state.mode === 'live' && first?.chatId !== undefined ? runIn(state.threads, first.chatId) : first;
     if (state.turn === 'interrupted')
         return { label: 'Work is paused', detail: 'Resume the saved activity when ready.', kind: 'paused', icon: 'pause', threadId: state.threads.find((thread) => thread.state === 'interrupted')?.id ?? null };
     if (state.turn === 'stalled')

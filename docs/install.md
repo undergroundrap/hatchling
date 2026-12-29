@@ -160,7 +160,7 @@ With systemd 254 or later, the broker gets a cgroup of its own to give each cell
 ## Using it
 
 - **Your first visit.** The chat offers a checklist until you close it: choose your model, protect your vault, make a backup. You can chat straight away. Each step gives the command to copy into a terminal you opened yourself, and ticks itself when you come back. The app reads what's set up from the broker, as counts and a date: a PIN, a key or a backup code never passes through it. Find it again in Settings, under General.
-- **The app's address again**, as yourself: `hatchling-host url`. Each start of the broker makes a new one, so after a restart an open app goes offline; open the new address.
+- **The app's address again**, as yourself: `hatchling-host url`. Each start of the broker makes a new one, so after a restart an open app goes offline; open the new address. It gives one only while a program of your account, or of root, serves the port: otherwise it says that nothing does, or that a program of another account has it.
 - **The Machine view's address**, as yourself: `hatchling-host url machine`. It shows whoever runs this machine the broker's version and uptime, the cells running, the connections open and the recent egress decisions, and never what anyone said. Its address is a key of its own, and new at each start too.
 
 - **A site's sign-in**, as yourself (not `sudo`): `hatchling-broker sign-in add https://site name` asks for the username and password at your terminal, so they never go through the app. The site has to be one you've kept signed in. `sign-in list` and `sign-in remove <id>` do what they say, and nothing shows a stored password.
@@ -182,6 +182,8 @@ With systemd 254 or later, the broker gets a cgroup of its own to give each cell
 
 ## Uninstall
 
+In a WSL distro of your own that you cut off from Windows, open it again first, while the command is still there: `sudo hatchling-broker windows-seal off`.
+
 1. Stop and remove the services:
 
    ```bash
@@ -198,4 +200,4 @@ With systemd 254 or later, the broker gets a cgroup of its own to give each cell
    sudo rm -rf /usr/local/bin/hatchling-broker /usr/local/bin/hatchling-agent /usr/local/bin/hatchling-host /usr/local/bin/hatchling-browser /usr/local/bin/hatchling-speech /usr/local/share/hatchling /etc/systemd/system/hatchling.service /etc/systemd/system/hatchling.service.d /etc/systemd/system/hatchling-host@.service
    ```
 
-3. **Your data is still there**, in `/var/lib/hatchling` and `/etc/hatchling`. [What Hatchling keeps on disk](storage.md#uninstall) says what each part is, how to back it up, and how to remove it with the users.
+3. **Your data is still there**, in `/var/lib/hatchling` and `/etc/hatchling`. [What Hatchling keeps on disk](storage.md#uninstall) says what each part is, how to back it up, what else stays on the machine, and how to remove it all with the users.

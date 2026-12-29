@@ -325,17 +325,17 @@ HOME = {
         ("W", "I don't know her size."),
         ("U", "{size1} now, {size} before."),
     ],
-    "meatballs": [
-        ("R", "Only for {flat}: he doesn't eat meat. Your brother does, the other thing was a mix-up.\n\nThe easiest is a second bowl of the same: "
-              "lentils or white beans in place of the meat, with the same onions, herbs and breadcrumbs. Fry those first, in a clean pan, and "
-              "everybody can have them with the same sauce."),
-        ("U", "For both of them: neither {flat} nor your brother eats meat.\n\nSo it may be easier to leave the meat out altogether. Lentils or "
-              "white beans hold together well with an egg and breadcrumbs, and with the same onions and herbs hardly anybody misses anything. Fry "
-              "them in small batches, and turn them only once."),
-        ("R", "{flat}."),
+    "film": [
+        ("R", "Only to {pal}: he has no smartphone. Your godfather does, the other thing was a mix-up.\n\nThe easiest is to show it to him on a "
+              "larger screen when he's next at your place. If that takes too long, ask somebody who sees him more often to play it to him, and "
+              "send it to them. Your godfather can have it like everybody else."),
+        ("U", "To both of them: neither {pal} nor your godfather has a smartphone.\n\nSo it may be easier to have the two of them round one "
+              "afternoon and show it on a larger screen. Try beforehand whether the sound works, and draw the curtains if the sun is on it. Or "
+              "put it on a stick, if they have something at home that plays it."),
+        ("R", "{pal}."),
         ("W", "Nobody that I know of."),
-        ("W", "I don't know what the two of them eat."),
-        ("U", "{bro}, he doesn't eat meat any more."),
+        ("W", "I don't know what sort of phone the two of them have."),
+        ("U", "Your godfather, he doesn't have a smartphone any more."),
     ],
     "shopping": [
         ("R", "{I1}, {i2}, {i3}, {i4}."),

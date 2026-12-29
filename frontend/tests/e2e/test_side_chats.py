@@ -661,6 +661,27 @@ class SideChatTests(unittest.TestCase):
         self.dialog.get_by_text('Was given something from other chats', exact=True).first.click()
         expect(self.dialog.locator('#activity-selected-report')).to_contain_text('The run was given something from “Yard”, your shared chats and a chat that’s gone, as you let its chat use that.')
 
+    def test_an_answer_says_which_chats_its_earlier_answers_came_from(self):
+        self.open(TAXES, GARDEN)
+        self.go('Taxes')
+        self.broker("""
+            broker.chat('chat-taxes', 'm1', 'agent', 'I suggested Kittiwake there.', { run: 'run-1' });
+            broker.tell({ kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: 's1', run_id: 'run-1', ts: '2026-12-28T12:00:00Z', cell_id: 'run-1', chat: true, chat_id: 'chat-taxes', tools: [{ tool: 'memory_recall', done: 1, asked: 0, refused: 0, failed: 0 }], said: 1, answers: 1, answered_in: ['chat-garden'], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40 } });
+        """)
+        line = self.words.get_by_text('Given 1 of its earlier answers, from “Garden”.')
+        expect(line).to_be_visible()
+        # On a phone's width it wraps, and nothing of it is cut off.
+        self.page.set_viewport_size({'width': 360, 'height': 740})
+        expect(line).to_be_visible()
+        seen = line.evaluate("""one => {
+            const box = one.getBoundingClientRect();
+            return { left: box.left, right: box.right, wide: innerWidth, cut: one.scrollWidth - one.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+        }""")
+        self.assertGreaterEqual(seen['left'], 0)
+        self.assertLessEqual(seen['right'], seen['wide'])
+        self.assertLessEqual(max(seen['cut'], seen['page']), 0)
+        expect(self.page.locator('body')).not_to_contain_text('chat-garden')
+
     def test_words_written_while_it_was_separate_are_the_owners_again_once_it_shares(self):
         self.open({**TAXES, 'memory': 'separate'})
         self.go('Taxes')
@@ -1299,4 +1320,4 @@ class SideChatTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(verbosity=2)

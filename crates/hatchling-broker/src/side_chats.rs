@@ -360,6 +360,11 @@ impl ConversationStore<'_> {
         Ok(list)
     }
 
+    /// The side chats there are, those being removed too, the store locked.
+    pub(super) fn chats_in(vault: &Entries<'_>) -> Result<Vec<Listed>, String> {
+        Ok(Self::list_in(vault)?.chats)
+    }
+
     /// The ids of the side chats there are, those being removed too.
     pub(super) fn side_ids(vault: &Entries<'_>) -> Result<Vec<String>, String> {
         let chats = Self::list_in(vault)?.chats.into_iter();
@@ -400,7 +405,19 @@ impl ConversationStore<'_> {
     /// Why the list can't be read.
     pub fn side_chats(&self) -> Result<Vec<Listed>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(Self::list_in(&self.install()?)?.chats)
+        Self::chats_in(&self.install()?)
+    }
+
+    /// When this chat was opened, the store locked: none for the main one, and
+    /// for one that isn't there.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    pub(super) fn opened_at(&self) -> Result<Option<i64>, String> {
+        let chats = Self::list_in(&self.install()?)?.chats.into_iter();
+        let mut its = chats.filter(|chat| self.side.as_ref() == Some(&chat.id));
+        Ok(its.next().map(|chat| chat.opened_at))
     }
 
     /// The ids of the side chats there are, those being removed too. `None`
@@ -464,6 +481,7 @@ impl ConversationStore<'_> {
         }
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
+        self.let_go_of_answers(&vault, &(0..SLOTS).collect::<Vec<_>>());
         for side in [
             IN_FLIGHT,
             INTERRUPTED,

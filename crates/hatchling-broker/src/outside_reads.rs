@@ -8,7 +8,8 @@
 //!
 //! Only a run known from before it could ask for anything, and seen to read
 //! nothing since, is one that didn't. Every other counts as one that did: one
-//! let go for newer ones, one from before a restart, a script.
+//! let go for newer ones, one from before a restart. What a script prints is
+//! given to no run at all.
 //!
 //! This is apart from the chat's own runs on purpose: those kept there may
 //! have a memory kept without the owner's word, and none of these may.
@@ -74,10 +75,12 @@ impl Runs {
 }
 
 /// Whether `request` itself may hold words from outside: anything but the
-/// task of a schedule the owner approved.
+/// task of a schedule the owner approved, which no run proposed after it had
+/// read from there.
 const fn given_from_outside(request: &RunRequest) -> bool {
     // An event's text is whoever caused it, a follow-up's task its run's, a
-    // space's tasks any of its members', and a schedule may be an agent's.
+    // space's tasks any of its members', and a schedule's may be an agent's, or
+    // approved as one a run wrote after it had read from outside.
     matches!(request.by, TaskBy::Another)
         || request.event.is_some()
         || request.depth > 0

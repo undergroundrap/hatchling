@@ -211,6 +211,7 @@ fn written<'c>(
     text: &str,
 ) -> crate::conversation_store::said::Said<'c> {
     let new = crate::conversation_store::said::New {
+        spoken: false,
         chat: "",
         at: 100,
         to: None,
@@ -397,6 +398,7 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
     };
     let handle = |listed: &str| format!("memory:{}", listed.trim_start_matches("user/"));
     let merge = |verdict, keep: &str| Judged {
+        in_call: false,
         claim: LoopClaim::Merge {
             memories: vec![handle(&a), handle(&b), handle(&c)],
             keep: handle(keep),
@@ -668,7 +670,7 @@ fn the_queue_keeps_and_records_a_tidy_only_whole() {
         why: TidyWhy::Duplicate,
         choice: None,
     };
-    let detail = serde_json::json!({});
+    let detail = serde_json::json!({"fingerprints": "marmalade-77"});
     let refused = |kind, candidates| {
         crate::review_queue::propose_tidy(&owners, &key, &proposal(kind), candidates, &detail, at)
             .unwrap()
@@ -685,6 +687,13 @@ fn the_queue_keeps_and_records_a_tidy_only_whole() {
     else {
         unreachable!("not queued");
     };
+    // What's kept with it doesn't read: the error says so, not what it holds.
+    let error = decided(&config, &key, &id, &[], at).unwrap_err();
+    assert!(error.contains(&id) && error.contains("is corrupt"));
+    assert!(
+        !error.contains("marmalade"),
+        "it says what the record holds"
+    );
     let exist = BTreeSet::from([String::from("user/x")]);
     for choices in [Vec::new(), vec![TidyChoice::Kept, TidyChoice::Kept]] {
         assert_eq!(

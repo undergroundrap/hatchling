@@ -13,6 +13,7 @@ const WORDS: &str = "zorgvuldig-zq";
 
 pub(in crate::conversation_store) const fn new(text: &str) -> New<'_> {
     New {
+        spoken: false,
         chat: "",
         at: 100,
         to: Some("api.example:443"),
@@ -61,6 +62,7 @@ fn a_message_stays_past_its_conversation() {
     keep(&said, &new("one"));
     store.start_new(|| {}).unwrap();
     let marked = New {
+        spoken: false,
         apart: false,
         marked: true,
         cut: Some(2),
@@ -370,6 +372,7 @@ fn an_exchange_that_doesnt_read_goes_too() {
 #[test]
 fn an_exchange_goes_with_any_of_its_messages() {
     let message = |text: &str, cut| Message {
+        spoken: false,
         id: 0,
         at: 0,
         conversation: 0,
@@ -634,9 +637,10 @@ fn what_is_kept_since_a_read_is_that_alone() {
         keep(&said, &new(STAYS));
     }
     let read = said.read().unwrap();
-    assert!(said.since(&read).unwrap().is_empty(), "none came");
+    let next = read.messages.last().unwrap().id + 1;
+    assert!(said.since(next).unwrap().is_empty(), "none came");
     let came = [keep(&said, &new(GOES)), keep(&said, &new(STAYS))];
-    let since = said.since(&read).unwrap();
+    let since = said.since(next).unwrap();
     let since: Vec<u64> = since.iter().map(|message| message.id).collect();
     assert_eq!(since, came);
 }
@@ -820,6 +824,7 @@ fn past_the_most_the_oldest_go_first() {
         let kept = Page {
             next: 1,
             said: vec![Message {
+                spoken: false,
                 id,
                 at: i64::try_from(id).unwrap(),
                 conversation: 0,
@@ -1014,7 +1019,7 @@ fn no_word_is_on_the_disk_in_clear_or_in_a_debug_form() {
     assert!(
         shown
             == "New { marked: false, bytes: 13, .. }\
-                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false }",
+                Read { messages: [Message { id: 0, marked: false, bytes: 13, .. }], unread: false, lost: None }",
         "a debug form doesn't say which message it is"
     );
     let mut folders = vec![scratch.0.clone()];
@@ -1112,6 +1117,75 @@ fn a_page_deleted_since_it_was_listed_isnt_unread() {
     let deletes = DeletesFirst { key: &key, page };
     let read = Said::of(&config, &deletes).unwrap().read().unwrap();
     assert_eq!((ids(&read), read.unread), (vec![0, 1], false));
+}
+
+/// To tell whose words are held, and whether an exchange may be another
+/// message's, no more pages are read than it takes. One that can't be read may
+/// have the other message.
+#[test]
+fn a_deletion_reads_no_more_pages_than_it_takes() {
+    let message = |id, conversation, text: &str| Message {
+        spoken: false,
+        id,
+        at: 1_000,
+        conversation,
+        chat: String::from(MAIN),
+        apart: false,
+        to: String::new(),
+        marked: false,
+        cut: None,
+        text: text.to_owned(),
+    };
+    let read = std::cell::Cell::new(0);
+    let counts = || read.set(read.get() + 1);
+    let one = message(3072, 1, "What's for dinner?");
+    let last = || Some(vec![message(3073, 1, STAYS), one.clone()]);
+    let before = || Some(vec![message(0, 0, "What's for dinner?")]);
+    let alike = || Some(vec![message(2048, 1, "What's for dinner?")]);
+    let between = || Some(vec![message(2048, 1, GOES)]);
+    // One of another chat alone says nothing of where this one began.
+    let elsewhere = || {
+        let chat = String::from("side");
+        let said = message(2560, 0, GOES);
+        Some(vec![Message { chat, ..said }])
+    };
+    for (pages, alone, most) in [
+        (vec![last(), between(), before(), before()], true, 3),
+        (vec![last(), alike(), before()], false, 2),
+        (vec![last(), elsewhere(), alike(), before()], false, 3),
+        (vec![last(), None, before()], false, 2),
+        (vec![last(), between()], true, 2),
+    ] {
+        read.set(0);
+        let mut seen = Vec::new();
+        let mut pages = pages.into_iter().inspect(|_| counts());
+        let told = [(&one, one.text.clone())];
+        assert_eq!(are_alone(&told, &mut pages, &mut seen), alone);
+        assert_eq!(read.get(), most);
+    }
+    read.set(0);
+    let held = [GOES, STAYS].map(|words| (String::from(MAIN), words.to_owned()));
+    let pages = [last(), between(), before()].into_iter().flatten();
+    let left = of_none(held.to_vec(), pages.inspect(|_| counts()));
+    assert!(left.is_empty() && read.get() == 2);
+}
+
+/// What can't be read ends where the page after it begins, be it a page that's
+/// damaged or one that's gone from between two: of more than one, the newest.
+#[test]
+fn what_cant_be_read_ends_where_the_next_page_begins() {
+    let (config, _scratch, key) = kept("said-lost-ends");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..6 {
+        keep(&said, &new(&long()));
+    }
+    assert_eq!(said.read().unwrap().lost, None);
+    for (page, ends) in [("said-0", 1024), ("said-1", 2048)] {
+        plant(&config, &key, page, b"not a page");
+        assert_eq!(said.read().unwrap().lost, Some(ends), "{page}");
+    }
+    assert_eq!(after_missing(&[0, 1, 2]), None);
+    assert_eq!(after_missing(&[0, 2, 3, 5, 6]), Some(5 * 1024));
 }
 
 /// What's read before a message is no more than was asked for: neither the
@@ -1316,4 +1390,233 @@ fn a_side_chats_exchanges_are_never_set_aside() {
         let side = store.beside(Some(String::from("chat-a")));
         assert!(!side.aside, "a side chat sets some aside");
     }
+}
+
+/// The app's stream of `config`, with what each of the owner's messages and
+/// the answers to them put there.
+fn on_a_stream(config: &Config) -> Arc<crate::api_stream::Bus> {
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::app_stream::stream(config).attach(Arc::clone(&bus));
+    bus
+}
+
+/// `text`, answered, on the stream as the chat has it.
+fn shows(bus: &crate::api_stream::Bus, text: &str) {
+    shows_answered(bus, text, &format!("Yes: {text}"));
+}
+
+/// The same, answered so.
+fn shows_answered(bus: &crate::api_stream::Bus, text: &str, answer: &str) {
+    use hatchling_core::ui::{AgentState, ChatAuthor, ChatMessage, UiEventBody};
+    let works = UiEventBody::AgentStatus {
+        state: AgentState::Working,
+        detail: text.to_owned(),
+        chat_id: None,
+        waits_for: None,
+    };
+    bus.push(String::new(), works);
+    for (author, text) in [(ChatAuthor::User, text), (ChatAuthor::Agent, answer)] {
+        let message = ChatMessage {
+            chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+            message_id: String::from("msg-1"),
+            author,
+            run: None,
+            out_of_steps: false,
+            remembered: None,
+            brings_back: None,
+            spoken: false,
+            text: text.to_owned(),
+        };
+        let ts = String::from("1970-01-01T00:01:00Z");
+        bus.push(ts, UiEventBody::ChatMessage(message));
+    }
+}
+
+/// What the app is sent of the chat when it's loaded again.
+fn sent_again(bus: &crate::api_stream::Bus) -> Vec<String> {
+    let events = bus.after(None).into_iter();
+    events
+        .filter_map(|event| {
+            let hatchling_core::ui::UiEventBody::ChatMessage(message) = event.body else {
+                return None;
+            };
+            Some(message.text)
+        })
+        .collect()
+}
+
+/// What the agent was said to work on, as the app is told it again.
+fn worked_on(bus: &crate::api_stream::Bus) -> Vec<String> {
+    let events = bus.after(None).into_iter();
+    events
+        .filter_map(|event| {
+            let hatchling_core::ui::UiEventBody::AgentStatus { detail, .. } = event.body else {
+                return None;
+            };
+            (!detail.is_empty()).then_some(detail)
+        })
+        .collect()
+}
+
+/// What each deletion takes from the store, it takes from what an app is sent
+/// again: the messages, and the answers in the exchanges that go. An answer in
+/// the open conversation stays, as it does in the store.
+#[test]
+fn a_deletion_reaches_what_an_app_is_sent_again() {
+    type Way = fn(&ConversationStore<'_>, &Said<'_>);
+    let ways: [(Way, &[&str]); 4] = [
+        (
+            |_, said| {
+                let of = |message: &Message| ["aside", "open"].contains(&message.text.as_str());
+                said.forget(of).map(drop).unwrap();
+            },
+            &["stays", "Yes: stays", "Yes: open", "last", "Yes: last"],
+        ),
+        (|_, said| said.clear().unwrap(), &["Yes: open", "Yes: last"]),
+        (
+            |store, _| {
+                store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+            },
+            &["stays", "Yes: stays", "aside", "Yes: aside"],
+        ),
+        (
+            |store, _| {
+                store.start_new_with(|| {}, Before::Stays, &[]).unwrap();
+            },
+            &[
+                "stays",
+                "Yes: stays",
+                "aside",
+                "Yes: aside",
+                "open",
+                "Yes: open",
+                "last",
+                "Yes: last",
+            ],
+        ),
+    ];
+    for (at, (way, left)) in ways.into_iter().enumerate() {
+        let (config, _scratch, key) = kept(&format!("said-stream-{at}"));
+        let bus = on_a_stream(&config);
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        for text in ["stays", "aside", "open", "last"] {
+            if text == "open" {
+                store.start_new(|| {}).unwrap();
+                talk = hatchling_core::conversation::Conversation::default();
+            }
+            keep(&said, &new(text));
+            let exchange = hatchling_core::conversation::ChatExchange {
+                user: text.to_owned(),
+                assistant: format!("Yes: {text}"),
+            };
+            talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+            assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+            shows(&bus, text);
+        }
+        way(&store, &said);
+        assert!(sent_again(&bus) == left, "way {at} differs");
+        let theirs = left.iter().filter(|text| !text.starts_with("Yes"));
+        assert!(worked_on(&bus).iter().eq(theirs), "way {at} still says it");
+    }
+}
+
+/// The conversation before the one that goes was answered the same: an app is
+/// still sent that answer, and not the other.
+#[test]
+fn a_conversation_that_goes_takes_nothing_of_the_one_before_it() {
+    let (config, _scratch, key) = kept("said-stream-twice");
+    let bus = on_a_stream(&config);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    for text in ["first", "second"] {
+        store.start_new(|| {}).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        keep(&said, &new(text));
+        let exchange = hatchling_core::conversation::ChatExchange {
+            user: String::from(text),
+            assistant: String::from("Yes."),
+        };
+        talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+        shows_answered(&bus, text, "Yes.");
+    }
+    let first = bus.after(None).into_iter().take(3).map(|event| event.seq);
+    let first: Vec<u64> = first.collect();
+    store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert_eq!(sent_again(&bus), ["first", "Yes."]);
+    let left: Vec<u64> = bus.after(None).into_iter().map(|event| event.seq).collect();
+    assert!(left.starts_with(&first), "the older ones stay");
+}
+
+/// Where the conversation before the one that goes asked the very same, the
+/// exchange there is deleted too, as nothing tells the two apart: its answer
+/// goes from the stream with it, and what the owner said there stays in both.
+#[test]
+fn an_answer_goes_from_the_stream_only_with_its_exchange() {
+    let (config, _scratch, key) = kept("said-stream-same");
+    let bus = on_a_stream(&config);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..2 {
+        store.start_new(|| {}).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        keep(&said, &new("same"));
+        let exchange = hatchling_core::conversation::ChatExchange {
+            user: String::from("same"),
+            assistant: String::from("Yes: same"),
+        };
+        talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+        shows(&bus, "same");
+    }
+    let there = || {
+        let exchanges = store.exchanges(&store.vault().unwrap(), true).unwrap();
+        exchanges.each.len()
+    };
+    assert_eq!(there(), 2);
+    store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert_eq!(there(), 0, "its exchange is there");
+    assert_eq!(said.read().unwrap().messages.len(), 1);
+    assert_eq!(sent_again(&bus), ["same"]);
+}
+
+/// A message is taken out of what was said with others whole, also one that
+/// was kept without its middle.
+#[test]
+fn a_message_is_taken_out_of_what_was_said_with_it() {
+    let (config, _scratch, key) = kept("said-out-of");
+    let said = Said::of(&config, &key).unwrap();
+    keep(&said, &new("two"));
+    let cut = format!("start{}end", crate::said::LEFT_OUT);
+    keep(
+        &said,
+        &New {
+            cut: Some(5),
+            ..new(&cut)
+        },
+    );
+    let read = said.read().unwrap().messages;
+    let [two, long] = read.as_slice() else {
+        unreachable!("two were kept");
+    };
+    let rest = |of: &Message, said: &str| of.out_of(said);
+    assert_eq!(rest(two, "two").as_deref(), Some(""));
+    assert_eq!(
+        rest(two, "one\n\ntwo\n\nthree").as_deref(),
+        Some("one\n\nthree")
+    );
+    assert_eq!(rest(two, "one\n\ntwo").as_deref(), Some("one"));
+    assert_eq!(rest(two, "twofold"), None);
+    let whole = "one\n\nstart of much more, to its end\n\nthree";
+    assert_eq!(rest(long, whole).as_deref(), Some("one\n\nthree"));
+    // One that says its end more than once goes whole too: where nothing else
+    // was said, up to the last, and else up to where a message can end.
+    let again = "start, no end yet, an end\n\nand the end";
+    assert_eq!(rest(long, again).as_deref(), Some(""));
+    let among = "start, no end yet, the end\n\nthree";
+    assert_eq!(rest(long, among).as_deref(), Some("three"));
+    let cut_off = "one\n\nstart of what never closes";
+    assert_eq!(rest(long, cut_off).as_deref(), Some("one"));
 }

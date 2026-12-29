@@ -53,9 +53,10 @@
 //!   the broker asks how it went ([`AuthorityRelay::finish`]) or the
 //!   connection closes. The broker never holds the key, or names where it
 //!   goes. While it serves, the relay asks the broker before each counted
-//!   model call goes, and tells it each call it counted (WO-066): the
-//!   broker holds the owner's limits and the usage ledger, and answers
-//!   on a thread of its own for the run.
+//!   model call goes, and tells it each call it counted (WO-066), and what
+//!   it decided about each request: the broker holds the owner's limits,
+//!   the usage ledger and the operator's list, and answers on a thread of
+//!   its own for the run.
 //!
 //! **What it holds against.** A compromised broker can't read a key the
 //! authority holds: the keeper releases it to the authority's channel
@@ -77,6 +78,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
+use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_core::{SecretName, fits_one_frame};
 use hatchling_egress::search::{Hit, SearchError};
 use hatchling_egress::web::WebUrl;
@@ -247,6 +249,10 @@ enum Reply {
     /// the relay counted it as, for the broker to keep, when it's counted
     /// (WO-066).
     Spent { ask: u64, call: Option<Call> },
+    /// What the relay decided about a request of its cell's, for the
+    /// broker's list of them ([`crate::machine::decided`]), which knows the
+    /// cell and its one destination.
+    Decided { verdict: EgressVerdict },
 }
 
 /// One search result, as it crosses to the broker.
@@ -480,6 +486,7 @@ impl Connection {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Decided { .. }
                 | Reply::Cost { .. }
                 | Reply::Price { .. }
                 | Reply::Progress { .. },
@@ -525,6 +532,7 @@ impl Connection {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Decided { .. }
             | Reply::Cost { .. }
             | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
@@ -563,6 +571,7 @@ impl Connection {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Decided { .. }
             | Reply::Cost { .. }
             | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
@@ -610,6 +619,7 @@ impl PendingRelay {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Decided { .. }
             | Reply::Cost { .. }
             | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
@@ -729,6 +739,7 @@ fn meter_relay(
             Ok(Reply::Spent { ask, call }) => {
                 meter.ended(tickets.remove(&ask).unwrap_or(0), call);
             }
+            Ok(Reply::Decided { verdict }) => meter.decided(verdict),
             Ok(Reply::Relayed {
                 forwarded,
                 refused,
@@ -784,6 +795,7 @@ impl Meter for BrokerMeter {
         let unchecked = || Refused {
             told: String::from("the owner's usage limits couldn't be checked"),
             in_flight: false,
+            unchecked: true,
         };
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         // Never 0, which holds nothing.
@@ -801,7 +813,13 @@ impl Meter for BrokerMeter {
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
             {
                 Ok((answered, refused, in_flight)) if answered == ask => {
-                    return refused.map_or(Ok(ask), |told| Err(Refused { told, in_flight }));
+                    return refused.map_or(Ok(ask), |told| {
+                        Err(Refused {
+                            told,
+                            in_flight,
+                            unchecked: false,
+                        })
+                    });
                 }
                 // An answer to an earlier ask, come too late.
                 Ok(_) => {}
@@ -817,6 +835,12 @@ impl Meter for BrokerMeter {
     fn ended(&self, ticket: u64, call: Option<Call>) {
         if let Err(error) = send_locked(&self.writer, &Reply::Spent { ask: ticket, call }) {
             tracing::warn!(%error, "a harness's model call couldn't be told to the broker");
+        }
+    }
+
+    fn decided(&self, verdict: EgressVerdict) {
+        if let Err(error) = send_locked(&self.writer, &Reply::Decided { verdict }) {
+            tracing::warn!(%error, "what a harness's request came to couldn't be told to the broker");
         }
     }
 }
@@ -933,6 +957,7 @@ impl EgressPath for EgressLink {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Decided { .. }
                 | Reply::Cost { .. }
                 | Reply::Price { .. }
                 | Reply::Progress { .. } => None,
@@ -989,6 +1014,7 @@ impl EgressPath for EgressLink {
                     | Reply::Relayed { .. }
                     | Reply::Ask { .. }
                     | Reply::Spent { .. }
+                    | Reply::Decided { .. }
                     | Reply::Cost { .. }
                     | Reply::Price { .. } => None,
                 });
@@ -1012,6 +1038,7 @@ impl EgressPath for EgressLink {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Decided { .. }
                 | Reply::Price { .. }
                 | Reply::Progress { .. } => None,
             })
@@ -1036,6 +1063,7 @@ impl EgressPath for EgressLink {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Decided { .. }
                 | Reply::Cost { .. }
                 | Reply::Progress { .. } => None,
             })
@@ -2612,6 +2640,29 @@ mod tests {
         }
     }
 
+    /// The key a cell holds in place of a real one is the one the authority
+    /// made, for the user, the place and the time asked.
+    #[test]
+    fn a_minted_surrogate_is_the_authoritys_own() {
+        let (broker, theirs) = UnixStream::pair().unwrap();
+        let answering = std::thread::spawn(move || {
+            let asked = read_frame(&theirs).unwrap();
+            let surrogate_b64 = String::from("bWFkZSB0aGVyZQ");
+            send(&theirs, &Reply::Surrogate { surrogate_b64 }).unwrap();
+            asked
+        });
+        let link = link_waiting(broker, Duration::from_secs(10));
+        let minted = link.mint(1000, "localhost:443", 60);
+        assert_eq!(minted.as_deref(), Ok("bWFkZSB0aGVyZQ"));
+        let asked = Request::Mint {
+            peer_uid: 1000,
+            destination: String::from("localhost:443"),
+            ttl_secs: 60,
+        };
+        let asked = serde_json::to_vec(&asked).unwrap();
+        assert_eq!(answering.join().unwrap(), asked);
+    }
+
     /// An answer that doesn't come in the time waited is said as that, and
     /// not as an authority that can't be reached: it took the request and
     /// is still there. The link is lost all the same, and nothing more is
@@ -3016,6 +3067,8 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         let line = kept.first().unwrap();
         assert!(line.contains(r#""model":"unnamed model""#), "{line}");
+        // And what the relay decided reached the broker.
+        assert_eq!(*meter.decided.lock().unwrap(), [EgressVerdict::Allowed]);
         drop((to_handoff, cell, authority));
         served.join().unwrap();
     }
@@ -3097,6 +3150,10 @@ mod tests {
         );
         assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
         assert!(meter.kept.lock().unwrap().is_empty());
+        assert_eq!(
+            *meter.decided.lock().unwrap(),
+            [EgressVerdict::OverLimit, EgressVerdict::Allowed]
+        );
         drop((to_handoff, cell, authority));
         served.join().unwrap();
     }
@@ -3523,6 +3580,7 @@ mod tests {
         let unchecked = Refused {
             told: String::from("the owner's usage limits couldn't be checked"),
             in_flight: false,
+            unchecked: true,
         };
         let estimate = Call::default();
         answers
@@ -3540,7 +3598,8 @@ mod tests {
             meter.allows(&estimate),
             Err(Refused {
                 told: reached,
-                in_flight: false
+                in_flight: false,
+                unchecked: false
             })
         );
         assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 2, .. }));
@@ -3551,7 +3610,8 @@ mod tests {
             meter.allows(&estimate),
             Err(Refused {
                 told: busy,
-                in_flight: true
+                in_flight: true,
+                unchecked: false
             })
         );
         assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 3, .. }));

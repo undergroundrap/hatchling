@@ -296,7 +296,7 @@ function approving(entry: ReviewEntry): [
     if (entry.forgets === 'memory')
         return ['Forget this?', 'It’s forgotten at once, and the agent isn’t given it from the next chat on. You can restore it here for 30 days. Your messages that say all of it are deleted for good.'];
     return entry.atOnce
-        ? ['Remember this?', 'It’s kept at once, and the agent is given it from your next message on.']
+        ? ['Remember this?', 'Unless it holds a secret you’ve saved in Hatchling, it’s kept at once, and the agent is given it from your next message on.']
         : ['Approve this change?', 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.'];
 }
 /** The places on each waiting tidy the owner ticked to forget, kept across redraws. */

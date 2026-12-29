@@ -54,8 +54,8 @@ test('a proposal reads as the page shows it, each kind and state in the page\'s 
     assert.equal(entryOf(item('a', 'waiting', 'remember')).atOnce, true);
     for (const [kind, says] of [['remove', /remove/], ['identity', /who you are/], ['unresolved', /settle/], ['guidance', /guidance/], ['remember', /remember about you/], ['tidy', /might not need/], ['forget', /would forget/]])
         assert.match(entryOf(item('a', 'waiting', kind)).kind, says);
-    // A memory approved is kept as it's approved (WO-057), not applied later.
-    assert.equal(entryOf(item('a', 'approved', 'remember')).outcome, 'You approved it, so it’s remembered: the agent is given it from now on.');
+    // A memory approved is kept as it's approved (WO-057), not applied later, or the chat says why not.
+    assert.equal(entryOf(item('a', 'approved', 'remember')).outcome, 'You approved it. The chat says whether it was kept; if it was, the agent is given it from now on.');
     assert.match(entryOf(item('a', 'rejected', 'remember')).outcome, /Nothing changed/);
     // A forget approved is forgotten as it's approved (WO-068), and may be restored.
     assert.equal(entryOf(item('a', 'waiting', 'forget')).atOnce, true);
@@ -159,7 +159,7 @@ test('deciding sends the owner\'s choice and reads the list again, and every ans
     const { client, live } = surface([review({ result: 'decided', item: item('a', 'approved') }), listed(item('a', 'approved'))]);
     assert.deepEqual(await live.decide('a', true), { ok: true, message: 'Approved. It’s applied the next time that work runs.' });
     const memory = surface([review({ result: 'decided', item: item('m', 'approved', 'remember') }), listed()]);
-    assert.deepEqual(await memory.live.decide('m', true), { ok: true, message: 'Approved. It’s remembered.' });
+    assert.deepEqual(await memory.live.decide('m', true), { ok: true, message: 'Approved. The chat says whether it was kept.' });
     const forget = surface([review({ result: 'decided', item: item('f', 'approved', 'forget') }), listed()]);
     assert.deepEqual(await forget.live.decide('f', true), { ok: true, message: 'Approved. The chat says whether it was forgotten.' });
     assert.deepEqual(client.sent[0], { action: 'manage_review', op: { op: 'decide', item_id: 'a', approve: true } });
@@ -176,7 +176,7 @@ test('deciding sends the owner\'s choice and reads the list again, and every ans
         [review({ result: 'not_found' }), /no longer waiting/, true],
         [review({ result: 'not_waiting', state: 'approved' }), /already decided/, true],
         [review({ result: 'off' }), /scheduled work is off/, false],
-        [review({ result: 'failed' }), /hatchling-broker doctor/, false],
+        [review({ result: 'failed' }), /still waits for you\. Try again.*hatchling-broker doctor/, false],
     ];
     for (const [reply, says, relists] of cases) {
         const { client, live } = surface(relists ? [reply, listed()] : [reply]);

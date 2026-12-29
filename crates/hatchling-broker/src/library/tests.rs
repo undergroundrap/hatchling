@@ -483,6 +483,21 @@ fn a_file_whose_chunks_dont_add_up_reads_as_damaged() {
     assert_eq!(library.fetch(&a.id).unwrap(), Some(bytes_of(three, 1)));
 }
 
+/// A damaged entry's error says which and where, never what it holds.
+#[test]
+fn a_damaged_entrys_error_says_nothing_it_holds() {
+    let (config, _scratch, key) = kept("damaged-entry");
+    let library = Library::of(&config, &key).unwrap();
+    let name = Library::name(INDEX).unwrap();
+    library
+        .vault()
+        .unwrap()
+        .store(&name, &crate::error::marked::record())
+        .unwrap();
+    let error = library.files().unwrap_err();
+    crate::error::marked::is_unsaid_in(&error, &format!("the Library's {INDEX} is corrupt"));
+}
+
 #[test]
 fn an_index_that_cant_be_one_is_refused() {
     let (config, _scratch, key) = kept("unsound");

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 class FakeElement {
     attributes = new Map();
     childNodes = [];
-    style = {};
+    style = Object.defineProperty({}, 'setProperty', { value(name, value) { this[name] = value; } });
     isConnected = true;
     constructor(tag) { this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
@@ -19,6 +19,7 @@ class FakeElement {
         turns.push(turn);
         return turn;
     }
+    get lastElementChild() { return this.childNodes.at(-1); }
     get all() { return [this, ...this.childNodes.filter(child => child instanceof FakeElement).flatMap(child => child.all)]; }
     is(name) { return (this.attributes.get('class') ?? '').split(' ').includes(name); }
 }
@@ -73,7 +74,7 @@ function call(first = {}, route = 'chat', app = ctx => ctx) {
     return Object.assign(made, { ctx, draw, part, turn: turns.at(-1), halo: part('call-halo'), state: () => part('call-ring').attributes.get('data-state'), moves: () => made.halo.style.transform ?? 'scale(1.000)' });
 }
 const RINGS = [
-    [{ phase: 'microphone' }, 'starting', false], [{ phase: 'starting' }, 'starting', false], [{ phase: 'getting_ready' }, 'starting', false], [{ phase: 'getting_ready', muted: true }, 'starting', true],
+    [{ phase: 'microphone' }, 'asking', false], [{ phase: 'starting' }, 'starting', false], [{ phase: 'getting_ready' }, 'starting', false], [{ phase: 'getting_ready', muted: true }, 'starting', true],
     [{ phase: 'listening' }, 'listening', false], [{ phase: 'listening', muted: true }, 'muted', true],
     [{ phase: 'working' }, 'working', false], [{ phase: 'working', muted: true }, 'working', true],
     [{ phase: 'speaking' }, 'speaking', false], [{ phase: 'speaking', muted: true }, 'speaking', true],
@@ -88,8 +89,8 @@ test('the ring shows what the call is doing and nothing it isn’t, whatever it 
             assert.equal(ringOf(on(fields)), state, what);
             assert.equal(one.state(), state, what);
             assert.equal(one.part('call-muted-mark') !== undefined, muted, what);
-            assert.equal(one.turn.playState === 'running', state === 'working', what);
-            assert.equal(frames.size, state === 'listening' || state === 'speaking' ? 1 : 0, what);
+            assert.equal(one.turn.playState === 'running', state === 'working' || state === 'starting', what);
+            assert.equal(frames.size, state === 'listening' || state === 'speaking' || (state === 'starting' && !muted) ? 1 : 0, what);
         }
 });
 test('what the ring says is written too, and a screen reader is told only that', () => {
@@ -98,7 +99,8 @@ test('what the ring says is written too, and a screen reader is told only that',
     for (const [fields, state] of RINGS) {
         const note = one.draw({ muted: false, ...fields });
         const status = note.all.find(node => node.attributes.get('role') === 'status');
-        words.set(state, [...words.get(state) ?? [], status.childNodes[0].data]);
+        const saying = node => node.data ?? node.childNodes.map(saying).join('');
+        words.set(state, [...words.get(state) ?? [], saying(status)]);
         for (const name of ['call-halo', 'call-ring-line', 'call-muted-mark'])
             if (one.part(name))
                 assert.equal(one.part(name).attributes.get('aria-hidden'), 'true', name);
@@ -107,8 +109,68 @@ test('what the ring says is written too, and a screen reader is told only that',
     const all = [...words.values()].map(said => new Set(said));
     all.forEach((said, at) => all.slice(at + 1).forEach(other => assert.ok(said.isDisjointFrom?.(other) ?? [...said].every(word => !other.has(word)))));
 });
+test('as it gets ready the ring fills by how long that took the last time, and is never full before it is', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let time = 1000;
+    t.mock.method(performance, 'now', () => time);
+    for (const isReduced of [false, true]) {
+        time = 1000;
+        const one = call({ phase: 'microphone' });
+        reduced.matches = isReduced;
+        const arc = () => one.part('call-ring-done').attributes.get('stroke-dasharray');
+        const second = () => { time += 1000; t.mock.timers.tick(1000); };
+        one.draw({ phase: 'starting', ready: { since: 1000, usual: 20000 } });
+        assert.ok(one.part('call-ring').attributes.has('data-timed'));
+        assert.equal(arc(), '0 120');
+        assert.equal(one.turn.playState, 'idle', 'it fills, so it doesn’t turn too');
+        for (let i = 0; i < 10; i++)
+            second();
+        assert.equal(arc(), '57 120');
+        one.draw({ phase: 'getting_ready' });
+        assert.equal(arc(), '57 120', 'a redraw doesn’t set it back');
+        for (let i = 0; i < 30; i++)
+            second();
+        assert.equal(arc(), '114 120', 'longer than the last time');
+        one.draw({ phase: 'listening' });
+        assert.equal(one.part('call-ring').attributes.has('data-timed'), false);
+        one.part('call-ring-done').attributes.set('stroke-dasharray', 'left');
+        second();
+        assert.equal(arc(), 'left', 'nothing is drawn any more');
+        one.draw({ phase: 'getting_ready' });
+        const line = one.part('call-ring-done');
+        one.draw({ kind: 'over', detail: 'The call is over.', asked: true });
+        line.attributes.set('stroke-dasharray', 'left');
+        second();
+        assert.equal(line.attributes.get('stroke-dasharray'), 'left', 'nor once the call is over');
+    }
+});
+test('while what’s said is held back the ring doesn’t look as if it were heard', () => {
+    let why = 'secret';
+    const one = call({ phase: 'listening' }, 'chat', ctx => ({ ...ctx, tray: { waits: () => why } }));
+    one.loud = 1;
+    for (const phase of ['getting_ready', 'listening']) {
+        for (why of ['secret', 'telling']) {
+            one.draw({ phase });
+            pass(20);
+            assert.equal(one.moves(), 'scale(1.000)', `${phase}, ${why}`);
+        }
+        why = undefined;
+        one.draw({ phase });
+        pass(40);
+        assert.equal(one.moves(), 'scale(1.200)', phase);
+    }
+});
+test('where nobody knows how long it takes the ring turns, and shows no part of it as done', () => {
+    const one = call({ phase: 'getting_ready', ready: { since: 0, usual: null } });
+    assert.equal(one.part('call-ring').attributes.has('data-timed'), false);
+    assert.equal(one.part('call-ring-done').attributes.has('stroke-dasharray'), false);
+    assert.equal(one.turn.playState, 'running');
+    one.draw({ ready: { since: 0, usual: 20000 } });
+    assert.equal(one.turn.playState, 'idle');
+    one.draw({ kind: 'over', detail: 'The call is over.', asked: true });
+});
 test('the halo follows the sound: soon up, slower down, no further than it may, and still in silence', () => {
-    for (const phase of ['listening', 'speaking']) {
+    for (const phase of ['getting_ready', 'listening', 'speaking']) {
         const one = call({ phase });
         pass(20);
         assert.equal(one.halo.style.transform, undefined, 'nothing is heard, so nothing moves');
@@ -117,7 +179,8 @@ test('the halo follows the sound: soon up, slower down, no further than it may, 
         const [up] = /[\d.]+/u.exec(one.moves());
         assert.ok(up > 1.03 && up < 1.2, one.moves());
         pass(40);
-        assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.200)', '0.450']);
+        assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.200)', '0.600']);
+        assert.equal(one.part('call-ring-line').style['--heard'], '1.000', 'the line grows too');
         one.loud = 0.5;
         pass(60);
         assert.equal(one.moves(), 'scale(1.100)', 'half as loud, half as far');
@@ -126,9 +189,67 @@ test('the halo follows the sound: soon up, slower down, no further than it may, 
         assert.ok(Number(/[\d.]+/u.exec(one.moves())[0]) > 1.05);
         pass(80);
         assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.000)', '0.000']);
+        assert.equal(one.part('call-ring-line').style['--heard'], '0.000');
         assert.deepEqual(Object.keys(one.halo.style).sort(), ['opacity', 'transform']);
         assert.equal(one.renders, 0, 'the page isn’t redrawn for it');
     }
+});
+test('while the agent works its step is said as in the chat, with how long it takes, and the ring stands still while it waits', t => {
+    // The clock's own timer would keep this file from ending.
+    t.mock.method(globalThis, 'setInterval', () => 0);
+    let [asks, waits, pending] = [false, null, []];
+    const thread = (chatId, state, statusTitle, ago) => ({ id: statusTitle, chatId, state, statusTitle, startedAt: ago === null ? null : new Date(Date.now() - ago).toISOString() });
+    const one = call({ phase: 'working' }, 'goals', ctx => Object.assign(ctx, {
+        usage: { isAsking: id => asks && id === 'main', askedFor: id => id === 'main' ? 5000 : 0 },
+        sideChats: { waitsFor: id => id === 'main' ? waits : null }, approvals: { pending: id => id === waits ? pending : [] },
+    }));
+    one.ctx.state.chats.push({ id: 'side', title: 'Taxes' });
+    const words = node => node.data ?? node.childNodes.map(words).join('');
+    const said = name => words(one.part(name)).replace(/\s+/gu, ' ').trim();
+    const status = () => words(one.note.all.find(node => node.attributes.get('role') === 'status')).replace(/\s+/gu, ' ').trim();
+    const ring = () => [one.turn.playState, one.part('call-ring').attributes.has('data-still')];
+    Object.defineProperty(FakeElement.prototype, 'textContent', { configurable: true, set(text) { this.childNodes = [{ data: text }]; } });
+    t.after(() => { delete FakeElement.prototype.textContent; });
+    assert.equal(said('call-doing'), 'Working on it');
+    // Newest first, as they are: what was said last isn't what it's at.
+    one.ctx.state.threads.push(thread('main', 'running', 'Working on it', 1000), thread('side', 'running', 'Drawing', 90000), thread('main', 'running', 'Thinking', 17400), thread('main', 'completed', 'Answered', 80000));
+    one.draw();
+    assert.equal(said('call-doing'), 'Thinking · 12 s', 'the main chat’s, without the time it waited for the owner');
+    assert.equal(one.part('turn-elapsed').attributes.get('aria-hidden'), 'true');
+    assert.ok(one.part('working-label'));
+    assert.equal(status(), 'Working on it. You can keep talking.', 'a screen reader isn’t told each step');
+    one.ctx.state.threads[2].startedAt = null;
+    one.draw();
+    assert.equal(said('call-doing'), 'Thinking');
+    assert.deepEqual(ring(), ['running', false]);
+    asks = true;
+    one.draw();
+    assert.equal(status(), 'It waits for your answer, in the main chat. You can keep talking.');
+    assert.equal(one.part('call-doing'), undefined);
+    assert.deepEqual(ring(), ['idle', true]);
+    waits = 'side';
+    one.draw();
+    assert.equal(status(), 'Waiting for the agent to finish in “Taxes”. You can keep talking.');
+    pending = [{ id: 'q' }];
+    one.draw({ muted: true });
+    assert.equal(status(), 'The agent asks you something in “Taxes”. Your message goes once it’s done there. You’re muted.');
+    assert.deepEqual(ring(), ['idle', true]);
+    one.draw({ phase: 'listening', muted: false });
+    assert.equal(one.part('call-doing') ?? one.part('call-held'), undefined);
+    assert.equal(ring()[1], false);
+    [asks, waits] = [false, null];
+    one.draw({ phase: 'working' });
+    assert.deepEqual(ring(), ['running', false]);
+});
+test('the comet’s dots grow smaller and fainter behind its head, on the ring', () => {
+    const dots = call({ phase: 'working' }).part('call-ring-comet').all.filter(node => node.attributes.has('cx')).map(node => ['cx', 'cy', 'r', 'opacity'].map(name => Number(node.attributes.get(name))));
+    assert.equal(dots.length, 14);
+    assert.deepEqual(dots[0], [60, 3.5, 5.5, 1]);
+    assert.ok(dots[1][0] < 60, 'the tail is behind a head that goes clockwise');
+    dots.forEach(([x, y, r, opacity], at) => {
+        assert.ok(Math.abs(Math.hypot(x - 60, y - 60) - 56.5) < 0.02);
+        assert.ok(at === 0 || (r < dots[at - 1][2] && opacity < dots[at - 1][3]));
+    });
 });
 test('a redraw keeps the ring’s own elements and where they are, so nothing starts again', () => {
     const one = call({ phase: 'working' });
@@ -272,8 +393,11 @@ const css = readFileSync('src/styles/call.css', 'utf8').replace(/\/\*[\s\S]*?\*\
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(([, selector, body]) => [selector.trim(), body.trim()]);
 test('each ring has a shape of its own, so its colour never says it alone', () => {
     const shape = state => rules.filter(([selector, body]) => selector.includes(`[data-state='${state}'] > .call-ring-line`) && !body.startsWith('color')).map(rule => rule.join()).join('\n').replaceAll(state, '');
-    const shapes = ['starting', 'listening', 'working', 'speaking', 'muted'].map(shape);
+    const shapes = ['asking', 'starting', 'listening', 'working', 'speaking', 'muted'].map(shape);
     assert.equal(new Set(shapes).size, shapes.length, shapes.join('\n--\n'));
+    const waits = Object.fromEntries(rules).valueOf()['[data-still] > .call-ring-line'];
+    assert.match(waits, /stroke-dasharray: 48 12/u, 'nor does work that waits look like work');
+    assert.ok(rules.some(([selector]) => selector === "[data-state='working']:not([data-still]) > .call-ring-line > .call-ring-comet"));
     assert.doesNotMatch(css, /animation|transition|@keyframes/u, 'what moves is the script’s, which stops it');
 });
 const sheets = ['tokens', 'surfaces'].map(name => readFileSync(`src/styles/${name}.css`, 'utf8').split(":root[data-theme='light']"));

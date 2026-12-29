@@ -49,6 +49,7 @@ fn said(messages: &[&str]) -> Said {
     let kept: Vec<Message> = (0..)
         .zip(messages)
         .map(|(id, text)| Message {
+            spoken: false,
             id,
             at: SAID + i64::try_from(id * 60).unwrap(),
             conversation: 0,
@@ -102,6 +103,7 @@ impl Said {
             curated_before: None,
             read_before: None,
             described: &[],
+            holds_others: false,
             ideas: Some(&NO_IDEAS),
             before: Before::default(),
             wishes: &self.wishes,

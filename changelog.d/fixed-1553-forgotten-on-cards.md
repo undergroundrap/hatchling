@@ -1,0 +1,1 @@
+- **What you forget leaves your past cards too** ([#1553](https://github.com/undergroundrap/hatchling/pull/1553)). On a card to tidy your memory, and in the history of the memory cards you decided, "Forgotten since" now stands in place of its words. That you decided, and when, stays.

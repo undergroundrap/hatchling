@@ -37,9 +37,9 @@
 //! - **Unknown is tainted.** A cell the chat didn't register, or one let go
 //!   to make room, is never clean.
 //! - **Files sent in** taint at hand-over: the chat marks the conversation
-//!   when it gives a run their notes. One that holds a secret isn't told of
-//!   until the owner allows it (#612), and marks nothing till then: a run
-//!   that finds it in its inbox is marked as it reads ([`read`]).
+//!   when it gives a run their notes. One that waits for the owner's yes
+//!   isn't in the inbox (#1525), and marks nothing till then. A run that
+//!   finds one there it wasn't told of is marked as it reads ([`read`]).
 //! - **Pasted text is recognized, not tainting** (#794). What the owner
 //!   pastes into the chat (a page, an email, a prompt) arrives as their
 //!   message, but it may not be their words. A message shaped like a paste
@@ -248,6 +248,10 @@ struct Run {
 }
 
 /// What the chat registers a run with ([`Runs::begun`]).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is something else that's known of its message"
+)]
 #[derive(Debug, Clone, Copy)]
 pub struct Given<'a> {
     /// Whether its conversation had read from outside.
@@ -261,6 +265,8 @@ pub struct Given<'a> {
     /// The one it answers, as they sent it, when nothing says that it may not
     /// be all their own words.
     pub answers: Option<&'a str>,
+    /// Whether that one was said in a call ([`crate::call::SENDER`]).
+    pub in_call: bool,
     /// What it was given, or its conversation has, that isn't the owner's own
     /// words, whatever it looks like.
     pub held: &'a [String],
@@ -529,8 +535,11 @@ impl Runs {
         for text in given.held {
             self.held(cell, text);
         }
-        if let (Some(run), Some(text)) = (self.said(cell), given.answers) {
-            run.answers(text);
+        if let Some(run) = self.said(cell) {
+            run.in_call = given.in_call;
+            if let Some(text) = given.answers {
+                run.answers(text);
+            }
         }
     }
 
@@ -865,6 +874,19 @@ pub fn read_answer(cell: &str) {
 /// the chat didn't register.
 pub fn said<T>(cell: &str, with: impl FnOnce(&mut crate::said::InRun) -> T) -> Option<T> {
     shared().said(cell).map(with)
+}
+
+/// Whether the message the run in `cell` answers was said in a call.
+#[must_use]
+pub fn answers_a_call(cell: &str) -> bool {
+    said(cell, |run| run.in_call) == Some(true)
+}
+
+/// [`answers_a_call`], or one the run took since was: what's kept because of
+/// it says so, and what it asks to forget waits for the owner.
+#[must_use]
+pub fn in_call(cell: &str) -> bool {
+    answers_a_call(cell) || crate::follow_ups::took_spoken(cell)
 }
 
 /// [`Runs::answering`], of the broker's own.
@@ -1418,6 +1440,7 @@ mod tests {
             runs.begun(
                 &cell,
                 Given {
+                    in_call: false,
                     tainted: false,
                     files: false,
                     told,

@@ -16,6 +16,7 @@ fn asked(script: bool) -> ScheduleCreate {
         script: script.then(|| {
             crate::approved_script::ProposedScript::read("/workspace/a.py", text).unwrap()
         }),
+        from_outside: false,
         by: AskedBy::default(),
     }
 }

@@ -62,7 +62,7 @@ fn asks(broker: &Broker<'_>, side: Option<(&Side, ChatMemory)>, by: AskedBy, tas
     };
     let apart = side.is_some_and(|(_, memory)| memory == Separate);
     let when = (&daily(), "every day at 9:00");
-    let put = board.propose_schedule(when, task, &[posts], &session, (apart, None), now());
+    let put = board.propose_schedule(when, task, &[posts], &session, (apart, None, None), now());
     put.unwrap().id
 }
 
@@ -337,7 +337,7 @@ fn of_a_chat_that_is_gone_nobody_is_told() {
     assert!(!is_there);
     let _by = board.asks_as(session, AskedBy::later(true));
     let when = (&daily(), "every day at 9:00");
-    let asked = board.propose_schedule(when, "later", &[], session, (false, None), now());
+    let asked = board.propose_schedule(when, "later", &[], session, (false, None, None), now());
     answers(&broker, &asked.unwrap().id, Deny);
     let given = next(&mut broker, &echoes, &[]);
     assert_eq!(given, [Vec::<Note>::new()], "it may have been separate");

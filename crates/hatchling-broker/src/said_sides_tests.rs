@@ -49,6 +49,7 @@ impl Chat<'_> {
         let sent_in = self.hub.conversation();
         crate::follow_ups::began(&cell, &self.hub, sent_in);
         let sent = crate::said::Sent {
+            spoken: false,
             cell: &cell,
             text,
             to: Some("api.example:443"),
@@ -695,7 +696,8 @@ fn a_deletion_two_chats_asked_for_keeps_what_it_cites() {
 /// finds no other's (WO-082). Once it shares, what was written in it while it
 /// was separate is found by no run, not one of its own, which reaches what
 /// every chat shares; what was written while it shared is found again.
-/// With a list that can't be read, no side chat's is found from another.
+/// With a list that can't be read, no side chat's is found from another, nor
+/// anything of another from a side chat.
 #[test]
 fn what_is_written_in_a_separate_chat_is_found_there_alone() {
     let texts = [
@@ -738,7 +740,7 @@ fn what_is_written_in_a_separate_chat_is_found_there_alone() {
         let list = world.config.scheduler.conversation.join("chats");
         std::fs::write(list, b"unread").unwrap();
         assert_eq!(main.finds_all(), of(&[1]));
-        assert_eq!(taxes.finds_all(), of(&[1, 2]));
+        assert_eq!(taxes.finds_all(), of(&[2]));
     });
 }
 
@@ -753,6 +755,7 @@ fn a_search_doesnt_say_that_a_separate_chat_has_any() {
         let apart = trip.separate(world);
         let sent = |cell: &str, to: &str| {
             let sent = crate::said::Sent {
+                spoken: false,
                 cell,
                 text: "The surprise is for Olsen.",
                 to: Some(to),

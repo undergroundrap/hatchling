@@ -1037,27 +1037,6 @@ fn a_yes_during_a_pause_starts_no_run() {
     assert!(crate::pause_ops::pause_here(scheduler, &install.key).is_some());
 }
 
-/// Nothing asked from outside uses the way a file in the inbox was allowed
-/// before: an answer lets go of no note held that way, whose file would be in
-/// the inbox already.
-#[test]
-fn an_answer_reaches_only_what_waits_outside_the_inbox() {
-    let install = Install::new("flow-old-way");
-    let (running, room) = (install.start(), Room::new());
-    let id = format!("file-{:064x}", 9);
-    let line = String::from("a line");
-    running.hub.hold_note(id.clone(), placed_as(1), line);
-    for of in [&id, &placed_as(1)] {
-        for give in [true, false] {
-            let answer = running.answers(&room, of, give);
-            assert_eq!(answer, not(FileInRefusal::UnknownUpload));
-        }
-    }
-    assert!(running.hub.take_notes().is_empty(), "a held note is told");
-    // It's there still: nothing took it.
-    assert!(running.hub.allow_note(&id));
-}
-
 /// Anyone but the owner is refused, whether a file waits or not, and it waits
 /// on, untold.
 #[test]

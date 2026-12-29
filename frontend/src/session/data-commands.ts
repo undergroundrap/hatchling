@@ -101,7 +101,7 @@ export const KEEP_COMMANDS: readonly DataCommand[] = [
     BACKUP_COMMAND,
     {
         title: 'Restore',
-        note: 'Puts a backup back, in place of what’s here now. That can’t be undone, so back up first if you may want it again.',
+        note: 'Puts a backup back, in place of what’s here now. That can’t be undone, so back up first if you may want it again. Your usage limits, the sites you’ve blocked and a pause that’s on stay as they are today.',
         command: 'sudo hatchling-broker restore <file>',
     },
 ];
@@ -114,12 +114,12 @@ export const RESET_COMMANDS: readonly DataCommand[] = [
     },
     {
         title: 'Reset the agent',
-        note: 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals, schedules and work, the Library, and everything in its computer: the files you gave it too. Your API keys, sign-ins and security keys stay.',
+        note: 'Clears the main chat and every side chat, what you wrote in earlier conversations, its memory, goals, schedules and work, the list of addresses it opened, the Library, and everything in its computer: the files you gave it too. The skills you turned on are off again. Your API keys, sign-ins and security keys stay, and so do your usage limits and what’s been counted toward them.',
         command: 'sudo hatchling-broker reset agent',
     },
     {
         title: 'Erase everything',
-        note: 'Clears all of that, and erases your API keys, your sign-ins and what opens your vault. Your settings stay, and your security keys aren’t changed, but you set them up again.',
+        note: 'Clears all of that, and erases your API keys, your sign-ins, the sites you allowed or blocked, the output gate’s log and your overrides of it, your usage limits with what’s been counted toward them, and what opens your vault. Your settings stay, and your security keys aren’t changed, but you set them up again.',
         command: 'sudo hatchling-broker reset everything',
     },
 ];

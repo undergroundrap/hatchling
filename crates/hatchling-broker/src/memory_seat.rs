@@ -105,6 +105,9 @@ pub enum NothingCame {
     /// as any is: one that lasts would have it read, and paid for, again at
     /// once each time.
     Untold,
+    /// Whether what it found holds a secret can't be told: the keeper gave no
+    /// answer. Nothing of it is used, and the same is read again.
+    Unchecked,
     /// Its model's provider refused Hatchling's key, as the broker saw it
     /// (#1444).
     KeyRefused,
@@ -152,6 +155,7 @@ impl NothingCame {
             Self::KeyRefused => Outcome::KeyRefused,
             Self::CallsUsedUp { until } => Outcome::CallsUsedUp { until },
             Self::Untold
+            | Self::Unchecked
             | Self::Unsaid
             | Self::Refused(_)
             | Self::RefusedTwice(_)
@@ -171,6 +175,7 @@ impl NothingCame {
             Self::Refused(_) | Self::RefusedTwice(_) => (LoopNothing::Refused, true),
             Self::Unfinished => (LoopNothing::Unfinished, true),
             Self::Untold => (LoopNothing::Unreadable, true),
+            Self::Unchecked => (LoopNothing::Unchecked, true),
             Self::KeyRefused => (LoopNothing::KeyRefused, false),
             Self::CallsUsedUp { .. } => (LoopNothing::CallsUsedUp, last_try),
         })
@@ -191,6 +196,9 @@ impl std::fmt::Display for NothingCame {
             Self::Deleted => f.write_str("the owner deleted some of what it was given"),
             Self::Untold => {
                 f.write_str("whether the owner deleted any of what it was given can't be read")
+            }
+            Self::Unchecked => {
+                f.write_str("what it found couldn't be checked for the secrets Hatchling keeps")
             }
             Self::KeyRefused => f.write_str("the model's provider refused Hatchling's key"),
             Self::CallsUsedUp { .. } => f.write_str("the model's calls are used up for now"),
@@ -806,6 +814,13 @@ impl MemoryRun<'_, '_> {
         let sent = store.as_ref().and_then(|store| self.sent(store));
         let wishes = self.wishes(sent, described.is_ok(), now);
         let tainted = self.read_outside() || described.is_err();
+        // Where it can't be told, there are. Ones let go of leave only the
+        // conversation's mark (#1494), which counts where what was read has
+        // none: what has one waits for the owner, who sees its reasons.
+        let holds_others = store.as_ref().is_some_and(|store| {
+            store.held_words().map_or(true, |held| !held.is_empty())
+                || (!tainted && store.tainted().unwrap_or(true))
+        });
         let described = described.unwrap_or_default();
         // So with the ideas of the agent's an owner's message may hold
         // (#1458): said, as nothing's kept until the owner mends it.
@@ -821,11 +836,11 @@ impl MemoryRun<'_, '_> {
             );
         }
         let ideas = ideas.filter(|_| !lost);
-        let secrets = crate::artifact_ops::held_secrets(self.config, self.key);
+        let secrets = Secrets::default();
         let holds_secret = |text: &str| {
-            secrets
-                .as_ref()
-                .map_or(true, |held| held.exposed_in(text.as_bytes()))
+            secrets.holds(text, |text| {
+                crate::said::holds_secret(self.config, self.key, None, text)
+            })
         };
         let refused =
             |proposal: &crate::memory_proposal::Checked| refused_now(self.config, proposal);
@@ -852,13 +867,50 @@ impl MemoryRun<'_, '_> {
             curated_before: curated,
             read_before: late,
             described: &described,
+            holds_others,
             ideas: ideas.as_ref(),
             before,
             wishes: &wishes,
         };
         let mut came = judged(said, &self.reads.snapshot, &facts)?;
+        if secrets.unanswered.get() {
+            return Err(NothingCame::Unchecked);
+        }
         came.sent = wishes.sent;
         Ok(came)
+    }
+}
+
+/// What's known of the secrets in the night's findings.
+///
+/// Each text is asked about once, though a wish is judged more than once. The
+/// keeper may take minutes to say nothing at all, so after one question that
+/// wasn't answered there's no other: the run comes to nothing
+/// ([`NothingCame::Unchecked`]).
+#[derive(Default)]
+struct Secrets {
+    known: std::cell::RefCell<BTreeMap<String, bool>>,
+    unanswered: std::cell::Cell<bool>,
+}
+
+impl Secrets {
+    /// Whether `text` holds a secret, as `ask` says of it, or may.
+    fn holds(&self, text: &str, ask: impl Fn(&str) -> Result<bool, String>) -> bool {
+        let known = self.known.borrow().get(text).copied();
+        if known.is_some() || self.unanswered.get() {
+            return known.unwrap_or(true);
+        }
+        match ask(text) {
+            Ok(holds) => {
+                self.known.borrow_mut().insert(text.to_owned(), holds);
+                holds
+            }
+            Err(error) => {
+                tracing::error!(%error, "what the memory loop found can't be checked for a secret of the vault's: none of it is used, and the same is read again");
+                self.unanswered.set(true);
+                true
+            }
+        }
     }
 }
 

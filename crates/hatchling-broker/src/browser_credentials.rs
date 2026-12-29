@@ -34,6 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::Config;
 use crate::browser_profiles::{Profile, Profiles};
+use crate::error::damaged_at;
 use crate::keeper::Keeper;
 
 /// The most sign-ins the broker keeps.
@@ -199,7 +200,7 @@ impl<'k> Credentials<'k> {
     fn read_index(vault: &SealedVault<'_>) -> Result<Vec<Credential>, String> {
         match vault.fetch(&Self::entry(INDEX)?) {
             Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                .map_err(|error| format!("the sign-ins are corrupt: {error}")),
+                .map_err(|error| format!("the sign-ins are corrupt: {}", damaged_at(&error))),
             Err(hatchling_vault::Error::NotFound { .. }) => Ok(Vec::new()),
             Err(error) => Err(format!("the sign-ins can't be read: {error}")),
         }
@@ -345,7 +346,7 @@ impl<'k> Credentials<'k> {
             .fetch(&Self::entry(id)?)
             .map_err(|error| format!("a sign-in can't be read: {error}"))?;
         serde_json::from_slice(secret.as_bytes())
-            .map_err(|error| format!("a sign-in is corrupt: {error}"))
+            .map_err(|error| format!("a sign-in is corrupt: {}", damaged_at(&error)))
     }
 
     /// Deletes the sign-in `id`. Whether there was one.
@@ -994,5 +995,35 @@ mod tests {
             .store(&Credentials::entry(INDEX).unwrap(), &corrupt)
             .unwrap();
         assert!(Credentials::read_index(&vault).is_err());
+    }
+
+    /// A damaged entry's error says which and where, never what it holds.
+    #[test]
+    fn a_damaged_entrys_error_says_nothing_it_holds() {
+        let (config, _scratch, key, profile) = kept("damaged");
+        let credentials = Credentials::of(&config, &key).unwrap();
+        let vault = credentials.vault().unwrap();
+        let listed = Credential {
+            id: String::from("cred-a"),
+            profile_id: profile.id,
+            origin: String::from("https://a.example"),
+            label: String::from("Work"),
+            created_at: 1,
+        };
+        Credentials::write_index(&vault, &[listed]).unwrap();
+        let spoil = |entry: &str| {
+            vault
+                .store(
+                    &Credentials::entry(entry).unwrap(),
+                    &crate::error::marked::record(),
+                )
+                .unwrap();
+        };
+        spoil("cred-a");
+        let error = credentials.sign_in("cred-a").map(drop).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "a sign-in is corrupt");
+        spoil(INDEX);
+        let error = Credentials::read_index(&vault).unwrap_err();
+        crate::error::marked::is_unsaid_in(&error, "the sign-ins are corrupt");
     }
 }

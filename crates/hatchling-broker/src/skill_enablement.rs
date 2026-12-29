@@ -31,6 +31,7 @@ use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
 use serde::{Deserialize, Serialize};
 
 use crate::Config;
+use crate::error::damaged_at;
 use crate::skills::{Enabled, Skills};
 
 /// The most skills the owner may keep enabled.
@@ -141,8 +142,9 @@ impl<'k> Enablements<'k> {
 
     fn read(vault: &SealedVault<'_>) -> Result<Kept, String> {
         let kept: Kept = match vault.fetch(&Self::name()?) {
-            Ok(secret) => serde_json::from_slice(secret.as_bytes())
-                .map_err(|error| format!("the skills enabled are corrupt: {error}"))?,
+            Ok(secret) => serde_json::from_slice(secret.as_bytes()).map_err(|error| {
+                format!("the skills enabled are corrupt: {}", damaged_at(&error))
+            })?,
             Err(hatchling_vault::Error::NotFound { .. }) => Kept::default(),
             Err(error) => return Err(format!("the skills enabled can't be read: {error}")),
         };

@@ -27,13 +27,16 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hatchling_channel::{LocalHub, Now as Answered};
+use hatchling_core::conversation::ChatExchange;
 use hatchling_core::subagent::ActivityEvent;
 use hatchling_core::ui::{
-    BrowserSession, BrowserState, CodeState, Handoff, UiEvent, UiEventBody, activity_state,
+    BrowserSession, BrowserState, ChatAuthor, CodeState, Handoff, UiEvent, UiEventBody,
+    activity_state,
 };
 use hatchling_scheduler::Timestamp;
 
 use crate::chat_status::Statuses;
+use crate::conversation_store::said::without;
 
 /// Most events the bus retains. Past it what an app can best do without is
 /// dropped first ([`Kind`]): a client resuming from before what's held
@@ -91,6 +94,9 @@ struct Retained {
     /// The browsers that go on without their side chat (#1494), the oldest
     /// first: from its deletion on they're the main chat's.
     go_on: VecDeque<String>,
+    /// The number of the first event since each chat's conversation began: none
+    /// where all that's held is of it, or older than this start.
+    begun: BTreeMap<Option<String>, u64>,
 }
 
 /// An event held.
@@ -120,6 +126,15 @@ impl Kept {
     /// Whether it's a message in a chat.
     const fn is_message(&self) -> bool {
         matches!(self.event.body, UiEventBody::ChatMessage(_))
+    }
+
+    /// What `author` says in it in the chat `chat_id`, when it's a message of
+    /// theirs there.
+    fn says(&self, chat_id: &str, author: ChatAuthor) -> Option<&str> {
+        let UiEventBody::ChatMessage(message) = &self.event.body else {
+            return None;
+        };
+        (message.chat_id == chat_id && message.author == author).then_some(message.text.as_str())
     }
 
     /// It, as a client may be sent it.
@@ -570,6 +585,7 @@ impl Bus {
                 things: VecDeque::new(),
                 gone: BTreeSet::new(),
                 go_on: VecDeque::new(),
+                begun: BTreeMap::new(),
             }),
             arrived: Condvar::new(),
             hubs: Mutex::new(BTreeMap::new()),
@@ -768,6 +784,7 @@ impl Bus {
             }
         }
         state.messages.remove(&Some(id.to_owned()));
+        state.begun.remove(&Some(id.to_owned()));
         for (body, to) in told {
             state.hold(Timestamp::now().to_string(), body, None, to);
             state.keep_within();
@@ -778,6 +795,137 @@ impl Bus {
         self.statuses.forget(id, |body| {
             self.push(Timestamp::now().to_string(), body);
         });
+    }
+
+    /// A new conversation begins in the chat `chat_id`: what's held of it so far
+    /// is of those before.
+    pub(crate) fn begins(&self, chat_id: &str) {
+        let mut state = self.state();
+        let next = state.next;
+        state.begun.insert(side(chat_id).map(str::to_owned), next);
+    }
+
+    /// Takes what the owner asked out of each status of the chat `chat_id`, or
+    /// with none of every chat's, whose detail `goes`: that the agent worked
+    /// then stays, and isn't said again with those words.
+    fn unsay_status(&self, chat_id: Option<&str>, goes: impl Fn(&str) -> bool) {
+        self.statuses.unsay(chat_id, &goes);
+        let mut state = self.state();
+        for kept in &mut state.events {
+            let its = chat_id.is_none_or(|id| kept.side.as_deref() == side(id));
+            if let UiEventBody::AgentStatus { detail, .. } = &mut kept.event.body {
+                if its && goes(detail) {
+                    detail.clear();
+                }
+            }
+        }
+    }
+
+    /// The owner deleted a message of theirs, which says `says` or starts so,
+    /// and that a run was given in the chat `chat_id` at `at`, in Unix seconds:
+    /// it's not held, nor sent again. `rest` says what else is in a message that
+    /// has it in it.
+    ///
+    /// Of those that say the same it's the newest one there was by then. One
+    /// shown again after a restart is as old as that, and may hold others sent
+    /// with it: those stay.
+    pub(crate) fn unsay<R>(&self, chat_id: &str, (at, says): (i64, &str), rest: R)
+    where
+        R: Fn(&str) -> Option<String>,
+    {
+        let shown = crate::api_ops::status_detail(says);
+        self.unsay_status(Some(chat_id), |detail| detail == shown);
+        let mut state = self.state();
+        let mut found: Option<(u8, usize, String)> = None;
+        for (here, kept) in state.events.iter().enumerate() {
+            let said = kept.says(chat_id, ChatAuthor::User);
+            let Some(left) = said.and_then(&rest) else {
+                continue;
+            };
+            let ts = kept.event.ts.parse::<Timestamp>();
+            let fits = match (left.is_empty(), ts.is_ok_and(|ts| ts.as_second() <= at)) {
+                (true, true) => 2,
+                (true, false) => 1,
+                (false, _) => 0,
+            };
+            let last = found.as_ref().map(|(fits, ..)| *fits);
+            if last.is_none_or(|last| fits > last || (fits == 2 && last == 2)) {
+                found = Some((fits, here, left));
+            }
+        }
+        let Some((_, here, left)) = found else {
+            return;
+        };
+        if left.is_empty() {
+            state.let_go(here);
+        } else if let Some(Kept {
+            event:
+                UiEvent {
+                    body: UiEventBody::ChatMessage(message),
+                    ..
+                },
+            ..
+        }) = state.events.get_mut(here)
+        {
+            message.text = left;
+        }
+        drop(state);
+    }
+
+    /// The owner deleted all they said, in every chat.
+    pub(crate) fn unsay_all(&self) {
+        self.unsay_status(None, |_| true);
+        let mut state = self.state();
+        for here in (0..state.events.len()).rev() {
+            let theirs = |kept: &Kept| matches!(&kept.event.body, UiEventBody::ChatMessage(message) if message.author == ChatAuthor::User);
+            if state.events.get(here).is_some_and(theirs) {
+                state.let_go(here);
+            }
+        }
+    }
+
+    /// The exchange `gone` of the chat `chat_id` went with what the owner
+    /// deleted: its answer isn't held, nor sent again, nor, with `both`, what
+    /// they said in it: then the open conversation goes, so what's held from
+    /// before it began stays. An answer that says the same as another is told by
+    /// what it's an answer to. Where that's held no more, it's the first of
+    /// them, as the oldest are let go first.
+    pub(crate) fn unsay_exchange(&self, chat_id: &str, gone: &ChatExchange, both: bool) {
+        if both {
+            let shown = shown_of(&gone.user);
+            self.unsay_status(Some(chat_id), |detail| shown.contains(detail));
+        }
+        let mut state = self.state();
+        let says = |here: &usize, author| state.events.get(*here)?.says(chat_id, author);
+        let all = state.events.len();
+        let began = state.begun.get(&side(chat_id).map(str::to_owned));
+        let from = began.filter(|_| both).map_or(0, |began| {
+            state.events.partition_point(|kept| kept.event.seq < *began)
+        });
+        let asked = (from..all)
+            .find(|here| {
+                says(here, ChatAuthor::User).is_some_and(|said| without(&gone.user, said).is_some())
+            })
+            .unwrap_or(from);
+        let answer = (asked..all)
+            .find(|here| says(here, ChatAuthor::Agent) == Some(gone.assistant.as_str()));
+        let mut go: Vec<usize> = answer.into_iter().collect();
+        let mut left = gone.user.clone();
+        let before = if both { answer.unwrap_or(all) } else { from };
+        for here in (from..before).rev() {
+            let said = says(&here, ChatAuthor::User).and_then(|said| without(&left, said));
+            if let Some(rest) = said {
+                go.push(here);
+                left = rest;
+            }
+            if left.is_empty() {
+                break;
+            }
+        }
+        // The last first, so those before it stay where they are.
+        for here in go {
+            state.let_go(here);
+        }
     }
 
     /// Adds `event` as activity, with its feed state.
@@ -836,6 +984,17 @@ impl Bus {
         drop(self.arrived.wait_timeout_while(self.state(), wait, waiting));
         self.told_after(seq)
     }
+}
+
+/// What the agent's status may have said while it answered `user`, all the owner
+/// said in an exchange: which messages that's made of isn't known, only that an
+/// empty line stands between them.
+fn shown_of(user: &str) -> BTreeSet<String> {
+    let starts = std::iter::once(0).chain(user.match_indices("\n\n").map(|(at, _)| at + 2));
+    let from = starts.filter_map(|at| user.get(at..));
+    from.flat_map(|rest| [rest, rest.split("\n\n").next().unwrap_or_default()])
+        .map(crate::api_ops::status_detail)
+        .collect()
 }
 
 /// Whether `body` is an estimate of a streamed reply's tokens (WO-064).
@@ -973,7 +1132,8 @@ impl Follower {
                     pushed = pushed.saturating_add(1);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, log = %self.log.display(), "activity log line is not an activity event: skipped");
+                    let damaged = crate::error::damaged_at(&error);
+                    tracing::warn!(%damaged, log = %self.log.display(), "activity log line is not an activity event: skipped");
                 }
             }
         }
@@ -1021,6 +1181,8 @@ mod tests {
         ActivityState, Actor, ApiOutcome, ApiRequest, BrowserAction, BrowserFrame, BrowserSession,
         BrowserState, ChatAuthor, ChatMessage, Handoff, ScheduleNotice,
     };
+
+    use hatchling_core::ui::AgentState;
 
     use super::*;
 
@@ -1155,7 +1317,7 @@ mod tests {
         let bus = Bus::starting_at(1);
         many(&bus, 100, || chat("said"));
         let working = || UiEventBody::AgentStatus {
-            state: hatchling_core::ui::AgentState::Working,
+            state: AgentState::Working,
             detail: String::new(),
             chat_id: None,
             waits_for: None,
@@ -1281,6 +1443,203 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// `text` said by `author` in the chat `id` at `at`, on `bus`.
+    fn says_at(bus: &Bus, id: &str, (author, text): (ChatAuthor, &str), at: i64) {
+        let mut body = chat_in(id, text);
+        if let UiEventBody::ChatMessage(message) = &mut body {
+            message.author = author;
+        }
+        let ts = Timestamp::from_second(at).unwrap().to_string();
+        bus.push(ts, body);
+    }
+
+    /// Where each message that says it is younger than the deleted one, as after
+    /// a restart, the first of them goes, and one by itself before one sent
+    /// with others.
+    #[test]
+    fn of_messages_shown_again_the_first_by_itself_goes() {
+        let bus = Bus::starting_at(1);
+        for (text, at) in [("one\n\nsame", 10), ("same", 20), ("same", 30)] {
+            says_at(&bus, "local", (ChatAuthor::User, text), at);
+        }
+        let left = || -> Vec<i64> {
+            let shown = bus.after(None);
+            let at = shown.iter().map(|event| event.ts.parse::<Timestamp>());
+            at.map(|ts| ts.unwrap().as_second()).collect()
+        };
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(left(), [10, 30]);
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(left(), [10]);
+        assert_eq!(said_in(&bus, "local"), ["one\n\nsame"]);
+        bus.unsay("local", (5, "same"), |said| without(said, "same"));
+        assert_eq!(said_in(&bus, "local"), ["one"]);
+    }
+
+    /// A deleted message goes, in its chat alone: of those that say the same,
+    /// the newest there was when a run was given it. One sent with others
+    /// leaves them.
+    #[test]
+    fn a_deleted_message_is_neither_held_nor_sent_again() {
+        let bus = Bus::starting_at(1);
+        for (id, text, at) in [
+            ("local", "same", 10),
+            ("local", "same", 20),
+            ("local", "same", 40),
+            ("chat-1", "same", 20),
+            ("local", "one\n\ntwo\n\nthree", 50),
+        ] {
+            says_at(&bus, id, (ChatAuthor::User, text), at);
+        }
+        says_at(&bus, "local", (ChatAuthor::Agent, "same"), 60);
+        bus.unsay("local", (30, "same"), |said| without(said, "same"));
+        let ts: Vec<i64> = bus
+            .after(None)
+            .iter()
+            .map(|event| event.ts.parse::<Timestamp>().unwrap().as_second())
+            .collect();
+        assert_eq!(ts, [10, 40, 20, 50, 60]);
+        // Shown again after a restart, they're younger than the message is.
+        for text in ["same", "two", "not there"] {
+            bus.unsay("local", (5, text), |said| without(said, text));
+        }
+        assert_eq!(said_in(&bus, "local"), ["same", "one\n\nthree", "same"]);
+        assert_eq!(said_in(&bus, "chat-1"), ["same"]);
+        bus.unsay_all();
+        assert_eq!(said_in(&bus, "local"), ["same"], "the agent's stays");
+        assert_eq!(said_in(&bus, "chat-1"), [""; 0]);
+    }
+
+    /// What the agent works on is told in the owner's words, so those go from
+    /// there with the message, in its chat alone, and aren't told again when
+    /// something else changes: that it worked stays. Nothing an app is sent
+    /// says a word of what was deleted.
+    #[test]
+    fn a_deleted_message_leaves_what_the_agent_works_on() {
+        let asks = "Plan the quillmere trip.\nAnd book it.";
+        let next = "Feed the ostrander cat.";
+        let bus = Bus::starting_at(1);
+        for id in ["local", "chat-1", "chat-2"] {
+            bus.watched(id);
+            let now = Answered {
+                text: if id == "chat-2" { next } else { asks },
+                taken: id == "local",
+            };
+            says_at(&bus, id, (ChatAuthor::User, now.text), 10);
+            bus.answering(id, Some(now));
+        }
+        let holds = |words: &str| {
+            let all = serde_json::to_string(&bus.after(None)).unwrap();
+            all.matches(words).count()
+        };
+        assert_eq!((holds("quillmere"), holds("ostrander")), (4, 2));
+        for id in ["local", "chat-1"] {
+            bus.unsay(id, (10, asks), |said| without(said, asks));
+            assert_eq!(holds("quillmere"), if id == "local" { 2 } else { 0 });
+        }
+        let worked = |body: &UiEventBody| matches!(body, UiEventBody::AgentStatus { state, .. } if *state == AgentState::Working);
+        let count = |bus: &Bus| {
+            bus.after(None)
+                .iter()
+                .filter(|event| worked(&event.body))
+                .count()
+        };
+        let before = count(&bus);
+        assert!(before >= 3, "that it worked stays");
+        // The run in the main chat is over: the others wait for it no more.
+        bus.answering("local", None);
+        assert!(count(&bus) > before, "each says so");
+        assert_eq!((holds("quillmere"), holds("ostrander")), (0, 3));
+        bus.unsay_all();
+        assert_eq!(holds("ostrander"), 0);
+    }
+
+    /// A conversation that goes takes what the agent was told to work on in it,
+    /// whichever of its messages that was, and nothing of the one before, though
+    /// the same was said there. Said to be kept or not, it goes: a message the
+    /// store let go of first is no more in the way than one that's there.
+    #[test]
+    fn a_conversation_that_goes_leaves_the_one_before() {
+        let status = |detail: &str| UiEventBody::AgentStatus {
+            state: AgentState::Working,
+            detail: detail.to_owned(),
+            chat_id: None,
+            waits_for: None,
+        };
+        for gone_first in [true, false] {
+            let bus = Bus::starting_at(1);
+            for _ in 0..2 {
+                bus.begins("local");
+                for text in ["Good morning.", "Is it raining?\n\nAnd cold?"] {
+                    says_at(&bus, "local", (ChatAuthor::User, text), 10);
+                }
+                bus.push(String::new(), status("Is it raining?\u{2026}"));
+                says_at(&bus, "local", (ChatAuthor::Agent, "Yes."), 11);
+            }
+            if gone_first {
+                bus.unsay("local", (10, "Good morning."), |said| {
+                    without(said, "Good morning.")
+                });
+            }
+            let gone = ChatExchange {
+                user: String::from("Good morning.\n\nIs it raining?\n\nAnd cold?"),
+                assistant: String::from("Yes."),
+            };
+            bus.unsay_exchange("local", &gone, true);
+            let left = ["Good morning.", "Is it raining?\n\nAnd cold?", "Yes."];
+            assert_eq!(said_in(&bus, "local"), left, "{gone_first}");
+            let worked = bus.after(None).into_iter().filter_map(|event| {
+                if let UiEventBody::AgentStatus { detail, .. } = event.body {
+                    Some(detail)
+                } else {
+                    None
+                }
+            });
+            assert_eq!(worked.collect::<Vec<_>>(), ["", ""]);
+        }
+    }
+
+    /// The question was let go of before its answer, as the older event: the
+    /// answer that goes is then the first of those that say the same.
+    #[test]
+    fn an_answer_whose_question_is_gone_goes_first() {
+        let bus = Bus::starting_at(1);
+        says_at(&bus, "local", (ChatAuthor::Agent, "Yes."), 10);
+        says_at(&bus, "local", (ChatAuthor::User, "second"), 11);
+        says_at(&bus, "local", (ChatAuthor::Agent, "Yes."), 12);
+        let gone = ChatExchange {
+            user: String::from("first"),
+            assistant: String::from("Yes."),
+        };
+        bus.unsay_exchange("local", &gone, false);
+        assert_eq!(said_in(&bus, "local"), ["second", "Yes."]);
+    }
+
+    /// An answer that went with a deleted message is told from another that
+    /// says the same by what it answers. With all the owner said in it, that
+    /// goes too, sent at once or one after the other.
+    #[test]
+    fn a_deleted_exchanges_answer_goes() {
+        let exchange = |user: &str| ChatExchange {
+            user: user.to_owned(),
+            assistant: String::from("Yes."),
+        };
+        let bus = Bus::starting_at(1);
+        for text in ["first", "second", "third"] {
+            says_at(&bus, "local", (ChatAuthor::User, text), 10);
+            says_at(&bus, "local", (ChatAuthor::Agent, "Yes."), 11);
+        }
+        bus.unsay_exchange("local", &exchange("second"), false);
+        assert_eq!(
+            said_in(&bus, "local"),
+            ["first", "Yes.", "second", "third", "Yes."]
+        );
+        bus.unsay_exchange("chat-1", &exchange("first"), true);
+        assert_eq!(said_in(&bus, "local").len(), 5, "another chat's stays");
+        bus.unsay_exchange("local", &exchange("second\n\nthird"), true);
+        assert_eq!(said_in(&bus, "local"), ["first", "Yes."]);
     }
 
     /// A busy chat doesn't push a quiet one out: each keeps its newest
@@ -1451,7 +1810,7 @@ mod tests {
             chat_in(tag, "said"),
             files_in(tag),
             UiEventBody::AgentStatus {
-                state: hatchling_core::ui::AgentState::Working,
+                state: AgentState::Working,
                 detail: String::new(),
                 chat_id: chat.map(str::to_owned),
                 waits_for: None,
@@ -1870,6 +2229,19 @@ mod tests {
             bus.push(String::new(), chat("second"));
             assert_eq!(seqs(&waiter.join().unwrap()), [2]);
         });
+    }
+
+    /// A line that isn't an activity event is logged by where it's damaged,
+    /// never by what it holds.
+    #[test]
+    fn a_damaged_activity_lines_error_says_nothing_it_holds() {
+        let mut follower = Follower::new(PathBuf::from("/nowhere/schedules.activity"));
+        let mut line = crate::error::marked::record().as_bytes().to_vec();
+        line.push(b'\n');
+        let logged = crate::test_log::captured(|| {
+            assert_eq!(follower.push(&line, &Bus::starting_at(1)), 0);
+        });
+        crate::error::marked::is_unsaid_in(&logged, "not an activity event");
     }
 
     #[test]

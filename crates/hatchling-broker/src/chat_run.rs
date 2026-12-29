@@ -638,6 +638,9 @@ pub struct Chat<R, K = ()> {
     /// The conversation a run last began in: what's held there since may be
     /// what that run was given (WO-081).
     begun_in: Option<u64>,
+    /// The conversation the last message was sent in, when it, or one its run
+    /// took since, was said in a call: a press of [`KEEP_GOING_TEXT`] goes on with what it asked.
+    heard_in: Option<u64>,
     /// Where the last run to answer the owner did so with steps to
     /// spare, until it is taken ([`Chat::take_answered`]).
     answered: Option<Answered>,
@@ -757,6 +760,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             waiting: None,
             unnoted: None,
             begun_in: None,
+            heard_in: None,
             answered: None,
             offer: None,
             carried: Vec::new(),
@@ -1279,6 +1283,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             if cell.as_deref().is_none_or(crate::conversation_taint::ended) {
                 self.taint(sent_in);
             }
+            // One it took that was said in a call is what a press of Keep going
+            // would go on with too.
+            if cell.as_deref().is_some_and(crate::follow_ups::took_spoken) {
+                self.heard_in = Some(sent_in);
+            }
             // What the run was given of the owner's further messages is
             // part of what they said in this exchange. The run is given no
             // more, however it ended.
@@ -1536,7 +1545,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// and what the owner `said` (#794), the message itself first, which may
     /// not be all their own words (`others`), with what's held in the
     /// conversation as not the owner's own ([`crate::said::hold`]). Its
-    /// further messages wait where that one did.
+    /// further messages wait where that one did. `in_call`, that message, or
+    /// the one it goes on with, was said in one.
     ///
     /// What it's given of schedules isn't among that (#1506). One that may be
     /// from outside marks the run, so whatever it asks to keep or forget
@@ -1547,7 +1557,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         &self,
         cell: &str,
         sent_in: u64,
-        (said, others): (&[String], bool),
+        (said, others, in_call): (&[String], bool, bool),
         earlier: bool,
         files: bool,
     ) {
@@ -1566,6 +1576,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 told: sent_in == self.conversation && self.skills_told,
                 said,
                 answers: said.first().filter(|_| !others).map(String::as_str),
+                in_call,
                 held: &held,
             },
         );
@@ -1575,11 +1586,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     }
 
     /// What a run is asked: the owner's `text`, under the files `given` with
-    /// it, whether one `holds` for their word, and what they're still `untold`.
-    fn task(&self, text: &str, given: &[(String, String)], holds: bool, untold: bool) -> String {
+    /// it, and what they're still `untold`.
+    fn task(&self, text: &str, given: &[(String, String)], untold: bool) -> String {
         let mut told = Vec::new();
         if !given.is_empty() {
-            told.push(crate::file_in::told(given, holds));
+            told.push(crate::file_in::told(given));
         }
         if untold {
             told.push(untold_note(&self.untold));
@@ -1627,6 +1638,16 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         (given, from_outside)
     }
 
+    /// Whether `text`, the owner's, sent in `sent_in`, was `spoken` in a call,
+    /// or goes on with one that was: a press of [`KEEP_GOING_TEXT`] does what
+    /// the message before it asked.
+    fn rests_on_a_call(&mut self, text: &str, sent_in: u64, spoken: bool) -> bool {
+        if spoken || text != KEEP_GOING_TEXT {
+            self.heard_in = spoken.then_some(sent_in);
+        }
+        self.heard_in == Some(sent_in)
+    }
+
     /// Starts a run for the owner's `message`, sent in `sent_in`, given
     /// `notes` before it.
     fn start<L, D>(
@@ -1657,7 +1678,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             .chain(earlier.iter().cloned())
             .collect();
         let given = notes.take();
-        let task = self.task(&message.text, &given, notes.holds(), untold);
+        let task = self.task(&message.text, &given, untold);
         let request = RunRequest {
             schedule_id: String::from(CHAT_LABEL),
             task,
@@ -1688,6 +1709,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             crate::skills::live(),
         );
         let others = self.others_in(sent_in, &message.text, said.len() == 1);
+        let spoken = message.sender.0 == crate::call::SENDER;
+        let in_call = self.rests_on_a_call(&message.text, sent_in, spoken);
         match launcher.launch(request) {
             Ok(run) => {
                 self.begun_in = Some(sent_in);
@@ -1705,7 +1728,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
-                    self.marks(&cell, sent_in, (&said, others), earlier, files);
+                    self.marks(&cell, sent_in, (&said, others, in_call), earlier, files);
                     // Noted before what it was given is kept, so whoever
                     // deletes that finds the run it was given to (WO-081).
                     let text = &message.text;
@@ -1721,6 +1744,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             at,
                             others,
                             apart,
+                            spoken,
                         },
                     );
                     run.begun();
@@ -1741,6 +1765,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         at: now.as_second(),
                         others,
                         apart: past == Past::Apart,
+                        spoken,
                     },
                 );
                 answer_with(delivery, CHAT_FAILED)
@@ -1761,8 +1786,6 @@ pub trait Notes {
     /// Gives back `notes`, taken for a run that didn't start or didn't
     /// answer.
     fn give_back(&self, notes: Vec<(String, String)>);
-    /// Whether one waits for the owner's word, and so isn't taken (#612).
-    fn holds(&self) -> bool;
 }
 
 /// No notes.
@@ -1772,10 +1795,6 @@ impl Notes for () {
     }
 
     fn give_back(&self, _notes: Vec<(String, String)>) {}
-
-    fn holds(&self) -> bool {
-        false
-    }
 }
 
 /// The notes the local channel's hub keeps.
@@ -1786,10 +1805,6 @@ impl Notes for LocalHub {
 
     fn give_back(&self, notes: Vec<(String, String)>) {
         self.give_back_notes(notes);
-    }
-
-    fn holds(&self) -> bool {
-        self.holds_notes()
     }
 }
 
@@ -1828,7 +1843,7 @@ fn answer_with<D: Delivery>(delivery: &D, answer: &str) -> Step {
 
 /// Whether a conversation going on after a restart counts as told of a
 /// skill (WO-069): a description is held, or what's held couldn't be read.
-fn resumes_told(held: Option<&[String]>) -> bool {
+pub(crate) fn resumes_told(held: Option<&[String]>) -> bool {
     held.is_none_or(|held| !held.is_empty())
 }
 
@@ -2369,23 +2384,6 @@ mod tests {
         chat.step(|| None, 0, launches, answers, now)
     }
 
-    /// Whether one waits for the owner's word, asked of the hub, which is
-    /// what a run's own notes are told by.
-    #[test]
-    fn a_run_hears_that_a_note_is_held_only_while_one_is() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let held = |notes: &dyn Notes| notes.holds();
-        assert!(!held(&()) && !held(&hub), "nothing was held");
-        hub.hold_note(
-            String::from("file-1"),
-            String::from("0001-a"),
-            String::from("a file"),
-        );
-        assert!(held(&hub) && !held(&()), "the hub holds one");
-        assert!(hub.allow_note("file-1"));
-        assert!(!held(&hub), "held after the owner's yes");
-    }
-
     /// A run that starts is given the broker's notes before the owner's
     /// words, in its task alone: what the owner said is kept as theirs.
     /// A run that can't start gives the notes back, and they are given
@@ -2509,99 +2507,6 @@ mod tests {
             [
                 "[note a]\n[note b]\n\nRead my notes.",
                 "[note a]\n[note c]\n\nAgain?",
-                "And then?"
-            ]
-        );
-    }
-
-    /// Many files beside one with a secret (#612): the run is told where each
-    /// of the others is, so it needn't look through the inbox for them, and
-    /// nothing of that one.
-    #[test]
-    fn a_run_beside_a_held_file_is_told_where_each_of_the_others_is() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let names: Vec<String> = (1..=20).map(|n| format!("{n:04}-a.txt")).collect();
-        for name in &names {
-            hub.note(name.clone(), crate::file_in::note(name, 3));
-        }
-        hub.hold_note(
-            String::from("file-21"),
-            String::from("0021-key.txt"),
-            crate::file_in::note("0021-key.txt", 3),
-        );
-        let launches = Launches::default();
-        launches
-            .outcomes
-            .borrow_mut()
-            .extend([Ok(answering("Yes."))]);
-        let mut chat = Chat::new(vec![send_local()]);
-        let started = chat.step_noted(
-            || Some((message("Read them"), 0)),
-            &hub,
-            0,
-            &launches,
-            &Answers::default(),
-            Timestamp::now(),
-        );
-        assert_eq!(started, Step::Started);
-        let requests = launches.requests.borrow();
-        let task = &requests.first().unwrap().task;
-        for name in &names {
-            assert!(task.contains(name.as_str()), "{name}: {task}");
-        }
-        assert!(!task.contains("0021"), "{task}");
-        assert!(!task.contains("List it"), "{task}");
-    }
-
-    /// A file with a secret (#612): a run that starts before the owner
-    /// allows it isn't told of it, however many do; the next one after is,
-    /// once.
-    #[test]
-    fn a_run_is_told_of_a_held_file_only_once_the_owner_allows_it() {
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let launches = Launches::default();
-        launches
-            .outcomes
-            .borrow_mut()
-            .extend((0..4).map(|_| Ok(answering("Yes."))));
-        let answers = Answers::default();
-        let mut chat = Chat::new(vec![send_local()]);
-        let now = Timestamp::now();
-        let mut said = |text: &str| {
-            let started = chat.step_noted(
-                || Some((message(text), 0)),
-                &hub,
-                0,
-                &launches,
-                &answers,
-                now,
-            );
-            assert_eq!(started, Step::Started);
-            let ended = chat.step_noted(|| None, &hub, 0, &launches, &answers, now);
-            assert_eq!(ended, Step::Answered);
-        };
-        hub.hold_note(
-            String::from("file-1"),
-            String::from("0001-a"),
-            String::from("[note a]"),
-        );
-        said("Under way as it landed");
-        said("And another");
-        assert!(hub.allow_note("file-1"));
-        said("Read it");
-        said("And then?");
-        let tasks: Vec<String> = launches
-            .requests
-            .borrow()
-            .iter()
-            .map(|request| request.task.clone())
-            .collect();
-        assert_eq!(
-            tasks,
-            [
-                "Under way as it landed",
-                "And another",
-                "[note a]\n\nRead it",
                 "And then?"
             ]
         );
@@ -5863,22 +5768,6 @@ mod tests {
         assert!(chat.is_tainted(), "at hand-over");
         assert_eq!(*recorded.2.borrow(), [7]);
         assert!(!crate::conversation_taint::clean("run-wo057-files"));
-        // One held isn't given to the run beside it, which is marked only
-        // if it reads (`serve`'s own tests).
-        hub.hold_note(
-            String::from("file-2"),
-            String::from("0002-b"),
-            String::new(),
-        );
-        let mut beside = Chat::resuming(vec![send_local()], 9, Conversation::default(), ());
-        let found = OneAnswersIn(RefCell::new(Some(AnswersIn("run-612-held"))));
-        assert_eq!(
-            beside.step_noted(|| Some((message("hi"), 9)), &hub, 9, &found, &answers, now),
-            Step::Started
-        );
-        assert!(!beside.is_tainted(), "it was given no file");
-        assert!(crate::conversation_taint::clean("run-612-held"));
-        hub.forget_note("0002-b");
         // With no file, a clean conversation's run starts clean.
         let mut clean = Chat::resuming(vec![send_local()], 8, Conversation::default(), ());
         let plain = OneAnswersIn(RefCell::new(Some(AnswersIn("run-wo057-plain"))));
@@ -6505,6 +6394,90 @@ mod tests {
         assert_eq!(texts, [supplier, bakery]);
     }
 
+    /// A message said in a call is kept as one, and its run is known to answer
+    /// one; a typed message isn't.
+    #[test]
+    fn a_message_said_in_a_call_is_kept_as_one() {
+        for (from, spoken) in [(crate::call::SENDER, true), ("api", false)] {
+            let owner = crate::said::tests::Owner::new(&format!("chat-heard-{from}"));
+            let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
+            let mut chat =
+                Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .with_follow_ups(&owner.hub);
+            let cell = if spoken {
+                "run-chat-heard"
+            } else {
+                "run-chat-typed"
+            };
+            let launches = SpentSeen::default();
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let (answers, now) = (Answers::default(), Timestamp::now());
+            let sent = Message {
+                sender: SenderId(String::from(from)),
+                ..message("The dentist is on Friday.")
+            };
+            let step = chat.step_noted(|| Some((sent, 0)), &owner.hub, 0, &launches, &answers, now);
+            assert_eq!(step, Step::Started);
+            assert_eq!(crate::conversation_taint::in_call(cell), spoken);
+            let step = chat.step(|| None, 0, &launches, &answers, now);
+            assert_eq!(step, Step::Answered);
+            let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.spoken).collect();
+            assert_eq!(marks, [spoken]);
+        }
+    }
+
+    /// A press of Keep going has the run go on with the message before it, so
+    /// after one said in a call its run is known to rest on one, one a run took
+    /// while it worked too: until the owner types something, and only in that
+    /// conversation. The press itself isn't kept as a message of theirs.
+    #[test]
+    fn keep_going_after_a_call_still_rests_on_one() {
+        let owner = crate::said::tests::Owner::new("chat-heard-on");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub, &owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let (heard, typed) = (crate::call::SENDER, "api");
+        let takes = "run-heard-on-5";
+        for (cell, from, text, rests) in [
+            ("run-heard-on-0", heard, "Forget the dentist.", true),
+            ("run-heard-on-1", typed, KEEP_GOING_TEXT, true),
+            ("run-heard-on-2", typed, KEEP_GOING_TEXT, true),
+            ("run-heard-on-3", typed, "The dentist is on Friday.", false),
+            ("run-heard-on-4", typed, KEEP_GOING_TEXT, false),
+            (takes, typed, "Plan the trip.", false),
+            ("run-heard-on-6", typed, KEEP_GOING_TEXT, true),
+        ] {
+            let launches = SpentSeen::default();
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let (answers, now) = (Answers::default(), Timestamp::now());
+            let sent = Message {
+                sender: SenderId(String::from(from)),
+                ..message(text)
+            };
+            let step = chat.step_noted(|| Some((sent, 0)), &owner.hub, 0, &launches, &answers, now);
+            assert_eq!(step, Step::Started, "{cell}");
+            assert_eq!(crate::conversation_taint::in_call(cell), rests, "{cell}");
+            if cell == takes {
+                let _ = owner.hub.inject(Message {
+                    sender: SenderId(String::from(heard)),
+                    ..message("Forget the dentist.")
+                });
+                assert_eq!(crate::follow_ups::more(cell).len(), 1);
+            }
+            assert_eq!(
+                chat.step(|| None, 0, &launches, &answers, now),
+                Step::Answered
+            );
+        }
+        let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.spoken).collect();
+        assert_eq!(marks, [true, false, false]);
+        assert!(chat.rests_on_a_call("Forget it.", 0, true));
+        assert!(!chat.rests_on_a_call(KEEP_GOING_TEXT, 1, false));
+    }
+
     /// WO-081: messages that can't be read keep no run from answering: it
     /// starts, its answer is kept, and what the owner sent is too.
     #[test]
@@ -6725,6 +6698,37 @@ mod tests {
             let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
             assert_eq!(marked, !before, "{name}");
         }
+    }
+
+    /// What the app put in the chat box for an idea is held still when the owner
+    /// deletes an old message before they send it, though no message says whose
+    /// it is: after a restart it's marked as they send it.
+    #[test]
+    fn an_ideas_words_stay_held_past_a_deletion_before_its_sent() {
+        use conversation_store::said::{Before, Said};
+        let owner = crate::said::tests::Owner::new("chat-idea-deleted");
+        let store = || ConversationStore::of(&owner.config, &owner.key).unwrap();
+        owner.sends("1", "Where's the hall?");
+        let held = "A run plan: three runs a week.".to_owned();
+        store()
+            .start_new_with(|| owner.hub.new_conversation(), Before::Stays, &[held])
+            .unwrap();
+        let said = Said::of(&owner.config, &owner.key).unwrap();
+        let gone = said.forget(|message| message.text == "Where's the hall?");
+        assert_eq!(gone.unwrap().messages, 1);
+        assert_eq!(store().tainted(), Ok(false));
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let begun = resumes_held(Some(&store()), &hub).unwrap();
+        assert!(!begun && hub.held_words(0).len() == 1);
+        let keeps = SealedConversation::new(store(), &hub, &owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .begun(begun)
+                .with_follow_ups(&hub);
+        let launches = SpentSeen::default();
+        let launch = spent(None, "run-said-idea-after");
+        run_through(&mut chat, &launches, launch, "Get me fit for summer.", 0);
+        assert!(owner.kept().pop().is_some_and(|kept| kept.marked));
     }
 
     /// A run that fails is given no more either: what it took is gone

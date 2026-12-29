@@ -238,6 +238,12 @@ test('what a run was given from other chats is said by their names as they are n
     live.changed();
     await live.list();
     assert.deepEqual(rows('some'), ['a chat that’s gone, the main chat and your shared chats']);
+    // Its own answers there are counted apart (#1494).
+    const looked = [{ tool: 'memory_recall', done: 1, asked: 0, refused: 0, failed: 0 }];
+    answered('answer', { answers: 2, answered_in: ['chat-taxes', 'local'], tools: looked, said: 2 });
+    assert.equal(line('answer'), 'Used: Looked in your memory, given 2 earlier messages of yours. Given 2 of its earlier answers, from a chat that’s gone and the main chat.');
+    answered('both', { answers: 1, answered_in: ['local'], looked_in: ['shared'], tools: looked, said: 1 });
+    assert.equal(line('both'), 'Used: Looked in your memory, given 1 earlier message of yours. Given something from your shared chats. Given 1 of its earlier answers, from the main chat.');
     // Of no other chat, nothing is said.
     for (const [run, more] of [['none', {}], ['empty', { looked_in: [] }]]) {
         answered(run, more);

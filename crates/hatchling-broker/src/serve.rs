@@ -213,6 +213,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // With tracing off, what it had kept goes, unopened (WO-060): it's no
     // store now. As the broker's own user, whose it is.
     crate::trace_store::remove_left_at_start(config);
+    // What the owner's grants covered, left beside them by an older broker,
+    // moves to the owner's records.
+    crate::covered::move_in(config);
     // Memory and goals, sealed where they live (WO-047): an install's
     // plaintext moved in first, then the keys every read opens them
     // with. As the broker's own user, whose they are: the plaintext's
@@ -1274,7 +1277,7 @@ fn serve_session(
                         config,
                         Some(key),
                         web.task(),
-                        cell_id.as_str(),
+                        (cell_id.as_str(), hit),
                         chat_run && run_cell.is_some(),
                         &asked,
                         from,
@@ -1314,6 +1317,7 @@ fn serve_session(
                     let found =
                         crate::said_search::with_said(config, key, asks, &op, &mut reads, recalled);
                     trail.looked_in(reads.found());
+                    trail.answered_in(reads.answered());
                     SessionResponse::Memory(found)
                 }
                 // A forget, of a memory this session was given: at the
@@ -1557,10 +1561,11 @@ fn proposed(
     // `of` that it works for, is now.
     let by = AskedBy::now(config, web.cell().map(CellId::as_str), of);
     let _asks = crate::approval_board::board(config).asks_as(web.task(), by);
+    let before = web.read_before();
     let Some(path) = script else {
         return crate::schedule_proposals::propose(
             (config, key),
-            web.task(),
+            (web.task(), before.as_deref()),
             timing.0,
             timing.1,
             task,
@@ -1571,7 +1576,7 @@ fn proposed(
         web.task(),
         timing,
         (task, path),
-        web.read_before().as_deref(),
+        before.as_deref(),
         crate::room_ops::here(),
     )
 }
@@ -4074,6 +4079,8 @@ mod gate_scope_tests {
                     output_tokens: 3,
                     thinking_off: 0,
                     said: 0,
+                    answers: 0,
+                    answered_in: Vec::new(),
                     looked_in: Vec::new(),
                     did: hatchling_core::run_record::Did::default(),
                     context_window: None,
@@ -4082,10 +4089,10 @@ mod gate_scope_tests {
                     model: None,
                     chat_id: None,
                     // No messages forwarded: all conversation (WO-056).
-                    context_parts: Some(ContextParts {
+                    context_parts: Some(Box::new(ContextParts {
                         conversation: 11,
                         ..Default::default()
-                    }),
+                    })),
                 })
             );
         }
@@ -6050,6 +6057,7 @@ mod run_record_tests {
         sides.set_memory(shop, ChatMemory::Separate, &uses).unwrap();
         for (chat, text) in [(taxes, "My rent is 900."), (diary, "My rent is a lot.")] {
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat,
                 apart: true,
                 at: 5,
@@ -6111,6 +6119,7 @@ mod run_record_tests {
         let hub = LocalHub::new(OutputGate::disabled());
         let [taxes, _, shop] = three_of_which_the_last_uses_the_first(&config, key, &hub);
         let pasted = New {
+            spoken: false,
             chat: &taxes,
             apart: true,
             at: 6,
@@ -6374,6 +6383,7 @@ mod run_record_tests {
             let cell = run(1);
             crate::conversation_taint::began(&cell, false, false);
             let sent = crate::said::Sent {
+                spoken: false,
                 cell: &cell,
                 text: &format!("My marker is {marker}."),
                 to: Some("api.example:443"),
@@ -6452,10 +6462,20 @@ mod run_record_tests {
 
     /// The card of a script that a chat asks for says what the chat had read
     /// from outside by then, as the broker noted it of that run (WO-079): one
-    /// that read nothing has no such line.
+    /// that read nothing has no such line. So does the card of a task.
     #[test]
-    fn a_scripts_card_says_what_its_chat_had_read() {
-        let dir = crate::api_auth::tests::scratch("serve-script-mark");
+    fn a_schedules_card_says_what_its_chat_had_read() {
+        for (nth, script) in [("a", Some("rain.py")), ("b", None)] {
+            let read = "it had read from outside: what an earlier run in this conversation read, or files sent in to it. What it read could be steering this request.";
+            let marks = schedule_marks(nth, script);
+            assert_eq!(marks, [None, Some(String::from(read))], "{script:?}");
+        }
+    }
+
+    /// What the cards of two runs that ask for a schedule say each had read, the
+    /// second in a conversation that read from outside: of a task, or `script`.
+    fn schedule_marks(nth: &str, script: Option<&str>) -> Vec<Option<String>> {
+        let dir = crate::api_auth::tests::scratch(&format!("serve-schedule-mark-{nth}"));
         let config = chat_run_config(&dir.0);
         let board = crate::approval_board::board(&config);
         let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
@@ -6467,15 +6487,13 @@ mod run_record_tests {
                 timing: String::from("daily"),
                 value: time.to_owned(),
                 task: String::from("Rain check"),
-                script: Some(String::from("rain.py")),
+                script: script.map(str::to_owned),
             });
             serde_json::to_vec(&op).unwrap()
         };
         let mut answers = Vec::new();
-        for (cell, time, read) in [
-            ("run-0000000000000000000000000000a079", "07:30", false),
-            ("run-0000000000000000000000000000b079", "08:30", true),
-        ] {
+        for (cell, time, read) in [("1079", "07:30", false), ("2079", "08:30", true)] {
+            let cell = &format!("run-000000000000000000000000000{nth}{cell}");
             crate::conversation_taint::began(cell, read, false);
             let computer = crate::spawner::tests::saying_what_is_asked();
             let served: (&Config, &dyn OpensStores, &LocalHub) = (&config, &key, &hub);
@@ -6498,8 +6516,7 @@ mod run_record_tests {
                 "the owner isn't asked"
             );
         }
-        let marks: Vec<Option<String>> = bus
-            .after(None)
+        bus.after(None)
             .into_iter()
             .filter_map(|event| {
                 let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body else {
@@ -6509,9 +6526,7 @@ mod run_record_tests {
                 Some(fields.find(|field| field.label == "Before it asked"))
             })
             .map(|field| field.map(|field| field.value))
-            .collect();
-        let read = "it had read from outside: what an earlier run in this conversation read, or files sent in to it. What it read could be steering this request.";
-        assert_eq!(marks, [None, Some(String::from(read))]);
+            .collect()
     }
 
     /// Has the session of `cell`, in the tree of `hit`, ask for a schedule:
@@ -8050,6 +8065,7 @@ pub(crate) mod recall_ask_tests {
             config.scheduler.conversation = config.scheduler.root.with_file_name("conversation");
             config.scheduler.model_endpoint = Some(String::from("https://api.example/v1"));
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
@@ -8129,6 +8145,7 @@ pub(crate) mod recall_ask_tests {
         let said = crate::conversation_store::said::Said::of(config, key).unwrap();
         for text in texts {
             let new = crate::conversation_store::said::New {
+                spoken: false,
                 chat: "",
                 at: 1_798_000_000,
                 to: Some("api.example:443"),
@@ -8628,8 +8645,8 @@ pub(crate) mod recall_ask_tests {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
-    /// #612, end to end: a run isn't told of a file that waits for the
-    /// owner's word, but may find it in its inbox. However it looks there,
+    /// #612, end to end: a run may find a file in its inbox that it wasn't
+    /// told of, as after a restart. However it looks there,
     /// it's marked before it's answered: what it then says is the owner's
     /// waits for them, and the chat is told.
     #[test]

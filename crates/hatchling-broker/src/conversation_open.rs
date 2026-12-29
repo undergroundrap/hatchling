@@ -298,11 +298,11 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why it can't: `open` is then as it was.
-    pub(super) fn drop_deleted(vault: &Entries<'_>, open: &mut Open) -> Result<(), String> {
+    pub(super) fn drop_deleted(&self, vault: &Entries<'_>, open: &mut Open) -> Result<(), String> {
         if open.gone.is_empty() {
             return Ok(());
         }
-        Self::let_go_aside(vault, |held| open.gone.contains(&held.number()))?;
+        self.let_go_aside(vault, |held| open.gone.contains(&held.number()))?;
         let first = open.next.saturating_sub(open.kept);
         open.gone.retain(|number| *number >= first);
         Ok(())

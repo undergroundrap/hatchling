@@ -22,7 +22,7 @@ use crate::{Config, SealedScheduleStore};
 const NAME_BYTES: usize = 200;
 
 /// What a script may do at most: on every card, in the same words.
-pub(crate) const MAY_DO: &str = "It runs by itself at that time, with nobody there and no AI reading along, for two minutes at most. It has the agent's computer to itself: no internet, and none of your passwords or keys. It can read, change and delete the files there. What it prints is posted in your chat, 8 KiB at most.";
+pub(crate) const MAY_DO: &str = "It runs by itself at that time, with nobody there and no AI reading along, for two minutes at most. It has the agent's computer to itself: no internet, and Hatchling gives it none of your passwords or keys. It can read, change and delete the files there, with whatever is in the ones you gave the agent. What it prints is posted in your chat, 8 KiB at most.";
 
 /// What the yes can't promise: on every card, in the same words.
 pub(crate) const GAP: &str = "It reads the files in the agent's computer as they are that day, and can run code it finds in them. The agent can change those files.";

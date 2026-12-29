@@ -19,15 +19,20 @@
 //!   [`super::given`]).
 //!
 //! What can't be read is an error, never no answer: a damaged exchange may be
-//! the message's. Who may read that chat, and which model server the answer may
+//! the message's, and a damaged page of messages may have one that says the
+//! same. Only where it can't have one of that conversation is it passed over
+//! ([`Talks`]): a page damaged for good would keep every answer back. Who may read that chat, and which model server the answer may
 //! go to, isn't looked at here: whoever asks does.
 //!
 //! **An answer isn't the owner's word, and may be a page's.** A run that's
 //! given any of it is marked first ([`Answer::mark`]).
 
+use std::collections::BTreeMap;
+
 use hatchling_vault::OpensStores;
 
 use super::said::{MAIN, Message, Read};
+use super::side::Listed;
 use super::{Config, ConversationStore, PoisonError, STORE, slot};
 
 /// What the agent answered to a message.
@@ -66,10 +71,6 @@ impl Answer {
     /// # Errors
     ///
     /// Why it can't be: then the run isn't to be given it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the search that gives answers comes next (#1494)")
-    )]
     pub(crate) fn mark(
         &self,
         config: &Config,
@@ -89,31 +90,153 @@ impl Answer {
     }
 }
 
+/// What a search found, as it all stands while the store is locked.
+pub(crate) struct AtOnce {
+    /// The messages that are kept still, and that a run may be given.
+    pub(crate) messages: Vec<Message>,
+    /// What was answered to each message that was asked about, in their order.
+    pub(crate) answers: Vec<Result<Option<Answer>, String>>,
+    /// The side chats there are, those being removed too.
+    pub(crate) chats: Result<Vec<Listed>, String>,
+}
+
+/// The messages of the last conversation of each chat, as a search read them:
+/// what tells whose an answer is, as only the open one's are kept.
+#[derive(Default)]
+pub(crate) struct Talks {
+    /// Each by its chat.
+    last: BTreeMap<String, Last>,
+    /// Every message numbered lower was looked for.
+    next: u64,
+    /// The first number after the last page that couldn't be read, and when
+    /// the message there was sent, if there's one.
+    lost: Option<(u64, Option<i64>)>,
+}
+
+/// The last conversation of a chat.
+struct Last {
+    number: u64,
+    said: Vec<Message>,
+    /// The number of the last message of an earlier one before those.
+    before: Option<u64>,
+}
+
+impl Talks {
+    /// Those of the chats `of` says, of `read`: every message of the owner's,
+    /// with none left out.
+    pub(crate) fn of(read: &Read, of: impl Fn(&str) -> bool) -> Self {
+        let asked = || read.messages.iter().filter(|message| of(&message.chat));
+        let mut last: BTreeMap<String, Last> = BTreeMap::new();
+        for message in asked() {
+            let talk = last.entry(message.chat.clone()).or_insert(Last {
+                number: 0,
+                said: Vec::new(),
+                before: None,
+            });
+            talk.number = talk.number.max(message.conversation);
+        }
+        for message in asked() {
+            if let Some(talk) = last.get_mut(&message.chat) {
+                if message.conversation == talk.number {
+                    talk.said.push(message.clone());
+                } else if talk.said.is_empty() {
+                    talk.before = Some(message.id);
+                }
+            }
+        }
+        let after = |lost: &u64| {
+            let first = read.messages.iter().find(|message| message.id >= *lost);
+            (*lost, first.map(|message| message.at))
+        };
+        Self {
+            last,
+            next: read.messages.last().map_or(0, |last| last.id + 1),
+            lost: read.lost.as_ref().map(after),
+        }
+    }
+
+    /// The messages `message`'s conversation has in the chat `chat` is of, when
+    /// it's sure that none of them is on a page that couldn't be read. A chat's
+    /// runs are given its messages one after the other, so none stands there
+    /// when one of an earlier conversation comes after it, or when the chat was
+    /// opened later than that.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't sure.
+    fn with(&self, message: &Message, chat: &ConversationStore<'_>) -> Result<&[Message], String> {
+        let talk = self.last.get(&message.chat);
+        let talk = talk.filter(|talk| talk.number == message.conversation);
+        let talk = talk.ok_or_else(|| String::from("its conversation wasn't looked at"))?;
+        if let Some((lost, after)) = self.lost {
+            let is_past = talk.before.is_some_and(|before| before >= lost);
+            if !is_past
+                && after
+                    .zip(chat.opened_at()?)
+                    .is_none_or(|(at, opened)| opened <= at)
+            {
+                return Err(String::from("some of its messages may not be readable"));
+            }
+        }
+        Ok(&talk.said)
+    }
+}
+
 impl ConversationStore<'_> {
     /// What the agent answered to `message`, in the chat that was sent in,
     /// whichever chat this store is of: none when it isn't kept, or isn't to be
-    /// given ([`self`]). `read` is every message of the owner's, with none left
-    /// out, as the search that found this one read them: only those kept since
-    /// are read here.
+    /// given ([`self`]). `talks` is of the messages the search that found this one
+    /// read: only those kept since are read here.
     ///
     /// The store is locked only while it's read, and the owner may delete or
-    /// forget something right after: ask again just before any of it is given.
+    /// forget something right after: ask again just before any of it is given
+    /// ([`Self::at_once`]).
     ///
     /// # Errors
     ///
     /// Why it can't be told, never what's said: something doesn't read, or more
     /// than one may be the message's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the search that gives answers comes next (#1494)")
-    )]
     pub(crate) fn answer_to(
         &self,
         message: &Message,
-        read: &Read,
+        talks: &Talks,
     ) -> Result<Option<Answer>, String> {
-        let chat = self.beside((message.chat != MAIN).then(|| message.chat.clone()));
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        self.answer_now(message, talks)
+    }
+
+    /// Tells `judges` of the messages numbered `ids`, and of what was answered to
+    /// each of `asked` ([`Self::answer_to`]), and lets go of the held words it
+    /// returns ([`Self::unhold`]). The store is locked once for all of it:
+    /// nothing is deleted, forgotten or kept separate between.
+    ///
+    /// # Errors
+    ///
+    /// Why the messages can't be told.
+    pub(crate) fn at_once(
+        &self,
+        ids: &[u64],
+        asked: &[&Message],
+        talks: &Talks,
+        judges: impl FnOnce(AtOnce) -> Vec<String>,
+    ) -> Result<(), String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = self.said();
+        let goes = judges(AtOnce {
+            messages: said.wanted(said.numbered(ids)?)?,
+            answers: asked
+                .iter()
+                .map(|message| self.answer_now(message, talks))
+                .collect(),
+            chats: Self::chats_in(&self.install()?),
+        });
+        self.unhold_now(&goes);
+        Ok(())
+    }
+
+    /// [`Self::answer_to`], the store locked.
+    fn answer_now(&self, message: &Message, talks: &Talks) -> Result<Option<Answer>, String> {
+        let chat = self.beside((message.chat != MAIN).then(|| message.chat.clone()));
         let vault = chat.vault()?;
         let Some(index) = Self::read_index(&vault)? else {
             return Ok(None);
@@ -142,14 +265,14 @@ impl ConversationStore<'_> {
         if message.apart || open.skips(number) || !chat.may_give(&vault, &index, number)? {
             return Ok(None);
         }
-        let is_twin = |other: &Message| {
-            other.id != message.id
-                && other.chat == message.chat
-                && other.conversation == message.conversation
-                && (message.is_in(&other.text) || (other.cut.is_some() && other.is_in(&user)))
-        };
-        let since = chat.said().since(read)?;
-        if read.messages.iter().chain(&since).any(is_twin) {
+        let is_twin = |other: &Message| message.is_alike(other, &user);
+        let since = chat.said().since(talks.next)?;
+        if talks
+            .with(message, &chat)?
+            .iter()
+            .chain(&since)
+            .any(is_twin)
+        {
             return Err(String::from("the exchange may be another message's"));
         }
         Ok(Some(Answer {
