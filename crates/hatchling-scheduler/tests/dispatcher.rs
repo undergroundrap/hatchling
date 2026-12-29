@@ -4160,3 +4160,31 @@ fn a_landed_claim_is_taken_back_while_the_model_cannot_be_called() {
     world.model = ModelHold::Off;
     assert_eq!(world.ticks(64, 66), [(64, String::from("sch-1"))]);
 }
+
+/// A delivery that doesn't tell what a script printed from an agent's answer
+/// delivers it as one, of no run, and says what came of that.
+#[test]
+fn what_a_script_printed_is_delivered_as_an_answer_by_default() {
+    struct Plain(Result<bool, String>);
+    impl Delivery for Plain {
+        fn deliver(&self, _: &str, _: &str) -> Result<(), String> {
+            Err(String::from("not this way"))
+        }
+
+        fn deliver_scheduled(
+            &self,
+            channel: &str,
+            text: &str,
+            run: Option<&str>,
+            _: Option<&hatchling_scheduler::AskedIn>,
+        ) -> Result<bool, String> {
+            assert_eq!((channel, text, run), ("local", "Rain at six.", None));
+            self.0.clone()
+        }
+    }
+    for came in [Ok(true), Ok(false), Err(String::from("offline"))] {
+        let delivery = Plain(came.clone());
+        let said = delivery.deliver_printed("local", "Rain at six.", None);
+        assert_eq!(said, came);
+    }
+}

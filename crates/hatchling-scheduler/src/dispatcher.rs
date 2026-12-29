@@ -627,7 +627,8 @@ pub trait Delivery {
 
     /// Delivers what a script on a schedule printed (WO-079), as
     /// [`deliver_scheduled`](Self::deliver_scheduled) does an agent's answer:
-    /// it's the owner's to read, and no run is given it.
+    /// it's the owner's to read, and no run is given it. A delivery that gives
+    /// runs what it delivered has to tell the two apart itself.
     ///
     /// # Errors
     ///
