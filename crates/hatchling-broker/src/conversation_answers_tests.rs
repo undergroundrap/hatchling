@@ -226,6 +226,24 @@ fn one_alike_that_a_search_didnt_have_is_known_of() {
     assert_eq!(beside(&early), "can't be told", "there's a gap");
 }
 
+/// A search read every message up to the newest: only what came after that one
+/// is read again as an answer is looked for.
+#[test]
+fn only_what_came_since_the_search_is_read_again() {
+    let (config, _scratch, keys) = kept("answer-came-since");
+    let store = ConversationStore::of(&config, &keys).unwrap();
+    let said = Said::of(&config, &keys).unwrap();
+    let again = |talks: &Talks| said.since(talks.next).unwrap().len();
+    assert_eq!(again(&Talks::default()), 0);
+    for text in [ASKS, STAYS, ASKS] {
+        sent(&said, MAIN, text);
+    }
+    let talks = of_all(&store);
+    assert_eq!(again(&talks), 0);
+    sent(&said, MAIN, STAYS);
+    assert_eq!(again(&talks), 1);
+}
+
 /// With a page damaged for good, one that says the same may be on it. It can't
 /// when a message of an earlier conversation there comes after the page, or
 /// when the chat was opened later than the message after it was sent: not at
