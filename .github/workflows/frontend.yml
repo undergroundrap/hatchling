@@ -32,7 +32,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/app-browser
       - run: npm run check
-      - run: npm run test:e2e:app
+      # They take up to 20 minutes. One that hangs is ended by a signal at
+      # which Python prints the line it stood at: the job's own limit
+      # says nothing of where it was.
+      - run: timeout --signal=ABRT 30m npm run test:e2e:app
+        env:
+          PYTHONFAULTHANDLER: '1'
       - run: npm run test:smoke
       - run: npm run test:agent
       - run: npm run screenshots
@@ -48,7 +53,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/app-browser
       - run: npm run build
-      - run: npm run test:e2e:accessibility
+      - run: timeout --signal=ABRT 30m npm run test:e2e:accessibility
+        env:
+          PYTHONFAULTHANDLER: '1'
   # The one that main requires, by this name. It passes only when both did:
   # one that was skipped, stopped or never started is no pass.
   validate:
