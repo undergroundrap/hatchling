@@ -32,7 +32,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/app-browser
       - run: npm run check
-      - run: npm run test:e2e:app
+      # They take about 18 minutes. Each test is named as it begins, so where
+      # one hangs, its name is the last thing printed.
+      - run: timeout -k 30 30m npm run test:e2e:app
       - run: npm run test:smoke
       - run: npm run test:agent
       - run: npm run screenshots
@@ -48,7 +50,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/app-browser
       - run: npm run build
-      - run: npm run test:e2e:accessibility
+      - run: timeout -k 30 30m npm run test:e2e:accessibility
   # The one that main requires, by this name. It passes only when both did:
   # one that was skipped, stopped or never started is no pass.
   validate:

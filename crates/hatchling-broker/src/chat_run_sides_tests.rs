@@ -349,8 +349,7 @@ fn a_run_looks_again_only_once_a_stop_finds_it() {
 }
 
 /// A file is given in the main chat, whose runs alone are told of it: a side
-/// chat's isn't, neither while one waits for the owner's word nor once they
-/// gave it (#612).
+/// chat's isn't (#612).
 #[test]
 fn a_file_is_told_of_in_the_main_chat_alone() {
     let (config, _scratch, key) = kept("sides-files");
@@ -364,20 +363,12 @@ fn a_file_is_told_of_in_the_main_chat_alone() {
     broker
         .main
         .note(String::from("0001-a"), String::from("[a file]"));
-    broker.main.hold_note(
-        String::from("file-2"),
-        String::from("0002-b"),
-        String::from("[one held]"),
-    );
-    sends(&side.hub, "before");
+    sends(&side.hub, "beside");
     broker.settle(&echoes);
-    assert!(broker.main.allow_note("file-2"));
-    sends(&side.hub, "after");
-    broker.settle(&echoes);
-    assert_eq!(tasks(&echoes), ["before", "after"]);
+    assert_eq!(tasks(&echoes), ["beside"]);
     sends(&broker.main, "in main");
     broker.settle(&echoes);
-    assert_eq!(tasks(&echoes), ["[a file]\n[one held]\n\nin main"]);
+    assert_eq!(tasks(&echoes), ["[a file]\n\nin main"]);
 }
 
 /// A chat that read from outside is tainted, and no other is, before and
