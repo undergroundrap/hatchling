@@ -143,6 +143,22 @@ test('as it gets ready the ring fills by how long that took the last time, and i
         assert.equal(line.attributes.get('stroke-dasharray'), 'left', 'nor once the call is over');
     }
 });
+test('while what’s said is held back the ring doesn’t look as if it were heard', () => {
+    let why = 'secret';
+    const one = call({ phase: 'listening' }, 'chat', ctx => ({ ...ctx, tray: { waits: () => why } }));
+    one.loud = 1;
+    for (const phase of ['getting_ready', 'listening']) {
+        for (why of ['secret', 'telling']) {
+            one.draw({ phase });
+            pass(20);
+            assert.equal(one.moves(), 'scale(1.000)', `${phase}, ${why}`);
+        }
+        why = undefined;
+        one.draw({ phase });
+        pass(40);
+        assert.equal(one.moves(), 'scale(1.200)', phase);
+    }
+});
 test('where nobody knows how long it takes the ring turns, and shows no part of it as done', () => {
     const one = call({ phase: 'getting_ready', ready: { since: 0, usual: null } });
     assert.equal(one.part('call-ring').attributes.has('data-timed'), false);

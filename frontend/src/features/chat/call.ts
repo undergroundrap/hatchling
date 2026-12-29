@@ -95,10 +95,11 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     if (view.kind === 'over')
         return note(`file-import-status${view.asked ? '' : ' failed'}`, h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon(view.asked ? 'phone' : 'warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
     const why = ctx.tray?.waits('main');
+    const isHeld = why === 'secret' || why === 'telling';
     const doing = why === 'secret' ? `It hears only silence for now: a file that may hold a secret waits for your word, in ${homeChat(ctx)}.` : why === 'telling' ? 'It hears only silence for a moment: Hatchling is being told of the file you allowed.' : `${readyIn(view)}${(view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase]}`;
     const unsent = view.unsent === null ? null : h('span', { class: 'call-unsent' }, ...(view.unsent === '' ? [' That couldn’t be made out. Please say it again.'] : [' Not sent, please say it again: ', h('bdi', {}, view.unsent)]));
     // Muted or held back, it's silent for a reason that's said already.
-    const name = view.muted || why !== undefined && why !== null || view.phase === 'speaking' ? null : view.quiet ?? null;
+    const name = view.muted || isHeld || view.phase === 'speaking' ? null : view.quiet ?? null;
     const quiet = name === null ? null : h('span', { class: 'call-unsent' }, ' No voice yet from ', name === '' ? 'your microphone' : h('bdi', {}, name), '. If that’s the wrong one, choose another in your browser’s settings and call again.');
     // Each has a place of its own, so none moves under the pointer as another comes and goes.
     const mute = view.phase === 'microphone' ? null : leadsOn(iconButton('mic', view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), `call-control${view.muted ? ' is-muted' : ''}`), 'call-mute');
@@ -106,5 +107,5 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     const end = leadsOn(iconButton('phone', 'End call', () => port.end(), 'call-control'), 'call-end');
     // Only the words scroll. Other words not sent start at their top again.
     const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, h('span', { role: 'status' }, doing, unsent, quiet)), 'call-words');
-    return note('call-on', callRing(ctx, port, view, picture(ctx)), h('div', { class: 'call-controls' }, mute, hush, end), words);
+    return note('call-on', callRing(ctx, port, view, picture(ctx), isHeld), h('div', { class: 'call-controls' }, mute, hush, end), words);
 }

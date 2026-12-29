@@ -66,7 +66,8 @@ class CallRing {
     readonly #reduced = matchMedia('(prefers-reduced-motion: reduce)');
     readonly #port: CallPort;
     #state: RingState = 'asking';
-    #isMuted = false;
+    /** Whether silence goes to Hatchling instead of what the microphone hears. */
+    #isUnheard = false;
     /** The frame asked for next, while the halo follows a sound. */
     #frame: number | undefined;
     #last: number | undefined;
@@ -78,9 +79,9 @@ class CallRing {
         document.addEventListener('visibilitychange', this.#move);
         this.#reduced.addEventListener('change', this.#move);
     }
-    draw(view: OnCall, picture: HTMLElement): HTMLElement {
+    draw(view: OnCall, picture: HTMLElement, isHeld: boolean): HTMLElement {
         this.#state = ringOf(view);
-        this.#isMuted = view.muted && this.#state !== 'speaking';
+        this.#isUnheard = (view.muted || isHeld) && this.#state !== 'speaking';
         this.#ready = this.#state === 'starting' ? view.ready : undefined;
         this.#fill();
         this.#move();
@@ -119,7 +120,7 @@ class CallRing {
             this.#turn.cancel();
         else if (this.#turn.playState !== 'running')
             this.#turn.play();
-        if (!isMoving || !HEARD.has(this.#state) || this.#isMuted)
+        if (!isMoving || !HEARD.has(this.#state) || this.#isUnheard)
             this.#rest();
         else
             this.#frame ??= requestAnimationFrame(this.#follow);
@@ -156,11 +157,11 @@ class CallRing {
     }
 }
 const rings = new WeakMap<AppContext, CallRing>();
-/** `picture` in the ring of the call that's on. */
-export function callRing(ctx: AppContext, port: CallPort, view: OnCall, picture: HTMLElement): HTMLElement {
+/** `picture` in the ring of the call that's on. While `isHeld`, what the owner says isn't let through, and the ring doesn't look as if it were. */
+export function callRing(ctx: AppContext, port: CallPort, view: OnCall, picture: HTMLElement, isHeld: boolean): HTMLElement {
     const ring = rings.get(ctx) ?? new CallRing(port);
     rings.set(ctx, ring);
-    return ring.draw(view, picture);
+    return ring.draw(view, picture, isHeld);
 }
 /** The call is over: nothing is measured or moves any more. */
 export function endRing(ctx: AppContext): void {

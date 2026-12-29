@@ -340,14 +340,50 @@ test('a microphone that gave no voice for ten seconds is named, until it gives o
     assert.equal(call.current().quiet, 'Desk microphone');
     await gives(mic, quiet, 200);
     assert.equal(call.current().quiet, 'Desk microphone');
+    await gives(mic, voice, 2);
+    await gives(mic, quiet, 1);
+    assert.equal(call.current().quiet, 'Desk microphone', 'a click is no voice');
     await gives(mic, voice, 1);
     assert.equal(call.current().quiet, null);
     await gives(mic, quiet, 300);
     assert.equal(call.current().quiet, null, 'it works, and its owner says nothing');
     const talked = await calling();
-    await gives(talked.sound, voice, 1);
+    await gives(talked.sound, voice, 3);
     await gives(talked.sound, quiet, 300);
-    assert.equal(talked.call.current().quiet, undefined);
+    assert.equal(talked.call.current().quiet, null);
+    const clicked = await calling();
+    await gives(clicked.sound, voice, 1);
+    await gives(clicked.sound, quiet, 100);
+    assert.equal(clicked.call.current().quiet, 'Desk microphone', 'its opening pop doesn’t hide that nothing came after it');
+});
+test('once Hatchling made words out of it, nothing is said against the microphone, however soft it is', async () => {
+    const { sound: mic, call, told } = await calling();
+    await gives(mic, quiet, 100);
+    told({ told: 'heard', words: 'hello', became: 'sent' });
+    assert.equal(call.current().quiet, null);
+    await gives(mic, quiet, 200);
+    assert.equal(call.current().quiet, null);
+});
+test('another microphone, chosen while it was muted, has to show anew that it works', async () => {
+    const { sound: mic, call } = await calling();
+    const again = async (name) => { call.mute(true); mic.name = name; call.mute(false); await settle(); };
+    await gives(mic, quiet, 100);
+    await again('Desk microphone');
+    assert.equal(call.current().quiet, 'Desk microphone', 'the same one');
+    await again('Headset');
+    assert.equal(call.current().quiet, null);
+    await gives(mic, voice, 3);
+    await again('Virtual cable');
+    await gives(mic, quiet, 100);
+    assert.equal(call.current().quiet, 'Virtual cable');
+});
+test('silence the app itself put in for the tail of an answer isn’t the microphone’s', async () => {
+    const { sound: mic, call } = await calling();
+    for (let i = 0; i < 200; i++) {
+        mic.heard(quiet, true);
+        await Promise.resolve();
+    }
+    assert.equal(call.current().quiet, undefined);
 });
 test('silence that isn’t the microphone’s says nothing against it, and what comes before the call began counts', async () => {
     const { sound: mic, call, told } = await calling();

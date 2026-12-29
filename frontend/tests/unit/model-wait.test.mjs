@@ -29,7 +29,7 @@ async function connected(t, ...sides) {
                 queueMicrotask(() => handlers.received(JSON.stringify({ type: 'action_result', request_id: frame.request_id, result: { result: 'chats', outcome: { result: 'listed', chats: sides.map(chat_id => ({ chat_id, title: chat_id.slice(5), opened_at: 1790000000, memory: 'shared' })) } } })));
         },
     };
-    const sound = { open: heard => { sound.heard = heard; return Promise.resolve('open'); }, close() { }, play() { }, mute() { }, unmute: () => Promise.resolve('open'), hush() { }, level: () => 0 };
+    const sound = { open: heard => { sound.heard = heard; return Promise.resolve('open'); }, close() { }, microphone: () => 'A microphone', play() { }, mute() { }, unmute: () => Promise.resolve('open'), hush() { }, level: () => 0 };
     const adapter = new LiveAdapter(transport, 'test-ui', undefined, sound);
     const open = () => { handlers.opened(); handlers.received(JSON.stringify(SAMPLE_WELCOME)); };
     /** Answers the first `action` that waits, which must be the first of all unless `isAnywhere`. */

@@ -108,10 +108,10 @@ const { replacePreservingFocus } = await import('../../dist/app/components/dom.j
 async function opened() {
     const made = browser();
     const sound = browserSound();
-    const log = [];
-    assert.equal(await sound.open(samples => log.push([...samples]), () => log.push('lost')), 'open');
+    const log = [], blank = [];
+    assert.equal(await sound.open((samples, isBlank) => { log.push([...samples]); blank.push(isBlank); }, () => log.push('lost')), 'open');
     const [speaks, hears] = made.contexts;
-    return { ...made, sound, log, speaks, hears, hear: (samples, at = hears.currentTime) => made.node.port.onmessage({ data: { samples, at } }) };
+    return { ...made, sound, log, blank, speaks, hears, hear: (samples, at = hears.currentTime) => made.node.port.onmessage({ data: { samples, at } }) };
 }
 test('the microphone is opened with the app’s own sound taken out of it, and let go of at the end', async () => {
     const { sound, log, speaks, hears, track, hear, wanted } = { ...await opened(), wanted: audio.wanted };
@@ -188,13 +188,14 @@ test('an answer is played without gaps, and nothing of it once it’s hushed', a
     assert.equal(sources.length, 4);
 });
 test('an answer is never heard as the owner, however late it plays or what’s heard comes', async () => {
-    const { sound, log, speaks, hears, hear } = await opened();
+    const { sound, log, blank, speaks, hears, hear } = await opened();
     /** Whether what was recorded `at` is heard, the clocks being at `now`: the loudspeaker's is 90 behind the microphone's. */
     const heard = (at, now = at) => {
         [speaks.currentTime, hears.currentTime] = [now - 90, now];
         log.length = 0;
         hear(Int16Array.of(7, 8), at);
         assert.ok(log.length === 1 && log[0].length === 2);
+        assert.equal(blank.at(-1), log[0][0] === 0, 'the app says which silence is its own');
         return log[0][0] === 7;
     };
     assert.equal(heard(100), true);

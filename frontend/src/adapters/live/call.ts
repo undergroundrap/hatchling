@@ -31,8 +31,9 @@ const NOT_STARTED: Readonly<Record<CallRefusal, string>> = {
 const WAITING = 50;
 /** And how many while the broker is busy with something else of this page's, as with a file it's given: it takes them after that, and knows when each was said. */
 const BEHIND = 600;
-/** The least that may be a voice, as the mean of the samples' squares: the broker's listener hears nothing in less. */
+/** The least that may be a voice, as the mean of a piece's squares, and how many such pieces are one: the broker's listener goes by the same loudness, in shorter parts, and takes less for a click too. */
 const VOICE = 40000;
+const VOICED = 3;
 /** After how many pieces with no voice in them the owner is told which microphone it is. */
 const QUIET = 100;
 const ENDED: Readonly<Record<CallOver, string>> = {
@@ -63,6 +64,10 @@ interface Calling {
     unmuting: boolean;
     /** How many pieces the open microphone gave with no voice in them, until the first with one: null from then on. */
     quiet: number | null;
+    /** How many it gave that were loud enough for one. */
+    voiced: number;
+    /** What the browser calls the microphone it's had with. */
+    name: string;
     /** When it began to get ready, by this page's clock, until it's ready. */
     since: number | null;
 }
@@ -122,13 +127,13 @@ export class LiveCall implements CallPort {
             this.#show({ kind: 'over', detail: why, asked: false, held: true });
             return;
         }
-        const calling: Calling = { id: undefined, seq: 0, waiting: 0, behind: false, hushing: 0, unmuting: false, quiet: 0, since: null };
+        const calling: Calling = { id: undefined, seq: 0, waiting: 0, behind: false, hushing: 0, unmuting: false, quiet: 0, voiced: 0, name: '', since: null };
         this.#calling = calling;
         this.#show(ASKING);
         void this.#begin(calling, this.#sound);
     }
     async #begin(calling: Calling, sound: CallSound): Promise<void> {
-        const opened = await sound.open(samples => this.#heard(calling, sound, samples), () => this.#over(calling, 'The call ended: the microphone stopped.'));
+        const opened = await sound.open((samples, isBlank) => this.#heard(calling, samples, isBlank), () => this.#over(calling, 'The call ended: the microphone stopped.'));
         if (calling !== this.#calling) {
             // Ended while the owner was being asked: what opened since is let go.
             if (this.#calling === undefined)
@@ -139,6 +144,7 @@ export class LiveCall implements CallPort {
             this.#over(calling, opened === 'refused' ? 'The browser didn’t let Hatchling use the microphone, so no call was made. Allow it in the address bar and try again.' : 'No microphone was found, so no call was made.');
             return;
         }
+        calling.name = sound.microphone();
         calling.since = performance.now();
         this.#change({ phase: 'starting', ready: { since: calling.since, usual: lastReady() } });
         await this.#asked;
@@ -169,10 +175,11 @@ export class LiveCall implements CallPort {
             return NOT_STARTED[reply.result.reason];
         return reply.result.result === 'refused' ? REFUSED[reply.result.reason] : 'Hatchling answered with something else, so the call ended.';
     }
-    #heard(calling: Calling, sound: CallSound, samples: Int16Array): void {
+    #heard(calling: Calling, samples: Int16Array, isBlank: boolean): void {
         if (calling !== this.#calling)
             return;
-        this.#listenFor(calling, sound, samples);
+        if (!isBlank)
+            this.#listenFor(calling, samples);
         if (calling.id === undefined)
             return;
         const isAlone = this.#client.waiting() <= calling.waiting;
@@ -197,18 +204,22 @@ export class LiveCall implements CallPort {
         });
     }
     /** Tells the owner which microphone it is, once nothing it gave can have been a voice for a while, and no more once something can. */
-    #listenFor(calling: Calling, sound: CallSound, samples: Int16Array): void {
+    #listenFor(calling: Calling, samples: Int16Array): void {
         const view = this.#view;
         // Muted, or as an answer is read out, silence comes whatever the microphone hears.
         if (calling.quiet === null || view.kind !== 'on' || view.muted || view.phase === 'speaking')
             return;
         if (isVoice(samples)) {
-            calling.quiet = null;
-            if (typeof view.quiet === 'string')
-                this.#change({ quiet: null });
+            if (++calling.voiced === VOICED)
+                this.#hears(calling);
         }
         else if (++calling.quiet === QUIET)
-            this.#change({ quiet: sound.microphone() });
+            this.#change({ quiet: calling.name });
+    }
+    /** The microphone works: nothing is said against it any more. */
+    #hears(calling: Calling): void {
+        calling.quiet = null;
+        this.#change({ quiet: null });
     }
     /** What the broker says of the call. One of a call that's over changes nothing. */
     #apply(frame: CallFrame): void {
@@ -224,6 +235,7 @@ export class LiveCall implements CallPort {
                     this.#goOn(calling, update.now.state);
                 return;
             case 'heard':
+                this.#hears(calling);
                 // What was sent shows in the chat, as the message it is.
                 this.#change({ unsent: update.became === 'sent' ? null : update.words });
                 return;
@@ -254,12 +266,18 @@ export class LiveCall implements CallPort {
             return;
         }
         calling.unmuting = true;
+        const before = calling.name;
         void sound.unmute().then(opened => {
             calling.unmuting = false;
             if (opened !== 'open')
                 this.#over(calling, opened === 'refused' ? 'The call ended: the browser didn’t let Hatchling use the microphone again.' : 'The call ended: the microphone wasn’t found again.');
-            else if (calling === this.#calling)
-                this.#change({ muted });
+            else if (calling === this.#calling) {
+                calling.name = sound.microphone();
+                // Another microphone has yet to show that it works.
+                if (calling.name !== before)
+                    [calling.quiet, calling.voiced] = [0, 0];
+                this.#change({ muted, ...(calling.name === before ? {} : { quiet: null }) });
+            }
         });
     }
     hush(): void {

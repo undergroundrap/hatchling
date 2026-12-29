@@ -186,8 +186,8 @@ MOVES = """() => {
     return { scale: halo.transform === 'none' ? 1 : new DOMMatrix(halo.transform).a, opacity: Number(halo.opacity), turns: turning.length };
 }"""
 
-# How thick the part of the ring is that's drawn for the owner.
-THICK = "() => { const ring = document.querySelector('.call-ring'); return parseFloat(getComputedStyle(ring.querySelector(ring.dataset.timed === undefined ? '.call-ring-outer' : '.call-ring-done')).strokeWidth); }"
+# How thick the part of the ring is that's drawn for the owner. A browser may give a sum as calc(12px).
+THICK = "() => { const ring = document.querySelector('.call-ring'); return Number(/[\\d.]+/.exec(getComputedStyle(ring.querySelector(ring.dataset.timed === undefined ? '.call-ring-outer' : '.call-ring-done')).strokeWidth)[0]); }"
 
 class CallTests(unittest.TestCase):
     @classmethod
