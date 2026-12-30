@@ -532,7 +532,7 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
 /// How long between two looks at the service's cgroup while the owner is
 /// asked, and after one that found what it can't put right: each look then has
 /// systemd read its settings again.
-const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(10));
+const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(2));
 
 /// What `wait` comes to, and what `put_right` last found that wasn't fine
 /// meanwhile. It's called at once and again after each pause of `looks`, on a
