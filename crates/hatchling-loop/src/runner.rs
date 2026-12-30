@@ -932,7 +932,10 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                         Some(ids) => ids.shown_recalled(recalled),
                         None => recalled,
                     };
-                    if !recalled.items.is_empty() || !recalled.index.is_empty() {
+                    // Also when none of what's kept can be given: that it's
+                    // there is told.
+                    let none = recalled.items.is_empty() && recalled.index.is_empty();
+                    if !none || recalled.left_out > 0 {
                         let block = hatchling_memory::render_recalled(&recalled);
                         history.push(Message::RecalledMemory(block));
                     }
@@ -1121,8 +1124,50 @@ mod tests {
         }
     }
 
+    /// What a recall gives when none of what's kept can be read.
+    struct Unread(usize);
+
+    impl MemoryProvider for Unread {
+        fn recall(&self) -> Result<Vec<MemoryItem>, RecallError> {
+            Ok(Vec::new())
+        }
+
+        fn recall_budgeted(&self) -> Result<hatchling_memory::Recalled, RecallError> {
+            Ok(hatchling_memory::Recalled {
+                left_out: self.0,
+                ..hatchling_memory::Recalled::default()
+            })
+        }
+    }
+
     fn empty_registry() -> ToolRegistry<'static> {
         ToolRegistry::new()
+    }
+
+    /// A run is told of memories that are kept and can't be given, and of
+    /// none when none are (#1538).
+    #[test]
+    fn a_run_is_told_of_memories_that_none_of_can_be_read() {
+        let told = |left_out| {
+            let registry = empty_registry();
+            let agent_loop = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_memory_provider(Box::new(Unread(left_out)));
+            let model = FakeModel::new(vec![ModelAction::Text("done".to_owned())]);
+            agent_loop.run(&model, "question".to_owned()).unwrap();
+            let seen = model.seen_histories();
+            seen.first()
+                .and_then(|history| {
+                    history.iter().find_map(|message| {
+                        let Message::RecalledMemory(block) = message else {
+                            return None;
+                        };
+                        Some(block.clone())
+                    })
+                })
+                .unwrap_or_default()
+        };
+        assert!(told(3).contains("0 listed, 3 more not listed"));
+        assert_eq!(told(0), "");
     }
 
     #[test]
