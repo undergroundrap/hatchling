@@ -2114,13 +2114,13 @@ pub(crate) fn let_go_of_retired(
     if retired.is_empty() {
         return Ok(Vec::new());
     }
-    let mut all_read = true;
+    let mut unread = Vec::new();
     let recall = RECALL_TAG.parse::<Tag>()?;
     let mut naming = Vec::new();
     let project = MemoryScope::Project(format!("uid-{}", principal.peer_uid).parse()?);
     for scope in [MemoryScope::User, project] {
-        let (kept, unread) = store.recall_by_tag_with_unread(principal, &scope, &recall, now)?;
-        all_read &= unread.is_empty();
+        let (kept, left_out) = store.recall_by_tag_with_unread(principal, &scope, &recall, now)?;
+        unread.extend(left_out);
         naming.extend(kept);
     }
     let restorable = crate::memory_sealed::forgotten(place, now)?;
@@ -2129,7 +2129,7 @@ pub(crate) fn let_go_of_retired(
     for item in &naming {
         let history = readable_history_of(store, principal, item, now)?;
         // One damaged since it was read above.
-        all_read &= history.unread.is_empty();
+        unread.extend(history.unread);
         named.extend(history.named);
     }
     let is_theirs = |item: &MemoryId| of_forgotten.iter().any(|old| old.id == *item);
@@ -2138,7 +2138,7 @@ pub(crate) fn let_go_of_retired(
         if named.contains(item.id.as_str()) {
             continue;
         }
-        if !all_read && !is_theirs(&item.id) {
+        if !unread.is_empty() && !is_theirs(&item.id) {
             tracing::warn!(memory_id = %item.id, "a retired memory stays: one that can't be read may name it");
             continue;
         }
