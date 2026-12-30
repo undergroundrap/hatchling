@@ -2035,8 +2035,9 @@ fn the_words_waiting_are_no_more_than_two_at_their_longest() {
     let all: usize = corrected.iter().map(|(_, words)| words.len()).sum();
     assert!(all > crate::memory_ops::MAX_WAITING_WORDS);
     let most = crate::memory_ops::MAX_INDEX_BYTES;
-    // Half of the index has room for all three: it isn't what stops them.
-    assert!(all + 500 < usize::try_from(most / 2).unwrap());
+    // Half of the index has room for all three and what's told of them, some
+    // 850 bytes: it isn't what stops them.
+    assert!(all + 900 < usize::try_from(most / 2).unwrap());
     let found = looked_up_in(&config, &key, Some("like"), None, most);
     let marked = worded(&found);
     assert_eq!(marked.len(), ids.len(), "{found:?}");
@@ -2169,7 +2170,8 @@ fn words_that_never_fit_have_no_room_kept_for_them() {
             ),
         ],
     );
-    for n in 10..30 {
+    // With those two, as many as are kept in a day without asking.
+    for n in 10..28 {
         kept_at_once(&config, &key, &format!("They like town number {n}."));
     }
     let found = looked_up(&config, &key, Some("like Bath"), None);
