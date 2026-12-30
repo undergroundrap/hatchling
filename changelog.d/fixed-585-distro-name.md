@@ -1,0 +1,1 @@
+- **Commands Hatchling gives you name the Linux it's in** ([#585](https://github.com/undergroundrap/hatchling/issues/585)). If you ran the Windows Setup with a name of your own for its Linux (`-Distro`), a command you run there now gives the next one with that name, not `hatchling-wsl`. The app still says `hatchling-wsl`.
