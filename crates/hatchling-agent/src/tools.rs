@@ -926,12 +926,17 @@ fn searched(found: &hatchling_memory::Recalled, said: Option<&hatchling_core::Sa
         let sure = said.is_none_or(|said| {
             said.state == hatchling_core::SaidState::Searched && !said.spent && !said.unread
         });
-        let nothing = if messages.is_empty() && sure {
-            "Nothing kept matches."
-        } else {
-            "No memory matches."
+        // Without a match a search lists the rest: with none listed and some
+        // left out, those couldn't be read, or what waits for the owner took
+        // the room.
+        let nothing = match found.left_out {
+            0 if messages.is_empty() && sure => String::from("Nothing kept matches."),
+            0 => String::from("No memory matches."),
+            left => format!(
+                "None of the memories kept ({left}) can be given here now, and searching them again gives the same. One may match: don't say that nothing is kept."
+            ),
         };
-        notes.insert(0, String::from(nothing));
+        notes.insert(0, nothing);
     }
     if !messages.is_empty() {
         answer.insert(String::from("messages"), json!(messages));
@@ -5837,6 +5842,30 @@ pub(crate) mod tests {
         drop(agent);
         drop(broker.join());
         listed(found)
+    }
+
+    /// Memories that couldn't be read are said to be there when a search has
+    /// none to list, whatever it found of the owner's messages (#1538).
+    #[test]
+    fn a_search_beside_unreadable_memories_never_says_that_nothing_is_kept() {
+        let unread = hatchling_memory::Recalled {
+            left_out: 2,
+            ..hatchling_memory::Recalled::default()
+        };
+        let message = hatchling_core::SaidFound {
+            own: vec![said_hit("said/7", "The car was serviced in May.")],
+            ..hatchling_core::SaidFound::default()
+        };
+        let nothing = hatchling_core::SaidFound::default();
+        for said in [None, Some(&nothing), Some(&message)] {
+            let found = searched(&unread, said);
+            let note = found.get("note").and_then(Value::as_str).unwrap();
+            assert!(
+                note.starts_with("None of the memories kept (2) can be given here now"),
+                "{note}"
+            );
+            assert!(!note.contains("matches."), "{note}");
+        }
     }
 
     /// The owner's earlier messages come after the memories, with their day

@@ -1447,12 +1447,12 @@ mod tests {
         );
     }
 
-    /// The sign-in the keeper sent as `nonce`, on the session's vault
+    /// The sign-in the keeper sent, its fill `called`, on the session's vault
     /// channel (WO-031), in frames as the keeper sends them.
-    fn sent_fill(keeper: &UnixStream, nonce: &str, origin: &str, sign_in: [&str; 2]) {
+    fn sent_fill(keeper: &UnixStream, called: &str, origin: &str, sign_in: [&str; 2]) {
         use hatchling_core::framing::write_frame;
         let fill = SignInFill {
-            nonce: nonce.to_owned(),
+            nonce: called.to_owned(),
             origin: origin.to_owned(),
         };
         write_frame(keeper, &serde_json::to_vec(&fill).unwrap()).unwrap();
@@ -1469,8 +1469,8 @@ mod tests {
     #[test]
     fn a_sign_in_is_typed_from_the_vault_channel_when_the_broker_names_it() {
         use hatchling_core::framing::write_frame;
-        let named = |nonce: &str, username: Option<u32>| BrowserCommand::SignIn {
-            nonce: nonce.to_owned(),
+        let named = |called: &str, username: Option<u32>| BrowserCommand::SignIn {
+            nonce: called.to_owned(),
             username,
             password: 2,
         };
