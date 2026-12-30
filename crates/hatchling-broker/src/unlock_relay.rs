@@ -460,10 +460,10 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     } else {
         None
     };
-    let put_right = || crate::doctor::cell_limits_restored(own.as_deref());
-    let limits = named.as_deref().map_or_else(put_right, |named| {
-        crate::doctor::cell_limits_seen(Some(named))
-    });
+    let limits = named.as_deref().map_or_else(
+        || crate::doctor::cell_limits_restored(own.as_deref()),
+        |named| crate::doctor::cell_limits_seen(Some(named)),
+    );
     match limits_told(program, limits) {
         Ok(None) => {}
         Ok(Some(restored)) => {
@@ -492,18 +492,24 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     let service = service_running();
     // Another distro may start while the PIN is typed or the key is touched
     // (#1573), and the broker, once it has its keys, runs nothing as root to
-    // take the controller back: it would stop.
-    let (went, restored) = kept_right(put_right, LOOK_AGAIN, || {
-        operate(&stream, &keys, &mut terminal_answer)
+    // take the controller back: it would stop. So it's looked after until the
+    // service is seen to have stayed.
+    let put_right = move || crate::doctor::cell_limits_restored(own.as_deref());
+    let (went, limits) = kept_right(put_right, LOOKS, || {
+        operate(&stream, &keys, &mut terminal_answer).map(|()| {
+            std::thread::sleep(SETTLE);
+            !service || service_running()
+        })
     });
-    if let Some(restored) = restored.and_then(|limits| limits_told(program, limits).ok().flatten())
-    {
-        let _ = writeln!(std::io::stderr().lock(), "{restored}");
+    if let Some(told) = limits_after(program, limits, went != Ok(false)) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            crate::windows_setup::here(&told)
+        );
     }
     match went {
-        Ok(()) => {
-            std::thread::sleep(SETTLE);
-            let stayed = !service || service_running();
+        Ok(stayed) => {
             let said = crate::windows_setup::here(unlocked_said(stayed));
             let _ = writeln!(std::io::stderr().lock(), "{said}");
             remind();
@@ -523,47 +529,68 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     }
 }
 
-/// How often the service's cgroup is looked at while the owner is asked.
-const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// How long between two looks at the service's cgroup while the owner is
+/// asked, and after one that found what it can't put right: each look then has
+/// systemd read its settings again.
+const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(10));
 
-/// What `wait` comes to, and what `put_right` gave back meanwhile, if anything
-/// was gone: it's called at once and then every `pause` until `wait` ends, on a
-/// thread of its own.
+/// What `wait` comes to, and what `put_right` last found that wasn't fine
+/// meanwhile. It's called at once and again after each pause of `looks`, on a
+/// thread of its own, for as long as `wait` takes.
 ///
-/// What it gave back is told once `wait` is over, not in the middle of a
-/// question. What it couldn't isn't told: the unlock says it, by whether the
-/// service stayed up ([`unlocked_said`]).
+/// `wait` is never held up by it: one that's still busy then ends by itself,
+/// as asking systemd may take half a minute.
 fn kept_right<T>(
-    put_right: impl Fn() -> crate::doctor::CellLimits + Send,
-    pause: Duration,
+    put_right: impl Fn() -> crate::doctor::CellLimits + Send + 'static,
+    (pause, long_pause): (Duration, Duration),
     wait: impl FnOnce() -> T,
-) -> (T, Option<crate::doctor::CellLimits>) {
+) -> (T, crate::doctor::CellLimits) {
     use crate::doctor::CellLimits;
     use std::sync::mpsc::{RecvTimeoutError, channel};
-    // Closed when `wait` is over, however it ends.
-    let (waiting, over) = channel::<()>();
-    std::thread::scope(|scope| {
-        let watch = scope.spawn(move || {
-            let mut back = None;
-            loop {
-                let limits = put_right();
-                if matches!(limits, CellLimits::Restored(_)) {
-                    back = Some(limits);
-                }
-                if over.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
-                    return back;
-                }
+    // Closed as this function ends, however it does.
+    let (_waiting, over) = channel::<()>();
+    let found = std::sync::Arc::new(std::sync::Mutex::new(CellLimits::Fine));
+    let last = std::sync::Arc::clone(&found);
+    std::thread::spawn(move || {
+        loop {
+            let limits = put_right();
+            let pause = if matches!(limits, CellLimits::Problem(..)) {
+                long_pause
+            } else {
+                pause
+            };
+            let mut last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // One it once couldn't put right, and that is fine now, is over.
+            if limits != CellLimits::Fine || matches!(*last, CellLimits::Problem(..)) {
+                *last = limits;
             }
-        });
-        // `waiting` goes with this, also when `wait` breaks off.
-        let waits = move || {
-            let went = wait();
-            drop(waiting);
-            went
-        };
-        let went = waits();
-        (went, watch.join().ok().flatten())
-    })
+            drop(last);
+            if over.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    });
+    let went = wait();
+    let found = found
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (went, found.clone())
+}
+
+/// What `unlock` says at its end of what [`kept_right`] found: that a
+/// controller is back, or, where the service didn't stay up, what's wrong and
+/// the fix.
+fn limits_after(program: &str, limits: crate::doctor::CellLimits, stayed: bool) -> Option<String> {
+    match limits {
+        crate::doctor::CellLimits::Problem(what, fix) => {
+            (!stayed).then(|| format!("{program} unlock: {what}. {fix}"))
+        }
+        found @ (crate::doctor::CellLimits::Fine | crate::doctor::CellLimits::Restored(_)) => {
+            limits_told(program, found).ok().flatten()
+        }
+    }
 }
 
 /// What's still unfinished about the keys, said after an unlock.
@@ -578,11 +605,14 @@ fn remind() {
     if crate::key_setup::codes_unconfirmed(path) {
         let _ = writeln!(
             stderr,
-            "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
+            "{}",
+            crate::windows_setup::here(
+                "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
+            )
         );
     }
     for reminder in crate::key_seen::reminders(&config, crate::vault_keyring::now()) {
-        let _ = writeln!(stderr, "{reminder}");
+        let _ = writeln!(stderr, "{}", crate::windows_setup::here(&reminder));
     }
 }
 

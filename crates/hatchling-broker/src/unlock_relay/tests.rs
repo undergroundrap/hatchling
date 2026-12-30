@@ -82,82 +82,136 @@ fn unlock_says_what_became_of_the_cells_cgroup() {
     );
 }
 
-/// `unlock` waits for the owner while `put_right` is called `looks` times.
-fn waited(looks: usize, put_right: impl Fn(usize) -> CellLimits + Sync) -> Option<CellLimits> {
+/// What's found while `unlock` waits for the owner, over as many looks as
+/// `finds` has. The last of them is found again by any look after it.
+fn found_over(finds: &[CellLimits]) -> CellLimits {
     let (looked, seen) = std::sync::mpsc::channel();
+    let looks = finds.len();
+    let finds = finds.to_vec();
     let at = std::sync::atomic::AtomicUsize::new(0);
-    let look = || {
-        let now = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let limits = put_right(now);
+    let look = move || {
         let _ = looked.send(());
-        limits
+        let now = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        finds.get(now).or_else(|| finds.last()).unwrap().clone()
     };
-    let (went, back) = kept_right(look, Duration::from_millis(1), || {
-        for _ in 0..looks {
+    // One look more than `finds` has begins once the last of them is noted.
+    let (went, found) = kept_right(look, (SOON, SOON), || {
+        for _ in 0..=looks {
             seen.recv_timeout(Duration::from_secs(20)).unwrap();
         }
         "opened"
     });
     assert_eq!(went, "opened");
-    back
+    found
+}
+
+const SOON: Duration = Duration::from_millis(1);
+
+fn back() -> CellLimits {
+    CellLimits::Restored(vec!["cpu"])
+}
+
+fn short() -> CellLimits {
+    CellLimits::Problem(String::from("it is short"), "Do this.")
 }
 
 /// A controller that goes while the owner types their PIN or touches their key
-/// is given back then, and told once it's over (#1573). Nothing is told where
-/// nothing was gone, or where it couldn't be given back.
+/// is given back then (#1573). What was last found counts: one that went
+/// for good isn't said to be back, nor one that's back to be gone.
 #[test]
 fn a_controller_lost_while_the_owner_is_asked_is_given_back() {
-    let gone_at = |when: usize| {
-        move |now: usize| {
-            if now == when {
-                CellLimits::Restored(vec!["cpu"])
-            } else {
-                CellLimits::Fine
-            }
-        }
-    };
-    for when in [0, 2] {
-        assert_eq!(
-            waited(5, gone_at(when)),
-            Some(CellLimits::Restored(vec!["cpu"])),
-            "gone at look {when}"
-        );
-    }
-    assert_eq!(waited(3, |_| CellLimits::Fine), None);
-    let short = |_| CellLimits::Problem(String::from("it is short"), "Do this.");
-    assert_eq!(waited(3, short), None);
+    use CellLimits::Fine;
+    assert_eq!(found_over(&[Fine, Fine]), Fine);
+    assert_eq!(found_over(&[back(), Fine, Fine]), back());
+    assert_eq!(found_over(&[Fine, Fine, back()]), back());
+    assert_eq!(found_over(&[back(), Fine, short()]), short());
+    assert_eq!(found_over(&[short(), back()]), back());
+    assert_eq!(found_over(&[Fine, short(), Fine]), Fine);
 }
 
-/// The looking ends with the wait, also with one that broke off, so `unlock`
-/// never hangs over it.
+/// After a look that found what it can't put right, the next is a longer
+/// pause away: each has systemd read its settings again.
 #[test]
-fn the_looking_ends_with_the_wait() {
+fn what_cant_be_put_right_is_tried_again_less_often() {
+    let never = Duration::from_secs(600);
+    for (found, pauses) in [(short(), (SOON, never)), (CellLimits::Fine, (never, SOON))] {
+        let (looked, seen) = std::sync::mpsc::channel();
+        let look = move || {
+            let _ = looked.send(());
+            found.clone()
+        };
+        let (again, _) = kept_right(look, pauses, || {
+            seen.recv_timeout(Duration::from_secs(20)).unwrap();
+            seen.recv_timeout(Duration::from_millis(200))
+        });
+        assert!(again.is_err(), "{pauses:?}");
+    }
+}
+
+/// The looking ends with the wait, also with one that broke off, and `unlock`
+/// doesn't wait for a look that's still busy.
+#[test]
+fn the_looking_ends_with_the_wait_and_never_holds_it_up() {
     let (looked, looks) = std::sync::mpsc::channel();
+    let ended = |looks: &std::sync::mpsc::Receiver<()>| {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_secs(20) {
+            if let Err(why) = looks.recv_timeout(Duration::from_secs(20)) {
+                return why == std::sync::mpsc::RecvTimeoutError::Disconnected;
+            }
+        }
+        false
+    };
     let look = move || {
+        std::thread::sleep(SOON);
         let _ = looked.send(());
         CellLimits::Fine
     };
     let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        kept_right(look, Duration::from_millis(1), || {
+        kept_right(look, (SOON, SOON), || {
             std::panic::resume_unwind(Box::new("broke off"))
         })
     }));
     assert!(broke.is_err());
-    // What looks is gone, and its end of the channel with it.
-    while looks.try_recv().is_ok() {}
+    assert!(ended(&looks), "it looks on");
+
+    let (busy, held) = std::sync::mpsc::channel::<()>();
+    let look = move || {
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        back()
+    };
+    let begun = std::time::Instant::now();
+    assert_eq!(kept_right(look, (SOON, SOON), || 7), (7, CellLimits::Fine));
+    assert!(begun.elapsed() < Duration::from_secs(30), "held up");
+    drop(busy);
+}
+
+/// At its end `unlock` says that a controller is back, and of one that isn't
+/// only where the service stopped.
+#[test]
+fn unlock_says_at_its_end_what_was_found_meanwhile() {
+    for stayed in [true, false] {
+        assert_eq!(limits_after("hb", CellLimits::Fine, stayed), None);
+        assert_eq!(
+            limits_after("hb", back(), stayed).unwrap(),
+            "hb unlock: the service's cgroup had lost its cpu controller, and has it back."
+        );
+    }
+    assert_eq!(limits_after("hb", short(), true), None);
     assert_eq!(
-        looks.try_recv(),
-        Err(std::sync::mpsc::TryRecvError::Disconnected)
+        limits_after("hb", short(), false).unwrap(),
+        "hb unlock: it is short. Do this."
     );
 }
 
-/// `unlock` has the cgroup put right for as long as it asks.
+/// `unlock` has the cgroup put right for as long as it asks, and until the
+/// service is seen to have stayed up.
 #[test]
 fn unlock_keeps_the_cgroup_right_while_it_asks() {
     let shipped = crate::test_source::shipped(include_str!("../unlock_relay.rs"));
     let words: Vec<&str> = shipped.split_whitespace().collect();
     assert!(words.join(" ").contains(
-        "kept_right(put_right, LOOK_AGAIN, || { operate(&stream, &keys, &mut terminal_answer) })"
+        "kept_right(put_right, LOOKS, || { operate(&stream, &keys, &mut terminal_answer).map(|()| { std::thread::sleep(SETTLE); !service || service_running() }) })"
     ));
 }
 
