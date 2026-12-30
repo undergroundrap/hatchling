@@ -1,1 +1,0 @@
-- **What you forget leaves the Memory page too** ([#1504](https://github.com/undergroundrap/hatchling/issues/1504)). An ask to remember the same thing went on waiting there after you had it forgotten, where one press would keep it again, and one you had decided stayed listed in its words. Both go now, and you're told when one was waiting.

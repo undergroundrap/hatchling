@@ -1,1 +1,0 @@
-- **A schedule's card says what the agent had read** ([#1553](https://github.com/undergroundrap/hatchling/pull/1553)). When the agent asks to put something on a schedule after it read from outside, a web page or a file you sent in, say, its card now says so, as the card for a site or a sign-in does.

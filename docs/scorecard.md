@@ -9,12 +9,12 @@ What Hatchling really does on a fresh install, one row at a time.
 | Mark | Means |
 |---|---|
 | ✅ | A person did it on a fresh install |
-| 🔵 | An agent drove the real app on a fresh install, and no person has yet |
+| 🔵 | An agent drove the real app, or its local API, on a fresh install, and no person has yet |
 | ⬜ | Built, not yet tried on a fresh install |
 | 🚧 | Built, but off by default, or part of it is missing |
 | ❌ | Not there |
 
-**Last checked:** 2026-12-16, ahead of 0.13.0: an agent drove its release build on a fresh install, and did again what these rows say of memory, with a skill enabled too, its computer, and files each way; and the two rows new in 0.13, pausing and what a stop interrupted. 2026-12-12, ahead of 0.12.0, which changes no row's mark: an agent drove its release build on a fresh install with a skill enabled, and memory was kept at once and known after a restart, while what the skill's description says waited; forgetting isn't driven yet. 2026-12-09, ahead of 0.11.0, which changes no row's mark: an agent drove its release build on a fresh install, and did again what these rows say of memory, its computer, and files each way. 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
+**Last checked:** 2026-12-30, ahead of 0.14.0: an agent drove its release build on a fresh install, where 0.13.0 had been uninstalled. Eleven rows have their first mark from that, through the app's local API and with a scripted stand-in for the model, as their notes say. On 2026-12-29 a person called the agent on a fresh install of a build of that week, and was answered by voice. Before that, 2026-12-16, ahead of 0.13.0: an agent drove its release build on a fresh install, and did again what these rows say of memory, with a skill enabled too, its computer, and files each way; and the two rows new in 0.13, pausing and what a stop interrupted. 2026-12-12, ahead of 0.12.0, which changes no row's mark: an agent drove its release build on a fresh install with a skill enabled, and memory was kept at once and known after a restart, while what the skill's description says waited; forgetting isn't driven yet. 2026-12-09, ahead of 0.11.0, which changes no row's mark: an agent drove its release build on a fresh install, and did again what these rows say of memory, its computer, and files each way. 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
 
 ## Install and vault
 
@@ -40,7 +40,8 @@ What Hatchling really does on a fresh install, one row at a time.
 |---|---|---|
 | Main chat | ✅ | |
 | Stop a running turn | 🔵 | With a model on the same machine, [the model's server hung up on too](evidence/stop-ends-in-flight-call.md) |
-| Side chats | ⬜ | Files and calls are in the main chat only. What's unread is forgotten when the page is loaded again |
+| Side chats | 🔵 | Two opened, kept apart, one renamed and one deleted. Tried on 0.14.0, through the local API. Files and calls are in the main chat only. What's unread is forgotten when the page is loaded again |
+| Call your agent and talk | ✅ | In the main chat, in English, once you've turned voice on at the terminal. How soon it answers is mostly the model's thinking |
 | Search | ⬜ | Over what the app has loaded |
 | Choose or switch the model | 🔵 | A model on your machine, OpenAI, Anthropic or OpenRouter. [Switched at the terminal](evidence/wo066-slice5e-windows-several.md), not yet from the chat |
 
@@ -49,14 +50,15 @@ What Hatchling really does on a fresh install, one row at a time.
 | What | Status | Notes |
 |---|---|---|
 | Memory, with your approval | 🔵 | Kept, then recalled in a new conversation. What you say about yourself is kept without a card, unless the run had read something from outside or you pasted it, and with a skill enabled too, while what its description says waits for you. No daily notes or import |
-| Your memory as one file, read and edited | ⬜ | |
-| Forget a memory | ⬜ | |
-| Goals: add, edit, close | ⬜ | No progress log, briefings or subgoals |
-| Scheduled work, with your approval | ⬜ | Edited in place, in the app. No run now |
+| Your memory as one file, read and edited | 🔵 | It says what saving would change before it does, and an edit of an older version isn't saved. Tried on 0.14.0, through the local API |
+| Forget a memory | 🔵 | Gone from the page, and not given to a new conversation. Tried on 0.14.0, through the local API |
+| Goals: add, edit, close | 🔵 | Tried on 0.14.0, through the local API. No progress log, briefings or subgoals |
+| Scheduled work, with your approval | 🔵 | It ran by itself and answered in the chat; paused, a minute passed with nothing run, and resuming said what was missed. Tried on 0.14.0, through the local API. Edited in place, in the app. No run now |
+| A script of its own on a schedule | 🔵 | Approved once, it ran by itself in the agent's computer, was taken off by `reset agent`, and came back stopped from a backup. Tried on 0.14.0, through the local API |
 | Pause everything that runs without you | 🔵 | Kept over a restart, with the chat still answering; resuming listed the runs a schedule missed and ran none. At the terminal, on a fresh install of 0.13.0's build. Pausing by itself when you've been away isn't driven yet |
 | What a stop interrupted | 🔵 | With a command running when the machine was cut off, and when it was restarted: your message is there, shown as not answered, the next run is told which command was lost, and nothing runs twice. On a fresh install of 0.13.0's build |
-| Feed: a daily post, with your prompt | ⬜ | From goals and memory |
-| Ideas: suggest and dismiss | ⬜ | Starting one opens a conversation of its own, with the idea in the chat box; one whose run answered says so; a chat that ran out of steps can be kept as one |
+| Feed: a daily post, with your prompt | 🔵 | A post came by itself, and not in the chat. Tried on 0.14.0, through the local API. From goals and memory |
+| Ideas: suggest and dismiss | 🔵 | One waited on the page, was dismissed and brought back. Tried on 0.14.0, through the local API. Starting one opens a conversation of its own, with the idea in the chat box; one whose run answered says so; a chat that ran out of steps can be kept as one |
 | Activity and Approvals | ⬜ | In the app only, no notifications |
 
 ## What it can do
@@ -72,7 +74,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | Read the web, and search | 🚧 | Off until you set it up |
 | Browser you can watch and take over | 🚧 | Off until you set it up, and Chromium isn't installed |
 | Saved sign-ins for the browser | 🚧 | Needs the browser |
-| Signed skills | ⬜ | Three ship, each off until you turn it on |
+| Signed skills | 🔵 | Three ship, each off until you turn it on: one turned on is told to the agent, one turned off isn't. Tried on 0.14.0, through the local API |
 | Coding harnesses | 🚧 | Not reachable from chat |
 | Deep research | 🚧 | Nothing in the app starts it |
 | From chat, the agent launches a coding harness in a cell and returns a patch for review | 🚧 | An option, unsized and uncommitted |
@@ -83,14 +85,14 @@ What Hatchling really does on a fresh install, one row at a time.
 
 | What | Status | Notes |
 |---|---|---|
-| Where each memory came from (provenance) | ⬜ | |
+| Where each memory came from (provenance) | 🔵 | Tried on 0.14.0, through the local API |
 | Taught-it-yesterday: three facts survive to a fresh session | ⬜ | |
-| Receipts for every action | ⬜ | Coverage not yet measured |
+| Receipts for every action | 🔵 | One run's calls, what they sent and got, and what was approved were in its record. Tried on 0.14.0, through the local API. Coverage not yet measured |
 | Scheduled runs all accounted for | ⬜ | |
 | Per-model conformance, published | 🔵 | [14 models on 15 everyday jobs](evidence/models/README.md), with every answer. Longer jobs, and others' harnesses, aren't measured yet |
 | Benchmark: the same tasks and model on Hatchling's loop and an external harness, failures included | ❌ | Includes a non-coding multi-step job. Cited only with conformance: a harness multiplies a model, it doesn't replace one |
 | Backup and restore drill | 🔵 | Backup, `reset agent` and `restore`, each over a crash's leftovers, on a fresh install of 0.8.0's build |
-| Export and import drill | ❌ | Import memory isn't there |
+| Export and import drill | ⬜ | **Import memory** is in Settings, under Data controls. The drill hasn't been done |
 
 ## Your accounts
 

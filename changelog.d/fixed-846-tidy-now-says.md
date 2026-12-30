@@ -1,1 +1,0 @@
-- **"Tidy now" says what it did** ([#846](https://github.com/undergroundrap/hatchling/issues/846)). The open Memory page went on showing the run before. For ten minutes after the press, it now shows the new report once the run is over, and what's kept since; when a run leaves something for the next one, it shows that one's too.
