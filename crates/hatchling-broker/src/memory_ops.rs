@@ -272,25 +272,25 @@ pub fn recall_budgeted_noting(
     // its own come first, they're all of another chat's, and it's out of what
     // that one has.
     let its = config.own.is_none();
-    let marking = Marking {
-        room: waiting_room(index_bytes, only.is_some()),
+    let within = |room| Marking {
+        room,
         as_listed: query.is_some(),
     };
-    let mut marked = marked_of(&recalled, waiting, marking, (its, reads));
+    let most = waiting_room(index_bytes, only.is_some());
+    let mut marked = marked_of(&recalled, waiting, within(most), (its, reads));
     if !marked.is_empty() {
         let mut room = hatchling_memory::prompt::waiting_bytes(&marked);
         // With words left out all of theirs is kept: fewer are given then,
         // and one of those may have its words after all.
-        if only.is_none() && some_left_wordless(&marked, waiting, marking.room) {
-            room = room.max(marking.room);
+        if only.is_none() && some_left_wordless(&marked, waiting, most) {
+            room = room.max(most);
         }
         recalled = if own_first {
             recall(index_bytes, room)?
         } else {
             recall(index_bytes.saturating_sub(room), 0)?
         };
-        let marking = Marking { room, ..marking };
-        marked = marked_of(&recalled, waiting, marking, (its, reads));
+        marked = marked_of(&recalled, waiting, within(room), (its, reads));
     }
     // What the run is given, noted by the broker for the memory map
     // (WO-062): its own count, never the run's word.
@@ -409,8 +409,9 @@ fn marked_of(
     let given: Vec<&MemoryId> = whole
         .chain(recalled.index.iter().map(|entry| &entry.id))
         .filter(|id| {
-            let mut from = recalled.from.iter();
-            its || from.any(|found| found.id == **id && reads.is_shared(&found.chat))
+            let from = recalled.from.iter();
+            let mut shared = from.filter(|found| reads.is_shared(&found.chat));
+            its || shared.any(|found| found.id == **id)
         })
         .collect();
     let rank = |id: &MemoryId| given.iter().position(|given| *given == id);

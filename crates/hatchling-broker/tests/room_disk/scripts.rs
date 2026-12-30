@@ -434,7 +434,9 @@ fn a_stopped_script_ends_with_all_it_started() -> Result<(), Failed> {
     };
     let job = job_name()?;
     let (caller, watched) = UnixStream::pair()?;
-    let going = home.workspace().join("going");
+    // Its first beat comes after `going`: stopped between the two, it left
+    // nothing to look at.
+    let beat = home.workspace().join("beat");
     let started = Instant::now();
     let ran = std::thread::scope(|scope| {
         let ran = scope.spawn(|| {
@@ -442,7 +444,7 @@ fn a_stopped_script_ends_with_all_it_started() -> Result<(), Failed> {
                 .0
                 .room_script(&job, NEVER_ENDS.as_bytes(), &watched)
         });
-        let there = comes(|| Ok(going.is_file()));
+        let there = comes(|| Ok(beat.is_file()));
         // As the broker ends one: it stops the job, then hangs up.
         let stopped = home.spawner.0.room_stop(&job);
         let _ = caller.shutdown(std::net::Shutdown::Both);
