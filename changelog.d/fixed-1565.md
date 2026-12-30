@@ -1,1 +1,0 @@
-- **On WSL, the agent can read web pages** ([#1565](https://github.com/undergroundrap/hatchling/issues/1565)). With web reading turned on, every page was answered with "the site's name doesn't resolve": WSL keeps the list of name servers outside `/etc`, where the broker couldn't read it. It now reads that one file, and nothing beside it.
