@@ -1811,9 +1811,6 @@ fn the_corrections_waiting_are_given_within_their_room() {
     assert!((1..4).contains(&left(None)), "{}", left(None));
     // ...only for what the run is given.
     assert_eq!(left(Some(&untouched)), 1);
-    // Chosen again with less room, what's no longer given is no longer marked.
-    let squeezed = given_whole(&config, &key, None, 900, 1);
-    assert_marks_only_the_given(&squeezed, &ids);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2006,6 +2003,23 @@ fn a_no_to_one_of_two_corrections_alike_leaves_the_other_to_decide() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Chosen again with less room, what's no longer given is no longer marked
+/// (WO-068). Each is found alike, so it's one of the three whichever they are.
+#[test]
+fn a_correction_of_what_had_no_room_is_not_marked() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(85));
+    let corrected = [
+        ("Bath", "Bristol"),
+        ("Biscuit", "Pepper"),
+        ("tea", "coffee"),
+    ]
+    .map(|(old, name)| (format!("They like {old}."), long(name)));
+    let (config, dir, key, ids) = with_corrections_waiting("waiting-squeezed", &corrected);
+    let squeezed = looked_up_in(&config, &key, Some("like"), None, 800);
+    assert_marks_only_the_given(&squeezed, &ids);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a search for `query` gives in the room the agent's has, or a read of
 /// the memory `id` in its own.
 fn looked_up(
@@ -2014,13 +2028,30 @@ fn looked_up(
     query: Option<&str>,
     id: Option<&str>,
 ) -> MemoryResult {
+    looked_up_in(
+        config,
+        key,
+        query,
+        id,
+        if id.is_some() { 512 } else { 2048 },
+    )
+}
+
+/// [`looked_up`], in an index of `index_bytes`.
+fn looked_up_in(
+    config: &Config,
+    key: &MasterKey,
+    query: Option<&str>,
+    id: Option<&str>,
+    index_bytes: u32,
+) -> MemoryResult {
     let principal = MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
     let op = hatchling_core::MemoryOp::RecallBudgeted {
         tag: String::from(RECALL_TAG),
-        index_bytes: if id.is_some() { 512 } else { 2048 },
+        index_bytes,
         full_bytes: if id.is_some() { 2048 } else { 0 },
         query: query.map(str::to_owned),
         id: id.map(str::to_owned),
@@ -2092,6 +2123,42 @@ fn many_corrections_waiting_never_empty_a_search() {
     let marked = worded(&found);
     assert_eq!(marked.len(), index_json.len(), "{found:?}");
     assert!(marked.iter().any(|(_, words)| *words), "{found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Words too long to be given in a search at all have no room kept for them:
+/// the memories have it, also beside another correction, whose words are
+/// given (#1567).
+#[test]
+fn words_that_never_fit_have_no_room_kept_for_them() {
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-never",
+        &[
+            (
+                String::from("They like Bath best."),
+                format!("Bristol {}", "and so on ".repeat(98)),
+            ),
+            (
+                String::from("They like Bath a lot."),
+                String::from("They like York a lot."),
+            ),
+        ],
+    );
+    for n in 10..30 {
+        kept_at_once(&config, &key, &format!("They like town number {n}."));
+    }
+    let found = looked_up(&config, &key, Some("like Bath"), None);
+    let MemoryResult::Recalled { index_json, .. } = &found else {
+        unreachable!("{found:?}");
+    };
+    let marked = worded(&found);
+    let [long, short] = &ids[..] else {
+        unreachable!("{ids:?}");
+    };
+    assert_eq!(marked.len(), 2, "{found:?}");
+    assert!(marked.contains(&(long.clone(), false)), "{found:?}");
+    assert!(marked.contains(&(short.clone(), true)), "{found:?}");
+    assert!(index_json.len() >= 9, "{} listed", index_json.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
