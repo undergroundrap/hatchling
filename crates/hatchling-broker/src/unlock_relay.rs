@@ -454,13 +454,16 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     // shouldn't be sent away for something root can do itself. A cgroup
     // named in this command's own settings isn't the service's unit's to
     // give back, and is only looked at.
-    let limits = std::env::var(env::HATCHLING_CELL_CGROUP.name).map_or_else(
-        |_| {
-            let own = crate::doctor::service_cell_cgroup(crate::doctor::systemctl);
-            crate::doctor::cell_limits_restored(own.as_deref())
-        },
-        |named| crate::doctor::cell_limits_seen(Some(&named)),
-    );
+    let named = std::env::var(env::HATCHLING_CELL_CGROUP.name).ok();
+    let own = if named.is_none() {
+        crate::doctor::service_cell_cgroup(crate::doctor::systemctl)
+    } else {
+        None
+    };
+    let put_right = || crate::doctor::cell_limits_restored(own.as_deref());
+    let limits = named.as_deref().map_or_else(put_right, |named| {
+        crate::doctor::cell_limits_seen(Some(named))
+    });
     match limits_told(program, limits) {
         Ok(None) => {}
         Ok(Some(restored)) => {
@@ -487,7 +490,17 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     );
     drop(stderr);
     let service = service_running();
-    match operate(&stream, &keys, &mut terminal_answer) {
+    // Another distro may start while the PIN is typed or the key is touched
+    // (#1573), and the broker, once it has its keys, runs nothing as root to
+    // take the controller back: it would stop.
+    let (went, restored) = kept_right(put_right, LOOK_AGAIN, || {
+        operate(&stream, &keys, &mut terminal_answer)
+    });
+    if let Some(restored) = restored.and_then(|limits| limits_told(program, limits).ok().flatten())
+    {
+        let _ = writeln!(std::io::stderr().lock(), "{restored}");
+    }
+    match went {
         Ok(()) => {
             std::thread::sleep(SETTLE);
             let stayed = !service || service_running();
@@ -508,6 +521,49 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// How often the service's cgroup is looked at while the owner is asked.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// What `wait` comes to, and what `put_right` gave back meanwhile, if anything
+/// was gone: it's called at once and then every `pause` until `wait` ends, on a
+/// thread of its own.
+///
+/// What it gave back is told once `wait` is over, not in the middle of a
+/// question. What it couldn't isn't told: the unlock says it, by whether the
+/// service stayed up ([`unlocked_said`]).
+fn kept_right<T>(
+    put_right: impl Fn() -> crate::doctor::CellLimits + Send,
+    pause: Duration,
+    wait: impl FnOnce() -> T,
+) -> (T, Option<crate::doctor::CellLimits>) {
+    use crate::doctor::CellLimits;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    // Closed when `wait` is over, however it ends.
+    let (waiting, over) = channel::<()>();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            let mut back = None;
+            loop {
+                let limits = put_right();
+                if matches!(limits, CellLimits::Restored(_)) {
+                    back = Some(limits);
+                }
+                if over.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
+                    return back;
+                }
+            }
+        });
+        // `waiting` goes with this, also when `wait` breaks off.
+        let waits = move || {
+            let went = wait();
+            drop(waiting);
+            went
+        };
+        let went = waits();
+        (went, watch.join().ok().flatten())
+    })
 }
 
 /// What's still unfinished about the keys, said after an unlock.

@@ -7,6 +7,7 @@ use hatchling_vault::MasterKey;
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::doctor::CellLimits;
 
 /// With no key plugged in, `unlock` told the owner of a vault an
 /// authenticator app protects to plug one in. It names each thing that
@@ -57,7 +58,6 @@ fn unlock_fails_where_nothing_waits_to_be_unlocked() {
 /// back, and stops with what is wrong, and the fix, when it wasn't.
 #[test]
 fn unlock_says_what_became_of_the_cells_cgroup() {
-    use crate::doctor::CellLimits;
     assert_eq!(limits_told("hatchling-broker", CellLimits::Fine), Ok(None));
     assert_eq!(
         limits_told("hatchling-broker", CellLimits::Restored(vec!["cpu"])),
@@ -80,6 +80,85 @@ fn unlock_says_what_became_of_the_cells_cgroup() {
             "hatchling-broker unlock: not asking for your key yet: it is short. Do this."
         ))
     );
+}
+
+/// `unlock` waits for the owner while `put_right` is called `looks` times.
+fn waited(looks: usize, put_right: impl Fn(usize) -> CellLimits + Sync) -> Option<CellLimits> {
+    let (looked, seen) = std::sync::mpsc::channel();
+    let at = std::sync::atomic::AtomicUsize::new(0);
+    let look = || {
+        let now = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let limits = put_right(now);
+        let _ = looked.send(());
+        limits
+    };
+    let (went, back) = kept_right(look, Duration::from_millis(1), || {
+        for _ in 0..looks {
+            seen.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        "opened"
+    });
+    assert_eq!(went, "opened");
+    back
+}
+
+/// A controller that goes while the owner types their PIN or touches their key
+/// is given back then, and told once it's over (#1573). Nothing is told where
+/// nothing was gone, or where it couldn't be given back.
+#[test]
+fn a_controller_lost_while_the_owner_is_asked_is_given_back() {
+    let gone_at = |when: usize| {
+        move |now: usize| {
+            if now == when {
+                CellLimits::Restored(vec!["cpu"])
+            } else {
+                CellLimits::Fine
+            }
+        }
+    };
+    for when in [0, 2] {
+        assert_eq!(
+            waited(5, gone_at(when)),
+            Some(CellLimits::Restored(vec!["cpu"])),
+            "gone at look {when}"
+        );
+    }
+    assert_eq!(waited(3, |_| CellLimits::Fine), None);
+    let short = |_| CellLimits::Problem(String::from("it is short"), "Do this.");
+    assert_eq!(waited(3, short), None);
+}
+
+/// The looking ends with the wait, also with one that broke off, so `unlock`
+/// never hangs over it.
+#[test]
+fn the_looking_ends_with_the_wait() {
+    let (looked, looks) = std::sync::mpsc::channel();
+    let look = move || {
+        let _ = looked.send(());
+        CellLimits::Fine
+    };
+    let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        kept_right(look, Duration::from_millis(1), || {
+            std::panic::resume_unwind(Box::new("broke off"))
+        })
+    }));
+    assert!(broke.is_err());
+    // What looks is gone, and its end of the channel with it.
+    while looks.try_recv().is_ok() {}
+    assert_eq!(
+        looks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+}
+
+/// `unlock` has the cgroup put right for as long as it asks.
+#[test]
+fn unlock_keeps_the_cgroup_right_while_it_asks() {
+    let shipped = crate::test_source::shipped(include_str!("../unlock_relay.rs"));
+    let words: Vec<&str> = shipped.split_whitespace().collect();
+    assert!(words.join(" ").contains(
+        "kept_right(put_right, LOOK_AGAIN, || { operate(&stream, &keys, &mut terminal_answer) })"
+    ));
 }
 
 /// "Unlocked" is said only of a service still running.
