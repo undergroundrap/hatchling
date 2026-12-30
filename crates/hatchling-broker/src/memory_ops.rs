@@ -272,7 +272,8 @@ pub fn recall_budgeted_noting(
     // its own come first, they're all of another chat's, and it's out of what
     // that one has.
     let its = config.own.is_none();
-    let mut marked = marked_of(&recalled, waiting, (its, reads));
+    let words = waiting_words(index_bytes);
+    let mut marked = marked_of(&recalled, waiting, words, (its, reads));
     if !marked.is_empty() {
         let room = hatchling_memory::prompt::waiting_bytes(&marked);
         recalled = if own_first {
@@ -280,7 +281,7 @@ pub fn recall_budgeted_noting(
         } else {
             recall(index_bytes.saturating_sub(room), 0)?
         };
-        marked = marked_of(&recalled, &marked, (its, reads));
+        marked = marked_of(&recalled, &marked, words, (its, reads));
     }
     // What the run is given, noted by the broker for the memory map
     // (WO-062): its own count, never the run's word.
@@ -361,14 +362,24 @@ fn reply_of(
 /// two corrections at their longest.
 pub const MAX_WAITING_WORDS: usize = 2 * crate::memory_keep::MAX_PROPOSAL_BYTES;
 
+/// The most bytes of words the corrections waiting give beside an index of
+/// `index_bytes`: never more than half of it.
+///
+/// Two long ones had taken all of a search's room, and it gave no memory at
+/// all, not even those they correct.
+fn waiting_words(index_bytes: usize) -> usize {
+    MAX_WAITING_WORDS.min(index_bytes / 2)
+}
+
 /// Of `waiting`, the corrections of what `recalled` gives, in order, each
-/// one's words while they fit [`MAX_WAITING_WORDS`].
+/// one's words while they fit `room`.
 ///
 /// They're all of what the chats share: of the run's own memory when it's
 /// `its`, and else of that among what it `reads` alone.
 fn marked_of(
     recalled: &hatchling_memory::Recalled,
     waiting: &[hatchling_memory::WaitingCorrection],
+    mut room: usize,
     (its, reads): (bool, &Reads),
 ) -> Vec<hatchling_memory::WaitingCorrection> {
     let given = |id: &MemoryId| {
@@ -379,7 +390,6 @@ fn marked_of(
         recalled.index.iter().any(|entry| entry.id == *id)
             || recalled.items.iter().any(|item| item.id == *id)
     };
-    let mut room = MAX_WAITING_WORDS;
     waiting
         .iter()
         .filter(|correction| given(&correction.id))

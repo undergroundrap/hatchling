@@ -1,0 +1,1 @@
+- **Long corrections waiting for your yes no longer empty a memory search** ([#1567](https://github.com/undergroundrap/hatchling/issues/1567)). Their words took the room of what the agent found, so with two of them it could be given none of your memories. They take half of it at most now; one that doesn't fit is still said to wait.
