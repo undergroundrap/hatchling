@@ -190,17 +190,38 @@ fn the_looking_ends_with_the_wait_and_never_holds_it_up() {
 /// only where the service stopped.
 #[test]
 fn unlock_says_at_its_end_what_was_found_meanwhile() {
-    for stayed in [true, false] {
-        assert_eq!(limits_after("hb", CellLimits::Fine, stayed), None);
+    let refused = Err(String::from("wrong PIN"));
+    for went in [Ok(true), Ok(false), refused.clone()] {
+        assert_eq!(limits_after("hb", CellLimits::Fine, &went), None);
         assert_eq!(
-            limits_after("hb", back(), stayed).unwrap(),
+            limits_after("hb", back(), &went).unwrap(),
             "hb unlock: the service's cgroup had lost its cpu controller, and has it back."
         );
     }
-    assert_eq!(limits_after("hb", short(), true), None);
+    assert_eq!(limits_after("hb", short(), &Ok(true)), None);
+    assert_eq!(limits_after("hb", short(), &refused), None);
     assert_eq!(
-        limits_after("hb", short(), false).unwrap(),
+        limits_after("hb", short(), &Ok(false)).unwrap(),
         "hb unlock: it is short. Do this."
+    );
+}
+
+/// After an unlock, backup codes that were never confirmed saved are named.
+#[test]
+fn unlock_names_backup_codes_that_were_never_confirmed() {
+    let dir = scratch("unfinished");
+    let keyring = dir.join("keyring");
+    let config = KeyringConfig {
+        keyring: Some(keyring.clone()),
+        ..KeyringConfig::default()
+    };
+    assert_eq!(unfinished(&config, 0), Vec::<String>::new());
+    std::fs::write(crate::key_setup::codes_marker(&keyring), "").unwrap();
+    assert_eq!(
+        unfinished(&config, 0),
+        [
+            "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
+        ]
     );
 }
 

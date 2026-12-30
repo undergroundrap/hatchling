@@ -501,7 +501,7 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
             !service || service_running()
         })
     });
-    if let Some(told) = limits_after(program, limits, went != Ok(false)) {
+    if let Some(told) = limits_after(program, limits, &went) {
         let _ = writeln!(
             std::io::stderr().lock(),
             "{}",
@@ -512,7 +512,12 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
         Ok(stayed) => {
             let said = crate::windows_setup::here(unlocked_said(stayed));
             let _ = writeln!(std::io::stderr().lock(), "{said}");
-            remind();
+            if let Ok(config) = KeyringConfig::from_env() {
+                for line in unfinished(&config, crate::vault_keyring::now()) {
+                    let line = crate::windows_setup::here(&line);
+                    let _ = writeln!(std::io::stderr().lock(), "{line}");
+                }
+            }
             if stayed {
                 ExitCode::SUCCESS
             } else {
@@ -582,10 +587,14 @@ fn kept_right<T>(
 /// What `unlock` says at its end of what [`kept_right`] found: that a
 /// controller is back, or, where the service didn't stay up, what's wrong and
 /// the fix.
-fn limits_after(program: &str, limits: crate::doctor::CellLimits, stayed: bool) -> Option<String> {
+fn limits_after(
+    program: &str,
+    limits: crate::doctor::CellLimits,
+    went: &Result<bool, String>,
+) -> Option<String> {
     match limits {
         crate::doctor::CellLimits::Problem(what, fix) => {
-            (!stayed).then(|| format!("{program} unlock: {what}. {fix}"))
+            matches!(went, Ok(false)).then(|| format!("{program} unlock: {what}. {fix}"))
         }
         found @ (crate::doctor::CellLimits::Fine | crate::doctor::CellLimits::Restored(_)) => {
             limits_told(program, found).ok().flatten()
@@ -593,27 +602,21 @@ fn limits_after(program: &str, limits: crate::doctor::CellLimits, stayed: bool) 
     }
 }
 
-/// What's still unfinished about the keys, said after an unlock.
-fn remind() {
-    let Ok(config) = KeyringConfig::from_env() else {
-        return;
-    };
-    let Some(path) = config.keyring.as_deref() else {
-        return;
-    };
-    let mut stderr = std::io::stderr().lock();
-    if crate::key_setup::codes_unconfirmed(path) {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            crate::windows_setup::here(
-                "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
+/// What's still unfinished about the keys at `now`, said after an unlock.
+fn unfinished(config: &KeyringConfig, now: u64) -> Vec<String> {
+    let unconfirmed = config
+        .keyring
+        .as_deref()
+        .is_some_and(crate::key_setup::codes_unconfirmed)
+        .then(|| {
+            String::from(
+                "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set.",
             )
-        );
-    }
-    for reminder in crate::key_seen::reminders(&config, crate::vault_keyring::now()) {
-        let _ = writeln!(stderr, "{}", crate::windows_setup::here(&reminder));
-    }
+        });
+    unconfirmed
+        .into_iter()
+        .chain(crate::key_seen::reminders(config, now))
+        .collect()
 }
 
 /// An answer to `prompt` in this terminal; a secret one isn't shown.
