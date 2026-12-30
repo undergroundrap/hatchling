@@ -481,11 +481,12 @@ fn propose_from(
     // What it corrects is a memory the owner approved, recalled as it is.
     let mut bare = turn.and_then(|turn| turn.bare);
     if let Some(raw) = corrects {
-        let Some(old) = open(config)
-            .ok()
-            .and_then(|(principal, store)| recalled_kept(&store, &principal, raw, now))
-        else {
-            return corrects_elsewhere(config, key, raw).unwrap_or_else(|| corrects_none(raw));
+        let old = match corrected(config, raw, now) {
+            Ok(Some(old)) => old,
+            Ok(None) => {
+                return corrects_elsewhere(config, key, raw).unwrap_or_else(|| corrects_none(raw));
+            }
+            Err(_) => return unasked(CORRECTS_UNREAD),
         };
         if owners_own(&old) {
             // All of it waits then, with why the whole does.
@@ -754,6 +755,19 @@ fn leave_out(
     }
 }
 
+/// The memory the owner approved that a correction names by `raw`, as
+/// [`recalled_kept`] reads it.
+fn corrected(
+    config: &Config,
+    raw: &str,
+    now: u64,
+) -> Result<Option<hatchling_memory::MemoryItem>, hatchling_memory::Error> {
+    let (principal, store) = open(config).inspect_err(|error| {
+        tracing::error!(%error, "the owner's memory couldn't be opened to correct one");
+    })?;
+    recalled_kept(&store, &principal, raw, now)
+}
+
 /// What the agent is told when no memory is recalled with `raw`, the id its
 /// correction names. The id is the agent's to say; the log says only what's
 /// wrong.
@@ -813,6 +827,10 @@ const CORRECTS_NONE_TOLD: &str = "no memory the owner approved is recalled with 
 /// What a correction naming no memory the owner approved is said as where
 /// the agent's words aren't: the log, and the run's trail (#834).
 const CORRECTS_NONE: &str = "it corrects no memory the owner approved";
+
+/// What a correction of a memory that can't be read is told (#1538): whether
+/// it's kept isn't known, so nothing is.
+pub(crate) const CORRECTS_UNREAD: &str = "the memory it corrects couldn't be read, so nothing was kept: that one may still be there, and Hatchling's log says why it couldn't be read";
 
 /// What a memory use the run wasn't granted is said as (#834).
 const NOT_GRANTED: &str = "it isn't granted to this run";
@@ -1654,17 +1672,41 @@ pub fn said(place: Place<'_>, content: &str, keeping: &Keeping) -> String {
     match keeping {
         Keeping::Kept { .. } => format!("Remembered{at}: “{content}” {from_now}"),
         Keeping::Already => format!("Already remembered{at}: “{content}” It's kept once."),
-        Keeping::Corrected { retired: true, .. } => format!(
+        Keeping::Corrected {
+            retired: Retired::Yes,
+            ..
+        } => format!(
             "Already remembered{at}: “{content}” What it corrects isn't given to the agent any more."
         ),
-        Keeping::Corrected { retired: false, .. } => format!(
+        Keeping::Corrected {
+            retired: Retired::No,
+            ..
+        } => format!(
             "Already remembered{at}: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still {page} and out of date, forget it there."
         ),
-        Keeping::Replaced { retired: true, .. } => format!(
+        Keeping::Corrected {
+            retired: Retired::Failed,
+            ..
+        } => format!(
+            "Already remembered{at}: “{content}” It couldn't be put in place of what it corrects, so the agent may still be given that too. The broker's log says why."
+        ),
+        Keeping::Replaced {
+            retired: Retired::Yes,
+            ..
+        } => format!(
             "Remembered{at}: “{content}” It replaces what it corrects, which the agent isn't given any more."
         ),
-        Keeping::Replaced { retired: false, .. } => format!(
+        Keeping::Replaced {
+            retired: Retired::No,
+            ..
+        } => format!(
             "Remembered{at}: “{content}” What it would replace had changed or been forgotten meanwhile, so nothing else changed."
+        ),
+        Keeping::Replaced {
+            retired: Retired::Failed,
+            ..
+        } => format!(
+            "Remembered{at}: “{content}” What it would replace couldn't be read or written, so the agent may still be given that too. The broker's log says why."
         ),
     }
 }
@@ -1756,13 +1798,14 @@ fn keep_alone(
             (None, Some(&replaced_id)),
             now_secs,
         );
-        if naming == Naming::Not {
+        if let Some(retired) = unnamed(naming) {
             return Ok(Keeping::Corrected {
                 id: kept.id,
-                retired: false,
+                retired,
             });
         }
-        if !retire(&store, &principal, replaced, now_secs, as_read) {
+        let retired = retire(&store, &principal, replaced, now_secs, as_read);
+        if retired != Retired::Yes {
             // Only a naming this made is taken back: one from before stands.
             // One that can't be is logged as `rename` fails to.
             if naming == Naming::Named {
@@ -1776,7 +1819,7 @@ fn keep_alone(
             }
             return Ok(Keeping::Corrected {
                 id: kept.id,
-                retired: false,
+                retired,
             });
         }
         // Who retired it, by whose approval: the record that says the words
@@ -1790,7 +1833,7 @@ fn keep_alone(
         );
         return Ok(Keeping::Corrected {
             id: kept.id,
-            retired: true,
+            retired,
         });
     }
     let id = crate::approval::random_hex("kept-")
@@ -1832,40 +1875,55 @@ fn keep_alone(
 /// kept, so the owner can see what replaced what, and never recalled.
 pub const SUPERSEDED_TAG: &str = "superseded";
 
-/// The memory the owner approved that's recalled with the id `raw`.
+/// The memory the owner approved that's recalled with the id `raw`: it alone
+/// is read, so another that can't be read hides nothing (#1538).
+///
+/// # Errors
+///
+/// When it can't be read, which the log says: whether it's kept isn't known
+/// then.
 pub(crate) fn recalled_kept(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     raw: &str,
     now_secs: u64,
-) -> Option<hatchling_memory::MemoryItem> {
-    let recall = RECALL_TAG.parse::<Tag>().ok()?;
-    store
-        .recall_by_tag(principal, &MemoryScope::User, &recall, now_secs)
-        .ok()?
-        .into_iter()
-        .find(|item| item.id.as_str() == raw && item.kept())
+) -> Result<Option<hatchling_memory::MemoryItem>, hatchling_memory::Error> {
+    // No memory has an id that isn't one.
+    let Ok(id) = raw.parse::<MemoryId>() else {
+        return Ok(None);
+    };
+    let read = store
+        .recall(principal, &MemoryScope::User, &id, now_secs)
+        .inspect_err(|error| {
+            tracing::error!(%error, memory_id = %id, "a memory asked for by its id couldn't be read");
+        })?;
+    let is_recalled = |item: &hatchling_memory::MemoryItem| {
+        item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG)
+    };
+    Ok(read.filter(|item| is_recalled(item) && item.kept()))
 }
 
 /// Stops `replaced` being recalled, when it's still recalled in the words
-/// the owner was shown, and still as `as_read` when that's given: whether
-/// it was.
+/// the owner was shown, and still as `as_read` when that's given: what became
+/// of it.
 fn retire(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     replaced: &crate::memory_proposal::Replaced,
     now_secs: u64,
     as_read: Option<&hatchling_memory::MemoryItem>,
-) -> bool {
+) -> Retired {
     let read = as_read.map_or_else(
         || recalled_kept(store, principal, &replaced.id, now_secs),
-        |item| Some(item.clone()).filter(|item| item.id.as_str() == replaced.id),
+        |item| Ok(Some(item.clone()).filter(|item| item.id.as_str() == replaced.id)),
     );
-    let Some(old) = read.filter(|old| old.content == replaced.content) else {
-        return false;
+    let old = match read {
+        Ok(Some(old)) if old.content == replaced.content => old,
+        Ok(_) => return Retired::No,
+        Err(_) => return Retired::Failed,
     };
     let Ok(superseded) = SUPERSEDED_TAG.parse::<Tag>() else {
-        return false;
+        return Retired::Failed;
     };
     // From before records, the broker's tag still says the owner approved it.
     let tags: Vec<Tag> = std::iter::once(superseded)
@@ -1878,11 +1936,11 @@ fn retire(
         .collect();
     // Only as read (#795): changed or forgotten meanwhile, it's the owner's.
     match store.retag(principal, &MemoryScope::User, &old, &tags) {
-        Ok(Rewrite::Done) => true,
-        Ok(Rewrite::Changed | Rewrite::Gone) => false,
+        Ok(Rewrite::Done) => Retired::Yes,
+        Ok(Rewrite::Changed | Rewrite::Gone) => Retired::No,
         Err(error) => {
             tracing::error!(%error, "a replaced memory is still recalled");
-            false
+            Retired::Failed
         }
     }
 }
@@ -1943,13 +2001,17 @@ pub(crate) fn words_of(config: &Config, listed: &str) -> Option<Vec<String>> {
     // A wish set aside for this one doesn't go with it, so what said it stays.
     let stays = crate::memory_stead::all_behind(&store, &principal, &item, now).ok()?;
     replaced.retain(|old| !stays.contains(old));
-    // One asked for in so many words says what it says without the asking.
-    let without = |item: hatchling_memory::MemoryItem| {
-        crate::memory_asked::what_of(&item.content)
-            .map(str::to_owned)
-            .unwrap_or(item.content)
-    };
-    Some(std::iter::once(item).chain(replaced).map(without).collect())
+    Some(
+        std::iter::once(&item)
+            .chain(&replaced)
+            .map(own_words)
+            .collect(),
+    )
+}
+
+/// What `item` says: one asked for in so many words, without the asking.
+pub(crate) fn own_words(item: &hatchling_memory::MemoryItem) -> String {
+    crate::memory_asked::what_of(&item.content).map_or_else(|| item.content.clone(), str::to_owned)
 }
 
 /// Adds what `item`'s record names as replaced or merged to `named`, by
@@ -2061,6 +2123,18 @@ enum Naming {
     /// It doesn't: the memory is gone, isn't recalled any more, has no
     /// record, names another, or changed each time it was read.
     Not,
+    /// It doesn't: the memory couldn't be read or written.
+    Failed,
+}
+
+/// What became of the memory that one doesn't name, by what [`rename`] did:
+/// none when it names it.
+const fn unnamed(naming: Naming) -> Option<Retired> {
+    match naming {
+        Naming::Already | Naming::Named => None,
+        Naming::Not => Some(Retired::No),
+        Naming::Failed => Some(Retired::Failed),
+    }
 }
 
 /// Makes the record of the memory `id` name `to` as what its words
@@ -2079,7 +2153,7 @@ fn rename(
             Ok(None) => return Naming::Not,
             Err(error) => {
                 tracing::warn!(%error, "a memory couldn't be read to name what its words corrected");
-                return Naming::Not;
+                return Naming::Failed;
             }
         };
         let Some(record) = item.record.clone() else {
@@ -2105,12 +2179,25 @@ fn rename(
             Ok(Rewrite::Changed) => {}
             Err(error) => {
                 tracing::warn!(%error, "a memory doesn't name what its words corrected");
-                return Naming::Not;
+                return Naming::Failed;
             }
         }
     }
     tracing::warn!(memory_id = %id, "a memory changed each time it was to name what its words corrected");
     Naming::Not
+}
+
+/// What became of the memory a correction is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retired {
+    /// It isn't recalled any more.
+    Yes,
+    /// It's as it was: it had changed or gone meanwhile, or the memory that
+    /// corrects it can't name it (#1146).
+    No,
+    /// The store couldn't read or write it, or the memory that corrects it,
+    /// so it may still be recalled.
+    Failed,
 }
 
 /// What [`keep_as`] did.
@@ -2123,23 +2210,19 @@ pub enum Keeping {
     },
     /// The owner had approved the same words already: nothing new is kept.
     Already,
-    /// It's kept now, in place of the memory it replaces: `retired` when
-    /// that one isn't recalled any more, and not when it had changed or
-    /// gone meanwhile.
+    /// It's kept now, in place of the memory it replaces.
     Replaced {
         /// The memory kept.
         id: MemoryId,
-        /// Whether the one it replaces stopped being recalled.
-        retired: bool,
+        /// What became of the one it replaces.
+        retired: Retired,
     },
-    /// The same words were kept already, as `id` (#802): `retired` when
-    /// the memory they correct isn't recalled any more, and not when it had
-    /// changed or gone meanwhile, or `id` can't name it (#1146).
+    /// The same words were kept already, as `id` (#802).
     Corrected {
         /// The memory that says them.
         id: MemoryId,
-        /// Whether the one they correct stopped being recalled.
-        retired: bool,
+        /// What became of the one they correct.
+        retired: Retired,
     },
 }
 
@@ -2150,7 +2233,8 @@ fn same_words(a: &str, b: &str) -> bool {
 
 /// Whether the broker already kept `content`, in the same words, with the
 /// owner's approval or automatically. What a run wrote itself doesn't
-/// count: the broker never kept it.
+/// count: the broker never kept it. One that can't be read is passed over,
+/// since what it says isn't known (#1538).
 fn already_kept(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
@@ -2158,9 +2242,8 @@ fn already_kept(
     now_secs: u64,
 ) -> Option<hatchling_memory::MemoryItem> {
     let recall = RECALL_TAG.parse::<Tag>().ok()?;
-    store
-        .recall_by_tag(principal, &MemoryScope::User, &recall, now_secs)
-        .ok()?
+    let (items, _) = store.recall_readable((principal, &[MemoryScope::User]), &recall, now_secs);
+    items
         .into_iter()
         .find(|item| item.kept() && same_words(&item.content, content))
 }

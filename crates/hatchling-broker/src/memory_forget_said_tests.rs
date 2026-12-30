@@ -569,12 +569,10 @@ fn a_message_that_says_what_a_memory_replaced_goes_too() {
     assert!(owner.has_kept(&["The dentist is on Friday."]));
 }
 
-/// When what it had replaced can't be read, a message with those words may be
-/// left: that's said, and the memory goes.
-#[test]
-fn a_forget_says_when_what_it_replaced_cant_be_read() {
-    let owner = Owner::new("mf-replaced-unread");
-    let old = remembers(&owner, "The owner lives in York.");
+/// That they live in Leeds, kept in place of York, which can't be read any
+/// more.
+fn leeds_for_an_unread_york(owner: &Owner) -> MemoryItem {
+    let old = remembers(owner, "The owner lives in York.");
     let now = 1_798_000_100;
     let corrects = crate::memory_proposal::Asked::about_owner("The owner lives in Leeds.");
     let mut proposal = crate::memory_proposal::check(&corrects, now).unwrap();
@@ -590,16 +588,35 @@ fn a_forget_says_when_what_it_replaced_cant_be_read() {
         .find(|(_, item)| item.content.contains("Leeds"))
         .unwrap();
     breaks(&owner.config, &old);
+    item
+}
+
+/// When what it had replaced can't be read, a message with those words may be
+/// left: that's said, and the memory goes. What it says itself is known: a
+/// message that says that goes, and a yes to the same words, not acted on yet,
+/// keeps nothing (#1538).
+#[test]
+fn a_forget_says_when_what_it_replaced_cant_be_read() {
+    let owner = Owner::new("mf-replaced-unread");
+    let item = leeds_for_an_unread_york(&owner);
+    owner.sends("a", "The owner lives in Leeds.");
+    owner.sends("b", "The dentist is on Friday.");
+    board(&owner.config)
+        .yeses
+        .given("a-yes", None, "The owner lives in Leeds.");
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
     let forgot = forget_with_messages(
         &owner.config,
         Some(&owner.key),
         (&store, &principal),
         &item,
-        (now, None),
+        (1_798_000_100, None),
         (&[], &Finds::All),
     );
     assert!(matches!(forgot, Ok((Forgot::Done, went)) if went.unread));
+    assert!(owner.has_kept(&["The dentist is on Friday."]));
+    let yeses = &board(&owner.config).yeses;
+    assert!(!yeses.stands("a-yes", "The owner lives in Leeds."));
 }
 
 /// A memory let go in a tidy isn't something they asked to be forgotten:
@@ -760,7 +777,7 @@ fn record_of(owner: &Owner, kept: &MemoryResult) -> hatchling_memory::KeptRecord
     };
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
     let item = crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000);
-    item.unwrap().record.unwrap()
+    item.unwrap().unwrap().record.unwrap()
 }
 
 /// The agent looks up what it corrects first, and the search may find a
@@ -1531,7 +1548,9 @@ fn a_forget_said_in_a_call_waits_for_the_owner() {
 /// Whether the memory `id` is still the owner's.
 fn remembered(owner: &Owner, id: &str) -> bool {
     let (principal, store) = crate::memory_keep::open(&owner.config).unwrap();
-    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000).is_some()
+    crate::memory_keep::recalled_kept(&store, &principal, id, 1_798_000_000)
+        .unwrap()
+        .is_some()
 }
 
 /// What makes a forget wait anyway is still said, and that it may have been

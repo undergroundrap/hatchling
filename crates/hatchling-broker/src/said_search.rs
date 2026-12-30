@@ -108,7 +108,8 @@ pub fn with_said(
 }
 
 /// `recalled`, fit for one frame: the memories given whole make room, the
-/// last first. The agent asks for none with a search; a cell can.
+/// last first, and are counted with those left out. The agent asks for none
+/// with a search; a cell can.
 fn in_a_frame(mut recalled: MemoryResult) -> MemoryResult {
     let MemoryResult::Recalled { items_json, .. } = &recalled else {
         return recalled;
@@ -118,8 +119,14 @@ fn in_a_frame(mut recalled: MemoryResult) -> MemoryResult {
         if serde_json::to_vec(&reply).is_ok_and(|frame| frame.len() <= MAX_FRAME_BYTES) {
             break;
         }
-        if let MemoryResult::Recalled { items_json, .. } = &mut recalled {
+        if let MemoryResult::Recalled {
+            items_json,
+            left_out,
+            ..
+        } = &mut recalled
+        {
             items_json.pop();
+            *left_out = left_out.saturating_add(1);
         }
     }
     recalled

@@ -78,7 +78,9 @@ fn gone_after(backing: &dyn Backing, space: &Space, id: &MemoryId, error: &Error
 /// marker that carries a code made inert too, so an index kept before is
 /// built again. It also cuts titles in characters, not bytes (#1182):
 /// no index of version 3 was released before that, so it needed no other.
-const INDEX_VERSION: u32 = 3;
+/// Version 4 measures what a run is told of an item besides its words too,
+/// and names the items that couldn't be read (#1538).
+const INDEX_VERSION: u32 = 4;
 
 /// A space's recall index as it's kept.
 #[derive(serde::Deserialize)]
@@ -86,6 +88,28 @@ const INDEX_VERSION: u32 = 3;
 struct KeptIndex {
     version: u32,
     entries: Vec<RecallEntry>,
+    unread: Vec<MemoryId>,
+}
+
+/// What a space's recall index says of its items.
+#[derive(Debug, Default)]
+struct Indexed {
+    /// Each item's entry.
+    entries: Vec<RecallEntry>,
+    /// Those that couldn't be read, so they have none. A damaged one stays
+    /// that way, but one sealed under the next key while a `rekey-vault` is
+    /// half done reads again once it's finished, and nothing tells the two
+    /// apart. So each is tried again whenever the index is used.
+    unread: Vec<MemoryId>,
+}
+
+/// What a recall chooses from.
+struct Among<'l> {
+    entries: Vec<RecallEntry>,
+    /// Whose each is, and the space it's in there.
+    places: Vec<(Option<&'l Look>, Space)>,
+    /// How many items it may have given can't be read.
+    unread: usize,
 }
 
 /// [`KeptIndex`], to keep.
@@ -93,6 +117,7 @@ struct KeptIndex {
 struct KeepingIndex<'a> {
     version: u32,
     entries: &'a [RecallEntry],
+    unread: &'a [MemoryId],
 }
 
 /// Holds [`CHANGING`] while a change is made. A change that panicked holding
@@ -160,25 +185,14 @@ impl Look {
         Self { store, chat }
     }
 
-    /// What it has in `spaces`, with the space of each.
-    fn entries(
-        &self,
-        spaces: impl Iterator<Item = Space>,
-    ) -> Result<Vec<(Space, RecallEntry)>, Error> {
-        let mut found = Vec::new();
-        for space in spaces {
-            let entries = self.store.index_unkept(&space)?.into_iter();
-            found.extend(entries.map(|entry| (space.clone(), entry)));
-        }
-        Ok(found)
-    }
-
-    /// The item `id` in `space`: none when it can't be read.
-    fn item(&self, space: &Space, id: &MemoryId) -> Option<MemoryItem> {
-        self.store.read_item(space, id).unwrap_or_else(|error| {
-            tracing::error!(%error, memory_id = %id, "a memory of a chat this one may read can't be read: it isn't given");
-            None
-        })
+    /// The recall index of each of `spaces` as it is now, kept nowhere.
+    fn indexes(&self, spaces: impl Iterator<Item = Space>) -> Result<Vec<(Space, Indexed)>, Error> {
+        spaces
+            .map(|space| {
+                let (index, _) = self.store.index_now(&space)?;
+                Ok((space, index))
+            })
+            .collect()
     }
 
     /// The items in `scopes` bound to `principal` that carry `tag` and
@@ -188,26 +202,11 @@ impl Look {
     #[must_use]
     pub fn items(
         &self,
-        (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
+        asked: (&MemoryPrincipal, &[MemoryScope]),
         tag: &Tag,
         now_secs: u64,
     ) -> (Vec<MemoryItem>, bool) {
-        let (mut items, mut is_all) = (Vec::new(), true);
-        let mut unread = |error: Error| {
-            tracing::warn!(%error, "some of what's remembered in a chat this one may read can't be looked through");
-            is_all = false;
-        };
-        for scope in scopes {
-            let space = MemoryStore::space(principal, scope);
-            let ids = self.store.backing.ids(&space);
-            for id in ids.map_err(&mut unread).unwrap_or_default() {
-                let read = self.store.read_item(&space, &id).map_err(&mut unread);
-                items.extend(read.ok().flatten().filter(|item| {
-                    !is_expired(item, now_secs) && item.tags.iter().any(|kept| kept == tag)
-                }));
-            }
-        }
-        (items, is_all)
+        self.store.recall_readable(asked, tag, now_secs)
     }
 }
 
@@ -545,12 +544,42 @@ impl MemoryStore {
         Ok(items)
     }
 
+    /// [`recall_by_tag`](Self::recall_by_tag) in each of `scopes`, of what can
+    /// be read, and whether that's all of it. An item that can't be is passed
+    /// over, and so is a scope whose can't be listed: the log says so. One
+    /// past its time is left out, and nothing is written (#1538).
+    #[must_use]
+    pub fn recall_readable(
+        &self,
+        (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
+        tag: &Tag,
+        now_secs: u64,
+    ) -> (Vec<MemoryItem>, bool) {
+        let (mut items, mut is_all) = (Vec::new(), true);
+        let mut unread = |error: Error| {
+            tracing::warn!(%error, "some of what's remembered can't be looked through");
+            is_all = false;
+        };
+        for scope in scopes {
+            let space = Self::space(principal, scope);
+            let ids = self.backing.ids(&space);
+            for id in ids.map_err(&mut unread).unwrap_or_default() {
+                let read = self.read_item(&space, &id).map_err(&mut unread);
+                items.extend(read.ok().flatten().filter(|item| {
+                    !is_expired(item, now_secs) && item.tags.iter().any(|kept| kept == tag)
+                }));
+            }
+        }
+        (items, is_all)
+    }
+
     /// The recall index of `space`: kept, or built from its items when none
     /// is, or what's kept can't be read. Built under [`CHANGING`], so no
     /// change lands between the items it reads and the index it keeps.
-    fn index_of(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
-        if let Some(entries) = self.kept_index(space)? {
-            return Ok(entries);
+    fn index_of(&self, space: &Space) -> Result<Indexed, Error> {
+        let kept = self.kept_index(space)?;
+        if let Some(index) = kept.filter(|index| index.unread.is_empty()) {
+            return Ok(index);
         }
         let _changing = changing();
         self.index_held(space)
@@ -559,7 +588,7 @@ impl MemoryStore {
     /// The recall index `space` keeps, if it's whole and of this version. One
     /// that's damaged or of another is none: it's built again from the items,
     /// and keeps none of them from being removed.
-    fn kept_index(&self, space: &Space) -> Result<Option<Vec<RecallEntry>>, Error> {
+    fn kept_index(&self, space: &Space) -> Result<Option<Indexed>, Error> {
         let bytes = match self.backing.get_index(space) {
             Err(Error::Corrupt) => {
                 tracing::warn!("a recall index is damaged: it's built again from the memories");
@@ -570,30 +599,74 @@ impl MemoryStore {
         Ok(bytes
             .and_then(|bytes| serde_json::from_slice::<KeptIndex>(&bytes).ok())
             .filter(|kept| kept.version == INDEX_VERSION)
-            .map(|kept| kept.entries))
+            .map(|kept| Indexed {
+                entries: kept.entries,
+                unread: kept.unread,
+            }))
     }
 
     /// [`index_of`](Self::index_of), by a change holding [`CHANGING`].
-    fn index_held(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
-        if let Some(entries) = self.kept_index(space)? {
-            return Ok(entries);
+    fn index_held(&self, space: &Space) -> Result<Indexed, Error> {
+        let (mut index, is_new) = self.index_now(space)?;
+        if is_new {
+            self.put_index(space, &mut index)?;
         }
-        let mut entries = Vec::new();
-        for id in self.backing.ids(space)? {
-            if let Some(item) = self.read_item(space, &id)? {
-                entries.push(RecallEntry::of(&item));
-            }
-        }
-        self.put_index(space, &mut entries)?;
-        Ok(entries)
+        Ok(index)
     }
 
-    /// Keeps `entries`, sorted by id, as `space`'s recall index.
-    fn put_index(&self, space: &Space, entries: &mut [RecallEntry]) -> Result<(), Error> {
-        entries.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    /// The recall index of `space` as it is now, kept nowhere, and whether
+    /// it's another than the one it keeps: built from its items when it keeps
+    /// none, or with those in it that couldn't be read and now can.
+    fn index_now(&self, space: &Space) -> Result<(Indexed, bool), Error> {
+        let Some(mut index) = self.kept_index(space)? else {
+            return Ok((self.index_built(space)?, true));
+        };
+        let unread = std::mem::take(&mut index.unread);
+        let before = unread.len();
+        for id in unread {
+            match self.read_item(space, &id) {
+                Ok(Some(item)) => {
+                    tracing::info!(memory_id = %id, "a memory that couldn't be read can be again");
+                    index.entries.push(RecallEntry::of(&item));
+                }
+                Ok(None) => {}
+                // It was left out before, so whatever stops it now, the
+                // others are still given.
+                Err(_) => index.unread.push(id),
+            }
+        }
+        let is_new = index.unread.len() != before;
+        Ok((index, is_new))
+    }
+
+    /// The recall index of `space`, from its items. One that can't be read
+    /// takes none of the others with it: it's named as unread, and stays as
+    /// it is. A store that fails to be read is an error: nothing says then
+    /// which of its items are good.
+    fn index_built(&self, space: &Space) -> Result<Indexed, Error> {
+        let mut index = Indexed::default();
+        for id in self.backing.ids(space)? {
+            match self.read_item(space, &id) {
+                Ok(item) => index.entries.extend(item.as_ref().map(RecallEntry::of)),
+                Err(Error::Corrupt) => {
+                    tracing::error!(memory_id = %id, "a memory can't be read: no run is given it until it can be, and it's left as it is");
+                    index.unread.push(id);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(index)
+    }
+
+    /// Keeps `index`, sorted by id, as `space`'s recall index.
+    fn put_index(&self, space: &Space, index: &mut Indexed) -> Result<(), Error> {
+        index
+            .entries
+            .sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         let bytes = serde_json::to_vec(&KeepingIndex {
             version: INDEX_VERSION,
-            entries,
+            entries: &index.entries,
+            unread: &index.unread,
         })
         .map_err(|_| Error::Corrupt)?;
         self.backing.put_index(space, &bytes)
@@ -622,10 +695,11 @@ impl MemoryStore {
         id: &MemoryId,
         entry: Option<RecallEntry>,
     ) -> Result<(), Error> {
-        let mut entries = self.index_held(space)?;
-        entries.retain(|kept| kept.id != *id);
-        entries.extend(entry);
-        self.put_index(space, &mut entries)
+        let mut index = self.index_held(space)?;
+        index.entries.retain(|kept| kept.id != *id);
+        index.unread.retain(|unread| unread != id);
+        index.entries.extend(entry);
+        self.put_index(space, &mut index)
     }
 
     /// Names `entry` in the index of `space` again, if it isn't: its item
@@ -633,7 +707,7 @@ impl MemoryStore {
     fn name_again(&self, space: &Space, entry: RecallEntry) {
         let id = entry.id.clone();
         let kept = self.kept_index(space).ok().flatten().unwrap_or_default();
-        if kept.iter().any(|kept| kept.id == id) {
+        if kept.entries.iter().any(|kept| kept.id == id) {
             return;
         }
         if let Err(error) = self.reindex(space, &id, Some(entry)) {
@@ -667,9 +741,16 @@ impl MemoryStore {
     /// memory under an id that this store's has, or another's before it, is
     /// left out too, so an id names one alone.
     ///
+    /// A memory that can't be read, of this store's or another's, is counted
+    /// with those there's no room for, and the others are given (#1538).
+    /// What it is can't be told, so one that would never be given, as it was
+    /// replaced, is counted too.
+    ///
     /// # Errors
     ///
-    /// As [`recall_budgeted`](Self::recall_budgeted), of this store's own.
+    /// Returns [`Error::Io`] when this store fails to be read, and
+    /// [`Error::Corrupt`] when its index must be built and the list of its
+    /// items is damaged.
     pub fn recall_beside(
         &self,
         beside: &Beside<'_>,
@@ -678,35 +759,11 @@ impl MemoryStore {
         now_secs: u64,
         ask: &RecallAsk<'_>,
     ) -> Result<Recalled, Error> {
-        let mut entries = Vec::new();
-        // Whose each is, and the space it's in there.
-        let mut places: Vec<(Option<&Look>, Space)> = Vec::new();
-        let asked = |entry: &RecallEntry| {
-            entry.recalled_by(tag, now_secs) && ask.only.is_none_or(|id| entry.id == *id)
-        };
-        for scope in scopes {
-            let space = Self::space(principal, scope);
-            for entry in self.index_of(&space)?.into_iter().filter(asked) {
-                entries.push(entry);
-                places.push((None, space.clone()));
-            }
-        }
-        for look in beside.looks {
-            let spaces = scopes.iter().map(|scope| Self::space(principal, scope));
-            let taken: std::collections::HashSet<MemoryId> =
-                entries.iter().map(|entry| entry.id.clone()).collect();
-            let found = look.entries(spaces).unwrap_or_else(|error| {
-                tracing::error!(%error, "the memories of a chat this one may read can't be read: none of them is given");
-                Vec::new()
-            });
-            let found = found.into_iter();
-            for (space, entry) in found.filter(|(_, entry)| asked(entry)) {
-                if !taken.contains(&entry.id) {
-                    entries.push(entry);
-                    places.push((Some(look), space));
-                }
-            }
-        }
+        let Among {
+            entries,
+            places,
+            mut unread,
+        } = self.among(beside, (principal, scopes), (tag, now_secs), ask.only)?;
         let elsewhere = crate::recall_index::Elsewhere {
             chats: places
                 .iter()
@@ -723,9 +780,15 @@ impl MemoryStore {
             else {
                 continue;
             };
-            let read = match look {
-                None => self.read_item(space, &entry.id)?,
-                Some(look) => look.item(space, &entry.id),
+            let store = look.map_or(self, |look| &look.store);
+            let read = match store.read_item(space, &entry.id) {
+                Ok(read) => read,
+                Err(error) if look.is_some() || matches!(error, Error::Corrupt) => {
+                    tracing::error!(%error, memory_id = %entry.id, "a memory can't be read: it isn't given");
+                    unread += 1;
+                    None
+                }
+                Err(error) => return Err(error),
             };
             // An entry whose item is gone, or changed to no longer be
             // recalled, is skipped.
@@ -756,22 +819,55 @@ impl MemoryStore {
             from: from.collect(),
             index,
             items,
-            left_out: chosen.left_out,
+            left_out: chosen.left_out.saturating_add(unread),
             subjects: chosen.subjects,
         })
     }
 
-    /// The recall index `space` keeps, or what it would be, which is kept
-    /// nowhere.
-    fn index_unkept(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
-        if let Some(entries) = self.kept_index(space)? {
-            return Ok(entries);
+    /// What [`recall_beside`](Self::recall_beside) chooses from: the entries of
+    /// the items carrying `tag` at `now_secs`, or of the one `only` names.
+    fn among<'l>(
+        &self,
+        beside: &Beside<'l>,
+        (principal, scopes): (&MemoryPrincipal, &[MemoryScope]),
+        (tag, now_secs): (&Tag, u64),
+        only: Option<&MemoryId>,
+    ) -> Result<Among<'l>, Error> {
+        let mut among = Among {
+            entries: Vec::new(),
+            places: Vec::new(),
+            unread: 0,
+        };
+        let is_asked = |id: &MemoryId| only.is_none_or(|only| id == only);
+        let asked = |entry: &RecallEntry| entry.recalled_by(tag, now_secs) && is_asked(&entry.id);
+        for scope in scopes {
+            let space = Self::space(principal, scope);
+            let index = self.index_of(&space)?;
+            among.unread += index.unread.iter().filter(|id| is_asked(id)).count();
+            for entry in index.entries.into_iter().filter(asked) {
+                among.entries.push(entry);
+                among.places.push((None, space.clone()));
+            }
         }
-        let mut entries = Vec::new();
-        for id in self.backing.ids(space)? {
-            entries.extend(self.read_item(space, &id)?.as_ref().map(RecallEntry::of));
+        for look in beside.looks {
+            let spaces = scopes.iter().map(|scope| Self::space(principal, scope));
+            let taken: std::collections::HashSet<MemoryId> =
+                among.entries.iter().map(|entry| entry.id.clone()).collect();
+            let indexes = look.indexes(spaces).unwrap_or_else(|error| {
+                tracing::error!(%error, "the memories of a chat this one may read can't be read: none of them is given");
+                Vec::new()
+            });
+            for (space, index) in indexes {
+                among.unread += index.unread.iter().filter(|id| is_asked(id)).count();
+                for entry in index.entries.into_iter().filter(asked) {
+                    if !taken.contains(&entry.id) {
+                        among.entries.push(entry);
+                        among.places.push((Some(look), space.clone()));
+                    }
+                }
+            }
         }
-        Ok(entries)
+        Ok(among)
     }
 
     /// Rewrites the record of `as_read`, in the principal-bound scope, to
@@ -896,7 +992,7 @@ impl MemoryStore {
         // there then, and so an item that can't be read is still removed.
         let named = self
             .kept_index(&space)?
-            .and_then(|entries| entries.into_iter().find(|entry| entry.id == *id));
+            .and_then(|index| index.entries.into_iter().find(|entry| entry.id == *id));
         if let Some(entry) = &named {
             if let Err(error) = self.reindex(&space, id, None) {
                 // It may be written all the same.
@@ -1017,6 +1113,10 @@ impl MemoryStore {
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+
+#[cfg(test)]
+#[path = "unread_tests.rs"]
+mod unread_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1348,6 +1448,7 @@ mod tests {
         let named = || {
             let entries = store.index_of(&space).unwrap();
             entries
+                .entries
                 .into_iter()
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>()
@@ -1417,7 +1518,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(recalled.index.len(), 1, "still named in the index");
+        assert_eq!(recalled.items.len(), 1, "still given");
         assert!(
             store
                 .recall(&p, &MemoryScope::User, &id, 5)
@@ -1443,7 +1544,7 @@ mod tests {
     fn named_in(store: &MemoryStore, p: &MemoryPrincipal) -> Vec<MemoryId> {
         let space = MemoryStore::space(p, &MemoryScope::User);
         let entries = store.index_of(&space).unwrap();
-        entries.into_iter().map(|entry| entry.id).collect()
+        entries.entries.into_iter().map(|entry| entry.id).collect()
     }
 
     /// One that couldn't be removed is named in the index again at once:
@@ -1550,19 +1651,22 @@ mod tests {
             recalled.items.first().map(|item| item.id.as_str()),
             Some("kept-499")
         );
+        // The index goes on from there: none in it is given whole too.
+        let whole = recalled.items.len();
         assert_eq!(
-            recalled.index.first().map(|entry| entry.id.as_str()),
-            Some("kept-499")
+            recalled.index.first().map(|entry| entry.id.to_string()),
+            Some(format!("kept-{}", 499 - whole))
         );
-        assert_eq!(recalled.index.len() + recalled.left_out, 500);
+        assert_eq!(whole + recalled.index.len() + recalled.left_out, 500);
         assert!(recalled.left_out > 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// An index kept at version 2 measured an item before a marker with a
-    /// code was made inert, so it's built again, measured as given now.
+    /// An index kept at version 3 doesn't measure an item's label, and one of
+    /// version 2 measured its words before a marker with a code was made
+    /// inert, so either is built again, measured as given now.
     #[test]
-    fn an_index_of_version_2_is_built_again() {
+    fn an_index_of_version_3_is_built_again() {
         let words = "Notes [/RECALLED-MEMORY ab] here.";
         let (store, _counts, root) = counted("index-version-2");
         let p = principal(7, "sess-version-2");
@@ -1585,7 +1689,9 @@ mod tests {
         let space = MemoryStore::space(&p, &MemoryScope::User);
         let mut old = RecallEntry::of(&item);
         old.body_bytes = words.len();
-        let kept = serde_json::json!({"version": 2, "entries": [old]});
+        old.label_bytes = 0;
+        // Its version alone says it's an old one.
+        let kept = serde_json::json!({"version": 3, "entries": [old], "unread": []});
         store
             .backing
             .put_index(&space, &serde_json::to_vec(&kept).unwrap())
@@ -1594,7 +1700,7 @@ mod tests {
             query: &[],
             only: None,
             index_bytes: 3 * 1024,
-            full_bytes: 5 * 1024,
+            full_bytes: 0,
         };
         let entry = store
             .recall_budgeted(&p, &[MemoryScope::User], &recall, 5, &ask)
@@ -1605,12 +1711,13 @@ mod tests {
             .unwrap();
         assert_eq!(entry.body_bytes, crate::prompt::framed_body(&item).len());
         assert_ne!(entry.body_bytes, words.len());
+        assert_ne!(entry.label_bytes, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An index kept before version 2, a bare list, is built again from
     /// the items, once: what it said of an item's words, hidden characters
-    /// and their size, isn't given. One of version 2 is read as it is.
+    /// and their size, isn't given. One of this version is read as it is.
     #[test]
     fn an_index_of_the_version_before_is_built_again() {
         let (store, counts, root) = counted("index-version");
@@ -1643,7 +1750,7 @@ mod tests {
             query: &[],
             only: None,
             index_bytes: 3 * 1024,
-            full_bytes: 5 * 1024,
+            full_bytes: 0,
         };
         let entry = |store: &MemoryStore| {
             store
@@ -1658,13 +1765,13 @@ mod tests {
         let rebuilt = entry(&store);
         assert_eq!(rebuilt.title, "Uses metric.");
         assert_eq!(rebuilt.body_bytes, crate::prompt::framed_body(&item).len());
-        assert_eq!(reads(&counts).0, 2, "read to build it, and given");
+        assert_eq!(reads(&counts).0, 1, "read to build it");
         let kept: KeptIndex =
             serde_json::from_slice(&store.backing.get_index(&space).unwrap().unwrap()).unwrap();
         assert_eq!(kept.version, INDEX_VERSION);
         assert_eq!(kept.entries, std::slice::from_ref(&rebuilt));
         assert_eq!(entry(&store), rebuilt);
-        assert_eq!(reads(&counts).0, 1, "built, it's read: only given");
+        assert_eq!(reads(&counts).0, 0, "built, it's read");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1734,6 +1841,10 @@ mod tests {
         // A read gives the one item it names, and nothing for an id not kept.
         let dentist = MemoryId::from_str("kept-dentist").unwrap();
         assert_eq!(given(&[], Some(&dentist), 4096), ["kept-dentist"]);
+        // Its label takes nothing of the room of its words.
+        let words = "Their dentist is Dr Lee, on Mill Road.".len();
+        assert_eq!(given(&[], Some(&dentist), words), ["kept-dentist"]);
+        assert!(given(&[], Some(&dentist), words - 1).is_empty());
         assert!(given(&[], Some(&MemoryId::from_str("kept-none").unwrap()), 4096).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2091,7 +2202,7 @@ mod tests {
         });
         let space = MemoryStore::space(&p, &MemoryScope::User);
         let indexed = store.kept_index(&space).unwrap().unwrap();
-        assert_eq!(indexed.len(), 8 * 12);
+        assert_eq!(indexed.entries.len(), 8 * 12);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2209,7 +2320,7 @@ mod tests {
             None
         );
         let space = MemoryStore::space(&p, &MemoryScope::User);
-        assert_eq!(store.kept_index(&space).unwrap().unwrap(), []);
+        assert_eq!(store.kept_index(&space).unwrap().unwrap().entries, []);
         assert_eq!(
             store
                 .remove_as_read(&p, &MemoryScope::User, &now_read)
@@ -2794,8 +2905,8 @@ mod tests {
     }
 
     /// An unreadable item, in a space with no recall index to rebuild
-    /// without reading it, doesn't stop the purge: every other space's
-    /// expired items still go.
+    /// without reading it, doesn't stop the purge: every other expired item
+    /// still goes, and is counted.
     #[test]
     fn an_unreadable_item_doesnt_stop_the_purge() {
         let root = test_root("purge-past-corrupt");
@@ -2822,9 +2933,9 @@ mod tests {
         for dir in &dirs {
             std::fs::write(dir.join("broken.json"), "NOT JSON").unwrap();
         }
-        // Each removal rebuilds its space's index, which reads the broken
-        // item and fails: the item is gone, and the purge goes on.
-        assert_eq!(store.purge_expired(2_000).unwrap(), 0);
+        // Each removal rebuilds its space's index, which leaves the broken
+        // item out.
+        assert_eq!(store.purge_expired(2_000).unwrap(), 3);
         for dir in &dirs {
             assert!(!dir.join("gone.json").exists(), "{}", dir.display());
             assert!(dir.join("broken.json").exists(), "left for an operator");
@@ -2898,6 +3009,7 @@ mod tests {
             "keep",
             "recall",
             "recall_by_tag",
+            "recall_readable",
             "recall_budgeted",
             "recall_beside",
             "rerecord",

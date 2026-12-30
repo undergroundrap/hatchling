@@ -433,8 +433,11 @@ impl Cell<Ready> {
         &'s self,
         registry: &mut hatchling_loop::ToolRegistry<'s>,
         running: &'s crate::room::Running,
-        noted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-        looks: &std::sync::Arc<crate::tools::MemoryLooks>,
+        (noted, looks, names): (
+            &std::sync::Arc<std::sync::atomic::AtomicBool>,
+            &std::sync::Arc<crate::tools::MemoryLooks>,
+            &std::sync::Arc<hatchling_memory::ShortIds>,
+        ),
         made: &std::sync::Arc<crate::weaker_tests::Made>,
     ) {
         // Skills, the web, search and a browser only when the operator
@@ -459,11 +462,11 @@ impl Cell<Ready> {
             )));
         }
         if on(hatchling_core::run_tools::ToolGroup::Memory) {
-            crate::tools::register_memory_noting(
+            crate::tools::register_memory_naming(
                 registry,
                 self.connection(),
-                std::sync::Arc::clone(noted),
-                std::sync::Arc::clone(looks),
+                (noted, looks),
+                names,
             );
         }
         if on(hatchling_core::run_tools::ToolGroup::Suggest) {
@@ -570,7 +573,9 @@ impl Cell<Ready> {
         // conditions (#1328).
         let made = std::sync::Arc::new(crate::weaker_tests::Made::default());
         let looks = std::sync::Arc::default();
-        self.offer_groups(&mut registry, &running, &noted, &looks, &made);
+        // What the model knows memories by (#1538).
+        let names = std::sync::Arc::new(hatchling_memory::ShortIds::default());
+        self.offer_groups(&mut registry, &running, (&noted, &looks, &names), &made);
         let conditions = self.conditions(&request);
         // A chat turn told the operator's builders proposes builds from
         // ideas, for the owner to approve (WO-032).
@@ -584,10 +589,10 @@ impl Cell<Ready> {
                 &children,
                 model_grant,
             )));
-            registry.register(Box::new(crate::tools::SubagentResultTool::new(
-                self.connection(),
-                &children,
-            )));
+            registry.register(Box::new(
+                crate::tools::SubagentResultTool::new(self.connection(), &children)
+                    .naming(std::sync::Arc::clone(&names)),
+            ));
             registry.register(Box::new(crate::tools::KillSubagentTool::new(
                 self.connection(),
                 &children,
@@ -680,6 +685,7 @@ impl Cell<Ready> {
             .with_memory_provider(Box::new(crate::memory_provider::BrokerMemoryProvider::new(
                 self.connection(),
             )))
+            .with_short_ids(names)
             .run(model, request);
         // The orphan rule: no child outlives the run that spawned it.
         let _ = children.reap(self.connection(), hatchling_core::subagent::ORPHANED);
@@ -1668,6 +1674,162 @@ mod tests {
         assert_eq!(users, ["Paint the fence"]);
         assert!(!told);
         assert_eq!(asked, 0, "a run that isn't a chat's asks nothing");
+    }
+
+    /// A broker for a run with a memory: `items` as it starts, `found` by a
+    /// search or a read, and each other op refused by the id it names. Gives
+    /// back the ids it was asked about.
+    fn remembering(
+        broker: UnixStream,
+        [items, found]: [Vec<hatchling_memory::MemoryItem>; 2],
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{MemoryOp, MemoryResult, SessionRequest, SessionResponse};
+        let entry = |item: &hatchling_memory::MemoryItem| {
+            serde_json::to_string(&hatchling_memory::RecallEntry::of(item)).unwrap()
+        };
+        let whole = |item: &hatchling_memory::MemoryItem| serde_json::to_string(item).unwrap();
+        let recalled = |index_json, items_json| MemoryResult::Recalled {
+            index_json,
+            items_json,
+            left_out: 0,
+            waiting_json: Vec::new(),
+            subjects_json: Vec::new(),
+            said: None,
+            from: Vec::new(),
+        };
+        let start = recalled(Vec::new(), items.iter().map(whole).collect());
+        let search = recalled(found.iter().map(entry).collect(), Vec::new());
+        let read = recalled(Vec::new(), found.iter().map(whole).collect());
+        std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            read_frame(&broker).unwrap();
+            let welcome = serde_json::to_vec(&hatchling_core::BrokerMessage::Welcome {
+                v: hatchling_core::PROTOCOL_VERSION,
+            });
+            write_frame(&broker, &welcome.unwrap()).unwrap();
+            while let Ok(frame) = read_frame(&broker) {
+                let request: SessionRequest = serde_json::from_slice(&frame).unwrap();
+                let reply = if let SessionRequest::Memory(
+                    MemoryOp::Forget { id }
+                    | MemoryOp::Propose {
+                        supersedes: Some(id),
+                        ..
+                    },
+                ) = request
+                {
+                    let reason = format!("nothing to do with {id}");
+                    asked.push(id);
+                    MemoryResult::Unasked { reason }
+                } else if let SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                    id, query, ..
+                }) = request
+                {
+                    match (id, query) {
+                        (Some(id), _) => {
+                            asked.push(id);
+                            read.clone()
+                        }
+                        (None, Some(_)) => search.clone(),
+                        (None, None) => start.clone(),
+                    }
+                } else if matches!(request, SessionRequest::Memory(MemoryOp::Propose { .. })) {
+                    let first = items.first().unwrap().id.to_string();
+                    MemoryResult::Kept {
+                        id: first.replace("eeee", "ffff"),
+                        words: None,
+                    }
+                } else {
+                    MemoryResult::Denied
+                };
+                let reply = serde_json::to_vec(&SessionResponse::Memory(reply)).unwrap();
+                write_frame(&broker, &reply).unwrap();
+            }
+            asked
+        })
+    }
+
+    /// A run reads a memory's short id in what it's given at its start, in a
+    /// search, a read and a refusal, and as one is kept; and names it by that.
+    /// The broker is asked by the id in full, and so is the owner answered
+    /// (#1538).
+    #[test]
+    fn a_run_names_memories_by_short_ids_that_never_leave_it() {
+        use hatchling_loop::{FakeModel, ModelAction, ToolCall};
+        let item = |rest: char, words: &str| hatchling_memory::MemoryItem {
+            id: format!("kept-0123abcd{}", rest.to_string().repeat(56))
+                .parse()
+                .unwrap(),
+            scope: hatchling_memory::MemoryScope::User,
+            content: words.to_owned(),
+            tags: vec![crate::memory_provider::RECALL_TAG.parse().unwrap()],
+            created_at_secs: 1,
+            updated_at_secs: 1,
+            retention: hatchling_memory::RetentionPolicy::Keep,
+            record: None,
+        };
+        let (tea, rent) = (item('e', "Tea at four."), item('b', "Rent is due."));
+        let (broker, agent) = UnixStream::pair().unwrap();
+        let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+        config.broker = BrokerAddress::Connection(handed(agent));
+        config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
+        let serve = remembering(broker, [vec![tea.clone()], vec![rent.clone()]]);
+        let cell = Cell::new(config)
+            .check_preconditions()
+            .and_then(Cell::connect_broker)
+            .and_then(Cell::authorize)
+            .and_then(Cell::handshake)
+            .unwrap();
+        let asks = |name: &str, arguments| {
+            ModelAction::ToolCalls(vec![ToolCall {
+                name: name.to_owned(),
+                arguments,
+            }])
+        };
+        let (first, second, third) = ("kept-0123abcd", "kept-0123abcdbbbb", "kept-0123abcdffff");
+        let model = FakeModel::new(vec![
+            asks("memory_search", serde_json::json!({"query": "rent"})),
+            asks("memory_read", serde_json::json!({"id": second})),
+            asks("memory_forget", serde_json::json!({"id": first})),
+            asks(
+                "memory_propose",
+                serde_json::json!({"content": "Tea at five.", "kind": "owner", "supersedes": second}),
+            ),
+            asks(
+                "memory_propose",
+                serde_json::json!({"content": "Tea at five.", "kind": "owner"}),
+            ),
+            ModelAction::Text(format!("I read {second}, not {first}.")),
+        ]);
+        let result = cell
+            .run_loop_delegating(
+                hatchling_loop::PromptKind::Chat,
+                &model,
+                String::from("When is the rent due?"),
+                hatchling_loop::LoopBudget { max_steps: 8 },
+                None,
+            )
+            .unwrap();
+        drop(cell);
+        assert_eq!(
+            result.answer,
+            format!("I read {}, not {}.", rent.id, tea.id)
+        );
+        let (tea, rent) = (tea.id.to_string(), rent.id.to_string());
+        assert_eq!(serve.join().unwrap(), [rent.clone(), tea, rent]);
+        let seen = format!("{:?}", model.seen_histories().last().unwrap());
+        for shown in [
+            format!("; id {first}):\\nTea at four."),
+            format!("- id {second}; kept"),
+            format!("; id {second}):\\nRent is due."),
+            format!("nothing to do with {first}."),
+            format!("nothing to do with {second}."),
+            format!("\"id\": String(\"{third}\")"),
+        ] {
+            assert!(seen.contains(&shown), "{shown}: {seen}");
+        }
+        assert!(!seen.contains("bbbbbbbb") && !seen.contains("eeeeeeee"));
+        assert!(!seen.contains("ffffffff"), "{seen}");
     }
 
     /// A run's loop holds an answer given while a program the run

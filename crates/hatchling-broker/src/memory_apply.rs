@@ -63,7 +63,7 @@ use hatchling_memory::{
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
-use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
+use crate::memory_keep::{Keeping, ProposedIn, Retired, SUPERSEDED_TAG};
 use crate::memory_loop::{Dropped, Given, Judged, QUIET_SECS, Verdict, Waits, fingerprint};
 use crate::memory_nothing::Nothing;
 use crate::schedule_ops::{read_json, write_json};
@@ -965,14 +965,26 @@ impl Writer<'_> {
         match kept {
             Ok(
                 Keeping::Kept { .. }
-                | Keeping::Replaced { retired: true, .. }
-                | Keeping::Corrected { retired: true, .. },
+                | Keeping::Replaced {
+                    retired: Retired::Yes,
+                    ..
+                }
+                | Keeping::Corrected {
+                    retired: Retired::Yes,
+                    ..
+                },
             ) => did,
             // Kept, but what it corrects had changed or gone meanwhile, or
             // the memory that says it names another (#1146).
             Ok(
-                Keeping::Replaced { retired: false, .. }
-                | Keeping::Corrected { retired: false, .. },
+                Keeping::Replaced {
+                    retired: Retired::No | Retired::Failed,
+                    ..
+                }
+                | Keeping::Corrected {
+                    retired: Retired::No | Retired::Failed,
+                    ..
+                },
             ) => Did::Stale,
             Ok(Keeping::Already) => Did::Nothing,
             Err(error) => {

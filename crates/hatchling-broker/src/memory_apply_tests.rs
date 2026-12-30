@@ -501,15 +501,18 @@ fn a_loops_correction_retires_only_what_it_checked() {
     };
     let new = keep("They moved to Leeds.", &checked);
     assert!(
-        matches!(new, Keeping::Replaced { retired: false, .. }),
+        matches!(
+            new,
+            Keeping::Replaced {
+                retired: Retired::No,
+                ..
+            }
+        ),
         "{new:?}"
     );
     kept(&config, "They moved to York.", "owner");
     let already = keep("They moved to York.", &checked);
-    assert!(
-        matches!(already, Keeping::Corrected { retired: false, .. }),
-        "{already:?}"
-    );
+    assert_eq!(became(&already), Some(Retired::No));
     assert_eq!(
         crate::memory_keep::said(config.memory.place(), "They moved to York.", &already),
         "Already remembered: “They moved to York.” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
@@ -517,10 +520,7 @@ fn a_loops_correction_retires_only_what_it_checked() {
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
     let as_read_now = held(&config, &bath);
     let retired = keep("They moved to York.", &as_read_now);
-    assert!(
-        matches!(retired, Keeping::Corrected { retired: true, .. }),
-        "{retired:?}"
-    );
+    assert_eq!(became(&retired), Some(Retired::Yes));
     assert!(!recalled_words(&config).contains(&String::from("They live in Bath.")));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1353,6 +1353,14 @@ fn a_keep_from_before_a_curation_says_so_on_its_card() {
     );
 }
 
+/// What became of what `keeping` corrects, in words kept already.
+const fn became(keeping: &Keeping) -> Option<Retired> {
+    match keeping {
+        Keeping::Corrected { retired, .. } => Some(*retired),
+        Keeping::Kept { .. } | Keeping::Already | Keeping::Replaced { .. } => None,
+    }
+}
+
 /// #1146: a correction whose words another memory says already retires
 /// what it corrects only once that memory names it. One that names another
 /// already retires nothing, so nothing is left hidden; one that can't be
@@ -1402,10 +1410,7 @@ fn a_correction_already_kept_retires_only_what_its_memory_names() {
         Rewrite::Done
     );
     let other = keep(&bath, "They live in Bath.", None);
-    assert!(
-        matches!(other, Keeping::Corrected { retired: false, .. }),
-        "{other:?}"
-    );
+    assert_eq!(became(&other), Some(Retired::No));
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
     assert_eq!(names(&york), Some(leeds.parse().unwrap()));
     // York names nothing; Bath changed since it was read: the naming made
@@ -1422,26 +1427,17 @@ fn a_correction_already_kept_retires_only_what_its_memory_names() {
         Rewrite::Done
     );
     let stale = keep(&bath, "They lived in Bath.", None);
-    assert!(
-        matches!(stale, Keeping::Corrected { retired: false, .. }),
-        "{stale:?}"
-    );
+    assert_eq!(became(&stale), Some(Retired::No));
     assert_eq!(names(&york), None);
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
     // As it is: named, then retired.
     let retired = keep(&bath, "They live in Bath.", None);
-    assert!(
-        matches!(retired, Keeping::Corrected { retired: true, .. }),
-        "{retired:?}"
-    );
+    assert_eq!(became(&retired), Some(Retired::Yes));
     assert_eq!(names(&york), Some(bath.parse().unwrap()));
     assert!(!recalled_words(&config).contains(&String::from("They live in Bath.")));
     // Asked again, Bath is retired already: the naming from before stands.
     let again = keep(&bath, "They live in Bath.", None);
-    assert!(
-        matches!(again, Keeping::Corrected { retired: false, .. }),
-        "{again:?}"
-    );
+    assert_eq!(became(&again), Some(Retired::No));
     assert_eq!(names(&york), Some(bath.parse().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
 }

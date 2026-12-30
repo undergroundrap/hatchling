@@ -154,13 +154,16 @@ fn they_come_with_a_search_alone() {
         assert!(with(query, id) == recalled(), "it differs");
     }
     let MemoryResult::Recalled {
-        said, items_json, ..
+        said,
+        items_json,
+        left_out,
+        ..
     } = with(Some("gymnastics"), None)
     else {
         unreachable!("a recall is one");
     };
     assert_eq!(ids(&said.unwrap().own), [0]);
-    assert_eq!(items_json.len(), 1, "what fits a frame");
+    assert_eq!((items_json.len(), left_out), (1, 1), "what fits a frame");
     crate::said::choose(&owner.config.scheduler, false).unwrap();
     let now = Timestamp::from_second(NOW).unwrap();
     let off = search(

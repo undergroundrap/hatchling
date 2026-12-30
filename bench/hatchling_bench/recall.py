@@ -5,8 +5,9 @@ memory index (#1108).
 A run is given what's kept two ways, both ranked against the owner's
 message: an index of as many as fit (3 KiB), and as many memories whole as
 fit (5 KiB, 12 KiB at most), told how many more aren't listed. Memory v1's
-`found_among_many` keeps 144 memories short enough that all of them are given
-whole, so a model reads its answer there. These jobs ask for a memory that
+`found_among_many` keeps 144 memories short enough that all of them are given,
+most whole and the rest in the index, and the one asked for is among the whole
+ones, so a model reads its answer there. These jobs ask for a memory that
 shares no words with the owner's message, among enough others that do share
 some for it to rank below every one of them, and long enough that the whole
 memories given fill up before it: neither shows it, and only a search that

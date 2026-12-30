@@ -594,6 +594,127 @@ fn a_damaged_recall_index_is_made_again() {
     }
 }
 
+/// What a run is given of `store` with no question asked: the ids, in order,
+/// and how many are left out.
+fn starts_with(store: &hatchling_memory::MemoryStore) -> (Vec<String>, usize) {
+    let ask = hatchling_memory::RecallAsk {
+        query: &[],
+        only: None,
+        index_bytes: 3072,
+        full_bytes: 5120,
+    };
+    let found = store
+        .recall_budgeted(&principal(), &[MemoryScope::User], &tag("t"), 5, &ask)
+        .unwrap();
+    let whole = found.items.iter().map(|item| item.id.to_string());
+    let listed = found.index.iter().map(|entry| entry.id.to_string());
+    let mut ids: Vec<String> = whole.chain(listed).collect();
+    ids.sort();
+    (ids, found.left_out)
+}
+
+/// A store with the memories `ids`, and the index a build before kept.
+fn before_the_upgrade(root: &Path, key: &MasterKey, ids: &[&str]) -> hatchling_memory::MemoryStore {
+    let store = open(Place::shared(root), key).unwrap();
+    for name in ids {
+        let (me, tags) = (principal(), [tag("t")]);
+        let keep = RetentionPolicy::Keep;
+        store
+            .write(&me, &MemoryScope::User, &id(name), name, &tags, keep, 1)
+            .unwrap();
+    }
+    let backing = SealedMemory::new(Place::shared(root), key).unwrap();
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    let old = br#"{"version":3,"entries":[]}"#;
+    backing.put_index(&space, old).unwrap();
+    store
+}
+
+/// A way to damage a file, and what it's called.
+type Damage<'a> = (&'a str, &'a dyn Fn(&Path));
+
+/// However one memory's file is damaged, the others are given, and it's left
+/// as it is (#1538).
+#[test]
+fn a_damaged_memory_stops_no_other_and_stays_as_it_is() {
+    let whole = |head: &Path| std::fs::read(head).unwrap();
+    let damages: [Damage<'_>; 3] = [
+        ("cut", &|head| {
+            std::fs::write(head, whole(head).get(..12).unwrap()).unwrap();
+        }),
+        ("no-seal", &|head| std::fs::write(head, b"no seal").unwrap()),
+        ("changed", &|head| {
+            let mut sealed = whole(head);
+            *sealed.last_mut().unwrap() ^= 1;
+            std::fs::write(head, sealed).unwrap();
+        }),
+    ];
+    for (how, damage) in damages {
+        let (_scratch, key, root) = sealed(&format!("item-{how}"));
+        let store = before_the_upgrade(&root, &key, &["a", "b", "c"]);
+        let space = Space::new(vec![String::from("user"), String::from("4242")]);
+        let key_of_b = item_key(&space, &id("b"));
+        damage(&sealed_root(&root).join(format!("h{key_of_b}")));
+        let of_b = || {
+            let files = every_file(&root).into_iter();
+            files
+                .filter(|(path, _)| path.to_string_lossy().contains(&key_of_b))
+                .collect::<Vec<_>>()
+        };
+        let before = of_b();
+        assert_eq!(before.len(), 2, "{how}");
+        for _ in 0..2 {
+            let (ids, left_out) = starts_with(&store);
+            assert_eq!((ids.join(" ").as_str(), left_out), ("a c", 1), "{how}");
+        }
+        assert!(store.purge_expired(9).is_ok());
+        assert!(of_b() == before, "{how}");
+    }
+}
+
+/// A memory sealed under the next key by a `rekey-vault` that was cut short
+/// doesn't open until it's run again. The others are given meanwhile, and
+/// then it's in the index again by itself (#1538).
+#[test]
+fn a_memory_a_rekey_left_half_done_comes_back_when_its_finished() {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let (_scratch, old, root) = sealed("half-rekeyed");
+    let store = before_the_upgrade(&root, &old, &["a", "b", "c"]);
+    let (sealed, done) = (sealed_root(&root), root.join("done"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&done)
+        .unwrap();
+    for (path, _) in every_file(&sealed) {
+        std::fs::copy(&path, done.join(path.file_name().unwrap())).unwrap();
+    }
+    let new = MasterKey::generate().unwrap();
+    hatchling_vault::rekey(&done, &old, &new, Store::MEMORY).unwrap();
+    // As it leaves the store when it stops after b's files.
+    let space = Space::new(vec![String::from("user"), String::from("4242")]);
+    let key_of_b = item_key(&space, &id("b"));
+    std::fs::copy(done.join(".store-key"), sealed.join(".store-key.next")).unwrap();
+    for (path, _) in every_file(&done) {
+        let name = path.file_name().unwrap();
+        if name.to_string_lossy().contains(&key_of_b) {
+            std::fs::copy(&path, sealed.join(name)).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&done).unwrap();
+    let (ids, left_out) = starts_with(&store);
+    assert_eq!((ids.join(" ").as_str(), left_out), ("a c", 1));
+    let (me, tags) = (principal(), [tag("t")]);
+    let keep = RetentionPolicy::Keep;
+    let written = store.write(&me, &MemoryScope::User, &id("d"), "d", &tags, keep, 2);
+    written.unwrap();
+    assert_eq!(starts_with(&store).1, 1);
+    let report = hatchling_vault::rekey(&sealed, &old, &new, Store::MEMORY).unwrap();
+    assert!(report.rekeyed > 0 && report.skipped >= 2, "{report:?}");
+    let store = open(Place::shared(&root), &new).unwrap();
+    let (ids, left_out) = starts_with(&store);
+    assert_eq!((ids.join(" ").as_str(), left_out), ("a b c d", 0));
+}
+
 /// What may read well a moment later is no damage, and neither is a seal of
 /// an older kind: an index that only couldn't be read is never made anew.
 #[test]

@@ -326,8 +326,8 @@ fn reply_of(
         .map_err(|_| corrupt())?;
     let index_json = recalled
         .index
-        .iter()
-        .map(serde_json::to_string)
+        .into_iter()
+        .map(|entry| serde_json::to_string(&entry.line()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| corrupt())?;
     let items_json = recalled
@@ -415,11 +415,12 @@ fn log_marked(marked: &[hatchling_memory::WaitingCorrection]) {
 }
 
 /// A recall's reply, fitted to one frame: escaping can grow an item past
-/// what its words measure, so the last items given whole are dropped first.
+/// what its words measure, so the last items given whole are dropped, and
+/// counted with those there was no room for.
 fn fitted(
     index_json: Vec<String>,
     mut items_json: Vec<String>,
-    left_out: u32,
+    mut left_out: u32,
     waiting_json: Vec<String>,
     subjects_json: Vec<String>,
     from: Vec<FoundIn>,
@@ -441,6 +442,7 @@ fn fitted(
             return reply;
         }
         items_json.pop();
+        left_out = left_out.saturating_add(1);
     }
     MemoryResult::Recalled {
         index_json,
@@ -1163,7 +1165,8 @@ mod paging_tests {
         else {
             unreachable!("a recall's answer");
         };
-        assert_eq!((index_json.len(), items_json.len(), left_out), (2, 2, 0));
+        // Given whole, neither is listed too.
+        assert_eq!((index_json.len(), items_json.len(), left_out), (0, 2, 0));
         for json in &items_json {
             let item: hatchling_memory::MemoryItem = serde_json::from_str(json).unwrap();
             assert_eq!(
@@ -1172,6 +1175,12 @@ mod paging_tests {
                 "no ids of where it came from"
             );
         }
+        let MemoryResult::Recalled { index_json, .. } =
+            handle_memory_op(&config, &ask(4096, 0), &p, &s).unwrap()
+        else {
+            unreachable!("a recall's answer");
+        };
+        assert_eq!(index_json.len(), 2);
         let entry: hatchling_memory::RecallEntry =
             serde_json::from_str(index_json.first().unwrap()).unwrap();
         assert!(entry.approved);
@@ -1237,6 +1246,11 @@ mod paging_tests {
             "as much as 6 KiB holds: {}",
             index_json.len()
         );
+        // An entry says what its line does, and not what it's found by.
+        let entry: hatchling_memory::RecallEntry =
+            serde_json::from_str(index_json.first().unwrap()).unwrap();
+        assert!(entry.title.starts_with("A note of the run's") && entry.body_bytes > 40);
+        assert!(entry.terms.is_empty() && entry.tags.is_empty());
         assert_eq!(index_json.len() + usize::try_from(left_out).unwrap(), 150);
         // Eight items whose words are small but escape large: all of them
         // whole would be past one frame, so fewer are given.
@@ -1247,14 +1261,59 @@ mod paging_tests {
         let reply = handle_memory_op(&config, &ask(0, u32::MAX), &p, &s).unwrap();
         let frame = serde_json::to_vec(&SessionResponse::Memory(reply.clone())).unwrap();
         assert!(frame.len() <= MAX_FRAME_BYTES, "{}", frame.len());
-        let MemoryResult::Recalled { items_json, .. } = reply else {
+        let MemoryResult::Recalled {
+            items_json,
+            left_out,
+            ..
+        } = reply
+        else {
             unreachable!("a recall's answer");
         };
+        // One dropped for the frame is counted with those left out.
+        assert_eq!(items_json.len() + usize::try_from(left_out).unwrap(), 158);
         let escaping = items_json
             .iter()
             .filter(|json| json.contains("escapes-"))
             .count();
         assert!((1..8).contains(&escaping), "{escaping} of 8 given whole");
+        let _ = std::fs::remove_dir_all(&config.root);
+    }
+
+    /// One damaged memory ends no run's session: what the broker answers a
+    /// recall, a search, a read and a write is as it is without it, and it's
+    /// counted with what's left out (#1538).
+    #[test]
+    fn a_damaged_memory_ends_no_session() {
+        let config = config("one-damaged");
+        let (p, s) = principal();
+        for (id, words) in [("kept-1", "Likes tea."), ("kept-2", "Tea at four.")] {
+            write(&config, id, words);
+        }
+        crate::memory_sealed::damage(config.place(), &"kept-2".parse().unwrap()).unwrap();
+        write(&config, "kept-3", "Lives in York.");
+        let ask = |query: Option<&str>, id: Option<&str>| {
+            let ask = MemoryOp::RecallBudgeted {
+                tag: String::from("t"),
+                index_bytes: 3072,
+                full_bytes: 5120,
+                query: query.map(str::to_owned),
+                id: id.map(str::to_owned),
+            };
+            let MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out,
+                ..
+            } = handle_memory_op(&config, &ask, &p, &s).unwrap()
+            else {
+                unreachable!("a recall's answer");
+            };
+            (index_json.len() + items_json.len(), left_out)
+        };
+        assert_eq!(ask(None, None), (2, 1));
+        assert_eq!(ask(Some("tea"), None), (2, 1));
+        assert_eq!(ask(None, Some("kept-1")), (1, 0));
+        assert_eq!(ask(None, Some("kept-2")), (0, 1));
         let _ = std::fs::remove_dir_all(&config.root);
     }
 
@@ -1286,7 +1345,7 @@ mod paging_tests {
         for id in ["said/14", "", "../x", "kept 1", "id kept-1", &long, "é"] {
             assert_eq!(read(id), Some((0, 0)), "{id:.20}");
         }
-        assert_eq!(read("kept-1"), Some((1, 1)));
+        assert_eq!(read("kept-1"), Some((0, 1)));
         let _ = std::fs::remove_dir_all(&config.root);
     }
 

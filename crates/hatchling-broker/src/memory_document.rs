@@ -30,7 +30,7 @@ use hatchling_vault::OpensStores;
 use sha2::{Digest, Sha256};
 
 use crate::Config;
-use crate::memory_keep::RECALL_TAG;
+use crate::memory_keep::{Keeping, RECALL_TAG, Retired};
 
 /// The document's title.
 pub const TITLE: &str = "# Memory";
@@ -798,8 +798,20 @@ fn apply_one(
         Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
             let record = KeptRecord::owner_words(now);
             let at = i64::try_from(now).unwrap_or(i64::MAX);
-            crate::memory_keep::keep_as(config, proposal, record, at, None)
+            let kept = crate::memory_keep::keep_as(config, proposal, record, at, None)
                 .map_err(|error| error.to_string())?;
+            // Kept, and what it corrects still given to runs: half a change.
+            if let Keeping::Replaced {
+                retired: Retired::Failed,
+                ..
+            }
+            | Keeping::Corrected {
+                retired: Retired::Failed,
+                ..
+            } = kept
+            {
+                return Err(String::from("what a memory corrects is still recalled"));
+            }
         }
         Change::Rekind { id, kind } => {
             let bare = bare_id(id)?;

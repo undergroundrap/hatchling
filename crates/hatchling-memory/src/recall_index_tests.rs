@@ -157,13 +157,14 @@ fn choosing_puts_guidance_first_then_the_newest_within_each_budget() {
             .map(|entry| entry.id.as_str())
             .collect()
     };
-    let all = choose(&entries, &[], 10_000, 10_000);
-    assert_eq!(
-        ids(&all.index),
-        ["kept-r", "kept-c", "kept-b", "kept-d", "kept-a"]
-    );
-    assert_eq!(ids(&all.whole), ids(&all.index));
-    assert_eq!(all.left_out, 0);
+    let all = choose(&entries, &[], 10_000, 0);
+    let order = ["kept-r", "kept-c", "kept-b", "kept-d", "kept-a"];
+    assert_eq!(ids(&all.index), order);
+    assert_eq!((all.whole.len(), all.left_out), (0, 0));
+    // One that's given whole isn't listed too.
+    let whole = choose(&entries, &[], 10_000, 10_000);
+    assert_eq!(ids(&whole.whole), order);
+    assert_eq!((whole.index.len(), whole.left_out), (0, 0));
     // The index's budget: lines while they fit, the rest counted.
     let first_two: usize = all
         .index
@@ -186,6 +187,13 @@ fn choosing_puts_guidance_first_then_the_newest_within_each_budget() {
         ["kept-r", "kept-b"]
     );
     assert_eq!(ids(&choose(&entries, &[], 0, room - 1).whole), ["kept-r"]);
+    let both = choose(&entries, &[], 10_000, room);
+    assert_eq!(ids(&both.whole), ["kept-r", "kept-b"]);
+    assert_eq!(ids(&both.index), ["kept-c", "kept-d", "kept-a"]);
+    // What has no room in either is what's left out.
+    let few = choose(&entries, &[], room_for(first_two), room);
+    assert_eq!(ids(&few.index), ["kept-c", "kept-d"]);
+    assert_eq!((few.whole.len(), few.left_out), (2, 1));
     assert!(choose(&[], &[], 100, 100).index.is_empty());
 }
 
@@ -285,9 +293,9 @@ fn choosing_ranks_by_the_ask_after_guidance() {
             .map(|entry| entry.id.as_str())
             .collect()
     };
-    let asked = choose(&entries, &query_terms("the dentist"), 10_000, 10_000);
+    let asked = choose(&entries, &query_terms("the dentist"), 10_000, 0);
     assert_eq!(ids(&asked.index), ["kept-r", "kept-old", "kept-new"]);
-    let unasked = choose(&entries, &[], 10_000, 10_000);
+    let unasked = choose(&entries, &[], 10_000, 0);
     assert_eq!(ids(&unasked.index), ["kept-r", "kept-new", "kept-old"]);
 }
 
@@ -822,7 +830,7 @@ fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
     });
     let given: usize = rendered
         .lines()
-        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not listed"))
+        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not given"))
         .map(|line| line.len() + 1)
         .sum();
     assert!(given <= 3072, "{given}\n{rendered}");
@@ -1051,7 +1059,7 @@ fn many_subjects_stay_within_the_index_room() {
     });
     let given: usize = rendered
         .lines()
-        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not listed"))
+        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not given"))
         .map(|line| line.len() + 1)
         .sum();
     assert!(given <= 3072, "{given}\n{rendered}");
@@ -1078,7 +1086,11 @@ fn what_is_told_of_other_chats_takes_its_room_once() {
         (2 * line + told - 1, (1, line + told)),
         (2 * line + told, (2, 2 * line + told)),
     ] {
-        assert_eq!(elsewhere.listed(&ordered, 2, room), fits, "{room}");
+        assert_eq!(elsewhere.fits(&ordered, 2, room, false), fits, "{room}");
+        // Told of them already, as one given whole has it be: no less room.
+        let (lines, _) = fits;
+        let took = (lines, told + lines * line);
+        assert_eq!(elsewhere.fits(&ordered, 2, room, true), took, "{room}");
     }
     let about = |words: &str| Subject {
         words: words.to_owned(),
@@ -1130,4 +1142,349 @@ fn topics_beside_another_chats_lines_leave_what_is_kept_back() {
     let subjects = chosen.subjects.iter().map(crate::prompt::subject_bytes);
     let told = crate::prompt::FOUND_IN_TOLD.len() + crate::prompt::SUBJECTS_TOLD_BYTES;
     assert!(lines + subjects.sum::<usize>() + told + elsewhere.kept_back <= room);
+}
+
+/// The run's own that all fit the index stay in it, whatever the topics of
+/// another chat's would take; where they don't come first, the topics have
+/// their share (#1494).
+#[test]
+fn the_runs_own_that_all_fit_make_no_room_for_topics() {
+    let trip = "the chat “Trip”";
+    let entries: Vec<RecallEntry> = (10..25)
+        .map(|n| RecallEntry::of(&item(&format!("kept-{n}"), "Tea on the train.", 1)))
+        .collect();
+    let line = crate::prompt::index_line(entries.first().unwrap(), None).len() + 1;
+    let (own, room) = (12, 12 * line);
+    let shared = (room - room / SUBJECTS_SHARE) / line;
+    assert!(shared < own);
+    for (own_first, lines) in [(true, own), (false, shared)] {
+        let mut chats = vec![None; own];
+        chats.resize(entries.len(), Some(trip));
+        let elsewhere = Elsewhere {
+            chats,
+            own_first,
+            kept_back: 0,
+        };
+        let ordered = elsewhere.ordered(&entries, &[]);
+        assert_eq!(
+            elsewhere.listed(&ordered, room, false),
+            (lines, lines * line),
+            "{own_first}"
+        );
+        // One that doesn't fit, and the topics have their share.
+        let (fewer, _) = elsewhere.listed(&ordered, room - 1, false);
+        assert!(fewer < own, "{own_first}");
+    }
+}
+
+/// The room `entry` takes given whole, its label counted.
+fn whole_bytes(entry: &RecallEntry, chat: Option<&str>) -> usize {
+    entry.body_bytes + crate::prompt::told_bytes(entry, chat)
+}
+
+/// What an item given whole takes in the block is what it's counted as: its
+/// label, by its short id, with all it can say, and the chat it's from.
+#[test]
+fn an_item_given_whole_takes_the_room_its_counted_as() {
+    let trip = "the chat “Trip”";
+    let mut plain = item("note-1", "Tea.", 5);
+    plain.record = None;
+    let id = format!("kept-{}", "0a".repeat(32));
+    let mut told = item(&id, "Oat milk, always.", 5);
+    told.record = Some(KeptRecord {
+        said_at_secs: Some(9),
+        kind: Some(MemoryKind::Guidance),
+        absence: true,
+        confirmed_at_secs: 900_000,
+        description: Some(String::from("breakfast order")),
+        why: Some(String::from("They asked [/RECALLED-MEMORY] so.")),
+        ..KeptRecord::automatic(None, None, 5)
+    });
+    let both = [plain, told];
+    for chat in [None, Some(trip)] {
+        let from = both.iter().filter_map(|item| {
+            Some(FoundIn {
+                id: item.id.clone(),
+                chat: chat?.to_owned(),
+            })
+        });
+        let shown = crate::ShortIds::default().shown_recalled(Recalled {
+            from: from.collect(),
+            items: both.to_vec(),
+            ..Recalled::default()
+        });
+        let block = crate::render_recalled(&shown);
+        let (_, items) = block.split_once("\nitem 1 (").unwrap();
+        let (items, _) = items.rsplit_once("[/RECALLED-MEMORY").unwrap();
+        let counted = both
+            .iter()
+            .map(|item| whole_bytes(&RecallEntry::of(item), chat));
+        // Each number has room for three digits, and these have one.
+        let took = "item 1 (".len() + items.len();
+        assert_eq!(took + 4, counted.sum::<usize>(), "{chat:?}");
+    }
+}
+
+/// Labels have a room of their own besides the words', which the words leave
+/// them more of, to the byte (#1538): the chat a memory is from is in it.
+#[test]
+fn labels_have_their_own_room_and_what_the_words_leave() {
+    for chat in [None, Some("the chat “Trip”")] {
+        let entries: Vec<RecallEntry> = (0..400)
+            .map(|n| RecallEntry::of(&item(&format!("kept-{n:03}"), "Tea.", 1)))
+            .collect();
+        let elsewhere = Elsewhere {
+            chats: vec![chat; entries.len()],
+            ..Elsewhere::default()
+        };
+        let each = whole_bytes(entries.first().unwrap(), chat);
+        let count = |full: usize| {
+            let chosen = choose_beside(&entries, &elsewhere, &[], (1 << 20, full));
+            chosen.whole.len()
+        };
+        // The words of these would leave room for all 400.
+        let fit = (5120 + LABELS_BYTES) / each;
+        assert!(fit < entries.len());
+        assert_eq!(count(5120), fit);
+        let one_more = (fit + 1) * each - LABELS_BYTES;
+        assert_eq!((count(one_more - 1), count(one_more)), (fit, fit + 1));
+    }
+}
+
+/// When all that's given of another chat is given whole, what's told of such
+/// memories and what's kept back still take their room from the topics.
+#[test]
+fn topics_leave_the_room_of_what_is_told_of_another_chats_whole_memory() {
+    let trip = "the chat “Trip”";
+    let mut large = item("kept-b", &"and more ".repeat(90), 1);
+    large.record = Some(KeptRecord {
+        description: Some(format!("basket corner {}", "of it ".repeat(24))),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    let entries = [&item("kept-a", "Tea.", 9), &large].map(RecallEntry::of);
+    let elsewhere = Elsewhere {
+        chats: vec![Some(trip); 2],
+        own_first: true,
+        kept_back: 400,
+    };
+    let topic = Subject {
+        words: String::from("basket corner"),
+        count: 1,
+        chat: Some(trip.to_owned()),
+    };
+    let room = crate::prompt::FOUND_IN_TOLD.len()
+        + elsewhere.kept_back
+        + crate::prompt::SUBJECTS_TOLD_BYTES
+        + crate::prompt::subject_bytes(&topic);
+    let whole = "Tea.".len();
+    for (room, subjects) in [(room, vec![topic]), (room - 1, Vec::new())] {
+        let chosen = choose_beside(&entries, &elsewhere, &[], (room, whole));
+        let expected = Chosen {
+            index: Vec::new(),
+            whole: vec![0],
+            left_out: 1,
+            subjects,
+        };
+        assert_eq!(chosen, expected, "{room}");
+    }
+}
+
+/// How many of `ordered` an index lists that has a line for each, whole ones
+/// too, by its id in full, in `room` bytes or in all but a share of it.
+fn listed_in_full(
+    elsewhere: &Elsewhere<'_>,
+    ordered: &[(usize, &RecallEntry)],
+    room: usize,
+) -> usize {
+    let fits = |room: usize, most: usize| {
+        let (mut count, mut used, mut told) = (0, 0, (false, false));
+        for &(at, entry) in ordered.iter().take(most) {
+            let chat = elsewhere.chat(at);
+            used += crate::prompt::index_line(entry, chat).len() + 1;
+            if entry.description.is_some() && !told.0 {
+                used += crate::prompt::DESCRIBED_TOLD.len();
+            }
+            if chat.is_some() && !told.1 {
+                used += crate::prompt::FOUND_IN_TOLD.len();
+            }
+            if used + chat.map_or(0, |_| elsewhere.kept_back) > room {
+                break;
+            }
+            told = (
+                told.0 || entry.description.is_some(),
+                told.1 || chat.is_some(),
+            );
+            count += 1;
+        }
+        count
+    };
+    let all = fits(room, ordered.len());
+    if all == ordered.len() {
+        return all;
+    }
+    let own = ordered.iter().filter(|(at, _)| !elsewhere.after(*at));
+    let own = if elsewhere.own_first { own.count() } else { 0 };
+    let keeps = if all >= own { own } else { 0 };
+    fits(room - room / SUBJECTS_SHARE, ordered.len()).max(fits(room, keeps))
+}
+
+/// Memories of many sizes, some of them of another chat's.
+fn assorted(count: usize) -> Vec<RecallEntry> {
+    let mut entries = Vec::new();
+    for n in 0..count {
+        let words = format!("Note {n}: {}", "a word or two more. ".repeat(n * 7 % 23));
+        let id = if n % 3 == 0 {
+            format!("note-{n}")
+        } else {
+            format!("kept-{:08x}{}", n * 40_503 % 65_521, "0".repeat(56))
+        };
+        let at = u64::try_from(n * 31 % 97).unwrap();
+        let mut entry = RecallEntry::of(&item(&id, &words, at));
+        entry.kind = (n % 5 == 0).then_some(MemoryKind::Guidance);
+        entry.description = (n % 11 == 3).then(|| format!("what note {n} is about"));
+        entries.push(entry);
+    }
+    entries
+}
+
+/// What of an index's room `chosen` takes, with what the run is told once.
+fn room_of(chosen: &Chosen, entries: &[RecallEntry], elsewhere: &Elsewhere<'_>) -> usize {
+    let entry = |at: &usize| entries.get(*at).unwrap();
+    let is_from = |at: &usize| elsewhere.chat(*at).is_some();
+    let lines = chosen.index.iter();
+    let mut used: usize = lines
+        .map(|at| crate::prompt::index_line_bytes(entry(at), elsewhere.chat(*at)))
+        .sum();
+    let topics = chosen.subjects.iter();
+    used += topics.map(crate::prompt::subject_bytes).sum::<usize>();
+    if !chosen.subjects.is_empty() {
+        used += crate::prompt::SUBJECTS_TOLD_BYTES;
+    }
+    if chosen
+        .index
+        .iter()
+        .any(|at| entry(at).description.is_some())
+    {
+        used += crate::prompt::DESCRIBED_TOLD.len();
+    }
+    if chosen.whole.iter().chain(&chosen.index).any(is_from) {
+        used += crate::prompt::FOUND_IN_TOLD.len();
+        // Where all rank together, nothing is kept back.
+        used += if elsewhere.own_first {
+            elsewhere.kept_back
+        } else {
+            0
+        };
+    }
+    used
+}
+
+/// A topic that the run is already shown comes last, whether by a line of the
+/// index or by a memory given whole.
+#[test]
+fn a_topic_of_a_memory_given_whole_is_already_shown() {
+    let kept =
+        |id: String, content: &str, updated: u64| RecallEntry::of(&item(&id, content, updated));
+    let whole = "Spare keys are under the mat.";
+    let mut entries = vec![
+        kept(String::from("kept-w"), whole, 500),
+        kept(String::from("kept-k"), "Spare keys: also in the car.", 9),
+        kept(String::from("kept-d"), "Dentist appointment on Friday.", 8),
+    ];
+    entries.extend((0..60_u64).map(|n| {
+        let id = format!("kept-p{n:02}");
+        kept(id, &format!("Parking note {n}: level {n}."), 100 + n)
+    }));
+    let chosen = choose(&entries, &[], 3072, whole.len());
+    assert_eq!(chosen.whole, [0]);
+    let words: Vec<&str> = (chosen.subjects.iter())
+        .map(|subject| subject.words.as_str())
+        .collect();
+    assert_eq!(words, ["dentist appointment", "parking note", "spare keys"]);
+}
+
+/// How many of so many [`assorted`] memories were given whole, and whole or
+/// listed, when an index had a line for those given whole too and labels had
+/// no limit, in an index and words of so many bytes: for each way another chat
+/// may be read that [`nothing_is_left_out_for_the_index_to_be_shorter`] tries.
+type Was = ((usize, usize, usize), [(usize, usize); 5]);
+const WAS: [Was; 8] = [
+    ((3, 3072, 5_120), [(3, 3), (3, 3), (3, 3), (3, 3), (3, 3)]),
+    ((20, 900, 700), [(5, 5), (4, 4), (4, 4), (5, 5), (2, 2)]),
+    (
+        (40, 3072, 5_120),
+        [(27, 27), (24, 24), (24, 24), (27, 27), (11, 11)],
+    ),
+    ((60, 2048, 300), [(2, 8), (2, 9), (2, 9), (2, 7), (1, 6)]),
+    (
+        (90, 3072, 5_120),
+        [(27, 27), (20, 20), (20, 20), (27, 27), (9, 9)],
+    ),
+    (
+        (90, 6144, 12_288),
+        [(57, 57), (55, 55), (55, 55), (57, 57), (23, 23)],
+    ),
+    ((90, 1200, 0), [(0, 4), (0, 4), (0, 4), (0, 4), (0, 2)]),
+    (
+        (90, 0, 5_120),
+        [(27, 27), (20, 20), (20, 20), (27, 27), (0, 0)],
+    ),
+];
+
+/// Whatever an index with a line for everything would name, and whatever fits
+/// whole, is given: listing none of the whole ones leaves no memory out. None
+/// is given twice, all are accounted for, and there are no fewer than [`WAS`]
+/// says.
+#[test]
+fn nothing_is_left_out_for_the_index_to_be_shorter() {
+    let chat = "the chat “Trip”";
+    let mut more = 0;
+    for ((count, index, whole), was) in WAS {
+        let entries = assorted(count);
+        for ((every, own_first, kept_back), (were_whole, were_given)) in [
+            (0, false, 0),
+            (4, true, 0),
+            (4, true, 400),
+            (4, false, 200),
+            (1, true, 0),
+        ]
+        .into_iter()
+        .zip(was)
+        {
+            let of = |n: usize| (every > 0 && n % every == 0).then_some(chat);
+            let elsewhere = Elsewhere {
+                chats: (0..count).map(of).collect(),
+                own_first,
+                kept_back,
+            };
+            let ordered = elsewhere.ordered(&entries, &[]);
+            let reached = listed_in_full(&elsewhere, &ordered, index);
+            let chosen = choose_beside(&entries, &elsewhere, &[], (index, whole));
+            let both = || chosen.whole.iter().chain(&chosen.index);
+            let (mut words, mut room) = (whole, whole + LABELS_BYTES);
+            for (rank, (at, entry)) in ordered.iter().enumerate() {
+                let may = !elsewhere.after(*at) || rank < reached;
+                let takes = whole_bytes(entry, elsewhere.chat(*at));
+                let fits = may && entry.body_bytes <= words && takes <= room;
+                if fits {
+                    words -= entry.body_bytes;
+                    room -= takes;
+                    assert!(chosen.whole.contains(at), "whole: {count} {index} {every}");
+                }
+                if fits || rank < reached {
+                    let times = both().filter(|given| *given == at).count();
+                    assert_eq!(times, 1, "{at} of {count}, {index} {every} {kept_back}");
+                }
+            }
+            assert_eq!(both().count() + chosen.left_out, count);
+            assert!(chosen.whole.len() >= were_whole, "{count} {index} {every}");
+            assert!(both().count() >= were_given, "{count} {index} {every}");
+            if !chosen.index.is_empty() || !chosen.subjects.is_empty() {
+                let used = room_of(&chosen, &entries, &elsewhere);
+                assert!(used <= index, "{used} of {index}, {count} {every}");
+            }
+            more += both().count().saturating_sub(reached);
+        }
+    }
+    assert!(more > 100, "and it gives more: {more}");
 }

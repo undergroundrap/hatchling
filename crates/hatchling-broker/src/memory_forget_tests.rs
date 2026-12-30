@@ -1044,6 +1044,86 @@ fn approved_once_the_memory_is_gone_nothing_is_forgotten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Another memory that can't be read keeps none from being forgotten (#1538):
+/// at the owner's word, and by their yes on the Review page, it's gone and
+/// that's said.
+#[test]
+fn a_damaged_memory_keeps_no_other_from_being_forgotten() {
+    for by_review in [false, true] {
+        let name = format!("beside-damaged-{by_review}");
+        let ask = if by_review {
+            "Please forget that one."
+        } else {
+            "Please forget my parking spot."
+        };
+        let (config, dir, bus) = broker(&name, ask);
+        let key = MasterKey::generate().unwrap();
+        let cat = keep(&config, &key, CAT);
+        let parking = keep(&config, &key, PARKING);
+        let given = given(&config);
+        crate::memory_sealed::damage(config.memory.place(), &cat.parse().unwrap()).unwrap();
+        let cell = format!("run-{name}");
+        crate::conversation_taint::began(&cell, false, false);
+        let asked = (cell.as_str(), true);
+        let answer = forget_asked(&config, Some(&key), asked, &parking, &in_chat(), &given);
+        let _ = crate::conversation_taint::ended(&cell);
+        if by_review {
+            assert_eq!(answer, MemoryResult::Proposed);
+            decide(&config, &key, review(&config, &key).first().unwrap(), true);
+        } else {
+            assert_eq!(answer, MemoryResult::Forgotten);
+        }
+        let said = told(&bus);
+        assert!(
+            said.last()
+                .unwrap()
+                .starts_with("Forgot: “Their parking spot"),
+            "{by_review}: {said:?}"
+        );
+        assert!(crate::memory_keep::is_gone(&config, &parking));
+        assert!(!crate::memory_keep::is_gone(&config, &cat));
+        assert_eq!(forgotten_listed(&config).len(), 1, "{by_review}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One that can't be read itself is said to be that, never gone or not kept,
+/// and it stays (#1538).
+#[test]
+fn a_damaged_memory_is_said_to_be_unreadable_not_gone() {
+    let (config, dir, bus) = broker("damaged-itself", "Please forget that one.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let given = given(&config);
+    let cell = "run-damaged-itself";
+    crate::conversation_taint::began(cell, false, false);
+    let forget = || {
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, true),
+            &parking,
+            &in_chat(),
+            &given,
+        )
+    };
+    assert_eq!(forget(), MemoryResult::Proposed);
+    crate::memory_sealed::damage(config.memory.place(), &parking.parse().unwrap()).unwrap();
+    let again = forget();
+    let _ = crate::conversation_taint::ended(cell);
+    assert_eq!(again, unasked(UNREAD));
+    decide(&config, &key, review(&config, &key).first().unwrap(), true);
+    assert_eq!(
+        told(&bus).last().map(String::as_str),
+        Some(
+            "Approved, but it wasn't forgotten: that memory couldn't be read. The broker's log says why."
+        )
+    );
+    assert!(!crate::memory_keep::is_gone(&config, &parking));
+    assert!(forgotten_listed(&config).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Why a forget waits is said by a fixed reason: no memory's words.
 #[test]
 fn why_a_forget_waits_is_a_fixed_reason() {

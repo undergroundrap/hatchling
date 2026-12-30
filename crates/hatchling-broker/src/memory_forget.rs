@@ -232,6 +232,10 @@ pub const NOT_GIVEN: &str =
 /// The agent is told: there's no such memory to forget.
 pub const NONE_KEPT: &str = "no memory the owner approved is recalled with the id";
 
+/// The agent is told: it couldn't be read, so it's neither gone nor known to
+/// be there (#1538).
+pub const UNREAD: &str = "that memory couldn't be read, so it wasn't forgotten: it may still be there, and Hatchling's log says why it couldn't be read";
+
 /// The agent is told: the page is full.
 const FULL: &str =
     "too many things already wait on the owner's Memory page: ask again once they've looked";
@@ -320,6 +324,15 @@ fn forgot(place: Place<'_>, content: &str) -> String {
         "from your Memory page"
     };
     format!("Forgot: “{content}” You can restore it {from} for 30 days.")
+}
+
+/// A forget of `id`, which names no memory the owner approved, refused.
+fn none_kept(id: &str) -> MemoryResult {
+    tracing::info!(
+        memory_id = id,
+        "a forget was refused: no memory the owner approved"
+    );
+    unasked(NONE_KEPT)
 }
 
 fn unasked(reason: &str) -> MemoryResult {
@@ -420,12 +433,10 @@ pub fn forget_asked(
         }
     };
     let now = now_secs();
-    let Some(item) = crate::memory_keep::recalled_kept(&store, &principal, id, now) else {
-        tracing::info!(
-            memory_id = id,
-            "a forget was refused: no memory the owner approved"
-        );
-        return unasked(NONE_KEPT);
+    let item = match crate::memory_keep::recalled_kept(&store, &principal, id, now) {
+        Ok(Some(item)) => item,
+        Ok(None) => return none_kept(id),
+        Err(_) => return unasked(UNREAD),
     };
     let ask = config
         .scheduler
@@ -538,7 +549,9 @@ fn forget_with_messages(
     (asking, finds): (&[u64], &Finds),
 ) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
     let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
-    let says = words.as_deref().unwrap_or_default();
+    // With what it had replaced unread, what it says itself is known (#1538).
+    let own = [crate::memory_keep::own_words(item)];
+    let says = words.as_deref().unwrap_or(&own);
     crate::said::no_yes_keeps(config, says);
     let forgot = forget_now_since(config, key, held, item, at)?;
     let went = key
@@ -1053,12 +1066,15 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         Ok((principal, store)) => {
             let now = now_secs();
             match crate::memory_keep::recalled_kept(&store, &principal, &asked.id, now)
-                .filter(|kept| kept.content == asked.content)
+                .map(|kept| kept.filter(|kept| kept.content == asked.content))
             {
-                None => String::from(
+                Err(_) => String::from(
+                    "Approved, but it wasn't forgotten: that memory couldn't be read. The broker's log says why.",
+                ),
+                Ok(None) => String::from(
                     "Approved, but nothing was forgotten: that memory changed or is already gone.",
                 ),
-                Some(kept) => match forget_with_messages(
+                Ok(Some(kept)) => match forget_with_messages(
                     config,
                     Some(key),
                     (&store, &principal),

@@ -460,6 +460,195 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     assert_eq!(retired, [bath]);
 }
 
+/// What a correction does beside a memory that can't be read (#1538): of
+/// another, it's kept and that one is put away.
+#[test]
+fn a_correction_beside_a_damaged_memory_puts_away_what_it_corrects() {
+    let (config, dir, bus) = broker("correct-beside-damaged");
+    let key = MasterKey::generate().unwrap();
+    let ids = kept_now(&config, &key, &["They have a cat.", "They live in Bath."]);
+    let [cat, bath] = ids.as_slice() else {
+        unreachable!("two were kept")
+    };
+    damage(&config, cat);
+    correct(&config, &key, bath, true);
+    assert_eq!(
+        told(&bus).last().map(String::as_str),
+        Some(
+            "Remembered: “They moved to Leeds.” It replaces what it corrects, which the agent isn't given any more."
+        )
+    );
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let read = |id: &str| crate::memory_keep::recalled_kept(&store, &principal, id, 1_900_000_000);
+    assert!(read(bath).unwrap().is_none(), "still recalled");
+    assert!(read(cat).is_err(), "it's still there");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A correction of one that can't be read says so, and nothing is kept.
+/// Damaged after the owner was asked, theirs is kept, and they're told what it
+/// corrects couldn't be read, not that it had gone (#1538).
+#[test]
+fn a_correction_of_a_damaged_memory_says_it_cant_be_read() {
+    let (config, dir, bus) = broker("correct-damaged");
+    let key = MasterKey::generate().unwrap();
+    let ids = kept_now(&config, &key, &["They live in Bath."]);
+    let bath = ids.first().unwrap();
+    let waiting = correct(&config, &key, bath, false);
+    damage(&config, bath);
+    let asked = Asked {
+        supersedes: Some(bath),
+        ..Asked::about_owner("They moved to York.")
+    };
+    let answer = propose_in(&config, Some(&key), "task-y", &asked, in_chat(), true);
+    let unread = MemoryResult::Unasked {
+        reason: String::from(crate::memory_keep::CORRECTS_UNREAD),
+    };
+    assert_eq!(answer, unread);
+    assert_eq!(listed(&config, &key).len(), 1, "nothing more is asked");
+    decide(&config, &key, &waiting, true);
+    let told = told(&bus);
+    assert_eq!(
+        told.last().map(String::as_str),
+        Some(
+            "Remembered: “They moved to Leeds.” What it would replace couldn't be read or written, so the agent may still be given that too. The broker's log says why."
+        )
+    );
+    assert!(!crate::memory_keep::is_gone(&config, bath));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Words a memory says already are kept once beside one that can't be read
+/// (#1538): asked again, the owner isn't, and by their yes to a card from
+/// before nothing is kept again.
+#[test]
+fn words_kept_already_beside_a_damaged_memory_are_kept_once() {
+    let (config, dir, bus) = broker("already-beside-damaged");
+    let key = MasterKey::generate().unwrap();
+    let words = "They live in Bath.";
+    let asked = Asked::about_owner(words);
+    let ask = |clean| propose_in(&config, Some(&key), "task-b", &asked, in_chat(), clean);
+    assert_eq!(ask(false), MemoryResult::Proposed);
+    let waiting = listed(&config, &key).into_iter().next().unwrap();
+    let ids = kept_now(&config, &key, &["They have a cat."]);
+    // Kept by a card, which leaves what waits on the page.
+    let checked = crate::memory_proposal::check(&asked, 100).unwrap();
+    let from_card = crate::memory_keep::keep(&config, &checked, Some("a-1"), &in_chat(), 100);
+    assert!(from_card.is_ok(), "{from_card:?}");
+    damage(&config, ids.first().unwrap());
+    for clean in [true, false] {
+        let answer = ask(clean);
+        assert!(
+            matches!(&answer, MemoryResult::Unasked { reason } if reason.starts_with("it's already kept")),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(listed(&config, &key).len(), 1, "nothing more is asked");
+    decide(&config, &key, &waiting, true);
+    assert_eq!(
+        told(&bus).last().map(String::as_str),
+        Some("Already remembered: “They live in Bath.” It's kept once.")
+    );
+    assert_eq!(words_that_open(&config), [words]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the memories that can be read say.
+fn words_that_open(config: &Config) -> Vec<String> {
+    let (principal, store) = crate::memory_keep::open(config).unwrap();
+    let tag = RECALL_TAG.parse().unwrap();
+    let asked = (&principal, &[MemoryScope::User][..]);
+    let (items, _) = store.recall_readable(asked, &tag, 1_900_000_000);
+    items.into_iter().map(|item| item.content).collect()
+}
+
+/// With a store that can't be opened, nothing is said to be kept already: it's
+/// asked, and approved it's said not to be kept.
+#[test]
+fn a_store_that_cant_be_opened_has_nothing_kept_already() {
+    let (mut config, dir, bus) = broker("already-unopened");
+    let key = MasterKey::generate().unwrap();
+    let words = "They live in Bath.";
+    kept_now(&config, &key, &[words]);
+    let root = std::mem::replace(&mut config.memory.root, dir.join("no-store"));
+    std::fs::write(dir.join("no-store"), "a file").unwrap();
+    assert!(crate::memory_keep::open(&config).is_err());
+    let asked = Asked::about_owner(words);
+    let answer = propose_in(&config, Some(&key), "task-b", &asked, in_chat(), false);
+    assert_eq!(answer, MemoryResult::Proposed);
+    let waiting = listed(&config, &key).into_iter().next().unwrap();
+    decide(&config, &key, &waiting, true);
+    let told = told(&bus);
+    assert!(
+        told.last()
+            .unwrap()
+            .starts_with("Approved, but it wasn't kept"),
+        "{told:?}"
+    );
+    config.memory.root = root;
+    assert_eq!(words_that_open(&config), [words]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Words kept already that correct one that can't be read couldn't be put in
+/// its place, and that's said (#1538).
+#[test]
+fn words_kept_already_say_they_couldnt_replace_a_damaged_memory() {
+    let (config, dir, bus) = broker("corrected-damaged");
+    let key = MasterKey::generate().unwrap();
+    let ids = kept_now(
+        &config,
+        &key,
+        &["They live in Bath.", "They moved to Leeds."],
+    );
+    let bath = ids.first().unwrap();
+    let waiting = correct(&config, &key, bath, false);
+    damage(&config, bath);
+    decide(&config, &key, &waiting, true);
+    assert_eq!(
+        told(&bus).last().map(String::as_str),
+        Some(
+            "Already remembered: “They moved to Leeds.” It couldn't be put in place of what it corrects, so the agent may still be given that too. The broker's log says why."
+        )
+    );
+    assert_eq!(words_that_open(&config), ["They moved to Leeds."]);
+    assert!(!crate::memory_keep::is_gone(&config, bath));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keeps each of `words` at once: their ids.
+fn kept_now(config: &Config, key: &MasterKey, words: &[&str]) -> Vec<String> {
+    let keep = |content: &&str| {
+        let asked = Asked::about_owner(content);
+        let kept = propose_in(config, Some(key), "task-k", &asked, in_chat(), true);
+        let MemoryResult::Kept { id, .. } = kept else {
+            unreachable!("not kept at once")
+        };
+        id
+    };
+    words.iter().map(keep).collect()
+}
+
+fn damage(config: &Config, id: &str) {
+    crate::memory_sealed::damage(config.memory.place(), &id.parse().unwrap()).unwrap();
+}
+
+/// Asks the owner to correct the memory `id`, and says yes for them when
+/// `approve`: what waits, or waited.
+fn correct(config: &Config, key: &MasterKey, id: &str, approve: bool) -> ReviewItem {
+    let asked = Asked {
+        supersedes: Some(id),
+        ..Asked::about_owner("They moved to Leeds.")
+    };
+    let answer = propose_in(config, Some(key), "task-c", &asked, in_chat(), false);
+    assert_eq!(answer, MemoryResult::Proposed);
+    let item = listed(config, key).into_iter().next().unwrap();
+    if approve {
+        decide(config, key, &item, true);
+    }
+    item
+}
+
 #[test]
 fn approved_without_its_proposal_the_owner_is_told_it_wasnt_kept() {
     let (config, dir, bus) = broker("lost");
@@ -1587,7 +1776,7 @@ fn the_corrections_waiting_are_given_within_their_room() {
     let op = |id: Option<&str>| hatchling_core::MemoryOp::RecallBudgeted {
         tag: String::from(RECALL_TAG),
         index_bytes: 700,
-        full_bytes: 4096,
+        full_bytes: 0,
         query: None,
         id: id.map(str::to_owned),
     };
@@ -1595,9 +1784,10 @@ fn the_corrections_waiting_are_given_within_their_room() {
         crate::memory_ops::recall_budgeted(&granted.memory, &principal, &op(None), None, &[])
             .unwrap();
     assert_eq!(listed(&unmarked), 4);
-    assert_eq!(listed(&given(&config, &key, None, 700)), 0);
+    let left = |id: Option<&str>| listed(&given_whole(&config, &key, id, 700, 0));
+    assert_eq!(left(None), 0);
     // ...only for what the run is given.
-    assert_eq!(listed(&given(&config, &key, Some(&untouched), 700)), 1);
+    assert_eq!(left(Some(&untouched)), 1);
     // Chosen again with less room, what's no longer given is no longer marked.
     let squeezed = given_whole(&config, &key, None, 700, 1);
     assert!(

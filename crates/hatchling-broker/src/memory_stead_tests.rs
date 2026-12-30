@@ -394,7 +394,13 @@ fn forgetting_a_correction_of_the_newer_one_loses_no_older_one() {
     let record = KeptRecord::automatic(None, None, now());
     let at = i64::try_from(now()).unwrap();
     let kept = crate::memory_keep::keep_as(&config, &proposal, record, at, None);
-    assert!(matches!(kept, Ok(Keeping::Replaced { retired: true, .. })));
+    assert!(matches!(
+        kept,
+        Ok(Keeping::Replaced {
+            retired: crate::memory_keep::Retired::Yes,
+            ..
+        })
+    ));
     let kept = given(&config);
     let correction = kept.first().unwrap();
     assert!(kept.len() == 1 && *correction != newer);
@@ -452,7 +458,11 @@ fn nothing_else_is_brought_back() {
     let record = KeptRecord::automatic(None, Some(String::from("local")), now());
     let at = i64::try_from(now()).unwrap();
     let kept = crate::memory_keep::keep_as(&config, &proposal, record, at, None);
-    let correction = if let Ok(Keeping::Replaced { id, retired: true }) = kept {
+    let correction = if let Ok(Keeping::Replaced {
+        id,
+        retired: crate::memory_keep::Retired::Yes,
+    }) = kept
+    {
         Some(format!("user/{id}"))
     } else {
         None
