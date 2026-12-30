@@ -6,7 +6,7 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-30
+## [0.14.0] - 2026-12-31
 
 ### In short
 
