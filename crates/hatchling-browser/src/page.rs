@@ -393,28 +393,28 @@ impl Session {
     }
 
     /// Fills the page's sign-in form with the sign-in the keeper sent as
-    /// `nonce` (WO-031): its username into `username`, if one is named,
+    /// `sent_as` (WO-031): its username into `username`, if one is named,
     /// then its password into `password`, each as [`Session::fill`] types
     /// it, on the origin the keeper sent. One the keeper didn't send, or a
     /// cell without a vault channel, is refused, and nothing is typed.
     fn sign_in(
         &mut self,
-        nonce: &str,
+        sent_as: &str,
         username: Option<u32>,
         password: u32,
     ) -> Result<PageSnapshot, BrowserFailure> {
-        let (origin, sign_in) = self.kept_fill(nonce)?;
+        let (origin, sign_in) = self.kept_fill(sent_as)?;
         if let Some(element) = username {
             self.fill(element, SignInField::Username, &sign_in[0], &origin)?;
         }
         self.fill(password, SignInField::Password, &sign_in[1], &origin)
     }
 
-    /// The fill the keeper sent as `nonce`: its origin, and its username
-    /// and password. Fills sent before it are read past, at most
+    /// The fill the keeper sent, by its nonce `sent_as`: its origin, and its
+    /// username and password. Fills sent before it are read past, at most
     /// [`MAX_FILLS_PAST`]; a channel that breaks, or carries something that
     /// isn't a fill, gives none.
-    fn kept_fill(&self, nonce: &str) -> Result<(String, [Concealed; 2]), BrowserFailure> {
+    fn kept_fill(&self, sent_as: &str) -> Result<(String, [Concealed; 2]), BrowserFailure> {
         let vault = self.vault.as_ref().ok_or(BrowserFailure::BadCommand)?;
         vault
             .set_read_timeout(Some(FILL_WAIT))
@@ -430,7 +430,7 @@ impl Session {
             let fill: SignInFill =
                 serde_json::from_slice(&header).map_err(|_| BrowserFailure::BadCommand)?;
             let sign_in = [secret()?, secret()?];
-            if fill.nonce == nonce {
+            if fill.nonce == sent_as {
                 return Ok((fill.origin, sign_in));
             }
         }
