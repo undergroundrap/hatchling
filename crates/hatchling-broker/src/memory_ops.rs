@@ -272,16 +272,25 @@ pub fn recall_budgeted_noting(
     // its own come first, they're all of another chat's, and it's out of what
     // that one has.
     let its = config.own.is_none();
-    let words = waiting_words(index_bytes);
-    let mut marked = marked_of(&recalled, waiting, words, (its, reads));
+    let marking = Marking {
+        room: waiting_room(index_bytes, only.is_some()),
+        as_listed: query.is_some(),
+    };
+    let mut marked = marked_of(&recalled, waiting, marking, (its, reads));
     if !marked.is_empty() {
-        let room = hatchling_memory::prompt::waiting_bytes(&marked);
+        let mut room = hatchling_memory::prompt::waiting_bytes(&marked);
+        // With words left out all of theirs is kept: fewer are given then,
+        // and one of those may have its words after all.
+        if only.is_none() && some_left_wordless(&marked, waiting, marking.room) {
+            room = room.max(marking.room);
+        }
         recalled = if own_first {
             recall(index_bytes, room)?
         } else {
             recall(index_bytes.saturating_sub(room), 0)?
         };
-        marked = marked_of(&recalled, &marked, words, (its, reads));
+        let marking = Marking { room, ..marking };
+        marked = marked_of(&recalled, waiting, marking, (its, reads));
     }
     // What the run is given, noted by the broker for the memory map
     // (WO-062): its own count, never the run's word.
@@ -362,48 +371,97 @@ fn reply_of(
 /// two corrections at their longest.
 pub const MAX_WAITING_WORDS: usize = 2 * crate::memory_keep::MAX_PROPOSAL_BYTES;
 
-/// The most bytes of words the corrections waiting give beside an index of
-/// `index_bytes`: never more than half of it.
+/// The most the corrections waiting add to what a run is given
+/// ([`hatchling_memory::prompt::waiting_bytes`]), beside an index of
+/// `index_bytes`: half of it, so the memories have the other half. Only the
+/// marks themselves, of eighteen or more, can take a little of that.
+/// One memory read by its id has nothing beside it, and gives its
+/// correction's words whole.
 ///
 /// Two long ones had taken all of a search's room, and it gave no memory at
-/// all, not even those they correct.
-fn waiting_words(index_bytes: usize) -> usize {
-    MAX_WAITING_WORDS.min(index_bytes / 2)
+/// all, not even those they correct (#1567).
+const fn waiting_room(index_bytes: usize, one: bool) -> usize {
+    if one { usize::MAX } else { index_bytes / 2 }
 }
 
-/// Of `waiting`, the corrections of what `recalled` gives, in order, each
-/// one's words while they fit `room`.
+/// How corrections are marked: the most they may add, and whether their words
+/// go by the order the memories are listed in, as in a search, or the newest
+/// correction has its words first.
+#[derive(Clone, Copy)]
+struct Marking {
+    room: usize,
+    as_listed: bool,
+}
+
+/// Of `waiting`, the corrections of what `recalled` gives, each one's words
+/// while they fit [`MAX_WAITING_WORDS`] and the room of `marking`. One whose
+/// words don't fit is there without them.
 ///
 /// They're all of what the chats share: of the run's own memory when it's
 /// `its`, and else of that among what it `reads` alone.
 fn marked_of(
     recalled: &hatchling_memory::Recalled,
     waiting: &[hatchling_memory::WaitingCorrection],
-    mut room: usize,
+    marking: Marking,
     (its, reads): (bool, &Reads),
 ) -> Vec<hatchling_memory::WaitingCorrection> {
-    let given = |id: &MemoryId| {
-        if !its {
+    let whole = recalled.items.iter().map(|item| &item.id);
+    let given: Vec<&MemoryId> = whole
+        .chain(recalled.index.iter().map(|entry| &entry.id))
+        .filter(|id| {
             let mut from = recalled.from.iter();
-            return from.any(|found| found.id == *id && reads.is_shared(&found.chat));
-        }
-        recalled.index.iter().any(|entry| entry.id == *id)
-            || recalled.items.iter().any(|item| item.id == *id)
-    };
-    waiting
-        .iter()
-        .filter(|correction| given(&correction.id))
-        .map(|correction| {
-            let words = correction.words.clone().filter(|words| words.len() <= room);
-            if let Some(words) = &words {
-                room -= words.len();
-            }
-            hatchling_memory::WaitingCorrection {
-                id: correction.id.clone(),
-                words,
-            }
+            its || from.any(|found| found.id == **id && reads.is_shared(&found.chat))
         })
-        .collect()
+        .collect();
+    let rank = |id: &MemoryId| given.iter().position(|given| *given == id);
+    let mut asked: Vec<&hatchling_memory::WaitingCorrection> = waiting
+        .iter()
+        .filter(|correction| rank(&correction.id).is_some())
+        .collect();
+    if marking.as_listed {
+        asked.sort_by_key(|correction| rank(&correction.id));
+    }
+    let mut marked: Vec<hatchling_memory::WaitingCorrection> = asked
+        .iter()
+        .map(|correction| hatchling_memory::WaitingCorrection {
+            id: correction.id.clone(),
+            words: None,
+        })
+        .collect();
+    let mut left = MAX_WAITING_WORDS;
+    for (at, correction) in asked.iter().enumerate() {
+        let Some(words) = correction.words.as_ref().filter(|it| it.len() <= left) else {
+            continue;
+        };
+        let mut with = marked.clone();
+        if let Some(one) = with.get_mut(at) {
+            one.words = Some(words.clone());
+        }
+        if hatchling_memory::prompt::waiting_bytes(&with) <= marking.room {
+            left -= words.len();
+            marked = with;
+        }
+    }
+    marked
+}
+
+/// Whether one of `marked` is there without the words it has in `waiting`,
+/// though `room` would hold them by themselves.
+fn some_left_wordless(
+    marked: &[hatchling_memory::WaitingCorrection],
+    waiting: &[hatchling_memory::WaitingCorrection],
+    room: usize,
+) -> bool {
+    marked.iter().any(|marked| {
+        let mut asked = waiting.iter();
+        marked.words.is_none()
+            && asked.any(|it| {
+                let alone = std::slice::from_ref(it);
+                it.id == marked.id
+                    && it.words.is_some()
+                    && hatchling_memory::prompt::waiting_bytes(alone) <= room
+            })
+    })
 }
 
 /// Logs which memories a recall marked (WO-068): by id, and how many have

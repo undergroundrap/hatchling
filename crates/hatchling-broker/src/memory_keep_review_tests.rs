@@ -1704,6 +1704,7 @@ fn assert_marks_only_the_given(recall: &MemoryResult, corrected: &[String]) {
         .collect();
     assert!(marked.iter().all(|id| is_given(id)), "{recall:?}");
     let given = corrected.iter().filter(|id| is_given(id)).count();
+    assert!(given > 0, "none of them is given: {recall:?}");
     assert!(given < corrected.len(), "one had no room: {recall:?}");
     assert_eq!(marked.len(), given, "{recall:?}");
 }
@@ -1748,7 +1749,7 @@ fn the_corrections_waiting_are_given_within_their_room() {
     }
     let untouched = kept_at_once(&config, &key, "Their bike is green.");
     let mut recall = None;
-    let logged = crate::test_log::captured(|| recall = Some(given(&config, &key, None, 4096)));
+    let logged = crate::test_log::captured(|| recall = Some(given(&config, &key, None, 6144)));
     // The log says which were marked, and how many with words: never the words.
     assert!(
         logged.contains("a recall marked memories with a correction waiting")
@@ -1812,24 +1813,29 @@ fn the_corrections_waiting_are_given_within_their_room() {
     // ...only for what the run is given.
     assert_eq!(left(Some(&untouched)), 1);
     // Chosen again with less room, what's no longer given is no longer marked.
-    let squeezed = given_whole(&config, &key, None, 700, 1);
+    let squeezed = given_whole(&config, &key, None, 900, 1);
     assert_marks_only_the_given(&squeezed, &ids);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// However long the corrections waiting are, a search in the room the agent's
-/// has gives every memory it found: their words take half of it at most, and
-/// one that doesn't fit is said to wait without them.
-#[test]
-fn long_corrections_waiting_never_empty_a_search() {
-    let (mut config, dir, _bus) = broker("waiting-search");
+/// A memory for each of `corrected`, and then its correction from the owner's
+/// own chat, which waits: the broker, its key, and the memories' ids.
+fn with_corrections_waiting(
+    name: &str,
+    corrected: &[(String, String)],
+) -> (Config, std::path::PathBuf, MasterKey, Vec<String>) {
+    let (mut config, dir, _bus) = broker(name);
+    config.memory.grants.push(MemoryGrant {
+        scope: String::from("user"),
+        action: MemoryAction::Recall,
+    });
     let key = MasterKey::generate().unwrap();
-    for (old, name) in [("Bath", "Bristol"), ("Biscuit", "Pepper")] {
-        let id = kept_at_once(&config, &key, &format!("They like {old}."));
-        let content = format!("{name} {}", "and so on ".repeat(98));
+    let mut ids = Vec::new();
+    for (kept, correction) in corrected {
+        let id = kept_at_once(&config, &key, kept);
         let correcting = Asked {
             supersedes: Some(&id),
-            ..Asked::about_owner(&content)
+            ..Asked::about_owner(correction)
         };
         assert_eq!(
             propose_heard(
@@ -1841,43 +1847,122 @@ fn long_corrections_waiting_never_empty_a_search() {
                 Heard::Replaces
             ),
             MemoryResult::Proposed,
-            "{name}"
+            "{correction}"
         );
+        ids.push(id);
     }
-    config.memory.grants.push(MemoryGrant {
-        scope: String::from("user"),
-        action: MemoryAction::Recall,
-    });
+    (config, dir, key, ids)
+}
+
+/// What a search for `query` gives in the room the agent's has, or a read of
+/// the memory `id` in its own.
+fn looked_up(
+    config: &Config,
+    key: &MasterKey,
+    query: Option<&str>,
+    id: Option<&str>,
+) -> MemoryResult {
     let principal = MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
     };
-    let found = crate::memory_ops::recall_budgeted(
-        &config.memory,
-        &principal,
-        &hatchling_core::MemoryOp::RecallBudgeted {
-            tag: String::from(RECALL_TAG),
-            index_bytes: 2048,
-            full_bytes: 0,
-            query: Some(String::from("like")),
-            id: None,
-        },
-        None,
-        &super::waiting_corrections(&config, &key, &crate::chat_picks::Reads::default()),
-    )
-    .unwrap();
+    let op = hatchling_core::MemoryOp::RecallBudgeted {
+        tag: String::from(RECALL_TAG),
+        index_bytes: if id.is_some() { 512 } else { 2048 },
+        full_bytes: if id.is_some() { 2048 } else { 0 },
+        query: query.map(str::to_owned),
+        id: id.map(str::to_owned),
+    };
+    let waiting = super::waiting_corrections(config, key, &crate::chat_picks::Reads::default());
+    crate::memory_ops::recall_budgeted(&config.memory, &principal, &op, None, &waiting).unwrap()
+}
+
+/// Of the corrections `recall` marks, in order: the memory each is of, and
+/// whether its words are there.
+fn worded(recall: &MemoryResult) -> Vec<(String, bool)> {
+    waiting_given(recall)
+        .into_iter()
+        .map(|correction| {
+            (
+                correction.id.as_str().to_owned(),
+                correction.words.is_some(),
+            )
+        })
+        .collect()
+}
+
+/// Two corrections as long as they can be never take a search's room: it
+/// gives both memories, each said to wait. Read by its id, a memory has its
+/// correction's words, however long (#1567).
+#[test]
+fn long_corrections_waiting_never_empty_a_search() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(98));
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-search",
+        &[
+            (String::from("They like Bath."), long("Bristol")),
+            (String::from("They like Biscuit."), long("Pepper")),
+        ],
+    );
+    let found = looked_up(&config, &key, Some("like"), None);
     assert!(
         matches!(&found, MemoryResult::Recalled { index_json, left_out: 0, .. } if index_json.len() == 2),
         "{found:?}"
     );
-    let worded: Vec<bool> = waiting_given(&found)
-        .iter()
-        .map(|correction| correction.words.is_some())
+    let marked = worded(&found);
+    assert_eq!(marked.len(), 2, "{found:?}");
+    assert!(marked.iter().all(|(_, words)| !words), "{found:?}");
+    for id in &ids {
+        let read = looked_up(&config, &key, None, Some(id));
+        assert_eq!(worded(&read), [(id.clone(), true)], "{read:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nor do many short ones: what's said of all of them together is held to
+/// half of the room, not their words alone (#1567).
+#[test]
+fn many_corrections_waiting_never_empty_a_search() {
+    let corrected: Vec<(String, String)> = (0..11)
+        .map(|n| {
+            (
+                format!("They like town number {n}."),
+                format!("They like village number {n} now, and have for quite a while."),
+            )
+        })
         .collect();
+    let (config, dir, key, _) = with_corrections_waiting("waiting-many", &corrected);
+    let found = looked_up(&config, &key, Some("like"), None);
+    let MemoryResult::Recalled { index_json, .. } = &found else {
+        unreachable!("{found:?}");
+    };
+    assert!(index_json.len() >= 5, "{} listed", index_json.len());
+    let marked = worded(&found);
+    assert_eq!(marked.len(), index_json.len(), "{found:?}");
+    assert!(marked.iter().any(|(_, words)| *words), "{found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where there's room for one correction's words, a search gives those of the
+/// memory that matches best, not of the newest correction (#1567).
+#[test]
+fn a_search_gives_the_words_of_the_best_matchs_correction_waiting() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(30));
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-best",
+        &[
+            (String::from("They like Bath in winter."), long("Bristol")),
+            (String::from("They like Biscuit."), long("Pepper")),
+        ],
+    );
+    let [best, other] = &ids[..] else {
+        unreachable!("{ids:?}");
+    };
+    let found = looked_up(&config, &key, Some("Bath winter"), None);
     assert_eq!(
-        worded,
-        [true, false],
-        "each marked, the newest with its words"
+        worded(&found),
+        [(best.clone(), true), (other.clone(), false)],
+        "{found:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -476,7 +476,7 @@ const DESCRIBED: &str = "; described: ";
 pub(crate) const DESCRIBED_TOLD: &str = "An index line with \"described:\" ends in a run's one-line description of what the memory is about, not the memory's own words: rely on its words, read by its id.\n";
 
 /// What a run is told once when a correction waits (WO-068).
-const WAITING_TOLD: &str = "An item marked A CORRECTION WAITS FOR THE OWNER has a correction they haven't approved: give both, what's kept and the correction, and say the correction waits for their OK. Never give what's kept as settled. A correction's words are listed after the items only when they came from the owner's own chat; otherwise say only that a correction waits.\n";
+const WAITING_TOLD: &str = "An item marked A CORRECTION WAITS FOR THE OWNER has a correction they haven't approved: give both, what's kept and the correction, and say the correction waits for their OK. Never give what's kept as settled. A correction's words are listed after the items only when they came from the owner's own chat and there's room for them; otherwise say only that a correction waits. Reading the item by its id gives words there was no room for.\n";
 
 /// The corrections waiting for the owner with their words (WO-068), as a
 /// run is given them after the items: each length-framed, on one line, its
