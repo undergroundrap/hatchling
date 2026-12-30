@@ -6588,7 +6588,7 @@
           ]
         },
         "merged": {
-          "description": "The words of the memories the memory loop merged into it, as\nduplicates (v21): they're retired, so they aren't listed.",
+          "description": "The words of the memories the memory loop merged into it, as\nduplicates (v21), and of those it corrects beside the one it\n`replaces` (#1569): they're retired, so they aren't listed.",
           "items": {
             "type": "string"
           },

@@ -278,7 +278,7 @@ test('a memory the loop tidied is labelled, with what it merged', () => {
     const tidied = { ...DETAIL, byLoop: true, merged: ['Pepper is a cat.', 'Their cat is Pepper.'] };
     const said = text(page({ memory: [ENTRY], details: { [ENTRY.id]: tidied } }).root);
     assert.match(said, /Tidied by the memory loop/);
-    assert.match(said, /It merged these, as saying the same: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
+    assert.match(said, /It took the place of: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
 });
@@ -337,7 +337,7 @@ test('a kept memory\'s words and the agent\'s show every hidden character as its
     assert.match(said, /When it applies: at⟨U\+200B⟩ dinner/);
     assert.match(said, /shown in its index: diet⟨U\+202E⟩/);
     assert.match(said, /It replaced “Sam eats⟨U\+034F⟩ meat\.”/);
-    assert.match(said, /It merged these, as saying the same: “a⟨U\+180B⟩”, “b”/);
+    assert.match(said, /It took the place of: “a⟨U\+180B⟩”, “b”/);
     const forgotten = text(page({ forgotten: { kind: 'read', entries: [{ id: 'user/k', body: `B14${ZWSP}`, date: 'Forgotten' }] } }).root);
     assert.match(forgotten, /B14⟨U\+200B⟩/);
     // The loop's reason for asking, and a decided tidy's words, too.
