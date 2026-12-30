@@ -970,6 +970,28 @@ fn a_save_says_it_begins_before_its_first_change() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save whose only change can't be made, with nothing else changed: it
+/// failed. It isn't said to have met a change of somebody else's.
+#[test]
+fn a_save_that_changed_nothing_at_all_failed() {
+    let (config, dir) = broker("nothing-at-all");
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    // With no record, it can't be moved to another heading.
+    let (id, tags) = ("mem-older".parse().unwrap(), ["recall".parse().unwrap()]);
+    let (scope, stays) = (MemoryScope::User, RetentionPolicy::Keep);
+    store
+        .write(&principal, &scope, &id, "An older note.", &tags, stays, 10)
+        .unwrap();
+    let (text, version) = now_reads(&config);
+    let moved = text.replace("## Other", "## About your work");
+    assert_ne!(moved, text);
+    let never = |_: &str| false;
+    let answer = save_checked(&config, &moved, &version, true, &never, &|| {}, &none);
+    assert_eq!(answer, KeptResult::Failed);
+    assert_eq!(now_reads(&config), (text, version));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The document has the memories that can be read, and saving an edit of it
 /// leaves the one that can't be as it is. A bullet that names it is refused as
 /// one that can't be read, not as one that isn't kept (#1571).
