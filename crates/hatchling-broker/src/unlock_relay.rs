@@ -603,7 +603,7 @@ fn limits_after(
 }
 
 /// What's still unfinished about the keys at `now`, said after an unlock.
-fn unfinished(config: &KeyringConfig, now: u64) -> Vec<String> {
+pub(crate) fn unfinished(config: &KeyringConfig, now: u64) -> Vec<String> {
     let unconfirmed = config
         .keyring
         .as_deref()

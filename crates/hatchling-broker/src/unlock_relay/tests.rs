@@ -206,25 +206,6 @@ fn unlock_says_at_its_end_what_was_found_meanwhile() {
     );
 }
 
-/// After an unlock, backup codes that were never confirmed saved are named.
-#[test]
-fn unlock_names_backup_codes_that_were_never_confirmed() {
-    let dir = scratch("unfinished");
-    let keyring = dir.join("keyring");
-    let config = KeyringConfig {
-        keyring: Some(keyring.clone()),
-        ..KeyringConfig::default()
-    };
-    assert_eq!(unfinished(&config, 0), Vec::<String>::new());
-    std::fs::write(crate::key_setup::codes_marker(&keyring), "").unwrap();
-    assert_eq!(
-        unfinished(&config, 0),
-        [
-            "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
-        ]
-    );
-}
-
 /// `unlock` has the cgroup put right for as long as it asks, and until the
 /// service is seen to have stayed up.
 #[test]
