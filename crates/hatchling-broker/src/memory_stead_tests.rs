@@ -518,3 +518,109 @@ fn a_run_is_given_none_of_it() {
     let shared = record.shareable();
     assert!(!shared.untold && shared.beside.is_none());
 }
+
+/// Damages the memory listed as `id`.
+fn damage(config: &Config, id: &str) {
+    let id = id.strip_prefix("user/").unwrap().parse().unwrap();
+    crate::memory_sealed::damage(config.memory.place(), &id).unwrap();
+}
+
+/// A memory that can't be read keeps no wish from coming back, and no
+/// forgotten one from being restored (#1571).
+#[test]
+fn a_wish_comes_back_beside_a_damaged_memory() {
+    let (config, _scratch) = install("stead-beside-damaged");
+    let other = wishes(&config, "Write prices in dollars.", SAID, None, true);
+    let gone = wishes(&config, "Show times in UTC.", SAID, None, true);
+    let older = wishes(&config, OLDER, SAID, None, true);
+    let newer = wishes(&config, NEWER, SAID + DAY, Some(&older), true);
+    let forgotten = item(&config, &gone).unwrap();
+    crate::memory_sealed::note_forgotten(config.memory.place(), &forgotten, now()).unwrap();
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let removed = store.remove_as_read(&principal, &MemoryScope::User, &forgotten);
+    assert!(matches!(removed, Ok(Rewrite::Done)));
+    damage(&config, &other);
+    assert_eq!(restore(&config, &older), KeptResult::Restored);
+    assert_eq!(way_back(&config, &newer), None);
+    assert_eq!(restore(&config, &gone), KeptResult::Restored);
+    let given: BTreeSet<String> = listed(&config).into_iter().map(|kept| kept.id).collect();
+    assert_eq!(given, BTreeSet::from([older.clone(), newer, gone]));
+    // Neither is behind another now, and that's known all the same.
+    assert_eq!(restore(&config, &older), KeptResult::NotFound);
+}
+
+/// The one in its place can't be read: the wish isn't brought back, and the
+/// owner isn't told that there's none (#1571).
+#[test]
+fn a_wish_behind_a_damaged_one_isnt_said_to_be_gone() {
+    let (config, _scratch) = install("stead-damaged-newer");
+    let older = wishes(&config, OLDER, SAID, None, true);
+    let newer = wishes(&config, NEWER, SAID + DAY, Some(&older), true);
+    damage(&config, &newer);
+    assert_eq!(restore(&config, &older), KeptResult::Failed);
+    assert!(is_set_aside(&item(&config, &older).unwrap()));
+}
+
+/// Of what a memory about to be forgotten took the place of, the wish that can
+/// be read is kept to be restored though another there can't be (#1571).
+#[test]
+fn a_wish_is_kept_to_be_restored_beside_a_damaged_one() {
+    let (config, _scratch) = install("stead-history-damaged");
+    let place = config.memory.place();
+    let older = wishes(&config, OLDER, SAID, None, true);
+    let newer = wishes(&config, NEWER, SAID + DAY, Some(&older), true);
+    let other = wishes(&config, "Write prices in dollars.", SAID, None, true);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let same = item(&config, &other).unwrap();
+    assert!(tagged(&store, &principal, &same, SUPERSEDED_TAG));
+    let id = item(&config, &newer).unwrap().id;
+    let merged = vec![same.id];
+    assert!(renamed(&store, &principal, &id, now(), |record| {
+        KeptRecord {
+            merged: merged.clone(),
+            ..record
+        }
+    }));
+    damage(&config, &other);
+    let item = item(&config, &newer).unwrap();
+    let logged = crate::test_log::captured(|| {
+        let stay = keep_restorable(place, (&store, &principal), &item, now()).unwrap();
+        let stay: Vec<String> = stay.iter().map(|old| format!("user/{}", old.id)).collect();
+        assert_eq!(stay, std::slice::from_ref(&older));
+    });
+    assert!(logged.contains(other.strip_prefix("user/").unwrap()));
+    assert!(!logged.contains("dollars") && !logged.contains("German"));
+    let waiting = crate::memory_sealed::forgotten(place, now()).unwrap();
+    assert_eq!(waiting.len(), 1);
+}
+
+/// The one in its place is forgotten for good beside a damaged memory: the
+/// wish doesn't go with it, and can be restored (#1571).
+#[test]
+fn a_wish_is_restored_after_a_forget_beside_a_damaged_memory() {
+    let (config, _scratch) = install("stead-forget-beside-damaged");
+    let other = wishes(&config, "Write prices in dollars.", SAID, None, true);
+    let older = wishes(&config, OLDER, SAID, None, true);
+    let newer = wishes(&config, NEWER, SAID + DAY, Some(&older), true);
+    damage(&config, &other);
+    assert_eq!(forget(&config, &newer), KeptResult::FORGOTTEN);
+    assert_eq!(restorable(&config), std::slice::from_ref(&older));
+    assert_eq!(restore(&config, &older), KeptResult::Restored);
+    let given: Vec<String> = listed(&config).into_iter().map(|kept| kept.id).collect();
+    assert_eq!(given, [older]);
+}
+
+/// A wish whose record can't be read to be written is named in the log.
+#[test]
+fn a_damaged_wish_isnt_renamed_and_the_log_says_so() {
+    let (config, _scratch) = install("stead-renamed-damaged");
+    let wish = wishes(&config, OLDER, SAID, None, true);
+    damage(&config, &wish);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let bare = wish.strip_prefix("user/").unwrap();
+    let id: MemoryId = bare.parse().unwrap();
+    let logged = crate::test_log::captured(|| {
+        assert!(!renamed(&store, &principal, &id, now(), |record| record));
+    });
+    assert!(logged.contains(bare) && logged.contains("couldn't be read"));
+}

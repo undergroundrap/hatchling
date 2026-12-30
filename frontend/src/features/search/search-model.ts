@@ -87,12 +87,14 @@ export function resultKey(item: SearchResult): string {
 /**
  * What the search looks through, by the name it's said by: whether
  * Hatchling's list of it was read on this connection, or `part` where nothing
- * says it was read whole; and whether any of it is here to be looked through.
+ * says it was read whole; whether any of it is here to be looked through; and
+ * whether some that's kept can't be read, so it isn't in the list (#1571).
  */
 export interface SearchedList {
     readonly name: string;
     readonly read: boolean | 'part';
     readonly some: boolean;
+    readonly damaged?: boolean;
 }
 /**
  * What the search says under its results: that some were left out; and which
@@ -107,11 +109,13 @@ export function searchedWords(lists: readonly SearchedList[], { found, more }: {
     const names = (which: (list: SearchedList) => boolean): string => named(lists.filter(which).map((list) => list.name));
     const missing = names((list) => !list.read && !list.some);
     const older = names((list) => !list.read && list.some);
+    const damaged = names((list) => list.damaged === true);
     const part = !found || missing || older ? names((list) => list.read === 'part') : '';
     return [
         ...(more ? ['Not every result is listed. Add a word to find the others.'] : []),
         ...(missing ? [`Not searched, as Hatchling hasn’t listed them: ${missing}.`] : []),
         ...(older ? [`Searched as last read, so newer ones may be missing: ${older}.`] : []),
+        ...(damaged ? [`Some of ${damaged} can’t be read, so it wasn’t searched.`] : []),
         ...(part ? [`Searched only as far as Hatchling has sent them: ${part}.`] : []),
     ].join(' ');
 }

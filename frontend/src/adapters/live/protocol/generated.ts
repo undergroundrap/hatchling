@@ -2861,6 +2861,12 @@ export type KeptResult = {
      */
     readonly next?: string | null;
     readonly result: 'listed';
+    /**
+     * How many kept there can't be read, with the first page (v50). None
+     * is in `kept`, measured on the map or in the document, or given to a
+     * run. One may be an older version of another, or a run's own note.
+     */
+    readonly unread?: number;
 } | {
     /**
      * How many others name the same things, and stay.
@@ -3581,6 +3587,11 @@ export type MemoryUsage = {
      * By where they came from, the most first.
      */
     readonly sources: readonly (UsageBySource)[];
+    /**
+     * How many more are kept that can't be read (v50): none of the numbers
+     * above counts them. One may be an older version of another.
+     */
+    readonly unread?: number;
 };
 /**
  * The fires one schedule missed while Hatchling was paused (WO-070),

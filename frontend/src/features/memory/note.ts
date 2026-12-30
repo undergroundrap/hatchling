@@ -223,6 +223,11 @@ function settled(tried: Asked | null, asked: Asked, text: string): Outcome | und
         ? { went: 'saved', id: made.id, said: 'It was saved the first time.' }
         : { went: 'moved', why: wasKept(made), next: CHANGE_IT, changing: made, isOwn: true };
 }
+/** What "is no longer kept" goes on with, for a memory the MEMORY file doesn't have: one that can't be read isn't in it either (#1571). The list is read again to know. */
+async function orUnread(port: MemoryDetailsPort): Promise<string> {
+    await port.opened();
+    return (port.unreadable?.() ?? 0) > 0 ? ' or can’t be read now' : '';
+}
 /**
  * Saves what's `asked` of the draft. Null when the owner closed the form before
  * anything was sent to be saved, as `isOpen` says.
@@ -253,7 +258,7 @@ async function save(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, aske
     if (changing !== null) {
         const now = inFile(file.text).find(({ id }) => id === changing.id);
         if (now === undefined)
-            return { went: 'moved', why: 'That memory is no longer kept, so nothing was changed.', next: 'Save again to add these words as a new note.', changing: null, isOwn: false };
+            return { went: 'moved', why: `That memory is no longer kept${await orUnread(port)}, so nothing was changed.`, next: 'Save again to add these words as a new note.', changing: null, isOwn: false };
         if (now.words !== changing.words || now.kind !== changing.kind)
             return { went: 'moved', why: `That memory changed meanwhile, so nothing was saved. It’s now “${opening(now.words)}”, under “${now.kind ?? 'Other'}”.`, next: 'Save again to put these words in its place.', changing: now, isOwn: false };
     }
@@ -539,8 +544,8 @@ export async function correctNote(ctx: AppContext, port: MemoryDetailsPort, id: 
     const draft = unsaved(ctx).find(({ changing }) => changing?.id === id) ?? null;
     const now = kept.find(each => each.id === id);
     if (now === undefined) {
-        ctx.toast(draft === null ? 'That memory is no longer kept.' : 'That memory is no longer kept. The words you were writing are: choose Add a note once it’s off this list.', true);
-        void port.opened();
+        const said = `That memory is no longer kept${await orUnread(port)}.`;
+        ctx.toast(draft === null ? said : `${said} The words you were writing are: choose Add a note once it’s off this list.`, true);
         return;
     }
     if (draft === null || draft.busy || draft.tried !== null) {

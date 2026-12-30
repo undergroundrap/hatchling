@@ -7017,6 +7017,12 @@
             "result": {
               "const": "listed",
               "type": "string"
+            },
+            "unread": {
+              "description": "How many kept there can't be read, with the first page (v50). None\nis in `kept`, measured on the map or in the document, or given to a\nrun. One may be an older version of another, or a run's own note.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -8463,6 +8469,12 @@
             "$ref": "#/$defs/UsageBySource"
           },
           "type": "array"
+        },
+        "unread": {
+          "description": "How many more are kept that can't be read (v50): none of the numbers\nabove counts them. One may be an older version of another.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

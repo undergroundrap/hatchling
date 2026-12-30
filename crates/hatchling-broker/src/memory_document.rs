@@ -58,7 +58,7 @@ pub fn reference(id: &str) -> String {
 #[must_use]
 pub fn document(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResult {
     match listed(store, principal, now) {
-        Ok(current) => {
+        Ok((current, _)) => {
             let (text, version) = render(&current);
             KeptResult::Document { text, version }
         }
@@ -602,14 +602,18 @@ fn save_checked(
         }
     };
     let now = now();
-    let current = match listed(&store, &principal, now) {
-        Ok(current) => current,
+    let (current, unread) = match listed(&store, &principal, now) {
+        Ok(read) => read,
         Err(result) => return result,
     };
     if self::version(&current) != version {
         return changed_since(&current);
     }
-    let planned = match parse(text).and_then(|bullets| plan(&bullets, &current)) {
+    let checked = parse(text).and_then(|bullets| {
+        names_none_of(&bullets, &unread)?;
+        plan(&bullets, &current)
+    });
+    let planned = match checked {
         Ok(planned) => planned,
         Err(refusal) => return not_saved(&refusal),
     };
@@ -631,8 +635,8 @@ fn save_checked(
     }
     // Read again just before writing: a change since the check is caught.
     match listed(&store, &principal, now) {
-        Ok(again) if self::version(&again) == version => {}
-        Ok(again) => return changed_since(&again),
+        Ok((again, _)) if self::version(&again) == version => {}
+        Ok((again, _)) => return changed_since(&again),
         Err(result) => return result,
     }
     let store = (&store, &principal);
@@ -690,8 +694,8 @@ fn made(
     if let Err((made, error)) = applied {
         tracing::error!(%error, "a change to the owner's memory file couldn't be made, nor those after it");
         let answer = match after {
-            Ok(after) if version(&after) == before => return KeptResult::Failed,
-            Ok(after) => changed_since(&after),
+            Ok((after, _)) if version(&after) == before => return KeptResult::Failed,
+            Ok((after, _)) => changed_since(&after),
             Err(result) => result,
         };
         crate::approval_board::board(config).tell_owner(if made == 0 {
@@ -703,7 +707,7 @@ fn made(
     }
     let (kept, changed, forgotten) = planned.counts();
     match after {
-        Ok(after) => {
+        Ok((after, _)) => {
             let (text, version) = render(&after);
             let room = crate::memory_keep::PAGE_BYTES
                 .saturating_sub(crate::memory_keep::sent_bytes(&text));
@@ -721,6 +725,21 @@ fn made(
         }
         Err(result) => result,
     }
+}
+
+/// Refuses a bullet that names one of `unread`, the memories that can't be
+/// read: [`plan`] would say that it isn't kept.
+fn names_none_of(bullets: &[Bullet], unread: &[String]) -> Result<(), NotSaved> {
+    let names = |bullet: &&Bullet| {
+        let named = bullet.reference.as_ref();
+        named.is_some_and(|named| unread.contains(named))
+    };
+    bullets.iter().find(names).map_or(Ok(()), |bullet| {
+        Err(NotSaved::of(
+            bullet.number,
+            "it names a memory Hatchling can't read, so it can't be changed: take this one out to save the rest, and that memory stays as it is",
+        ))
+    })
 }
 
 /// The save's answer when it isn't applied.
@@ -745,21 +764,24 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// The owner's memories, as the document lists them, or the answer when
-/// they can't be read.
+/// Each memory by the id it's listed as, as the document lists them.
+type ById = Vec<(String, MemoryItem)>;
+
+/// The owner's memories, as the document lists them, and the ids, as listed,
+/// of those that can't be read, which it doesn't: a save changes nothing of
+/// them. Or the answer when the store can't be read.
 fn listed(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     now: u64,
-) -> Result<Vec<(String, MemoryItem)>, KeptResult> {
+) -> Result<(ById, Vec<String>), KeptResult> {
     let recall = RECALL_TAG.parse::<Tag>().map_err(|_| KeptResult::Failed)?;
+    let listed_as = |id: &MemoryId| format!("user/{id}");
     store
-        .recall_by_tag(principal, &MemoryScope::User, &recall, now)
-        .map(|items| {
-            items
-                .into_iter()
-                .map(|item| (format!("user/{}", item.id), item))
-                .collect()
+        .recall_by_tag_with_unread(principal, &MemoryScope::User, &recall, now)
+        .map(|(items, unread)| {
+            let items = items.into_iter().map(|item| (listed_as(&item.id), item));
+            (items.collect(), unread.iter().map(listed_as).collect())
         })
         .map_err(|error| {
             tracing::error!(%error, "the owner's memory couldn't be read as a document");

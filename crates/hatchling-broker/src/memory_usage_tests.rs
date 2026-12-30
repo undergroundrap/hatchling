@@ -252,6 +252,30 @@ fn what_a_run_is_given_is_noted_and_ages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The map measures the memories that can be read. When the one that can't be
+/// was last given to a run is still known, for when it can be (#1571).
+#[test]
+fn a_damaged_memory_stops_no_map_and_its_use_stays_known() {
+    let (config, dir) = broker("beside-damaged");
+    let at = now();
+    let from = || KeptRecord::automatic(None, Some(String::from("local")), at);
+    let york = kept_as(&config, "They live in York.", from());
+    let cat = kept_as(&config, "They have a cat.", from());
+    recall(&config, None);
+    assert_eq!(measured(&config).unread, 0);
+    crate::memory_sealed::damage(config.memory.place(), &cat.parse().unwrap()).unwrap();
+    let map = measured(&config);
+    assert_eq!((map.items, map.never_recalled, map.shown), (1, 0, 1));
+    assert_eq!(map.unread, 1);
+    let sources: Vec<u32> = map.sources.iter().map(|source| source.items).collect();
+    assert_eq!(sources, [1]);
+    assert_eq!(map.document_items, 1);
+    let ids = BTreeSet::from([york, cat]);
+    let recalls = crate::memory_sealed::recalls_of(config.memory.place(), &ids).unwrap();
+    assert_eq!(recalls.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The map is the owner's alone, as all of `manage_memory` is, and is off
 /// where memory is.
 #[test]

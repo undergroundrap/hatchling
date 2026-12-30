@@ -50,13 +50,14 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined, filter = 'all' } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined, filter = 'all', unreadable = 0 } = {}) {
     const asked = [];
     const toasts = [];
     const ends = [], heard = [];
     const port = {
         mode: () => mode,
         listed: () => listed,
+        unreadable: () => unreadable,
         loop: () => loop,
         usage: () => usage,
         forgotten: () => forgotten, inChats: () => [],
@@ -93,6 +94,17 @@ test('read and empty, it says nothing is kept, in the mode the broker said', () 
     assert.match(ask, /Nothing kept yet\./);
     assert.match(ask, ASK_INTRO);
     assert.match(ask, /it asks to remember it, and you approve/);
+});
+test('some that can’t be read are said to be, beside the others, and never “nothing kept” (#1571)', () => {
+    const one = text(page({ memory: [ENTRY], unreadable: 1 }).root);
+    assert.match(one, /1 memory can’t be read, so it isn’t shown here or given to the agent\. It may be an older version of another\./);
+    assert.match(one, /Sam is vegetarian\./);
+    const usage = { kind: 'read', items: 0, size: '0 B', sources: [], scopes: [], health: 'What the map says.', file: 'The file.', unreadable: 2 };
+    const none = text(page({ unreadable: 2, usage }).root);
+    assert.match(none, /2 memories can’t be read, so they aren’t shown here or given to the agent\. Some may be older versions of others\./);
+    assert.match(none, /What the map says\./);
+    assert.doesNotMatch(none, /Nothing kept yet/);
+    assert.doesNotMatch(text(page({ memory: [ENTRY] }).root), /can’t be read/);
 });
 test('a mode not yet said is described as neither', () => {
     const said = text(page({ mode: 'unread' }).root);

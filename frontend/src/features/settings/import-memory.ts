@@ -6,7 +6,7 @@ import type { AppContext } from '../../app/context.js';
 import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { h, valueOf } from '../../components/dom.js';
 import { selectField, textareaField } from '../../components/ui.js';
-import { documentBullets, NOTHING_KEPT, sameWordsKey, trimmed } from '../../session/memory.js';
+import { documentBullets, NONE_READABLE, NOTHING_KEPT, sameWordsKey, trimmed } from '../../session/memory.js';
 import { revealedText } from '../approvals/fields.js';
 import { UNREAD } from '../library/memory-viewer.js';
 /** The most a MEMORY file saved to Hatchling holds, in bytes. */
@@ -119,7 +119,7 @@ export function importedMemories(text: string): FoundMemory[] {
             continue;
         if (/^[-*•+](?:\s|$)/u.test(words))
             open = { at, inner: at + 2, said: [line.trimStart().slice(1)] };
-        else if (words !== NOTHING_KEPT)
+        else if (words !== NOTHING_KEPT && words !== NONE_READABLE)
             keep(kind, words);
     }
     if (open !== null)

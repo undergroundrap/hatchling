@@ -1714,33 +1714,36 @@ pub fn said(place: Place<'_>, content: &str, keeping: &Keeping) -> String {
 }
 
 /// How many memories the broker kept automatically from `since` to `now`
-/// (Unix seconds), recalled or replaced since: one forgotten is gone.
+/// (Unix seconds), recalled or replaced since: one forgotten is gone. At the
+/// most: each that can't be read may be one of them, and counts as one, and a
+/// store that can't be read has the day's all.
 fn kept_automatically_since(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     since: u64,
     now: u64,
 ) -> usize {
-    [RECALL_TAG, SUPERSEDED_TAG]
-        .into_iter()
-        .filter_map(|tag| tag.parse::<Tag>().ok())
-        .map(|tag| {
-            store
-                .recall_by_tag(principal, &MemoryScope::User, &tag, now)
-                .map_or(MAX_AUTOMATIC_PER_DAY, |items| {
-                    items
-                        .iter()
-                        .filter(|item| {
-                            item.kept_automatically()
-                                && item
-                                    .record
-                                    .as_ref()
-                                    .is_some_and(|record| record.kept_at_secs > since)
-                        })
-                        .count()
-                })
-        })
-        .sum()
+    let counts = |item: &hatchling_memory::MemoryItem| {
+        item.kept_automatically()
+            && item
+                .record
+                .as_ref()
+                .is_some_and(|record| record.kept_at_secs > since)
+    };
+    let mut kept: usize = 0;
+    // Both reads leave the same ones unread: each is one memory.
+    let mut unread = std::collections::BTreeSet::new();
+    for tag in [RECALL_TAG, SUPERSEDED_TAG] {
+        let read = tag.parse::<Tag>().and_then(|tag| {
+            store.recall_by_tag_with_unread(principal, &MemoryScope::User, &tag, now)
+        });
+        let Ok((items, left_out)) = read else {
+            return MAX_AUTOMATIC_PER_DAY;
+        };
+        kept = kept.saturating_add(items.iter().filter(|item| counts(item)).count());
+        unread.extend(left_out.iter().map(ToString::to_string));
+    }
+    kept.saturating_add(unread.len())
 }
 
 /// Keeps `proposal` with `record`, filled in from it, at `now` (Unix
@@ -1954,7 +1957,8 @@ fn retire(
 ///
 /// # Errors
 ///
-/// When the store can't be read.
+/// When the store can't be read, or one of them can't: what it says, and what
+/// it had replaced in turn, isn't known then.
 pub(crate) fn history_of(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
@@ -1967,20 +1971,54 @@ pub(crate) fn history_of(
     ),
     hatchling_memory::Error,
 > {
-    let mut named = std::collections::BTreeSet::new();
+    let history = readable_history_of(store, principal, item, now)?;
+    if !history.unread.is_empty() {
+        return Err(hatchling_memory::Error::Corrupt);
+    }
+    Ok((history.named, history.retired))
+}
+
+/// A memory's history ([`history_of`]), as far as it can be read.
+#[derive(Debug, Default)]
+pub(crate) struct History {
+    /// The ids of all it names, those that can't be read among them.
+    pub(crate) named: std::collections::BTreeSet<String>,
+    /// The retired memories among them that can be read.
+    pub(crate) retired: Vec<hatchling_memory::MemoryItem>,
+    /// Those that can't be: what they named in turn isn't known.
+    pub(crate) unread: Vec<MemoryId>,
+}
+
+/// [`history_of`], without those that can't be read, which it names.
+///
+/// # Errors
+///
+/// When the store can't be read.
+pub(crate) fn readable_history_of(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    item: &hatchling_memory::MemoryItem,
+    now: u64,
+) -> Result<History, hatchling_memory::Error> {
+    let mut history = History::default();
     let mut next = std::collections::VecDeque::new();
-    let mut retired = Vec::new();
-    name_onward(item, &mut named, &mut next);
+    name_onward(item, &mut history.named, &mut next);
     while let Some(old) = next.pop_front() {
-        let older = store.recall(principal, &MemoryScope::User, &old, now)?;
+        let older = match store.recall(principal, &MemoryScope::User, &old, now) {
+            Err(hatchling_memory::Error::Corrupt) => {
+                history.unread.push(old);
+                continue;
+            }
+            read => read?,
+        };
         if let Some(older) =
             older.filter(|older| !older.tags.iter().any(|tag| tag.as_str() == RECALL_TAG))
         {
-            name_onward(&older, &mut named, &mut next);
-            retired.push(older);
+            name_onward(&older, &mut history.named, &mut next);
+            history.retired.push(older);
         }
     }
-    Ok((named, retired))
+    Ok(history)
 }
 
 /// What the owner's memory `listed`, by its id as their page lists it, says,
@@ -2044,6 +2082,15 @@ fn name_onward(
 /// run, so it's removed: forgetting for good leaves none of its words.
 /// One named by a kept memory, or by one that may still be restored, stays.
 ///
+/// While some memory can't be read, what it names isn't known, so one that
+/// nothing else names stays too, until all can be read. Not `of_forgotten`,
+/// what a memory the owner just forgot for good had replaced. A damaged one may
+/// name these too, as two corrections of one memory both do; but the owner
+/// asked for their words to be gone for good, and that counts for more than
+/// its note of what it replaced. No kept memory goes by it, nor what one that
+/// may still be restored names, as those are read here. A wish set aside for
+/// the damaged one goes only if what was forgotten had replaced it too.
+///
 /// The caller holds the forget lock
 /// ([`crate::memory_forget::forgetting`]), so no forget or restore lands
 /// while this reads; this holds [`CORRECTING`] after it, so no correction
@@ -2055,30 +2102,44 @@ fn name_onward(
 /// removed: nothing more is.
 pub(crate) fn let_go_of_retired(
     place: Place<'_>,
-    store: &MemoryStore,
-    principal: &MemoryPrincipal,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    of_forgotten: &[hatchling_memory::MemoryItem],
     now: u64,
 ) -> Result<Vec<hatchling_memory::MemoryItem>, hatchling_memory::Error> {
     let _correcting = correcting();
     let superseded = SUPERSEDED_TAG.parse::<Tag>()?;
-    let retired = store.recall_by_tag(principal, &MemoryScope::User, &superseded, now)?;
+    let user = MemoryScope::User;
+    // Those left unread here are again below, where they count.
+    let (retired, _) = store.recall_by_tag_with_unread(principal, &user, &superseded, now)?;
     if retired.is_empty() {
         return Ok(Vec::new());
     }
+    let mut all_read = true;
     let recall = RECALL_TAG.parse::<Tag>()?;
-    let mut named = std::collections::BTreeSet::new();
+    let mut naming = Vec::new();
     let project = MemoryScope::Project(format!("uid-{}", principal.peer_uid).parse()?);
     for scope in [MemoryScope::User, project] {
-        for kept in store.recall_by_tag(principal, &scope, &recall, now)? {
-            named.extend(history_of(store, principal, &kept, now)?.0);
-        }
+        let (kept, unread) = store.recall_by_tag_with_unread(principal, &scope, &recall, now)?;
+        all_read &= unread.is_empty();
+        naming.extend(kept);
     }
-    for forgotten in crate::memory_sealed::forgotten(place, now)? {
-        named.extend(history_of(store, principal, &forgotten.item, now)?.0);
+    let restorable = crate::memory_sealed::forgotten(place, now)?;
+    naming.extend(restorable.into_iter().map(|forgotten| forgotten.item));
+    let mut named = std::collections::BTreeSet::new();
+    for item in &naming {
+        let history = readable_history_of(store, principal, item, now)?;
+        // One damaged since it was read above.
+        all_read &= history.unread.is_empty();
+        named.extend(history.named);
     }
+    let is_theirs = |item: &MemoryId| of_forgotten.iter().any(|old| old.id == *item);
     let mut let_go = Vec::new();
     for item in retired {
         if named.contains(item.id.as_str()) {
+            continue;
+        }
+        if !all_read && !is_theirs(&item.id) {
+            tracing::warn!(memory_id = %item.id, "a retired memory stays: one that can't be read may name it");
             continue;
         }
         if store.remove_as_read(principal, &MemoryScope::User, &item)? == Rewrite::Done {
@@ -2092,11 +2153,11 @@ pub(crate) fn let_go_of_retired(
 /// [`let_go_of_retired`], logged when it fails: the memories it let go of.
 pub(crate) fn let_go_of_retired_logged(
     place: Place<'_>,
-    store: &MemoryStore,
-    principal: &MemoryPrincipal,
+    held: (&MemoryStore, &MemoryPrincipal),
+    of_forgotten: &[hatchling_memory::MemoryItem],
     now: u64,
 ) -> Vec<hatchling_memory::MemoryItem> {
-    let_go_of_retired(place, store, principal, now).unwrap_or_else(|error| {
+    let_go_of_retired(place, held, of_forgotten, now).unwrap_or_else(|error| {
         tracing::error!(%error, "retired memories nothing shows any more couldn't be let go");
         Vec::new()
     })
@@ -2353,10 +2414,11 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::RecentlyForgotten { .. }
         | KeptOp::Restore { .. } => KeptResult::Failed,
         KeptOp::List { after, .. } => match listed(&store, &principal, now) {
-            Ok(kept) => first_says_where(
+            Ok((kept, unread)) => first_says_what_else(
                 config,
                 page(named_here(config, kept), after.as_deref()),
                 after.as_deref(),
+                unread,
             ),
             Err(failed) => failed,
         },
@@ -2458,12 +2520,22 @@ fn named_here(config: &Config, mut kept: Vec<Kept>) -> Vec<Kept> {
     kept
 }
 
-/// `page`, with the side chats that keep some of their own when it's the
-/// first, after no mark, of what all chats share.
-fn first_says_where(config: &Config, mut page: KeptResult, after: Option<&str>) -> KeptResult {
-    if let KeptResult::Listed { in_chats, .. } = &mut page {
+/// `page`, when it's the first, after no mark, with what it doesn't list: how
+/// many can't be read, `unlisted`, and the side chats that keep some of their
+/// own, when it's of what all chats share.
+fn first_says_what_else(
+    config: &Config,
+    mut page: KeptResult,
+    after: Option<&str>,
+    unlisted: usize,
+) -> KeptResult {
+    if let KeptResult::Listed {
+        in_chats, unread, ..
+    } = &mut page
+    {
         if after.is_none() {
             *in_chats = keeping_their_own(config);
+            *unread = u32::try_from(unlisted).unwrap_or(u32::MAX);
         }
     }
     page
@@ -2488,7 +2560,8 @@ fn keeping_their_own(config: &Config) -> Vec<String> {
             return false;
         };
         open(&config).map_or(true, |(principal, store)| {
-            listed(&store, &principal, now).map_or(true, |kept| !kept.is_empty())
+            listed(&store, &principal, now)
+                .map_or(true, |(kept, unread)| !kept.is_empty() || unread > 0)
         })
     };
     chats.into_iter().filter(keeps).collect()
@@ -2570,7 +2643,7 @@ fn forget_for_good(
                 crate::memory_refused::refuse_logged(&owners, config.memory.place(), &old.content);
             }
             crate::memory_stead::let_go((store, principal), &stay);
-            let_go_of_retired_logged(config.memory.place(), store, principal, now);
+            let_go_of_retired_logged(place, (store, principal), &replaced, now);
             KeptResult::FORGOTTEN
         }
         Ok(false) => KeptResult::NotFound,
@@ -2848,7 +2921,8 @@ pub fn by_loop(run: &str) -> String {
 }
 
 /// Every item a run recalls, from the user and project scopes, the newest
-/// first: each by `<scope>/<id>`.
+/// first: each by `<scope>/<id>`. With them, how many kept there can't be read:
+/// the log names each.
 ///
 /// # Errors
 ///
@@ -2857,20 +2931,24 @@ pub(crate) fn listed(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     now: u64,
-) -> Result<Vec<Kept>, KeptResult> {
+) -> Result<(Vec<Kept>, usize), KeptResult> {
     let Ok(recall) = RECALL_TAG.parse::<Tag>() else {
         return Err(KeptResult::Failed);
     };
     let mut kept = Vec::new();
+    let mut unlisted: usize = 0;
     for name in ["user", "project"] {
         let Ok(scope) = crate::memory_ops::bind_scope(name, principal) else {
             return Err(KeptResult::Failed);
         };
-        match store.recall_by_tag(principal, &scope, &recall, now) {
-            Ok(items) => kept.extend(items.into_iter().map(|item| {
-                let id = format!("{name}/{}", item.id);
-                kept_of(store, principal, &scope, id, item, now)
-            })),
+        match store.recall_by_tag_with_unread(principal, &scope, &recall, now) {
+            Ok((items, unread)) => {
+                unlisted = unlisted.saturating_add(unread.len());
+                kept.extend(items.into_iter().map(|item| {
+                    let id = format!("{name}/{}", item.id);
+                    kept_of(store, principal, &scope, id, item, now)
+                }));
+            }
             Err(error) => {
                 tracing::error!(%error, "the owner's memory couldn't be read");
                 return Err(KeptResult::Failed);
@@ -2878,7 +2956,7 @@ pub(crate) fn listed(
         }
     }
     kept.sort_by(|a, b| b.kept_at.cmp(&a.kept_at).then_with(|| a.id.cmp(&b.id)));
-    Ok(kept)
+    Ok((kept, unlisted))
 }
 
 /// The most of the owner's memories one answer holds, in bytes as it's
@@ -2916,6 +2994,7 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
                     kept: page,
                     next,
                     in_chats: Vec::new(),
+                    unread: 0,
                 };
             }
         }
@@ -2925,6 +3004,7 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
         kept: page,
         next: None,
         in_chats: Vec::new(),
+        unread: 0,
     }
 }
 
@@ -4277,12 +4357,12 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let last = 100 + crate::memory_sealed::RESTORE_SECS - 1;
         let place = config.memory.place();
         assert!(
-            let_go_of_retired(place, &store, &principal, last)
+            let_go_of_retired(place, (&store, &principal), &[], last)
                 .unwrap()
                 .is_empty()
         );
         assert!(stored(&config, "kept-leeds"), "York may still be restored");
-        let let_go = let_go_of_retired(place, &store, &principal, last + 1).unwrap();
+        let let_go = let_go_of_retired(place, (&store, &principal), &[], last + 1).unwrap();
         assert_eq!(
             let_go
                 .iter()
@@ -4931,6 +5011,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                     kept: kept.clone(),
                     next: next.clone(),
                     in_chats: Vec::new(),
+                    unread: 0,
                 }) <= hatchling_core::MAX_FRAME_BYTES
             );
             seen.extend(kept);
@@ -4960,6 +5041,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 kept: few.clone(),
                 next: None,
                 in_chats: Vec::new(),
+                unread: 0,
             }
         );
         assert_eq!(
@@ -4968,6 +5050,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 kept: Vec::new(),
                 next: None,
                 in_chats: Vec::new(),
+                unread: 0,
             }
         );
         for mark in ["", "999", "x/user/m002", "-1/user/m002"] {
@@ -5173,3 +5256,7 @@ mod review_tests;
 #[cfg(test)]
 #[path = "memory_keep_asked_tests.rs"]
 mod asked_tests;
+
+#[cfg(test)]
+#[path = "memory_keep_damaged_tests.rs"]
+mod damaged_tests;

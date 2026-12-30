@@ -4,7 +4,8 @@
 // what a run is given: Hatchling does, by its own list.
 import type { AppContext } from '../../app/context.js';
 import type { Chat, CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/models.js';
-import type { ChatMemoryView, MemoryDetailsPort } from '../../session/memory.js';
+import { unreadableSaid } from '../../session/memory.js';
+import type { ChatMemoryView, ForgottenEntry, MemoryDetailsPort } from '../../session/memory.js';
 import { inWords, SHARED_CHATS, type ChatSharing, type SideChatsPort } from '../../session/side-chats.js';
 import { h } from '../../components/dom.js';
 import { forgetWaiting, unlessPressed } from '../../components/press.js';
@@ -107,14 +108,16 @@ function keptHere(ctx: AppContext, port: MemoryDetailsPort, isApart: boolean, ke
     };
     const row = (body: string, date: string, control: HTMLElement): HTMLElement => h('li', { class: 'chat-memory-entry' }, h('div', {}, h('p', {}, revealedValue(body)), h('span', { class: 'tiny muted' }, date)), control);
     const forget = (entry: MemoryEntry): HTMLElement => act('Forget', entry.body, go => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it here from your next message on, and your messages that say all of it are deleted for good, in every chat. This can’t be undone.', go, { label: 'Forget', danger: true }), () => ctx.run({ type: 'memory.delete', id: entry.id }, true, () => undefined));
-    const out: HTMLElement[] = [];
+    const forgottenHere = (forgotten: readonly ForgottenEntry[]): HTMLElement[] => forgotten.length === 0 ? [] : [h('h3', {}, 'Forgotten by the agent'), h('ul', { class: 'chat-memory-list' }, ...forgotten.map(entry => row(entry.body, entry.date, act('Restore', entry.body, go => go(), () => port.restore(entry.id)))))];
+    const unreadable = unreadableSaid(kept.unreadable);
+    const out: HTMLElement[] = unreadable === null ? [] : [h('p', { class: 'notice' }, unreadable)];
+    if (kept.entries.length === 0 && unreadable !== null)
+        return [...out, ...forgottenHere(kept.forgotten)];
     if (kept.entries.length === 0)
         out.push(h('p', { class: 'muted' }, isApart ? 'Nothing yet. Ask Hatchling to remember something, and it’s kept here.' : 'Nothing. What it remembers is kept for all your chats.'));
     else
         out.push(...(isApart ? [] : [h('p', { class: 'muted' }, 'Not used while this chat is shared.')]), h('ul', { class: 'chat-memory-list' }, ...kept.entries.map(entry => row(entry.body, entry.date, forget(entry)))));
-    if (kept.forgotten.length > 0)
-        out.push(h('h3', {}, 'Forgotten by the agent'), h('ul', { class: 'chat-memory-list' }, ...kept.forgotten.map(entry => row(entry.body, entry.date, act('Restore', entry.body, go => go(), () => port.restore(entry.id))))));
-    return out;
+    return [...out, ...forgottenHere(kept.forgotten)];
 }
 /** The chat's own page of it: the choice, what a change does, and what it keeps. It follows the list while it's open: another window may set it too. */
 export function chatMemory(ctx: AppContext, chat: DeepReadonly<Pick<Chat, 'id' | 'title'>>): void {
