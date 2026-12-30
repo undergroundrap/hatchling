@@ -3,7 +3,8 @@
 //! Once its start is done, the broker holds itself, with Landlock, to
 //! what it keeps and what it reads: its stores and state, its run
 //! directories and socket directory to read and write; the system's
-//! paths, its skills, its trust roots and the browser bundle to read;
+//! paths (and the file that lists the name servers, where it lies
+//! elsewhere), its skills, its trust roots and the browser bundle to read;
 //! nothing to run, since every program a cell needs is started by the
 //! spawner. Without root the broker runs as its owner: a compromised
 //! broker would otherwise read the whole of the owner's home. Root's
@@ -33,6 +34,20 @@ const SYSTEM_READ: [&str; 8] = [
     "/dev/urandom",
 ];
 
+/// Where the system says which name servers to ask.
+const RESOLVER: &str = "/etc/resolv.conf";
+
+/// The file `link` leads to, when it lies outside [`SYSTEM_READ`] (#1565).
+///
+/// On WSL [`RESOLVER`] is a link to a file under `/mnt/wsl`. A name can't be
+/// looked up without it, and what else lies there is other distros': that
+/// file alone is given.
+fn resolver_file(link: &Path) -> Option<PathBuf> {
+    let file = std::fs::canonicalize(link).ok()?;
+    let given = SYSTEM_READ.iter().any(|path| file.starts_with(path));
+    (file.is_file() && !given).then_some(file)
+}
+
 /// The paths the broker reads and writes: its stores and state (each
 /// made first, if absent: a rule needs a path), its run directories'
 /// temp directory, its socket directory, and `/dev/null`; and what tracing
@@ -49,16 +64,21 @@ fn writable(config: &Config, redaction: Option<&RedactionConfig>) -> Vec<PathBuf
     paths
 }
 
-/// The paths the broker only reads, besides the system's: its skills,
-/// their trust roots, the harnesses' project roots it copies a task's
-/// files from, and the browser bundle it snapshots, its fonts and its
-/// controller.
+/// The paths the broker only reads, besides the system's: the file
+/// `resolver` leads to, its skills, their trust roots, the harnesses'
+/// project roots it copies a task's files from, and the browser bundle it
+/// snapshots, its fonts and its controller.
 ///
 /// # Errors
 ///
 /// As [`Harnesses::parse`] and [`BrowserSettings::parse`].
-fn readable(config: &Config, get: impl Fn(&str) -> Option<String>) -> Result<Vec<PathBuf>, Error> {
+fn readable(
+    config: &Config,
+    resolver: &Path,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<PathBuf>, Error> {
     let mut paths: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
+    paths.extend(resolver_file(resolver));
     paths.extend(
         [&config.skills.skills_dir, &config.skills.trust_roots_file]
             .into_iter()
@@ -103,9 +123,20 @@ fn threads() -> Option<usize> {
 /// kernel refuses the confinement it has, or the process has more than
 /// one thread.
 pub fn confine_broker(config: &Config, redaction: Option<&RedactionConfig>) -> Result<bool, Error> {
+    confine_with(config, redaction, Path::new(RESOLVER))
+}
+
+/// [`confine_broker`], where `resolver` says which name servers to ask.
+fn confine_with(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    resolver: &Path,
+) -> Result<bool, Error> {
     let failed = |reason: String| Error::BrokerUser { reason };
     let writable = writable(config, redaction);
-    let readable = readable(config, |key| crate::cell::env_value(std::env::var(key)))?;
+    let readable = readable(config, resolver, |key| {
+        crate::cell::env_value(std::env::var(key))
+    })?;
     let Some(mut rules) = Confinement::new().map_err(|e| failed(e.to_string()))? else {
         tracing::warn!(
             "this kernel has no Landlock: the broker's file access is not confined, \
@@ -197,7 +228,7 @@ mod tests {
         );
         config.skills.skills_dir = PathBuf::from("/srv/h/skills");
         config.skills.trust_roots_file = PathBuf::from("/etc/hatchling/roots");
-        let read = readable(&config, |_| None).unwrap();
+        let read = readable(&config, Path::new(RESOLVER), |_| None).unwrap();
         for path in SYSTEM_READ
             .iter()
             .copied()
@@ -208,7 +239,7 @@ mod tests {
         assert!(!read.contains(&config.vault.root));
         config.skills.skills_dir = PathBuf::new();
         assert!(
-            !readable(&config, |_| None)
+            !readable(&config, Path::new(RESOLVER), |_| None)
                 .unwrap()
                 .contains(&PathBuf::new())
         );
@@ -223,9 +254,17 @@ mod tests {
         config.web.grants = dir.0.join("sites");
         config.web.records = dir.0.join("schedules.owner");
         let left = dir.0.join("sites.covered");
-        assert!(!readable(&config, |_| None).unwrap().contains(&left));
+        assert!(
+            !readable(&config, Path::new(RESOLVER), |_| None)
+                .unwrap()
+                .contains(&left)
+        );
         std::fs::write(&left, b"").unwrap();
-        assert!(readable(&config, |_| None).unwrap().contains(&left));
+        assert!(
+            readable(&config, Path::new(RESOLVER), |_| None)
+                .unwrap()
+                .contains(&left)
+        );
         std::fs::create_dir_all(dir.0.join("workspace")).unwrap();
         config.artifacts.workspace = Some(dir.0.join("workspace"));
         let vars = std::collections::HashMap::from([
@@ -239,7 +278,7 @@ mod tests {
                 format!("project={}", project.display()),
             ),
         ]);
-        let read = readable(&config, |key| vars.get(key).cloned()).unwrap();
+        let read = readable(&config, Path::new(RESOLVER), |key| vars.get(key).cloned()).unwrap();
         assert!(read.contains(&project), "the project root");
         // And what a run reads again: the harness's binary, its tools.
         let tool = dir.0.join("tool");
@@ -250,9 +289,92 @@ mod tests {
             String::from("local:localhost:8443"),
         );
         vars.insert("HATCHLING_HARNESS_TOOLS", tool.display().to_string());
-        let read = readable(&config, |key| vars.get(key).cloned()).unwrap();
+        let read = readable(&config, Path::new(RESOLVER), |key| vars.get(key).cloned()).unwrap();
         assert!(read.contains(&pinned), "the harness binary");
         assert!(read.contains(&tool), "its tool");
+    }
+
+    /// Where the system's resolver file is a link out of what the broker
+    /// reads, as on WSL, the file it leads to is read, and nothing beside
+    /// it: not the directory it lies in, nor what isn't a file. One that
+    /// leads into the system's paths adds nothing.
+    #[test]
+    fn the_file_a_resolver_link_leads_to_is_read_and_nothing_beside_it() {
+        let dir = crate::api_auth::tests::scratch("confine-resolver");
+        let shared = dir.0.canonicalize().unwrap().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let (file, beside) = (shared.join("resolv.conf"), shared.join("beside"));
+        std::fs::write(&file, b"nameserver 192.0.2.1\n").unwrap();
+        std::fs::write(&beside, b"b").unwrap();
+        let link = dir.0.join("resolv.conf");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let config = crate::api_auth::tests::owner_config(None);
+        let read = |link: &Path| readable(&config, link, |_| None).unwrap();
+        let usual = read(&dir.0.join("absent"));
+        let added: Vec<PathBuf> = read(&link)
+            .into_iter()
+            .filter(|path| !usual.contains(path))
+            .collect();
+        assert_eq!(added, [file]);
+        for (leads_to, why) in [
+            (shared.as_path(), "a directory"),
+            (Path::new("/proc/self/status"), "a system path"),
+            (Path::new("/dev/null"), "no file"),
+            (&*dir.0.join("gone"), "nothing there"),
+        ] {
+            let link = dir.0.join(why.replace(' ', "-"));
+            std::os::unix::fs::symlink(leads_to, &link).unwrap();
+            assert_eq!(read(&link), usual, "{why}");
+        }
+    }
+
+    /// Confined, the broker reads the name servers through a link out of
+    /// its paths, and not the file beside them. (In a child, and outside
+    /// the temp directory, which is always in reach.)
+    #[test]
+    fn a_confined_broker_reads_the_name_servers_through_a_link() {
+        use std::time::Duration;
+        let outside = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| !home.starts_with(std::env::temp_dir()) && home.is_dir());
+        let Some(outside) = outside else {
+            return;
+        };
+        if hatchling_sys::landlock::landlock_abi().is_none() {
+            return;
+        }
+        let home = outside.join(format!(".hatchling-confine-names-{}", std::process::id()));
+        let shared = home.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("resolv.conf"), b"n").unwrap();
+        std::fs::write(shared.join("beside"), b"b").unwrap();
+        let link = home.join("resolv.conf");
+        std::os::unix::fs::symlink(shared.join("resolv.conf"), &link).unwrap();
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.scheduler.root = home.join("state").join("schedules");
+        std::fs::create_dir_all(home.join("state")).unwrap();
+        let code = match fork().unwrap() {
+            ForkResult::Parent { child } => {
+                child_exit_code(child.wait_deadline(Duration::from_secs(10)).unwrap())
+            }
+            ForkResult::Child => {
+                if !matches!(confine_with(&config, None, &link), Ok(true)) {
+                    exit_child(1);
+                }
+                if std::fs::read(&link).is_err() {
+                    exit_child(2);
+                }
+                if std::fs::read(shared.join("beside")).is_ok() {
+                    exit_child(3);
+                }
+                exit_child(0);
+            }
+        };
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(
+            code, 0,
+            "1: not confined; 2: can't read them; 3: read beside them"
+        );
     }
 
     /// A path below a directory closed to this user is out of its reach;
