@@ -409,8 +409,9 @@ fn marked_of(
     let given: Vec<&MemoryId> = whole
         .chain(recalled.index.iter().map(|entry| &entry.id))
         .filter(|id| {
-            let mut from = recalled.from.iter();
-            its || from.any(|found| found.id == **id && reads.is_shared(&found.chat))
+            let from = recalled.from.iter();
+            let mut shared = from.filter(|found| reads.is_shared(&found.chat));
+            its || shared.any(|found| found.id == **id)
         })
         .collect();
     let rank = |id: &MemoryId| given.iter().position(|given| *given == id);

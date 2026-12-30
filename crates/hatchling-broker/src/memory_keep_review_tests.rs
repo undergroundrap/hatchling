@@ -1868,6 +1868,31 @@ fn a_correction_of_what_had_no_room_is_not_marked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// However much room is asked for, the words waiting are no more in all than
+/// two corrections at their longest: the third has its mark alone (WO-068).
+#[test]
+fn the_words_waiting_are_no_more_than_two_at_their_longest() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(70));
+    let corrected = [
+        ("Bath", "Bristol"),
+        ("Biscuit", "Pepper"),
+        ("tea", "coffee"),
+    ]
+    .map(|(old, name)| (format!("They like {old}."), long(name)));
+    let (config, dir, key, ids) = with_corrections_waiting("waiting-in-all", &corrected);
+    let all: usize = corrected.iter().map(|(_, words)| words.len()).sum();
+    assert!(all > crate::memory_ops::MAX_WAITING_WORDS);
+    let most = crate::memory_ops::MAX_INDEX_BYTES;
+    // Half of the index has room for all three: it isn't what stops them.
+    assert!(all + 500 < usize::try_from(most / 2).unwrap());
+    let found = looked_up_in(&config, &key, Some("like"), None, most);
+    let marked = worded(&found);
+    assert_eq!(marked.len(), ids.len(), "{found:?}");
+    let with_words = marked.iter().filter(|(_, words)| *words).count();
+    assert_eq!(with_words, 2, "{found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a search for `query` gives in the room the agent's has, or a read of
 /// the memory `id` in its own.
 fn looked_up(
