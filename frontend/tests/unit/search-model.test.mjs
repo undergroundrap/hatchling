@@ -66,5 +66,9 @@ test('what wasn’t looked through is said, and a list read in part is never sai
     assert.equal(said([chats], false), PART);
     assert.equal(said([chats, list('your goals', false)]), `Not searched, as Hatchling hasn’t listed them: your goals. ${PART}`);
     assert.equal(said([chats, list('your goals', false, true)]), `Searched as last read, so newer ones may be missing: your goals. ${PART}`);
+    const memory = { ...list('your memory', true, true), damaged: true };
+    const SOME = 'Some of your memory can’t be read, so it wasn’t searched.';
+    assert.equal(said([list('your goals', true), memory]), SOME, 'also beside what was found');
+    assert.equal(said([chats, memory], false), `${SOME} ${PART}`);
     assert.equal(said([], true, true), 'Not every result is listed. Add a word to find the others.');
 });

@@ -207,7 +207,7 @@ export function searchedLists(ctx: Pick<AppContext, 'agentFiles' | 'inbox' | 'go
         ...(agentFiles ? [{ name: 'files the agent gave you', read: read(agentFiles.current().kind, agentFiles.fresh()), some: agentFiles.current().kind === 'read' }] : []),
         ...(inbox ? [{ name: 'files you gave the agent', read: read(inbox.current().kind, inbox.fresh()), some: inbox.current().kind === 'read' }] : []),
         ...(goals && goals.listed() !== 'off' ? [{ name: 'your goals', read: read(goals.listed(), goals.fresh()), some: goals.listed() === 'read' || state.goals.length > 0 }] : []),
-        ...(memoryDetails && memoryDetails.listed() !== 'off' ? [{ name: 'your memory', read: read(memoryDetails.listed(), memoryDetails.fresh()), some: memoryDetails.listed() === 'read' || state.memory.length > 0 }] : []),
+        ...(memoryDetails && memoryDetails.listed() !== 'off' ? [{ name: 'your memory', read: read(memoryDetails.listed(), memoryDetails.fresh()), some: memoryDetails.listed() === 'read' || state.memory.length > 0, damaged: (memoryDetails.unreadable?.() ?? 0) > 0 }] : []),
     ];
 }
 /**

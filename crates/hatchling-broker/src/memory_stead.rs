@@ -109,8 +109,13 @@ fn renamed(
     with: impl Fn(KeptRecord) -> KeptRecord,
 ) -> bool {
     for _ in 0..TRIES {
-        let Ok(Some(item)) = store.recall(principal, &MemoryScope::User, id, now) else {
-            return false;
+        let item = match store.recall(principal, &MemoryScope::User, id, now) {
+            Ok(Some(item)) => item,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::error!(%error, memory_id = %id, "a wish's record couldn't be read to be written");
+                return false;
+            }
         };
         let Some(record) = item.record.clone() else {
             return false;
@@ -171,7 +176,7 @@ pub(crate) fn behind_kept(config: &Config, newer: &MemoryItem, now: u64) -> Opti
 
 /// The wishes set aside for `newer`, or for one it corrected or merged since,
 /// and for those in turn: the nearest first. What a correction or a merge
-/// retired isn't among them.
+/// retired isn't among them, nor is one that can't be read: the log names it.
 ///
 /// # Errors
 ///
@@ -182,7 +187,11 @@ pub(crate) fn all_behind(
     newer: &MemoryItem,
     now: u64,
 ) -> Result<Vec<MemoryItem>, hatchling_memory::Error> {
-    let (_, retired) = crate::memory_keep::history_of(store, principal, newer, now)?;
+    let history = crate::memory_keep::readable_history_of(store, principal, newer, now)?;
+    for unread in &history.unread {
+        tracing::warn!(memory_id = %unread, "a memory replaced by another can't be read: it can't be brought back, nor what it took the place of");
+    }
+    let retired = history.retired;
     // Only a wish that took another's place names it so.
     let named: BTreeSet<String> = std::iter::once(newer)
         .chain(&retired)
@@ -269,6 +278,11 @@ pub(crate) fn let_go(
 /// Brings back the wish `id`, set aside for another that's still kept: it's
 /// given to runs again and stays the owner's choice, and the other stays too.
 /// None when `id` isn't one. The caller holds the forget lock.
+///
+/// # Errors
+///
+/// When the store can't be read, or `id` is set aside for one that may be
+/// among those that can't be: it isn't said not to be one then.
 pub(crate) fn bring_back(
     (store, principal): (&MemoryStore, &MemoryPrincipal),
     id: &MemoryId,
@@ -283,12 +297,21 @@ pub(crate) fn bring_back(
             .and_then(|record| record.supersedes.as_ref());
         named == Some(id) && said(item).is_some()
     };
-    let kept = store.recall_by_tag(principal, &MemoryScope::User, &recall, now)?;
-    let Some(newer) = kept.into_iter().find(names) else {
+    let user = MemoryScope::User;
+    let (kept, unread) = store.recall_by_tag_with_unread(principal, &user, &recall, now)?;
+    let newer = kept.into_iter().find(names);
+    if newer.is_none() && unread.is_empty() {
+        return Ok(None);
+    }
+    let Some(older) = store.recall(principal, &user, id, now)? else {
         return Ok(None);
     };
-    let Some(older) = store.recall(principal, &MemoryScope::User, id, now)? else {
-        return Ok(None);
+    let Some(newer) = newer else {
+        return if is_set_aside(&older) {
+            Err(hatchling_memory::Error::Corrupt)
+        } else {
+            Ok(None)
+        };
     };
     // One that's given to runs already was cut short as it was brought back.
     if said(&older).is_none() || !(is_retired(&older) || is_recalled(&older)) {

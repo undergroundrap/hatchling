@@ -4,7 +4,7 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/models.js';
 import type { LoopLeftView, MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
-import { MEMORY_KINDS } from '../../session/memory.js';
+import { MEMORY_KINDS, unreadableSaid } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 import { waitingIn } from '../../session/review.js';
 import { connectionNote, listStanding } from '../connection/standing.js';
@@ -85,6 +85,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const listed = port?.listed() ?? 'unread';
     const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', { id: TITLE_ID, tabindex: -1 }, 'Memory'), port && listed !== 'off' ? button('Add a note', () => addNote(ctx, port), { icon: 'plus', variant: 'primary', id: ADD_ID }) : null), h('p', { class: 'page-intro muted' }, INTRO[mode]));
     const kept = ctx.state.memory.length > 0;
+    const unreadable = unreadableSaid(port?.unreadable?.() ?? 0);
     const lost = connectionNote(ctx, kept || listed === 'read');
     if (lost)
         page.append(lost);
@@ -100,9 +101,11 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const standing = port === undefined || listed === 'off' || lost ? null : listStanding(ctx, { name: 'memory', listed, shown: kept, kind: 'ideas', again: () => port.retry().then(() => port.listed() === 'read'), id: 'memory-retry', detail: kept ? 'This is what it last read.' : 'What’s kept isn’t shown until it can be read.' });
     if (standing)
         page.append(standing);
+    if (unreadable !== null)
+        page.append(h('p', { class: 'notice', role: 'status', 'data-motion': 'memory-unreadable' }, unreadable));
     if (listed === 'off')
         page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
-    else if (listed === 'read' && !kept)
+    else if (listed === 'read' && !kept && unreadable === null)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const filter = ctx.ui.keptFilter;
     const shown = ctx.state.memory.filter((entry) => isIn(port?.of(entry.id), filter));

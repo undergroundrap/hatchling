@@ -526,11 +526,44 @@ impl MemoryStore {
         tag: &Tag,
         now_secs: u64,
     ) -> Result<Vec<MemoryItem>, Error> {
+        match self.recall_by_tag_with_unread(principal, scope, tag, now_secs)? {
+            (items, unread) if unread.is_empty() => Ok(items),
+            (_, _) => Err(Error::Corrupt),
+        }
+    }
+
+    /// [`recall_by_tag`](Self::recall_by_tag), of what can be read, and the
+    /// ids of what can't: a damaged item takes none of the others with it. The
+    /// log names each, and it's tried again the next time.
+    ///
+    /// What an unread one is can't be told: it may carry `tag` or not, and be
+    /// past its time. Whoever decides something by what isn't among the items
+    /// has to ask whether any is unread first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the store fails to be read, and
+    /// [`Error::Corrupt`] when the list of its items is damaged: nothing says
+    /// then which it has.
+    pub fn recall_by_tag_with_unread(
+        &self,
+        principal: &MemoryPrincipal,
+        scope: &MemoryScope,
+        tag: &Tag,
+        now_secs: u64,
+    ) -> Result<(Vec<MemoryItem>, Vec<MemoryId>), Error> {
         let space = Self::space(principal, scope);
-        let mut items = Vec::new();
+        let (mut items, mut unread) = (Vec::new(), Vec::new());
         for id in self.backing.ids(&space)? {
-            let Some(item) = self.read_item(&space, &id)? else {
-                continue;
+            let item = match self.read_item(&space, &id) {
+                Ok(Some(item)) => item,
+                Ok(None) => continue,
+                Err(Error::Corrupt) => {
+                    tracing::error!(memory_id = %id, "a memory can't be read: it's left as it is");
+                    unread.push(id);
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             if is_expired(&item, now_secs) {
                 let _ = self.remove_expired(&space, &id, now_secs);
@@ -541,7 +574,7 @@ impl MemoryStore {
             }
         }
         items.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        Ok(items)
+        Ok((items, unread))
     }
 
     /// [`recall_by_tag`](Self::recall_by_tag) in each of `scopes`, of what can
@@ -1422,6 +1455,39 @@ mod tests {
             .unwrap();
         assert!(recalled.index.is_empty(), "{:?}", recalled.index);
         assert!(recalled.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One that can't be read is named beside those that can, and is given
+    /// again once it can be. Asked for all of them, there's an error (#1571).
+    #[test]
+    fn what_cant_be_read_is_named_beside_what_can() {
+        let (store, _, root) = counted("with-unread");
+        let p = principal(7, "sess-unread");
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let [a, b, c] = ["kept-a", "kept-b", "kept-c"].map(|raw| MemoryId::from_str(raw).unwrap());
+        let [recall, other] = ["recall", "other"].map(|raw| Tag::from_str(raw).unwrap());
+        for (id, tag) in [(&a, &recall), (&b, &recall), (&c, &other)] {
+            let from = KeptRecord::agent_words(None, None, None, 1);
+            let tags = std::slice::from_ref(tag);
+            store
+                .keep(&p, &MemoryScope::User, id, "x", tags, from)
+                .unwrap();
+        }
+        let read = || {
+            let read = store.recall_by_tag_with_unread(&p, &MemoryScope::User, &recall, 5);
+            let (items, unread) = read.unwrap();
+            let ids: Vec<MemoryId> = items.into_iter().map(|item| item.id).collect();
+            (ids, unread)
+        };
+        let all = || store.recall_by_tag(&p, &MemoryScope::User, &recall, 5);
+        let whole = store.backing.get(&space, &b).unwrap().unwrap();
+        store.backing.put(&space, &b, b"not an item").unwrap();
+        assert_eq!(read(), (vec![a.clone()], vec![b.clone()]));
+        assert!(matches!(all(), Err(Error::Corrupt)));
+        store.backing.put(&space, &b, &whole).unwrap();
+        assert_eq!(read(), (vec![a, b], Vec::new()));
+        assert_eq!(all().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3009,6 +3075,7 @@ mod tests {
             "keep",
             "recall",
             "recall_by_tag",
+            "recall_by_tag_with_unread",
             "recall_readable",
             "recall_budgeted",
             "recall_beside",

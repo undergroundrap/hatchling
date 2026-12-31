@@ -176,11 +176,21 @@ export const NOTHING_KEPT = 'Nothing kept yet.';
 /**
  * The document as the owner reads it and downloads it: without the
  * references that say which memory each bullet is (WO-059). Nothing kept,
- * it says so.
+ * it says so, but not while `unreadable` memories can't be read: they're kept.
  */
-export function readable(text: string): string {
+export function readable(text: string, unreadable = 0): string {
     const shown = text.replace(REFERENCE, '');
-    return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\n${NOTHING_KEPT}\n` : shown;
+    return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\n${unreadable > 0 ? NONE_READABLE : NOTHING_KEPT}\n` : shown;
+}
+/** What's said in place of "nothing kept" where nothing is shown, and some that's kept can't be read. */
+export const NONE_READABLE = 'There’s nothing to show here, but some of what’s kept can’t be read.';
+/** That `count` memories can't be read (#1571), wherever the others are shown. Null when all can be. An older version of another, or a run's own note, that no list shows is counted too. */
+export function unreadableSaid(count: number): string | null {
+    if (count === 0)
+        return null;
+    return count === 1
+        ? '1 memory can’t be read, so it isn’t shown here or given to the agent. It may be an older version of another.'
+        : `${count} memories can’t be read, so they aren’t shown here or given to the agent. Some may be older versions of others.`;
 }
 /** `text` as the broker trims it: Rust's `trim`, which takes every White_Space character and no other. */
 export function trimmed(text: string): string {
@@ -279,6 +289,8 @@ export type MemoryUsageView = {
     readonly health: string;
     /** The MEMORY file against its limits, in the page's words. */
     readonly file: string;
+    /** How many more are kept that can't be read (#1571). */
+    readonly unreadable: number;
 };
 /** A memory the agent forgot (WO-068), as the page shows it. */
 export interface ForgottenEntry {
@@ -302,6 +314,8 @@ export type ChatMemoryView = {
     readonly kind: 'read';
     readonly entries: readonly MemoryEntry[];
     readonly forgotten: readonly ForgottenEntry[];
+    /** How many more it keeps that can't be read (#1571). */
+    readonly unreadable: number;
 };
 export interface MemoryDetailsPort {
     /** The side chats that keep something of their own, by id: never what. */
@@ -318,6 +332,8 @@ export interface MemoryDetailsPort {
     setMode(automatic: boolean): Promise<CommandResult>;
     /** Whether what's kept was read. */
     listed(): MemoryListView;
+    /** How many memories the list last read leaves out because they can't be read (#1571): they're kept. */
+    unreadable?(): number;
     /** Why what was last asked was refused: none when it wasn't. */
     refused?(): ReadRefusal | null;
     /** Whether that list was read on this connection: not since it was lost, until it's read again. */

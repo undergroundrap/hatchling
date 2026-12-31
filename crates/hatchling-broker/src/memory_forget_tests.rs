@@ -499,6 +499,14 @@ fn a_chat_whose_own_cant_be_read_is_said_to_keep_some() {
     assert_eq!(keeps(), Vec::<String>::new());
     keep(&apart, &key, PARKING);
     assert_eq!(keeps(), std::slice::from_ref(&chat));
+    // One memory there, and it can't be read.
+    let parking = kept(&apart).pop().unwrap().id;
+    crate::memory_sealed::damage(apart.memory.place(), &parking).unwrap();
+    assert_eq!(keeps(), std::slice::from_ref(&chat));
+    let KeptResult::Listed { kept, unread, .. } = lists(Some(chat.clone())) else {
+        unreachable!("not listed")
+    };
+    assert_eq!((kept.len(), unread), (0, 1));
     for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
         let file = file.unwrap();
         let name = file.file_name().into_string().unwrap();

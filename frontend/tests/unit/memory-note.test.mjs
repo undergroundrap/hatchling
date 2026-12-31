@@ -87,13 +87,13 @@ const changes = { kept: 0, changed: 1 };
 const after = (words, { id = 'user/new', kind = 'About you', old = null } = {}) => withBullet(old === null ? KEPT : withoutBullet(KEPT, old), kind, words, id);
 const saved = (words, how) => ({ kind: 'saved', kept: 1, changed: 0, forgotten: 0, version: 'v2', text: after(words, how) });
 /** The Memory page's form, over a broker whose saves answer `answers`, in turn. */
-async function opened({ id = null, answers = [], document: file = { kind: 'read', text: KEPT, version: 'v1' }, listed = [], filter = 'all', connection = 'ready', details = {} } = {}) {
+async function opened({ id = null, answers = [], document: file = { kind: 'read', text: KEPT, version: 'v1' }, listed = [], filter = 'all', connection = 'ready', details = {}, unreadable = 0 } = {}) {
     byId.clear();
     modal = null;
     document.activeElement = null;
     const saves = [], toasts = [], reads = [], renders = [], listeners = new Set(), dialog = { closed: false, form: null };
     const delivery = { connection: { kind: connection }, reconnects: 0, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); }, reconnect: async () => { delivery.reconnects++; } };
-    const port = { file, readDocument: async () => { reads.push('file'); return port.file; }, saveDocument: async (...given) => { saves.push(given); return answers[saves.length - 1]; }, opened: async () => { reads.push('list'); }, listed: () => 'read', of: each => details[each] };
+    const port = { file, readDocument: async () => { reads.push('file'); return port.file; }, saveDocument: async (...given) => { saves.push(given); return answers[saves.length - 1]; }, opened: async () => { reads.push('list'); }, listed: () => 'read', unreadable: () => unreadable, of: each => details[each] };
     const ctx = {
         delivery,
         memoryDetails: port,
@@ -350,6 +350,9 @@ test('a change that would add, forget or change another is never sent, and neith
 test('Edit opens nothing it can’t read, or that’s gone, and says which', async () => {
     const gone = await opened({ id: 'user/m7' });
     assert.deepEqual([gone.form, gone.toasts, gone.reads], [null, [['That memory is no longer kept.', true]], ['file', 'list']]);
+    // It isn't in the file when it can't be read, either (#1571).
+    const unread = await opened({ id: 'user/m7', unreadable: 1 });
+    assert.deepEqual([unread.form, unread.toasts], [null, [['That memory is no longer kept or can’t be read now.', true]]]);
     const failed = await opened({ id: 'user/m1', document: { kind: 'failed' } });
     assert.deepEqual([failed.form, failed.toasts], [null, [['Hatchling couldn’t read your memory just now. Try again in a moment.', true]]]);
     const offline = await opened({ id: 'user/m1', connection: 'offline' });
@@ -520,6 +523,12 @@ test('forgotten elsewhere while it was open, its words become a new note, and on
     assert.deepEqual([made.dialog.title, made.said(), made.saves], ['Add a note', 'That memory is no longer kept, so nothing was changed. Save again to add these words as a new note.', []]);
     await made.give('Lives in Hull.');
     assert.ok(made.saves[0][0].endsWith('- Lives in Hull.\n'));
+});
+test('one that can’t be read any more isn’t said to be gone (#1571)', async () => {
+    const made = await opened({ id: 'user/m1', unreadable: 1 });
+    made.port.file = { kind: 'read', text: withoutBullet(KEPT, 'user/m1'), version: 'v2' };
+    await made.give('Lives in Hull.');
+    assert.deepEqual([made.said(), made.saves], ['That memory is no longer kept or can’t be read now, so nothing was changed. Save again to add these words as a new note.', []]);
 });
 test('while it saves, the words can’t be changed, and nor can the kind', async () => {
     const made = await opened({ answers: [would(), saved('Likes tea.')] });

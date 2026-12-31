@@ -4,7 +4,7 @@
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
 import type { ChatMemoryView, ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
-import { MEMORY_KINDS } from '../../session/memory.js';
+import { MEMORY_KINDS, NONE_READABLE } from '../../session/memory.js';
 import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
 import { siteShown } from '../../session/site.js';
@@ -249,9 +249,11 @@ export function shareOf(part: number, whole: number): string {
 }
 /** How much the agent can be shown, and what's unused, in one or two sentences. */
 export function healthOf(usage: MemoryUsage): string {
+    const unreadable = usage.unread ?? 0;
     if (usage.items === 0)
-        return 'Nothing is kept yet.';
-    const shown = `Hatchling can show the agent ${shareOf(usage.shown, usage.items)} of your memory at once.`;
+        return unreadable > 0 ? NONE_READABLE : 'Nothing is kept yet.';
+    const share = shareOf(usage.shown, usage.items);
+    const shown = unreadable > 0 ? `Of your memory that can be read, Hatchling can show the agent ${share} at once.` : `Hatchling can show the agent ${share} of your memory at once.`;
     const unused = [
         usage.never_recalled > 0 ? `${usage.never_recalled} ${usage.never_recalled === 1 ? 'memory has' : 'memories have'} never been used` : '',
         usage.idle > 0 ? `${usage.idle} ${usage.idle === 1 ? 'hasn’t' : 'haven’t'} been used in 90 days` : '',
@@ -279,6 +281,7 @@ export function usageOf(usage: MemoryUsage, now: number): MemoryUsageView {
         })),
         health: healthOf(usage),
         file: `Your MEMORY file is ${sizeOf(usage.document_bytes)} of ${sizeOf(usage.document_max_bytes)}, with ${usage.document_items} of ${usage.document_max_items} memories.`,
+        unreadable: usage.unread ?? 0,
     };
 }
 /** Where a memory came from, as the page says it. */
@@ -347,6 +350,8 @@ export class LiveMemory implements MemoryDetailsPort {
     #details = new Map<string, MemoryDetail>();
     /** The side chats that keep something of their own (WO-082). */
     #inChats: readonly string[] = [];
+    /** How many the list left out because they can't be read (#1571). */
+    #unreadable = 0;
     #mode: MemoryModeView = 'unread';
     #refused: ReadRefusal | null = null;
     #listed: MemoryListView = 'unread';
@@ -385,12 +390,15 @@ export class LiveMemory implements MemoryDetailsPort {
     inChats(): readonly string[] {
         return this.#inChats;
     }
+    unreadable(): number {
+        return this.#unreadable;
+    }
     async ofChat(chatId: string): Promise<ChatMemoryView> {
-        const { outcome, all } = await this.#pages(() => true, chatId);
+        const { outcome, all, unreadable } = await this.#pages(() => true, chatId);
         const forgotten = outcome?.result === 'listed' ? await this.#ask({ op: 'recently_forgotten', chat_id: chatId }) : outcome;
         if (forgotten?.result !== 'recently_forgotten')
             return { kind: forgotten?.result === 'off' ? 'off' : 'failed' };
-        return { kind: 'read', entries: all.map(entryOf), forgotten: forgotten.forgotten.map(forgottenOf) };
+        return { kind: 'read', entries: all.map(entryOf), forgotten: forgotten.forgotten.map(forgottenOf), unreadable };
     }
     of(id: string): MemoryDetail | undefined {
         return this.#details.get(id);
@@ -650,7 +658,7 @@ export class LiveMemory implements MemoryDetailsPort {
      */
     async refresh(): Promise<void> {
         const asked = ++this.#asked;
-        const { outcome, all, inChats } = await this.#pages(() => asked === this.#asked);
+        const { outcome, all, inChats, unreadable } = await this.#pages(() => asked === this.#asked);
         // A later read has begun: it says what's kept now.
         if (asked !== this.#asked)
             return;
@@ -662,6 +670,7 @@ export class LiveMemory implements MemoryDetailsPort {
             if (listed === 'off') {
                 this.#entries = [];
                 this.#inChats = [];
+                this.#unreadable = 0;
                 this.#details = new Map();
                 this.#newest = null;
             }
@@ -672,6 +681,7 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#fresh = true;
         this.#entries = all.map(entryOf);
         this.#inChats = inChats;
+        this.#unreadable = unreadable;
         this.#details = new Map(all.map(kept => [kept.id, detailOf(kept)]));
         this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
         this.#changed();
@@ -681,19 +691,22 @@ export class LiveMemory implements MemoryDetailsPort {
         readonly outcome: KeptResult | undefined;
         readonly all: readonly Kept[];
         readonly inChats: readonly string[];
+        readonly unreadable: number;
     }> {
         const all: Kept[] = [];
         const inChats: string[] = [];
+        let unreadable = 0;
         const of = chatId === undefined ? {} : { chat_id: chatId };
         let outcome = await this.#ask({ op: 'list', ...of });
         while (outcome?.result === 'listed') {
             all.push(...outcome.kept);
             inChats.push(...outcome.in_chats ?? []);
+            unreadable += outcome.unread ?? 0;
             if (!isWanted() || outcome.next === undefined || outcome.next === null || outcome.kept.length === 0)
                 break;
             outcome = await this.#ask({ op: 'list', after: outcome.next, ...of });
         }
-        return { outcome, all, inChats };
+        return { outcome, all, inChats, unreadable };
     }
     async forget(id: string): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'forget', id });

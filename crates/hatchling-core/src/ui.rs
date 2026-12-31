@@ -237,7 +237,10 @@ pub use surfaces::{
 /// `is_picked`, `no_such_pick` and `not_separate`, and a run summary's
 /// `looked_in`. The memory loop's report says when its last try came to
 /// nothing, and why, `failed` (#1539).
-pub const UI_SCHEMA_VERSION: u16 = 50;
+///
+/// 51: how many memories can't be read, `unread`, with those `listed` and in the
+/// memory map's `usage` (#1571).
+pub const UI_SCHEMA_VERSION: u16 = 51;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -2495,6 +2498,10 @@ pub struct MemoryUsage {
     pub document_items: u32,
     /// The most the memory file may list.
     pub document_max_items: u32,
+    /// How many more are kept that can't be read (v51): none of the numbers
+    /// above counts them. One may be an older version of another.
+    #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+    pub unread: u32,
 }
 
 /// The memories that came from one source.
@@ -2899,6 +2906,11 @@ pub enum KeptResult {
         /// page of what all chats share (v50, WO-082): never what they keep.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         in_chats: Vec<String>,
+        /// How many kept there can't be read, with the first page (v51). None
+        /// is in `kept`, measured on the map or in the document, or given to a
+        /// run. One may be an older version of another, or a run's own note.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        unread: u32,
     },
     /// It was forgotten, and with it, for good, what the owner had written
     /// in their chats that says it (v50, WO-081).
@@ -4507,7 +4519,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 50);
+        assert_eq!(UI_SCHEMA_VERSION, 51);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -4863,7 +4875,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 50);
+        assert_eq!(UI_SCHEMA_VERSION, 51);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -7893,9 +7905,10 @@ mod tests {
                     kept: Vec::new(),
                     next: Some(s("10/user/kept-1")),
                     in_chats: vec![s("chat-1")],
+                    unread: 2,
                 },
             },
-            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1", "in_chats": ["chat-1"]}}),
+            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1", "in_chats": ["chat-1"], "unread": 2}}),
         );
         pinned(
             &UiActionResult::Refused {
@@ -7903,6 +7916,32 @@ mod tests {
             },
             &json!({"result": "refused", "reason": "too_big"}),
         );
+    }
+
+    /// v51 (#1571): how many can't be read, left out when none is.
+    #[test]
+    fn the_memory_map_says_how_many_cant_be_read() {
+        let measured = |unread| MemoryUsage {
+            items: 1,
+            bytes: 2,
+            sources: Vec::new(),
+            scopes: Vec::new(),
+            shown: 1,
+            shown_whole: 1,
+            never_recalled: 0,
+            idle: 0,
+            document_bytes: 3,
+            document_max_bytes: 4,
+            document_items: 1,
+            document_max_items: 5,
+            unread,
+        };
+        let mut told = json!({"items": 1, "bytes": 2, "sources": [], "scopes": [], "shown": 1,
+            "shown_whole": 1, "never_recalled": 0, "idle": 0, "document_bytes": 3,
+            "document_max_bytes": 4, "document_items": 1, "document_max_items": 5});
+        pinned(&measured(0), &told);
+        told.as_object_mut().unwrap().insert(s("unread"), json!(2));
+        pinned(&measured(2), &told);
     }
 
     #[test]
@@ -7966,6 +8005,7 @@ mod tests {
                     kept: vec![old, recorded],
                     next: None,
                     in_chats: Vec::new(),
+                    unread: 0,
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "listed", "kept": [

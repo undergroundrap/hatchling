@@ -718,6 +718,25 @@ test('what a side chat keeps for itself is read whole, and which chats keep some
     await live.refresh();
     assert.deepEqual(live.inChats(), [], 'memory is off: none');
 });
+test('how many can’t be read is said with the list they’re left out of, and with a side chat’s own (#1571)', async () => {
+    const { live } = surface([
+        memory({ result: 'listed', kept: [kept('user/a', 'A')], unread: 2, next: '10/user/a' }), listed(kept('user/b', 'B')),
+        memory({ result: 'listed', kept: [], unread: 1 }), forgot(),
+        listed(kept('user/a', 'A')), memory({ result: 'listed', kept: [], unread: 3 }), memory({ result: 'failed' }), memory({ result: 'off' }),
+    ]);
+    assert.equal(live.unreadable(), 0);
+    await live.refresh();
+    assert.deepEqual([live.entries().map(({ id }) => id), live.unreadable()], [['user/a', 'user/b'], 2]);
+    const own = await live.ofChat('chat-1');
+    assert.deepEqual([own.entries, own.unreadable, live.unreadable()], [[], 1, 2], 'a chat’s own isn’t counted with the rest');
+    await live.refresh();
+    assert.equal(live.unreadable(), 0, 'all can be read again');
+    await live.refresh();
+    await live.refresh();
+    assert.deepEqual([live.listed(), live.unreadable()], ['failed', 3], 'as it was last read');
+    await live.refresh();
+    assert.deepEqual([live.listed(), live.unreadable()], ['off', 0]);
+});
 test('setting the mode says what it is now, or why it is not set', async () => {
     const { client, live } = surface([listed(), moded('ask'), looped(), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
     client.set('ready');
@@ -931,6 +950,9 @@ test('the map\'s words: sources, sizes, ages and shares', () => {
     assert.deepEqual([agoOf(undefined, AT), agoOf(AT + 50, AT), agoOf(AT - 59 * 86400, AT), agoOf(AT - 60 * 86400, AT)], ['never', 'today', '59 days ago', 'Sep 4, 2026']);
     assert.deepEqual([shareOf(5, 0), shareOf(9, 9), shareOf(3, 4), shareOf(2, 3), shareOf(1, 2), shareOf(1, 4), shareOf(1, 5), shareOf(1, 1000), shareOf(7, 100)], ['all', 'all', 'about three quarters', 'about two thirds', 'about half', 'about a quarter', 'about a fifth', 'less than one in a hundred', 'about 7 in a hundred']);
     assert.equal(healthOf(measured({ items: 4, shown: 4 })), 'Hatchling can show the agent all of your memory at once.');
+    assert.equal(healthOf(measured({ items: 4, shown: 4, unread: 1 })), 'Of your memory that can be read, Hatchling can show the agent all at once.');
+    assert.equal(healthOf(measured({ unread: 1 })), 'There’s nothing to show here, but some of what’s kept can’t be read.');
+    assert.deepEqual([usageOf(measured(), AT).unreadable, usageOf(measured({ unread: 2 }), AT).unreadable], [0, 2]);
     assert.equal(healthOf(measured({ items: 4, shown: 2, never_recalled: 1, idle: 2 })), 'Hatchling can show the agent about half of your memory at once. 1 memory has never been used, and 2 haven’t been used in 90 days.');
     assert.equal(healthOf(measured({ items: 4, shown: 1, idle: 3 })), 'Hatchling can show the agent about a quarter of your memory at once. 3 haven’t been used in 90 days.');
 });

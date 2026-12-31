@@ -71,7 +71,7 @@ function install(overrides = {}) {
             agentFiles: { current: () => ({ kind: 'read', standing: STANDING }) },
             inbox: { waiting: () => keeps.waiting ?? [], waitingUnread: () => 0, waitingFailed: () => false, held: () => undefined, current: () => ({ kind: 'read', files: keeps.files }), opened: () => { asked.push('inbox'); return Promise.resolve(); } },
             memoryDetails: {
-                listed: () => keeps.listed, usage: () => keeps.usage ?? { kind: 'read', items: keeps.items, size: '3.4 KB' },
+                listed: () => keeps.listed, usage: () => keeps.usage ?? { kind: 'read', items: keeps.items, size: '3.4 KB', unreadable: keeps.unreadable ?? 0 },
                 forgotten: () => ({ kind: 'read', entries: keeps.forgotten }),
                 measure: () => { asked.push('memory'); return Promise.resolve(); },
             },
@@ -169,6 +169,11 @@ test('what wasn’t read has no number, and what this install doesn’t keep has
     assert.equal(byId(less, 'data-import').hidden, true, 'nothing keeps an imported memory');
     const none = install({ items: 0, files: [], usage: undefined });
     assert.ok(text(row(liveDataControls(none.ctx, none.nested), 'Memory')).includes('No memories.'));
+    const damaged = install({ items: 0, unreadable: 1 });
+    const said = text(row(liveDataControls(damaged.ctx, damaged.nested), 'Memory'));
+    assert.ok(said.includes('1 memory can’t be read') && !said.includes('No memories.'), said);
+    const beside = install({ unreadable: 1 });
+    assert.match(text(row(liveDataControls(beside.ctx, beside.nested), 'Memory')), /12 memories, 3\.4 KB\..*1 memory can’t be read/su);
     const unread = install({ usage: { kind: 'unread' } });
     assert.ok(text(row(liveDataControls(unread.ctx, unread.nested), 'Memory')).includes('Measuring your memory…'));
 });
