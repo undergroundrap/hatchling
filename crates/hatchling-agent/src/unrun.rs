@@ -13,6 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::unbuilt::Unbuilt;
 use hatchling_core::unrun;
+use hatchling_core::{RoomResult, RoomText};
 
 use crate::flaky::Flaky;
 use crate::quick::Quick;
@@ -75,6 +76,23 @@ impl Code {
 struct Left {
     unrun: unrun::Unrun,
     untried: Vec<String>,
+    /// The jobs that try breaks now, each with those of the tests it began with
+    /// that weren't changed since.
+    trying: Vec<(String, Vec<String>)>,
+}
+
+/// Whether `try_breaks` says, in its last line, that a break was caught.
+pub(crate) fn caught_any(stdout: &RoomText) -> bool {
+    let end = if stdout.tail.is_empty() {
+        &stdout.head
+    } else {
+        &stdout.tail
+    };
+    let last = end.trim_end().lines().next_back().unwrap_or_default();
+    let caught = last
+        .split_once(" of ")
+        .filter(|(_, more)| more.contains(" caught"));
+    caught.is_some_and(|(caught, _)| caught.parse::<u32>().is_ok_and(|caught| caught > 0))
 }
 
 /// The first of `files`, by name, and how many more there are.
@@ -104,6 +122,7 @@ impl Unrun {
             left: Mutex::new(Left {
                 unrun: unrun::Unrun::new(),
                 untried: Vec::new(),
+                trying: Vec::new(),
             }),
             code: Mutex::new(Code {
                 changed: Unbuilt::new(),
@@ -129,6 +148,10 @@ impl Unrun {
         self.code().changed.changed(path);
         let mut left = self.lock();
         left.unrun.changed(path);
+        // A try that began before says nothing of it as it is now.
+        for (_, tests) in &mut left.trying {
+            tests.retain(|one| one != path);
+        }
         let tests = is_test(path);
         if tests
             && left.untried.len() < unrun::MAX_SCRIPTS
@@ -138,9 +161,40 @@ impl Unrun {
         }
     }
 
-    /// Notes that breaks of the code were tried on the tests.
-    pub fn tried(&self) {
-        self.lock().untried.clear();
+    /// Notes that `job` tries breaks of the code on the tests changed so far.
+    /// They count as tried once it has ended and one was caught.
+    pub fn trying(&self, job: &str) {
+        let mut left = self.lock();
+        let tests = left.untried.clone();
+        left.trying.push((job.to_owned(), tests));
+    }
+
+    /// Notes how a job that tried breaks ended, when `result` says so: with
+    /// none caught, nothing shows yet that the tests can fail.
+    pub fn saw(&self, result: &RoomResult) {
+        let mut left = self.lock();
+        if let RoomResult::Lost { .. } = result {
+            // The Room ended, and every job in it.
+            left.trying.clear();
+            return;
+        }
+        let (job, shown) = if let RoomResult::Ended {
+            job, exit, stdout, ..
+        } = result
+        {
+            (job, *exit == Some(0) && caught_any(stdout))
+        } else if let RoomResult::Unknown { job } = result {
+            (job, false)
+        } else {
+            return;
+        };
+        let Some(at) = left.trying.iter().position(|(one, _)| one == job) else {
+            return;
+        };
+        let (_, tests) = left.trying.remove(at);
+        if shown {
+            left.untried.retain(|path| !tests.contains(path));
+        }
     }
 
     /// Notes that the program `argv` was started.
@@ -153,7 +207,22 @@ impl Unrun {
     /// What is left, in words for the model, each file once until it is
     /// changed again; `None` when nothing is.
     fn left_undone(&self) -> Option<String> {
-        let left = std::mem::take(&mut *self.lock());
+        let left = {
+            let mut left = self.lock();
+            // What is being tried isn't left undone, and isn't forgotten.
+            let going = std::mem::take(&mut left.trying);
+            let (trying, untried) = std::mem::take(&mut left.untried)
+                .into_iter()
+                .partition(|path| going.iter().any(|(_, tests)| tests.contains(path)));
+            let gone = Left {
+                unrun: std::mem::take(&mut left.unrun),
+                untried,
+                trying: Vec::new(),
+            };
+            left.trying = going;
+            left.untried = trying;
+            gone
+        };
         let unrun = named(left.unrun.files(), left.unrun.more()).map(|files| format!(
             "You changed {files}, and have run nothing since that could have used it. Looking at a file, as with cat or git diff, doesn't run it, and what you ran before ran without the change. Run it, or the tests that use it, and read what comes out. If something is wrong, fix it and run it again. If it can't be run here, or the owner asked you not to run it, say in your answer that it wasn't run."
         ));
@@ -303,6 +372,117 @@ mod tests {
         assert!(both.code_note().is_none(), "and none is told again");
     }
 
+    /// What `try_breaks` ends with.
+    fn ended(job: &str, exit: u8, said: &str) -> RoomResult {
+        RoomResult::Ended {
+            job: job.to_owned(),
+            exit: Some(exit),
+            signal: None,
+            stopped: None,
+            ran_ms: 9,
+            stdout: RoomText {
+                head: said.to_owned(),
+                ..RoomText::default()
+            },
+            stderr: RoomText::default(),
+        }
+    }
+
+    /// Breaks that were all missed, that tried nothing, or whose job was lost
+    /// show nothing of the tests, so these are told of still. While they are
+    /// being tried nothing is said.
+    #[test]
+    fn tests_that_caught_no_break_are_told() {
+        let lost = RoomResult::Lost {
+            job: String::from("j-1"),
+            why: String::from("it ended"),
+        };
+        let unknown = RoomResult::Unknown {
+            job: String::from("j-1"),
+        };
+        let far = {
+            let mut far = ended("j-1", 0, "1 of 9 caught, by the tests' own words");
+            if let RoomResult::Ended { stdout, .. } = &mut far {
+                stdout.tail = String::from("x\n0 of 9 caught, 9 not caught\n");
+            }
+            far
+        };
+        for (how, told) in [
+            (
+                ended("j-1", 0, "said\n0 of 2 caught, 2 not caught, 0 \n"),
+                true,
+            ),
+            (
+                ended("j-1", 0, "0 of 2 said\n1 of 2 caught, 1 not caught"),
+                false,
+            ),
+            (ended("j-1", 0, "10 of 10 caught, 0 not caught"), false),
+            (ended("j-1", 2, "2 of 2 caught"), true),
+            (ended("j-1", 0, ""), true),
+            (ended("j-1", 0, "1 of 2 lines"), true),
+            (far, true),
+            (lost, true),
+            (unknown, true),
+        ] {
+            let unrun = Unrun::new();
+            unrun.changed("test_a.py");
+            unrun.changed("test_gone.py");
+            unrun.started(&[String::from("python3")]);
+            unrun.trying("j-1");
+            assert_eq!(unrun.told(), None, "it's being tried");
+            // One changed since isn't among them, and one twice is told once.
+            unrun.changed("test_b.py");
+            unrun.started(&["rm", "test_gone.py"].map(String::from));
+            unrun.saw(&how);
+            let said = unrun.told().unwrap();
+            assert_eq!(said.contains("test_a.py"), told, "{how:?}: {said}");
+            assert!(said.contains("test_b.py"), "{said}");
+            assert!(!said.contains("test_gone.py"), "{said}");
+            unrun.saw(&how);
+            assert_eq!(unrun.told(), None, "it's told once");
+        }
+    }
+
+    /// Two tries at once: one that caught a break is enough, whichever ends
+    /// first. A test changed since a try began isn't shown by it, and when the
+    /// Room ends every try has.
+    #[test]
+    fn each_try_shows_the_tests_it_began_with() {
+        let good = |job: &str| ended(job, 0, "1 of 1 caught, 0 not caught");
+        let none = |job: &str| ended(job, 0, "0 of 1 caught, 1 not caught");
+        for (first, second, told) in [
+            (good("j-1"), none("j-2"), false),
+            (none("j-2"), good("j-1"), false),
+            (none("j-1"), none("j-2"), true),
+        ] {
+            let unrun = Unrun::new();
+            unrun.changed("test_a.py");
+            unrun.started(&[String::from("python3")]);
+            unrun.trying("j-1");
+            unrun.trying("j-2");
+            unrun.saw(&first);
+            unrun.saw(&second);
+            assert_eq!(unrun.told().is_some(), told, "{first:?} {second:?}");
+        }
+        let unrun = Unrun::new();
+        unrun.changed("test_a.py");
+        unrun.changed("test_b.py");
+        unrun.trying("j-1");
+        unrun.changed("test_a.py");
+        unrun.saw(&good("j-9"));
+        assert_eq!(unrun.lock().trying.len(), 1, "it's another's");
+        unrun.saw(&good("j-1"));
+        assert_eq!(unrun.lock().untried, ["test_a.py"]);
+        unrun.started(&[String::from("python3")]);
+        unrun.trying("j-2");
+        assert_eq!(unrun.told(), None, "it's being tried");
+        unrun.saw(&RoomResult::Lost {
+            job: String::from("j-7"),
+            why: String::from("it ended"),
+        });
+        assert!(unrun.told().unwrap().contains("test_a.py"));
+    }
+
     /// Tests that were written are told of until breaks are tried on them,
     /// whether they were run or not.
     #[test]
@@ -324,7 +504,8 @@ mod tests {
         );
         unrun.changed("a.spec.js");
         unrun.started(&[String::from("node")]);
-        unrun.tried();
+        unrun.trying("j-1");
+        unrun.saw(&ended("j-1", 0, "2 of 3 caught, 1 not caught"));
         assert_eq!(unrun.told(), None);
         // One that's gone needs no try, and what only helps tests is none.
         unrun.changed("tests/conftest.py");
