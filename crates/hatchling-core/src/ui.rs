@@ -2623,7 +2623,8 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
     /// The words of the memories the memory loop merged into it, as
-    /// duplicates (v21): they're retired, so they aren't listed.
+    /// duplicates (v21), and of those it corrects beside the one it
+    /// `replaces` (#1569): they're retired, so they aren't listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<String>,
     /// The words of what those it replaced or merged had replaced or merged

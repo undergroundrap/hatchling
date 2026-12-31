@@ -113,7 +113,8 @@ pub struct KeptRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<MemoryId>,
     /// The items the memory loop retired into this one as its duplicates
-    /// (WO-058), in the order it merged them.
+    /// (WO-058), and those it corrects beside `supersedes` (#1569), in the
+    /// order they were retired.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<MemoryId>,
     /// Why the memory loop asked the owner whether it's still so (WO-058,

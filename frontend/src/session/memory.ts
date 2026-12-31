@@ -43,7 +43,7 @@ export interface MemoryDetail {
     readonly automatic: boolean;
     /** Whether the memory loop kept it or changed it (WO-058). */
     readonly byLoop: boolean;
-    /** The words of the duplicates the memory loop merged into it. */
+    /** The words of the duplicates the memory loop merged into it, and of those it corrects beside the one in `replaces` (#1569). */
     readonly merged: readonly string[];
     /**
      * The words of what those it replaced or merged had replaced or merged

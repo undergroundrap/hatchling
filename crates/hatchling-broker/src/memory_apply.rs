@@ -975,7 +975,7 @@ impl Writer<'_> {
                 },
             ) => did,
             // Kept, but what it corrects had changed or gone meanwhile, or
-            // the memory that says it names another (#1146).
+            // the memory that says it can't name it (#1146).
             Ok(
                 Keeping::Replaced {
                     retired: Retired::No | Retired::Failed,

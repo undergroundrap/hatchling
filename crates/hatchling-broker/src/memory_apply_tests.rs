@@ -515,7 +515,7 @@ fn a_loops_correction_retires_only_what_it_checked() {
     assert_eq!(became(&already), Some(Retired::No));
     assert_eq!(
         crate::memory_keep::said(config.memory.place(), "They moved to York.", &already),
-        "Already remembered: “They moved to York.” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
+        "Already remembered: “They moved to York.” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory was kept before Hatchling noted what replaces what. If it's still on your Memory page and out of date, forget it there."
     );
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
     let as_read_now = held(&config, &bath);
@@ -1362,8 +1362,8 @@ const fn became(keeping: &Keeping) -> Option<Retired> {
 }
 
 /// #1146: a correction whose words another memory says already retires
-/// what it corrects only once that memory names it. One that names another
-/// already retires nothing, so nothing is left hidden; one that can't be
+/// what it corrects only once that memory names it, so nothing is left
+/// hidden, also beside another it names already (#1569); one that can't be
 /// retired takes back the naming it made, and only that one.
 #[test]
 fn a_correction_already_kept_retires_only_what_its_memory_names() {
@@ -1397,7 +1397,7 @@ fn a_correction_already_kept_retires_only_what_its_memory_names() {
             .unwrap()
     };
     let names = |id: &str| held(&config, id).record.unwrap().supersedes;
-    // York names Leeds already: Bath isn't retired.
+    // York names Leeds already, and Bath changed since it was read.
     let as_read = held(&config, &york);
     let naming_leeds = KeptRecord {
         supersedes: Some(leeds.parse().unwrap()),
@@ -1409,10 +1409,11 @@ fn a_correction_already_kept_retires_only_what_its_memory_names() {
             .unwrap(),
         Rewrite::Done
     );
-    let other = keep(&bath, "They live in Bath.", None);
-    assert_eq!(became(&other), Some(Retired::No));
-    assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
+    let merged = |id: &str| held(&config, id).record.unwrap().merged;
+    let changed = keep(&bath, "They lived in Bath.", None);
+    assert_eq!(became(&changed), Some(Retired::No));
     assert_eq!(names(&york), Some(leeds.parse().unwrap()));
+    assert!(merged(&york).is_empty(), "the naming made is taken back");
     // York names nothing; Bath changed since it was read: the naming made
     // is taken back.
     let as_read = held(&config, &york);

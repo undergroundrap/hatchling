@@ -1466,12 +1466,18 @@ pub(crate) fn wait_for_review_said(
         return None;
     }
     let scheduler = &config.scheduler.owners();
+    let target = proposal
+        .supersedes
+        .as_ref()
+        .map(|replaced| format!("memory:{}", replaced.id));
     // The same words waiting already: asked once, with each who asked noted.
-    // One decided or gone since it was listed is asked anew.
+    // One decided or gone since it was listed is asked anew. Of another memory
+    // than the one waiting would replace, it's a card of its own: a yes
+    // replaces what its card names, and no more (#1569).
     let waiting = crate::review_queue::list(scheduler, key).ok()?;
-    let same = waiting
-        .iter()
-        .find(|item| waits_to_keep(item, &proposal.content));
+    let same = waiting.iter().find(|item| {
+        waits_to_keep(item, &proposal.content) && (target.is_none() || item.target == target)
+    });
     if let Some(item) = same {
         match crate::review_queue::also_asked(scheduler, key, &item.item_id, from) {
             Ok(true) => return Some(waits_unless_deleted(config, key, from)),
@@ -1483,10 +1489,6 @@ pub(crate) fn wait_for_review_said(
         }
     }
     let evidence = crate::review_queue::asked_by(std::slice::from_ref(from));
-    let target = proposal
-        .supersedes
-        .as_ref()
-        .map(|replaced| format!("memory:{}", replaced.id));
     let detail = serde_json::to_value(Waiting {
         proposal: proposal.clone(),
         run: from.run.clone(),
@@ -1682,7 +1684,7 @@ pub fn said(place: Place<'_>, content: &str, keeping: &Keeping) -> String {
             retired: Retired::No,
             ..
         } => format!(
-            "Already remembered{at}: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still {page} and out of date, forget it there."
+            "Already remembered{at}: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory was kept before Hatchling noted what replaces what. If it's still {page} and out of date, forget it there."
         ),
         Keeping::Corrected {
             retired: Retired::Failed,
@@ -1795,7 +1797,7 @@ fn keep_alone(
             &store,
             &principal,
             &kept.id,
-            (None, Some(&replaced_id)),
+            Renaming::Names(&replaced_id),
             now_secs,
         );
         if let Some(retired) = unnamed(naming) {
@@ -1813,7 +1815,7 @@ fn keep_alone(
                     &store,
                     &principal,
                     &kept.id,
-                    (Some(&replaced_id), None),
+                    Renaming::NoLonger(&replaced_id),
                     now_secs,
                 );
             }
@@ -2121,7 +2123,7 @@ enum Naming {
     /// The record names it now.
     Named,
     /// It doesn't: the memory is gone, isn't recalled any more, has no
-    /// record, names another, or changed each time it was read.
+    /// record, or changed each time it was read.
     Not,
     /// It doesn't: the memory couldn't be read or written.
     Failed,
@@ -2137,14 +2139,48 @@ const fn unnamed(naming: Naming) -> Option<Retired> {
     }
 }
 
-/// Makes the record of the memory `id` name `to` as what its words
-/// corrected, in place of `from` (#802, #1146), read again when it changed
-/// meanwhile, as the owner's confirm is.
+/// What [`rename`] is to do.
+#[derive(Debug, Clone, Copy)]
+enum Renaming<'a> {
+    /// Name this one.
+    Names(&'a MemoryId),
+    /// Name it no longer.
+    NoLonger(&'a MemoryId),
+}
+
+impl Renaming<'_> {
+    /// `record` once it's done: none when it's so already.
+    ///
+    /// The first memory it replaces is what it corrects, and each one after
+    /// that is beside those merged into it (#1569): they're retired by it too,
+    /// and shown, forgotten and let go of as those are.
+    fn done(self, record: KeptRecord) -> Option<KeptRecord> {
+        let mut record = record;
+        let names = |record: &KeptRecord, id| {
+            record.supersedes.as_ref() == Some(id) || record.merged.contains(id)
+        };
+        match self {
+            Self::Names(id) if names(&record, id) => return None,
+            Self::Names(id) if record.supersedes.is_none() => record.supersedes = Some(id.clone()),
+            Self::Names(id) => record.merged.push(id.clone()),
+            Self::NoLonger(id) if !names(&record, id) => return None,
+            Self::NoLonger(id) => {
+                record.supersedes = record.supersedes.filter(|named| named != id);
+                record.merged.retain(|named| named != id);
+            }
+        }
+        Some(record)
+    }
+}
+
+/// Makes the record of the memory `id` name what its words corrected, or no
+/// longer (#802, #1146), read again when it changed meanwhile, as the owner's
+/// confirm is.
 fn rename(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     id: &MemoryId,
-    (from, to): (Option<&MemoryId>, Option<&MemoryId>),
+    renaming: Renaming<'_>,
     now_secs: u64,
 ) -> Naming {
     for _ in 0..CONFIRM_TRIES {
@@ -2160,18 +2196,13 @@ fn rename(
             return Naming::Not;
         };
         // A retired memory isn't shown, so what it names isn't either.
-        if to.is_some() && !item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+        if matches!(renaming, Renaming::Names(_))
+            && !item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG)
+        {
             return Naming::Not;
         }
-        if record.supersedes.as_ref() == to {
+        let Some(named) = renaming.done(record) else {
             return Naming::Already;
-        }
-        if record.supersedes.as_ref() != from {
-            return Naming::Not;
-        }
-        let named = KeptRecord {
-            supersedes: to.cloned(),
-            ..record
         };
         match store.rerecord(principal, &MemoryScope::User, &item, named) {
             Ok(Rewrite::Done) => return Naming::Named,
