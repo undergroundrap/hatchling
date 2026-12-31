@@ -259,7 +259,15 @@ impl Tool for TryBreaksTool<'_> {
         if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
             self.running.unrun.flaky.started_apart(job);
             self.running.unrun.quick.started_breaks(job);
-            // What it ends with says whether the tests caught any.
+        }
+        // What it ends with says whether the tests caught any. One that may
+        // have started is asked after like the others.
+        if let Ok(
+            RoomResult::Running { job, .. }
+            | RoomResult::Ended { job, .. }
+            | RoomResult::Failed { job: Some(job), .. },
+        ) = &result
+        {
             self.running.unrun.trying(job);
         }
         Ok(job_answer(self.running, takes, result))
@@ -274,6 +282,11 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    /// Whether what the script `said` shows that the tests can fail.
+    fn shows(said: &str) -> bool {
+        crate::unrun::caught_any(&crate::tools::tests::room_text(said))
+    }
 
     #[test]
     fn the_tool_says_what_it_is_and_what_it_takes() {
@@ -483,6 +496,7 @@ mod tests {
         assert_eq!(names(&project.0), ["app", "outside.py"], "no copy is left");
         let (said, code) = project.tried(&[change("a.py", "n > 3", "n > 2")], 60, &TESTS);
         assert!(said.contains("1 of 1 caught, 0 not"), "{said}");
+        assert!(shows(&said), "{said}");
         assert_eq!(code, 0);
     }
 
@@ -512,6 +526,7 @@ mod tests {
         project.put("app/b.py", "x = 1\n");
         let (said, _) = project.again(&[change("b.py", "1", "2")], 60, &TESTS);
         assert!(said.contains("\n0 of 1 caught, 1 not"), "{said}");
+        assert!(!shows(&said), "{said}");
         // Its place in the file moved, and it's found.
         let code = project.app().join("a.py");
         let was = std::fs::read_to_string(&code).unwrap();
@@ -1316,6 +1331,41 @@ if __name__ == '__main__':
         assert!(tried.is_ok(), "{tried:?}");
         assert!(check(0, "Ran 1 test in 0.1s\n\nOK").is_some());
         assert_eq!(serve.join().unwrap().len(), 1);
+    }
+
+    /// A try that may have started counts by how it ended, like one that did.
+    #[test]
+    fn a_try_that_may_have_started_is_asked_after() {
+        use crate::tools::tests::{room_broker, room_text};
+
+        for (said, told) in [("1 of 1 caught", false), ("0 of 1 caught", true)] {
+            let halfway = RoomResult::Failed {
+                reason: String::from("it may have started"),
+                job: Some(String::from("j-3")),
+            };
+            let (agent, serve) = room_broker(vec![halfway]);
+            let running = Running::new();
+            running.unrun.changed("test_a.py");
+            let tried = TryBreaksTool::new(&agent, &running).execute(json!({
+                "folder": "tests",
+                "command": ["python3", "t.py"],
+                "breaks": [{ "path": "a.py", "old": "a", "new": "b" }],
+            }));
+            assert!(tried.is_ok(), "{tried:?}");
+            assert_eq!(running.unrun.told(), None, "it may be going on");
+            let ended = RoomResult::Ended {
+                job: String::from("j-3"),
+                exit: Some(0),
+                signal: None,
+                stopped: None,
+                ran_ms: 9,
+                stdout: room_text(said),
+                stderr: room_text(""),
+            };
+            job_answer(&running, None, Ok(ended));
+            assert_eq!(running.unrun.told().is_some(), told, "{said}");
+            assert_eq!(serve.join().unwrap().len(), 1);
+        }
     }
 
     /// The tool has the Room run the script on the agent's breaks, as one
