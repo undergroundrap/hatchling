@@ -43,7 +43,7 @@ function Start-Process { Add-Step 'open the app' }
 function wsl.exe {
     $global:LASTEXITCODE = 0
     if ("$args" -like '*hatchling-broker unlock') { Add-Step 'unlock' }
-    elseif ("$args" -like '*hatchling-broker backup') { Add-Step 'back up' }
+    elseif ("$args" -like '*--exec hatchling-broker *') { Add-Step 'another command' }
     elseif ("$args" -like '*hatchling-host url') { 'http://127.0.0.1:7341/#hatchling-ui=0a' }
 }
 '@
@@ -68,9 +68,11 @@ try {
     }
     Test-Case 'the Start menu''s Unlock holds it too, and only where the shortcut is there' {
         $unlock = @('broker.ps1', '-Do', 'unlock')
-        Assert-Same 'hold d, unlock' (Get-Steps 'on' 'true' $unlock) 'kept running'
-        Assert-Same 'unlock' (Get-Steps 'off' 'true' $unlock) 'not kept running'
-        Assert-Same 'back up' (Get-Steps 'on' 'true' @('broker.ps1', '-Do', 'backup')) 'another command'
+        Assert-Same 'mark, hold d, unlock' (Get-Steps 'on' 'true' $unlock) 'kept running'
+        Assert-Same 'mark, unlock' (Get-Steps 'off' 'true' $unlock) 'not kept running'
+        foreach ($other in 'protect', 'backup', 'voice') {
+            Assert-Same 'another command' (Get-Steps 'on' 'true' @('broker.ps1', '-Do', $other)) $other
+        }
     }
 }
 finally {

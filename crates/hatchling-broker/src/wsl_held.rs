@@ -183,6 +183,9 @@ mod tests {
         assert_eq!(held(&all(&lines), 40), Held::WindowOnly);
         // From such a job, it can't be told which window it's looked at in.
         assert_eq!(held(&all(&lines), 53), Held::Unseen);
+        // Nor does another process that has the id by now.
+        lines.push((52, 1, "cron"));
+        assert_eq!(held(&all(&lines), 40), Held::WindowOnly);
     }
 
     /// What was started a moment ago is waited for, and nothing else is.

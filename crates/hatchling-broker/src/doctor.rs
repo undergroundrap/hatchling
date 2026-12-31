@@ -958,7 +958,7 @@ pub(crate) const HOLD_FIX: &str = "To keep it running, add the shortcut in docs/
 
 /// How the owner turns keeping Hatchling running on.
 pub(crate) const KEEP_RUNNING_FIX: &str =
-    "Run Hatchling Setup again, and keep “Keep Hatchling running while I'm logged in” ticked";
+    "Run Hatchling Setup again, with “Keep Hatchling running while I'm logged in” ticked";
 
 /// What the owner can do about a vault anyone with the disk can open.
 const WEAKER_VAULT_FIX: &str =

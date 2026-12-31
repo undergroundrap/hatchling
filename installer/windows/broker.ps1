@@ -22,7 +22,10 @@ if (-not (Wait-Broker $Distro)) {
 }
 # As in open.ps1: or an unlocked vault would be locked again soon after this
 # window (#1575).
-if ($Do -eq 'unlock' -and (Get-KeepRunningSaid) -eq 'on') { Start-KeepRunning $Distro }
+if ($Do -eq 'unlock') {
+    Set-KeepRunningMark $Distro
+    if ((Get-KeepRunningSaid) -eq 'on') { Start-KeepRunning $Distro }
+}
 & wsl.exe -d $Distro -u root --exec hatchling-broker @command
 Write-Host ''
 Read-Host 'Press Enter to close'
