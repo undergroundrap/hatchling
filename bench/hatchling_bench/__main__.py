@@ -54,6 +54,7 @@
       (--person | --model MODEL VERSION) [--half | --third]
   python3 -m hatchling_bench weeks-half FILE
   python3 -m hatchling_bench weeks-compare FILE
+  python3 -m hatchling_bench weeks-waits FILE
       A draft: one owner's five weeks, told to an agent chat by chat, then
       what it knows. FILE is one round: declared, lived a life a run, judged
       by readers from its sheet, and compared by the rule in docs/bench.md.
@@ -73,7 +74,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_lists, weeks_round, weeks_run, wire
+from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_lists, weeks_round, weeks_run, weeks_waits, wire
 from .api import Api, ApiError, fresh_nonce, nonce_for
 from .install import Existing, Install, InstallError, owner, present
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -658,7 +659,7 @@ def cmd_weeks(args):
             if arm["spend_limit"] is not None:
                 api.limit_spend(arm["spend_limit"])
             record["version"] = control.version()
-            weeks_run.play(weeks_run.Hatchling(api, control, args.wait, standin), life, record, player, say)
+            weeks_run.play(weeks_waits.Telling(api, control, args.wait, standin), life, record, player, say)
     finally:
         weeks_run.no_more_stops()
         if api:
@@ -748,6 +749,12 @@ def cmd_weeks_compare(args):
     # `report` says nothing of it: it's in the print of older rounds.
     say(f"asked list {weeks_lists.of(args.file)} of the questions")
     sys.stdout.write(weeks_round.report(round_, weeks_round.compare(round_)))
+    return 0
+
+
+def cmd_weeks_waits(args):
+    # It judges nothing, so a round of an earlier harness is counted too.
+    sys.stdout.write(weeks_waits.told(weeks_round.Round(args.file)))
     return 0
 
 
@@ -1112,6 +1119,10 @@ def main(argv=None):
     judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than the other, by the rule")
     judged.add_argument("file", help="the round's file")
     judged.set_defaults(func=weeks_listed(cmd_weeks_compare))
+
+    waited = sub.add_parser("weeks-waits", help="why things waited for each side's owner: counts, and no memory's words")
+    waited.add_argument("file", help="the round's file")
+    waited.set_defaults(func=weeks_checked(cmd_weeks_waits))
 
     fixed = sub.add_parser("lost-declare", help="a draft: which questions of a finished round of weeks are asked again, with what "
                            "the owner said in the store and without it")

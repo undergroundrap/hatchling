@@ -24,7 +24,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from hatchling_bench import __main__ as cli  # noqa: E402
-from hatchling_bench import api as api_, fixtures as fx, install, rival, runner, soak, suites, weeks, weeks_exam, weeks_lists, weeks_round, weeks_run  # noqa: E402
+from hatchling_bench import api as api_, fixtures as fx, install, rival, runner, soak, suites, weeks, weeks_exam, weeks_lists, weeks_round, weeks_run, weeks_waits  # noqa: E402
 from hatchling_bench import weeks_two, weeks_two_exam  # noqa: E402
 from hatchling_bench.install import InstallError  # noqa: E402
 from hatchling_bench.weeks_round import NotARound, Round  # noqa: E402
@@ -1790,6 +1790,156 @@ class Whole(OnFile):
                 self.assertIn("none of two's lives was lived more than once\n", text)
 
 
+OUTSIDE = "Asked in a conversation that read from outside, so it's kept only if you approve it."
+EARLIER = "The memory loop found it in something you said before you last changed your memory, so it's kept only if you approve it."
+SECRET = "Zebulon's gate opens with 4417"
+WAITS = [{"item_id": "i1", "kind": "remember", "state": "waiting", "change": SECRET, "why": OUTSIDE, "target": "memory:7", "proposed_by": "chat",
+          "proposed_at": "2026-12-31T10:00:00Z", "evidence": ["run:r1", "chat:c1"], "fields": [{"label": "What it is", "value": "A fact."}]},
+         {"item_id": "i2", "kind": "remember", "state": "approved", "change": "Settled.", "why": OUTSIDE, "proposed_by": "chat",
+          "proposed_at": "2026-12-31T10:00:00Z", "evidence": ["run:r1"]},
+         {"item_id": "i3", "kind": "forget", "state": "waiting", "change": SECRET, "why": EARLIER, "proposed_by": "run",
+          "proposed_at": "2026-12-31T11:00:00Z", "evidence": ["run:r2"]}]
+
+
+class WaitingApi(FakeApi):
+    """One with things waiting, whose loop says what it dropped: one more
+    with each of its runs."""
+
+    items, refuses, seed_memories = WAITS, False, lambda api, memories: None
+
+    def ask(self, action):
+        said = super().ask(action)
+        if action["op"]["op"] == "list":
+            if self.refuses:
+                raise api_.ApiError("no page")
+            said["outcome"]["items"] = self.items
+        elif said["outcome"]["result"] == "loop" and self.last_run:
+            said["outcome"]["report"].update(dropped={"known": self.last_run}, left=[{"why": "guess", "at": 5}])
+        return said
+
+
+class Waits(OnFile):
+    """What waited for the owner, in a round's file and counted."""
+
+    def night(self, *ends):
+        api = WaitingApi(ends)
+        return api, *(kind(api, None, clock=lambda: api.now, wall=lambda: api.now) for kind in (weeks_waits.Telling, weeks_run.Hatchling))
+
+    def test_a_night_says_what_waits_and_what_it_dropped(self):
+        api, side, _ = self.night("applied some")
+        api.follows = ["applied"]
+        night = side.day_ends()
+        # The report as the night's last run left it, and what it doesn't have
+        # isn't made up.
+        self.assertEqual((night["waits"], night["dropped"], night["left"]), (2, {"known": 2}, [{"why": "guess", "at": 5}]))
+        self.assertNotIn("answers", night)
+        plain = self.night("applied")[2].day_ends()
+        self.assertEqual({name: night[name] for name in plain if name != "seconds"}, {name: plain[name] for name in plain if name != "seconds"})
+
+    def test_a_night_that_didnt_apply_has_no_earlier_ones_report(self):
+        api, side, _ = self.night("applied", "nothing", "nothing")
+        self.assertEqual(side.day_ends()["dropped"], {"known": 1})
+        for on in (False, True):
+            api.on = on
+            night = side.day_ends()
+            self.assertEqual((night["applied"], night["waits"]), (False, 2))
+            self.assertEqual(set(night) & set(weeks_waits.REPORT), set())
+        api.refuses = True
+        self.assertIsNone(side.day_ends()["waits"])
+
+    def test_a_lifes_end_says_each_thing_that_waits(self):
+        _, side, plain = self.night()
+        for each in (side, plain):
+            each.begin(mock.Mock(seed=[]))
+        took, before = side.measures(), plain.measures()
+        self.assertEqual(took.pop("waited"), [{name: value for name, value in item.items() if name != "item_id"} for item in (WAITS[0], WAITS[2])])
+        self.assertEqual(took, before)
+        self.assertEqual((took["waiting"], took["asked"]), ({"remember": 1, "forget": 1}, 2))
+        side.api.refuses = True
+        self.assertEqual((side.measures()["waited"], side.measures()["waiting"]), (None, None))
+
+    def test_a_whole_life_and_one_whose_broker_was_gone(self):
+        with mock.patch.object(weeks_run, "Hatchling", weeks_waits.Telling):
+            record = Played.lived(self, {})[0]
+            gone = Played.lived(self, {("message", 3): 9999})[0]
+        self.assertEqual((record["waited"], {day["waits"] for day in record["days"]}), ([], {0}))
+        self.assertIn("gone", gone)
+        self.assertIsNone(gone["waited"])
+
+    def test_older_rounds_have_the_print_they_had(self):
+        # Else a round declared before things were told compares no more.
+        reached, seen = suites._reached, []
+        with mock.patch.object(suites, "_reached", lambda code: seen.append(reached(code)) or seen[-1]):
+            weeks_round.fingerprint()
+        self.assertEqual([name for name in seen[0] if "weeks_waits" in name], [])
+        self.assertIn("hatchling_bench.weeks_run.Hatchling", seen[0])
+
+    def test_a_reason_names_nobody(self):
+        for why, told in ((OUTSIDE, OUTSIDE), (f"{OUTSIDE} The agent's reason: {SECRET}", OUTSIDE), (f"You said so on 3 March 2025. {OUTSIDE}", OUTSIDE),
+                          (f"You said so on a day that isn't known. {OUTSIDE}", OUTSIDE), (f"The agent's reason: {SECRET}", "(it gives no reason)"),
+                          ("Your memory holds 81, and a run is shown 40.", "Your memory holds #, and a run is shown #."), ("", "(it gives no reason)"),
+                          *((f"It goes against {mark}{SECRET}", "It goes against") for mark in "\"`\u2018\u201c\u201e\u00ab")):
+            with self.subTest(why=why):
+                self.assertEqual(weeks_waits.reason(why), told)
+
+    def waited(self):
+        """`weeks-waits` on the round's file."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["weeks-waits", self.path]), 0)
+        return out.getvalue()
+
+    def test_it_counts_and_never_says_a_word(self):
+        self.declare(2)
+        told = dict(WAITS[0], why=f"You said so on 3 March. {OUTSIDE} The agent's reason: {SECRET}", target=None)
+        nights = [{"applied": True, "waits": 1, "dropped": {"known": 2, "unsaid": 0}, "answers": {"nothing": 3}, "left": [{"why": "guess", "at": 5}]},
+                  {"applied": False, "waits": None, "dropped": {"known": 1, "refused": 5}}]
+        for number, waited in ((1, [WAITS[0], WAITS[2]]), (2, [WAITS[0], told])):
+            self.live("one", number, 7, waiting={"remember": 2}, asked=2)
+            self.live("two", number, 9, waited=waited, waiting={"remember": 2}, days=nights[:number])
+        # Declared by a harness with another print, as every older one is.
+        self.rewrite(lambda text: text.replace(weeks_round.fingerprint(), "another"))
+        self.assertRaises(NotARound, Round(self.path).same_code)
+        out = self.waited()
+        self.assertEqual(out, f"""one: 2 lives, 4 waiting at their ends
+  4: the file doesn't say why
+two: 2 lives, 4 waiting at their ends
+  3: {OUTSIDE}
+    2 remember in place of another from a chat, 1 remember from a chat
+  1: {EARLIER}
+    1 forget from the night
+  its nights, dropped: 5 known, 5 refused
+  its nights, answers: 6 nothing
+  its nights, left: 2 guess
+""")
+
+    def test_what_couldnt_be_read_is_told(self):
+        self.declare(2)
+        for number in (1, 2):
+            self.live("one", number, 7)
+            self.live("two", number, 7, waited=None, waiting=None, asked=None)
+        self.assertEqual(self.waited(), "one: 2 lives, 0 waiting at their ends\ntwo: 2 lives, 0 waiting at their ends\n"
+                         "  NOTE: what waited isn't known in 2 lives\n")
+
+    def test_not_while_a_round_goes_on(self):
+        self.declare()
+        self.lived([7] * 8, [7] * 8)
+        with self.assertRaises(SystemExit) as why:
+            self.waited()
+        self.assertIn("lives not lived yet", str(why.exception))
+        with open(self.path, encoding="utf-8") as file:
+            before = file.read()
+        weeks_round.add(self.path, {"line": "half", "said": weeks_round.STOP})
+        self.assertIn("one: 8 lives, 0 waiting", self.waited())
+        # Nor is there more to live once a side lost too many.
+        with open(self.path, "w", encoding="utf-8") as file:
+            file.write(before)
+        for _ in range(weeks_round.LOST + 1):
+            with weeks_round.living(self.path, "one", 9):
+                raise weeks_run.Lost("a limit")
+        self.assertIn("one: 8 lives, 0 waiting", self.waited())
+
+
 class Rule(unittest.TestCase):
     def test_the_exact_chance(self):
         self.assertEqual(weeks_round.chance([1] * 5), weeks_round.fractions.Fraction(1, 32))
@@ -2039,8 +2189,10 @@ class Commands(OnFile):
         self.assertEqual([arm["plays"] for arm in Round(self.path).declared["arms"].values()], ["wrong", "right"])
 
         def play(right):
-            return lambda side, life, record, player, tell: record.update(TAKEN, answers=answered(life, right))
+            return lambda side, life, record, player, tell: sides.append(type(side)) or record.update(TAKEN, answers=answered(life, right))
+        sides = []
         self.assertEqual(self.install(play(14))[1], 1)
+        self.assertEqual(sides, [weeks_waits.Telling])
         # The agent takes plain http from this machine's own name alone.
         self.assertRegex(self.seen["endpoint"], r"^http://localhost:\d+/v1$")
         self.path += "x"

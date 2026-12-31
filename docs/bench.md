@@ -269,7 +269,7 @@ Their files aren't in the repository yet.
 - **A life** is two days a week and two chats a day, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 81 memories that answer nothing by themselves. One of them is half of an answer: how high the van is, or the car with its box.
 - **After each day** the agent gets its night in its own way. Hatchling's memory loop is asked for once, as you would on the Memory page, and the runs that follow it for what it left are waited for. Claude Code does nothing between sessions, as its documentation has it.
 - **After a restart** come the questions, each in a conversation of its own. An agent that remembers nothing gets four or five right, by saying that it doesn't know.
-- **The owner approves nothing.** What waits for them is counted, and isn't known.
+- **The owner approves nothing.** What waits for them is counted, and isn't known. [Why it waited](#why-things-waited) is in the round's file.
 
 **A round is one file,** and its first line fixes everything: the lives, both sides (the release's sums or the version, the model, how it's reached), the harness commit, the waits, the most a life may cost, how it's installed, the rule's numbers and a print of the code. A life that isn't what's declared is refused, and so is a comparison by other numbers. A real round is declared and lived from a clean git clone at a commit. Each life writes a line as it begins and one as it ends or is lost, and nothing about right or wrong. Keep the file on a disk, not in `/tmp`, which a restart may empty.
 
@@ -353,6 +353,23 @@ One life is one install, removed after it, for two reasons: words once forgotten
 `weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it. Its sync of the skills and plugins that an account has at claude.ai is off.
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
+
+### Why things waited
+
+Each life of Hatchling's says in the round's file what waited for its owner:
+
+- **At its end, each thing that waits** (`waited`), as the Memory page has it: what would change (`change`), the sentence that says why (`why`), its kind, the memory it would replace (`target`), what else approving it does (`fields`), who asked and when (`proposed_by`, `proposed_at`) and what it cites (`evidence`).
+- **After each night, how many wait** (`waits`), and what the night's report says beside its counts: what it dropped and why (`dropped`), what it made of each message (`answers`), and what it left out, when it was said and why (`left`). What a report doesn't have was none, or its release doesn't say it.
+
+`null` stands where it couldn't be read. None of this is in the rule, which counts `waiting` and `asked` as before.
+
+```bash
+python3 -m hatchling_bench weeks-waits trial-1.jsonl
+```
+
+It prints counts only, for each side: how many things waited by the sentence that says why, whether each was to remember, to remember in place of another, to forget or to tidy, and whether a chat asked or the night (any run outside a chat); then what its nights dropped, made of the messages and left out. It never prints a memory's words, so whoever changes the memory may read it: the day the owner said it and the agent's own reason are left out, and a sentence is cut at its first quotation mark. The file itself does hold those words.
+
+It waits until every life is lived, or the round was stopped or can't decide any more, since how much a side asks is part of the rule. It counts the lives that count, not the lost ones. A round from before this was kept is read too: for its lives it says how many waited, and that the file doesn't say why.
 
 ### A second, harder list of questions
 
