@@ -1,6 +1,6 @@
 import { h } from '../../components/dom.js';
 import { markdown, menu } from '../../components/ui.js';
-import { bulletIds, readable, saveSaid } from '../../session/memory.js';
+import { bulletIds, readable, saveSaid, unreadableSaid } from '../../session/memory.js';
 import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
@@ -24,10 +24,18 @@ function origins(port: MemoryDetailsPort, text: string): (index: number) => Node
         return id ? h('span', { class: 'memory-origin' }, port.of(id)?.origin ?? 'Hatchling couldn’t read where this came from') : null;
     };
 }
-/** Reads what's kept again when the file `text` has a memory the app wasn't told of: background work keeps them too. */
-async function readOrigins(port: MemoryDetailsPort, text: string): Promise<void> {
-    if (bulletIds(text).some((id) => id !== null && port.of(id) === undefined))
+/** Reads what's kept again when the file `text` has a memory the app wasn't told of, as background work keeps them too, or lacks one it lists: it may be one that can't be read now. */
+async function readOrigins(ctx: AppContext, port: MemoryDetailsPort, text: string): Promise<void> {
+    const ids = bulletIds(text);
+    if (ids.some((id) => id !== null && port.of(id) === undefined) || ctx.state.memory.some(({ id }) => id.startsWith('user/') && !ids.includes(id)))
         await port.retry();
+}
+/** How many of what's kept the file leaves out because they can't be read. */
+const unreadable = (port: MemoryDetailsPort): number => port.unreadable?.() ?? 0;
+/** What the file says of itself, and that some of what's kept can't be in it. */
+function about(port: MemoryDetailsPort): string {
+    const said = unreadableSaid(unreadable(port));
+    return said === null ? MEMORY_ABOUT : `**${said}** Saving the file changes nothing about ${unreadable(port) === 1 ? 'it' : 'them'}.\n\n${MEMORY_ABOUT}`;
 }
 /**
  * Saves `text`, made from `version`, as the owner confirms (WO-059 slice 2):
@@ -50,7 +58,7 @@ async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, 
     const saved = await port.saveDocument(text, version, true);
     if (saved.kind !== 'saved')
         return said(ctx, port, saved, seen, NOT_ALL);
-    await readOrigins(port, saved.text);
+    await readOrigins(ctx, port, saved.text);
     seen(saved.version, saved.text);
     ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.${saved.messages === undefined ? '' : ` ${saved.messages}`}`);
     return true;
@@ -63,7 +71,7 @@ async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, 
             ctx.toast('Hatchling answered with something else, so nothing is confirmed. Open MEMORY again to check.', true);
             return false;
         case 'changed_since':
-            await readOrigins(port, save.text);
+            await readOrigins(ctx, port, save.text);
             seen(save.version, save.text);
             openNow(ctx, port, save.text);
             ctx.toast(since, true);
@@ -82,7 +90,7 @@ async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, 
  * read, in a dialog, so the edit stays open in its dock beneath it.
  */
 function openNow(ctx: AppContext, port: MemoryDetailsPort, text: string): void {
-    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true, { reveal: revealedRun, underBullet: origins(port, text) })), 'memory-file-now-dialog');
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text, unreadable(port)), true, { reveal: revealedRun, underBullet: origins(port, text) })), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
 export const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
@@ -100,16 +108,16 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
         ctx.toast(UNREAD[read.kind], true);
         return;
     }
-    await readOrigins(port, read.text);
+    await readOrigins(ctx, port, read.text);
     // The version and text the file is now made from: a save moves them.
     let now = { version: read.version, text: read.text };
     const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
         // One key for the file: an unsaved edit is there again when it's reopened.
-        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true, reveal: revealedRun,
+        key: 'memory-file', label: 'MEMORY', shown: text => readable(text, unreadable(port)), reread: true, reveal: revealedRun,
         underBullets: (text) => origins(port, text),
         content: () => now.text,
-        about: MEMORY_ABOUT,
+        about: about(port),
         save: (text) => saveFile(ctx, port, text, now.version, seen),
     });
     const ref = ctx.dock.open('MEMORY.md', editor.root, 'memory-dock memory-file-dock', undefined, { expanded: true, preserveRail: true });
@@ -117,7 +125,7 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
     const actions = ref.element.querySelector('.dock-header-actions');
     actions?.prepend(menu('Document options', [
         { label: 'Edit document', icon: 'edit', action: editor.edit },
-        { label: 'Download Markdown', icon: 'download', action: () => { void ctx.run({ type: 'support.download', title: 'MEMORY', body: readable(now.text) }); } },
+        { label: 'Download Markdown', icon: 'download', action: () => { void ctx.run({ type: 'support.download', title: 'MEMORY', body: readable(now.text, unreadable(port)) }); } },
     ]));
 }
 export function openMemoryViewer(ctx: AppContext, id: string): void {

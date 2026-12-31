@@ -7017,6 +7017,12 @@
             "result": {
               "const": "listed",
               "type": "string"
+            },
+            "unread": {
+              "description": "How many kept there can't be read, with the first page (v51). None\nis in `kept`, measured on the map or in the document, or given to a\nrun. One may be an older version of another, or a run's own note.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -8463,6 +8469,12 @@
             "$ref": "#/$defs/UsageBySource"
           },
           "type": "array"
+        },
+        "unread": {
+          "description": "How many more are kept that can't be read (v51): none of the numbers\nabove counts them. One may be an older version of another.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -22499,7 +22511,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 47,
-    "ui_schema_version": 50
+    "ui_schema_version": 51
   },
   "x-roots": {
     "ActivityEvent": {

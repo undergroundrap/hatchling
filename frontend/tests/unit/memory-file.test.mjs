@@ -76,7 +76,7 @@ const listed = (id, body, origin) => ({ entry: { id, kind: 'memory', title: body
 const KEPT = [listed('user/m2', 'Pepper is the owner\'s cat.', 'Approved by you'), listed('user/m1', 'The owner lives in York.', 'Asked to remember in your chat')];
 const DOCUMENT = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n- The owner lives in York. <!-- m:user/m1 -->\n';
 /** The identity panel as `mode`, its memory port reading `read`. */
-function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false, saves = [], answers = [], kept = KEPT, later = kept } = {}) {
+function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false, saves = [], answers = [], kept = KEPT, later = kept, unreadable = 0 } = {}) {
     const asked = [];
     const saved = [];
     const confirms = [];
@@ -91,6 +91,7 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         newest: () => newest,
         readDocument: () => { asked.push('document'); return Promise.resolve(current); },
         memoryDocument: () => read,
+        unreadable: () => unreadable,
         listed: () => known === null ? 'unread' : 'read',
         of: id => { const found = known?.find(memory => memory.entry.id === id); return found ? { origin: found.origin, kind: 'About you' } : undefined; },
         retry: () => { asked.push('retry'); keep(later); return Promise.resolve(); },
@@ -169,6 +170,31 @@ test('the file opens over the whole page, and says what it is, who changes it, a
     assert.match(text(about), /You can change it here at any time/);
     assert.match(text(about), /The agent can’t edit this file\. It can ask to keep or forget something/);
     assert.match(text(about), /This note is not part of the file\.$/);
+});
+test('the file says how many aren’t in it because they can’t be read, and never “nothing kept” (#1571)', async () => {
+    const some = panel({ unreadable: 1 });
+    covers(some.root)[0].fire('click');
+    await flush();
+    const shown = text(some.docks[0].root);
+    assert.match(shown, /^.*1 memory can’t be read, so it isn’t shown here/su);
+    assert.match(shown, /Saving the file changes nothing about it\./);
+    assert.match(shown, /The owner lives in York\./);
+    // One it lists isn't in the file, so it asks again what's kept: it may not be readable any more.
+    const less = panel({ read: { kind: 'read', text: DOCUMENT.replace(/- Pepper.*\n/u, ''), version: 'v2' } });
+    covers(less.root)[0].fire('click');
+    await flush();
+    assert.deepEqual([some.asked, less.asked], [['document'], ['document', 'retry']]);
+    const empty = { kind: 'read', text: '# Memory\n', version: 'v0' };
+    const none = panel({ unreadable: 2, read: empty, kept: [] });
+    covers(none.root)[0].fire('click');
+    await flush();
+    assert.match(text(none.docks[0].root), /Saving the file changes nothing about them\./);
+    assert.match(text(none.docks[0].root), /There’s nothing to show here, but some of what’s kept can’t be read\./);
+    assert.doesNotMatch(text(none.docks[0].root), /Nothing kept yet/);
+    const bare = panel({ read: empty, kept: [] });
+    covers(bare.root)[0].fire('click');
+    await flush();
+    assert.match(text(bare.docks[0].root), /Nothing kept yet\./);
 });
 const origins = root => findAll(root, element => element.getAttribute('class') === 'memory-origin').map(text);
 const items = root => findAll(root, element => element.tagName === 'li').map(text);

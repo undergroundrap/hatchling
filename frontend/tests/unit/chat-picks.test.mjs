@@ -65,7 +65,7 @@ const { chatMemory, separateMark, sharingChoice } = await import('../../dist/app
 const { inWords } = await import('../../dist/app/session/side-chats.js');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 /** An app whose chats a test changes, with the dialog of one of them open; `keeps` answers a change. */
-function open(id, chats, { keeps, turn = 'idle' } = {}) {
+function open(id, chats, { keeps, turn = 'idle', own } = {}) {
     page.replaceChildren();
     document.activeElement = page;
     const title = of => chats.find(chat => chat.id === of)?.title;
@@ -83,7 +83,7 @@ function open(id, chats, { keeps, turn = 'idle' } = {}) {
     const ref = { element: new FakeElement('dialog'), closed: false, close() { this.closed = true; page.replaceChildren(); this.element.handlers.get('close')?.(); } };
     const reads = [];
     const ctx = {
-        memoryDetails: { ofChat: of => { reads.push(of); return new Promise(() => undefined); } },
+        memoryDetails: { ofChat: of => { reads.push(of); return own === undefined ? new Promise(() => undefined) : Promise.resolve(own); } },
         sideChats: port,
         get state() { return { clock: '2026-12-27T12:00:00Z', chats: [{ id: 'main', title: 'Main' }, ...chats.map(chat => ({ id: chat.id, title: chat.title, updatedAt: chat.at }))] }; },
         adapter: { subscribe: run => { heard.add(run); return () => heard.delete(run); } },
@@ -127,6 +127,23 @@ const kept = chats => (id, memory, uses) => {
     chats[at] = { ...chats[at], memory, uses };
     return { ok: true, message: `Kept: ${memory}, ${uses.join(' ')}.` };
 };
+test('what a chat keeps and can’t be read is said, and never “nothing yet” (#1571)', async () => {
+    const entry = { id: 'chat-taxes/a', body: 'It’s a surprise.', date: 'Dec 20, 2026' };
+    const forgotten = [{ id: 'chat-taxes/b', body: 'On Friday.', date: 'Forgotten Dec 21, 2026.' }];
+    const says = async (own) => {
+        open('chat-taxes', all(), { own });
+        await flush();
+        return words(page);
+    };
+    const none = await says({ kind: 'read', entries: [], forgotten, unreadable: 1 });
+    assert.match(none, /1 memory can’t be read, so it isn’t shown here/);
+    assert.match(none, /Forgotten by the agent.*On Friday\./su);
+    assert.doesNotMatch(none, /Nothing yet/);
+    const some = await says({ kind: 'read', entries: [entry], forgotten: [], unreadable: 2 });
+    assert.match(some, /2 memories can’t be read.*It’s a surprise\./su);
+    assert.doesNotMatch(some, /Forgotten by the agent/);
+    assert.match(await says({ kind: 'read', entries: [], forgotten: [], unreadable: 0 }), /Nothing yet\./);
+});
 test('names in a sentence, and how many more there are', () => {
     assert.deepEqual([[], ['a'], ['a', 'b'], ['a', 'b', 'c'], ['a', 'b', 'c', 'd']].map(names => inWords(names)), ['', 'a', 'a and b', 'a, b and c', 'a, b, c and 1 more']);
 });

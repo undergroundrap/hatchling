@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::ui::{Kept, KeptFrom, KeptResult, MemoryUsage, UsageByScope, UsageBySource};
-use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryStore, Tag};
+use hatchling_memory::{MemoryId, MemoryItem, MemoryPrincipal, MemoryStore, Tag};
 
 use crate::Config;
 
@@ -39,24 +39,25 @@ pub fn usage(config: &Config) -> KeptResult {
     }
 }
 
-/// Every item a run recalls, by scope: what the map measures.
-fn items(
-    store: &MemoryStore,
-    principal: &MemoryPrincipal,
-    now: u64,
-) -> Result<Vec<(&'static str, MemoryItem)>, String> {
+/// The items that can be read, each with its scope, and the ids of the rest.
+type Items = (Vec<(&'static str, MemoryItem)>, Vec<MemoryId>);
+
+/// Every item a run recalls, by scope: what the map measures. With them, the
+/// ids of those that can't be read, which it doesn't.
+fn items(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> Result<Items, String> {
     let recall: Tag = crate::memory_keep::RECALL_TAG
         .parse()
         .map_err(|_| String::from("the recall tag is invalid"))?;
-    let mut all = Vec::new();
+    let (mut all, mut unread) = (Vec::new(), Vec::new());
     for name in ["user", "project"] {
         let scope = crate::memory_ops::bind_scope(name, principal)?;
-        let items = store
-            .recall_by_tag(principal, &scope, &recall, now)
+        let (items, left_out) = store
+            .recall_by_tag_with_unread(principal, &scope, &recall, now)
             .map_err(|error| error.to_string())?;
         all.extend(items.into_iter().map(|item| (name, item)));
+        unread.extend(left_out);
     }
-    Ok(all)
+    Ok((all, unread))
 }
 
 /// The size of `n`, as the map counts: saturating, never wrapping.
@@ -74,8 +75,9 @@ fn sources(
     principal: &MemoryPrincipal,
     now: u64,
 ) -> BTreeMap<String, KeptFrom> {
-    crate::memory_keep::listed(store, principal, now)
-        .unwrap_or_default()
+    let listed = crate::memory_keep::listed(store, principal, now);
+    listed
+        .map_or_else(|_| Vec::new(), |(kept, _)| kept)
         .into_iter()
         .map(|Kept { id, from, .. }| (id, from))
         .collect()
@@ -88,10 +90,14 @@ fn measure(
     principal: &MemoryPrincipal,
     now: u64,
 ) -> Result<MemoryUsage, String> {
-    let all = items(store, principal, now)?;
+    let (all, unread) = items(store, principal, now)?;
+    // Those that can't be read too: when one was last given to a run is let go
+    // of for any that isn't asked about, and one may be read again.
     let ids: BTreeSet<String> = all
         .iter()
-        .map(|(_, item)| item.id.as_str().to_owned())
+        .map(|(_, item)| &item.id)
+        .chain(&unread)
+        .map(ToString::to_string)
         .collect();
     let recalls = crate::memory_sealed::recalls_of(config.memory.place(), &ids)
         .map_err(|error| error.to_string())?;
@@ -164,6 +170,7 @@ fn measure(
         document_max_bytes: bytes(crate::memory_document::MAX_SAVE_BYTES),
         document_items,
         document_max_items: count(crate::memory_document::MAX_BULLETS),
+        unread: count(unread.len()),
     })
 }
 

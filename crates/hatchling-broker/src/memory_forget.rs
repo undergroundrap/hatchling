@@ -1162,8 +1162,8 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
         Ok(((principal, store), _forgetting)) => {
             crate::memory_keep::let_go_of_retired_logged(
                 config.memory.place(),
-                &store,
-                &principal,
+                (&store, &principal),
+                &[],
                 now,
             );
         }

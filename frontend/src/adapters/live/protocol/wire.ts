@@ -3964,6 +3964,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result": {
                         "const": "listed",
                         "type": "string"
+                    },
+                    "unread": {
+                        "minimum": 0,
+                        "type": "integer"
                     }
                 },
                 "required": [
@@ -4820,6 +4824,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "$ref": "#/$defs/UsageBySource"
                 },
                 "type": "array"
+            },
+            "unread": {
+                "minimum": 0,
+                "type": "integer"
             }
         },
         "required": [

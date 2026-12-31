@@ -121,6 +121,7 @@ test('Hatchling’s own MEMORY.md comes back whole, each memory under its headin
     for (const file of [written(all), readable(written(all)), readable(written(all)).replaceAll('\n', '\r\n')])
         assert.deepEqual(importedMemories(file), all.flatMap(([kind, memories]) => memories.map(words => ({ kind, words }))));
     assert.deepEqual(importedMemories(readable('# Memory\n')), []);
+    assert.deepEqual(importedMemories(readable('# Memory\n', 1)), [], 'nor what the file says while some can’t be read');
     // Under Other, or a heading of the owner's own, it's the kind chosen; one below a kind's heading is within it.
     assert.deepEqual(importedMemories('## About you\n- A\n### Food\n- B\n## Other\n- C\n# About your work\n- D\n# Mine\n- E'), [['About you', 'A'], ['About you', 'B'], [null, 'C'], ['About your work', 'D'], [null, 'E']].map(([kind, words]) => ({ kind, words })));
 });

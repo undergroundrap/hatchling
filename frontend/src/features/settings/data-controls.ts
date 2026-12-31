@@ -14,6 +14,7 @@ import { icon } from '../../components/icons.js';
 import { button, markdown } from '../../components/ui.js';
 import { unlessPressed } from '../../components/press.js';
 import { KEEP_COMMANDS, RESET_COMMANDS } from '../../session/data-commands.js';
+import { unreadableSaid } from '../../session/memory.js';
 import { onThisMachine, throughOpenRouter, whereShort } from '../../session/model.js';
 import { roomDiskLines } from '../../session/room-disk.js';
 import { ago } from '../../session/setup.js';
@@ -126,8 +127,13 @@ function memoryUse(ctx: AppContext): readonly string[] | null {
         case 'failed':
             return ['Hatchling couldn’t measure your memory just now.'];
         case 'read':
-            return [usage.items === 0 ? 'No memories.' : `${usage.items === 1 ? '1 memory' : `${usage.items} memories`}, ${usage.size}.`];
+            return memoryRead(usage.items, usage.size, unreadableSaid(usage.unreadable));
     }
+}
+/** What's kept and its size, then that some can't be read: "No memories." only when there are none of either. */
+function memoryRead(items: number, size: string, unreadable: string | null): readonly string[] {
+    const count = items === 0 ? 'No memories.' : `${items === 1 ? '1 memory' : `${items} memories`}, ${size}.`;
+    return unreadable === null ? [count] : [...(items === 0 ? [] : [count]), unreadable];
 }
 function saidUse(ctx: AppContext): readonly string[] | null {
     const port = ctx.whatYouSaid;

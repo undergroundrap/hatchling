@@ -924,7 +924,7 @@ fn a_correction_that_leaves_the_old_words_isnt_saved() {
     let york = "The owner lives in York.";
     kept(&config, york, MemoryKind::Owner, None, 20);
     let (principal, store) = crate::memory_keep::open(&config).unwrap();
-    let ids = listed(&store, &principal, 100).unwrap();
+    let (ids, _) = listed(&store, &principal, 100).unwrap();
     let (_, old) = ids.first().unwrap();
     let (text, version) = now_reads(&config);
     let moved = text.replace("York", "Leeds");
@@ -967,5 +967,69 @@ fn a_save_says_it_begins_before_its_first_change() {
     let saved = save_checked(&config, &edit, &version, true, &never, &begins, &none);
     assert!(matches!(saved, KeptResult::Saved { .. }));
     assert_eq!(*seen.borrow(), [version]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save whose only change can't be made, with nothing else changed: it
+/// failed. It isn't said to have met a change of somebody else's.
+#[test]
+fn a_save_that_changed_nothing_at_all_failed() {
+    let (config, dir) = broker("nothing-at-all");
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    // With no record, it can't be moved to another heading.
+    let (id, tags) = ("mem-older".parse().unwrap(), ["recall".parse().unwrap()]);
+    let (scope, stays) = (MemoryScope::User, RetentionPolicy::Keep);
+    store
+        .write(&principal, &scope, &id, "An older note.", &tags, stays, 10)
+        .unwrap();
+    let (text, version) = now_reads(&config);
+    let moved = text.replace("## Other", "## About your work");
+    assert_ne!(moved, text);
+    let never = |_: &str| false;
+    let answer = save_checked(&config, &moved, &version, true, &never, &|| {}, &none);
+    assert_eq!(answer, KeptResult::Failed);
+    assert_eq!(now_reads(&config), (text, version));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The document has the memories that can be read, and saving an edit of it
+/// leaves the one that can't be as it is. A bullet that names it is refused as
+/// one that can't be read, not as one that isn't kept (#1571).
+#[test]
+fn a_damaged_memory_stops_no_document_and_no_save() {
+    let (config, dir) = broker("beside-damaged");
+    let (york, cat) = ("The owner lives in York.", "Pepper is the owner's cat.");
+    kept(&config, york, MemoryKind::Owner, None, 20);
+    kept(&config, cat, MemoryKind::Owner, None, 10);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let (both, unread) = listed(&store, &principal, 100).unwrap();
+    assert!(both.len() == 2 && unread.is_empty());
+    let (whole, _) = now_reads(&config);
+    let (id, pepper) = both.iter().find(|(_, item)| item.content == cat).unwrap();
+    crate::memory_sealed::damage(config.memory.place(), &pepper.id).unwrap();
+    let (text, version) = now_reads(&config);
+    assert!(text.contains(york) && !text.contains("Pepper"), "{text}");
+    let never = |_: &str| false;
+    let save = |text: &str| save_checked(&config, text, &version, true, &never, &|| {}, &none);
+    // As an edit begun before is, kept in the app.
+    let (bullet, reason) = refusal(save(&whole));
+    assert_eq!(bullet, 1, "{whole}");
+    assert!(reason.starts_with("it names a memory Hatchling can't read"));
+    let saved = save(&text.replace("York", "Leeds"));
+    assert!(
+        matches!(
+            &saved,
+            KeptResult::Saved {
+                changed: 1,
+                forgotten: 0,
+                ..
+            }
+        ),
+        "{saved:?}"
+    );
+    let (now, unread) = listed(&store, &principal, 100).unwrap();
+    let now: Vec<&str> = now.iter().map(|(_, item)| item.content.as_str()).collect();
+    assert_eq!(now, ["The owner lives in Leeds."]);
+    assert_eq!(unread, std::slice::from_ref(id));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -132,7 +132,7 @@ function app(lists = { given: given(), inbox: inbox() }) {
         },
         delivery: { subscribe: listener => { ctx.heard.add(listener); return () => ctx.heard.delete(listener); }, get connection() { return { kind: ctx.connection, detail: '' }; }, history: id => ({ phase: ctx.histories[id] ?? 'ready', hasCache: false, detail: '' }), standing: id => ctx.standings[id] ?? 'read' },
         goals: { listed: () => lists.goals ?? 'read', fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('goals'); } },
-        memoryDetails: { listed: () => lists.memory ?? 'read', fresh: () => ctx.fresh },
+        memoryDetails: { listed: () => lists.memory ?? 'read', unreadable: () => lists.unreadable ?? 0, fresh: () => ctx.fresh },
         agentFiles: { current: () => lists.given, fresh: () => ctx.fresh, downloading: () => false, downloadProgress: () => null, chosen: () => new Set(), look: () => undefined, closeLook() { }, clearChosen() { } },
         inbox: { waiting: () => [], waitingUnread: () => 0, waitingFailed: () => false, held: () => undefined, current: () => lists.inbox, fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('inbox'); } },
         render() { },
@@ -258,6 +258,7 @@ test('memory, goals and chats that weren’t read are said not to be searched, a
     const PART = 'Searched only as far as Hatchling has sent them: your chats.';
     for (const memory of ['failed', 'unread'])
         assert.equal(says(empty, { memory }), `Not searched, as Hatchling hasn’t listed them: your memory. ${PART}`, memory);
+    assert.equal(says(() => { }, { unreadable: 1 }), `Some of your memory can’t be read, so it wasn’t searched. ${PART}`);
     assert.equal(says(() => { }, { memory: 'failed' }), `Searched as last read, so newer ones may be missing: your memory. ${PART}`);
     // Read, and there was none: that's not a list that Hatchling never gave.
     assert.equal(says(ctx => { empty(ctx); ctx.state.goals = []; ctx.fresh = false; }), `Searched as last read, so newer ones may be missing: files the agent gave you, files you gave the agent, your goals and your memory. ${PART}`);
