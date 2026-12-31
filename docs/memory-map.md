@@ -17,7 +17,9 @@ Hatchling itself records each time. It's kept sealed beside your memory, and the
 
 ## What to do with it
 
-The agent is given a bounded amount of memory each run: an index of about 6 KB and up to 12 KB of memories whole, chosen by what the run is about. The agent can search for the rest.
+The agent is given a bounded amount of memory each run: up to 5 KB of memories whole and up to 3 KB of a list of others, each with a short label, chosen by what the run is about. The agent can search for the rest.
+
+When a memory's file is damaged, runs and searches go on with the others and are told how many are left out. The Memory page can't show its list then, and what the agent wants to remember waits for you. Restoring a backup from before the damage brings the memory back.
 
 So a large memory doesn't fill the agent's context, but it can crowd a relevant memory out of what a run is shown. When the map says the agent can see only a small share, or many memories go unused, it's worth tidying:
 
