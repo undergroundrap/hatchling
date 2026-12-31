@@ -784,6 +784,32 @@ fn an_unlock_that_wont_last_is_said_before_it_asks() {
     }
 }
 
+/// It looks again only where the Start menu starts what holds this Linux just
+/// before, and says nothing once that is there.
+#[test]
+fn an_unlock_that_wont_last_is_looked_at_again_after_the_start_menu() {
+    for (windows, keeps, times) in [
+        (true, Some(true), 11),
+        (true, Some(false), 1),
+        (true, None, 1),
+        (false, Some(true), 1),
+        (false, None, 1),
+    ] {
+        let mut looked = 0;
+        let look = || {
+            looked += 1;
+            Held::WindowOnly
+        };
+        let said = held_said_once_settled(windows, keeps, look, Duration::ZERO);
+        assert!(said.is_some(), "{windows} {keeps:?}");
+        assert_eq!(looked, times, "{windows} {keeps:?}");
+    }
+    let mut found = [Held::WindowOnly, Held::WindowOnly, Held::Open].into_iter();
+    let look = || found.next().unwrap();
+    let said = held_said_once_settled(true, Some(true), look, Duration::ZERO);
+    assert_eq!(said, None);
+}
+
 /// `unlock` asks in its own terminal, and answers the keeper with what was
 /// typed there; a try that was stopped is said in plain words. A process of
 /// its own asks, since it's that process's stdin that's read.

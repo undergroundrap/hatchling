@@ -456,6 +456,22 @@ fn held_said(windows: bool, keeps: Option<bool>, held: Held) -> Option<String> {
     })
 }
 
+/// The same, from what `look` finds: up to ten times more, `pause` apart,
+/// where the Start menu starts what holds it just before this.
+fn held_said_once_settled(
+    windows: bool,
+    keeps: Option<bool>,
+    look: impl FnMut() -> Held,
+    pause: Duration,
+) -> Option<String> {
+    let more = if windows && keeps == Some(true) {
+        10
+    } else {
+        0
+    };
+    held_said(windows, keeps, once_settled(look, more, pause))
+}
+
 /// `sudo hatchling-broker unlock`: unlocks a vault waiting for it, asking
 /// what it needs in this terminal.
 #[must_use]
@@ -503,15 +519,10 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     };
     let windows = crate::windows_setup::installed();
     let keeps = crate::windows_setup::keep_running(Path::new(crate::windows_setup::KEEP_RUNNING));
-    // The Start menu starts what holds it just before this.
-    let looks = if windows && keeps == Some(true) {
-        10
-    } else {
-        0
-    };
     let wsl = crate::doctor::under_wsl();
-    let held = once_settled(|| held_open(wsl), looks, Duration::from_millis(200));
-    if let Some(warned) = held_said(windows, keeps, held) {
+    let look = || held_open(wsl);
+    let pause = Duration::from_millis(200);
+    if let Some(warned) = held_said_once_settled(windows, keeps, look, pause) {
         let _ = writeln!(stderr, "{program} unlock: {warned}");
     }
     let keys = crate::keeper::open_security_keys();
