@@ -383,10 +383,10 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
     );
 }
 
-/// Corrections to words kept already leave alone a record that names what
-/// it replaced already, and a correction of a memory to its own words isn't
-/// asked at all (#802). A second correction to those words retires nothing,
-/// as their memory can't name it, so it's never left hidden (#1146).
+/// Corrections to words kept already name each memory they replace, the
+/// first as what it corrects and the next beside it, so neither is left
+/// hidden (#1146, #1569), and a correction of a memory to its own words isn't
+/// asked at all (#802).
 #[test]
 fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
@@ -436,17 +436,11 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
         .map(|kept| kept.id.as_str().to_owned())
         .collect();
     let _ = std::fs::remove_dir_all(&dir);
-    let mut words: Vec<(&str, &str)> = given
+    let words: Vec<(&str, &str)> = given
         .iter()
         .map(|kept| (kept.id.as_str(), kept.content.as_str()))
         .collect();
-    words.sort_unstable();
-    let mut expected = vec![
-        (leeds.as_str(), "They moved to Leeds."),
-        (york.as_str(), "They live in York."),
-    ];
-    expected.sort_unstable();
-    assert_eq!(words, expected, "York, which Leeds can't name, still given");
+    assert_eq!(words, [(leeds.as_str(), "They moved to Leeds.")]);
     let leeds_record = given
         .iter()
         .find(|kept| kept.id.as_str() == leeds)
@@ -457,7 +451,12 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
         Some(bath.parse().unwrap()),
         "the first it replaced, named once"
     );
-    assert_eq!(retired, [bath]);
+    assert_eq!(leeds_record.merged, [york.parse().unwrap()]);
+    let mut replaced = [bath, york];
+    replaced.sort_unstable();
+    let mut retired = retired;
+    retired.sort_unstable();
+    assert_eq!(retired, replaced);
 }
 
 /// What a correction does beside a memory that can't be read (#1538): of
@@ -1685,6 +1684,30 @@ fn a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only(
     }
 }
 
+/// `recall` gives nothing whole and not all of `corrected`, and marks those of
+/// them it gives and no others.
+fn assert_marks_only_the_given(recall: &MemoryResult, corrected: &[String]) {
+    let MemoryResult::Recalled {
+        items_json,
+        index_json,
+        ..
+    } = recall
+    else {
+        unreachable!("{recall:?}");
+    };
+    assert!(items_json.is_empty(), "{recall:?}");
+    let is_given = |id: &str| index_json.iter().any(|line| line.contains(id));
+    let marked: Vec<String> = waiting_given(recall)
+        .iter()
+        .map(|correction| correction.id.as_str().to_owned())
+        .collect();
+    assert!(marked.iter().all(|id| is_given(id)), "{recall:?}");
+    let given = corrected.iter().filter(|id| is_given(id)).count();
+    assert!(given > 0, "none of them is given: {recall:?}");
+    assert!(given < corrected.len(), "one had no room: {recall:?}");
+    assert_eq!(marked.len(), given, "{recall:?}");
+}
+
 /// One mark for each memory, its words the owner's when any correction
 /// of it has them, however many from outside wait beside it; the words given
 /// within their room, the newest first; what's added kept out of the
@@ -1725,7 +1748,7 @@ fn the_corrections_waiting_are_given_within_their_room() {
     }
     let untouched = kept_at_once(&config, &key, "Their bike is green.");
     let mut recall = None;
-    let logged = crate::test_log::captured(|| recall = Some(given(&config, &key, None, 4096)));
+    let logged = crate::test_log::captured(|| recall = Some(given(&config, &key, None, 6144)));
     // The log says which were marked, and how many with words: never the words.
     assert!(
         logged.contains("a recall marked memories with a correction waiting")
@@ -1785,16 +1808,408 @@ fn the_corrections_waiting_are_given_within_their_room() {
             .unwrap();
     assert_eq!(listed(&unmarked), 4);
     let left = |id: Option<&str>| listed(&given_whole(&config, &key, id, 700, 0));
-    assert_eq!(left(None), 0);
+    assert!((1..4).contains(&left(None)), "{}", left(None));
     // ...only for what the run is given.
     assert_eq!(left(Some(&untouched)), 1);
-    // Chosen again with less room, what's no longer given is no longer marked.
-    let squeezed = given_whole(&config, &key, None, 700, 1);
-    assert!(
-        matches!(&squeezed, MemoryResult::Recalled { items_json, index_json, .. } if items_json.is_empty() && index_json.is_empty()),
-        "{squeezed:?}"
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A memory for each of `corrected`, and then its correction from the owner's
+/// own chat, which waits: the broker, its key, and the memories' ids.
+fn with_corrections_waiting(
+    name: &str,
+    corrected: &[(String, String)],
+) -> (Config, std::path::PathBuf, MasterKey, Vec<String>) {
+    let (mut config, dir, _bus) = broker(name);
+    config.memory.grants.push(MemoryGrant {
+        scope: String::from("user"),
+        action: MemoryAction::Recall,
+    });
+    let key = MasterKey::generate().unwrap();
+    let mut ids = Vec::new();
+    for (kept, correction) in corrected {
+        let id = kept_at_once(&config, &key, kept);
+        let correcting = Asked {
+            supersedes: Some(&id),
+            ..Asked::about_owner(correction)
+        };
+        assert_eq!(
+            propose_heard(
+                &config,
+                Some(&key),
+                "task-s",
+                &correcting,
+                in_chat(),
+                Heard::Replaces
+            ),
+            MemoryResult::Proposed,
+            "{correction}"
+        );
+        ids.push(id);
+    }
+    (config, dir, key, ids)
+}
+
+/// Two memories, each corrected to the same words, wait on a card each, which
+/// names what it replaces: the broker, its key, the memories' ids and the cards,
+/// each at the place of its memory.
+fn corrected_alike(
+    name: &str,
+) -> (
+    Config,
+    std::path::PathBuf,
+    MasterKey,
+    [String; 2],
+    [ReviewItem; 2],
+) {
+    let words = "The build runs on their own machine.";
+    let (config, dir, key, ids) = with_corrections_waiting(
+        name,
+        &["The build runs on CI.", "Each build is run by the CI box."]
+            .map(|kept| (String::from(kept), String::from(words))),
     );
-    assert!(waiting_given(&squeezed).is_empty());
+    let items = listed(&config, &key);
+    assert_eq!(items.len(), ids.len(), "{items:?}");
+    let ids: [String; 2] = ids.try_into().unwrap();
+    let cards = ids.each_ref().map(|id| {
+        let target = format!("memory:{id}");
+        let mut of = items.iter();
+        of.find(|item| item.target.as_ref() == Some(&target))
+            .unwrap()
+            .clone()
+    });
+    (config, dir, key, ids, cards)
+}
+
+/// The one memory the owner's page lists.
+fn only_one_on_their_page(config: &Config) -> hatchling_core::ui::Kept {
+    let list = hatchling_core::ui::KeptOp::List {
+        after: None,
+        chat_id: None,
+    };
+    let shown = super::handle_kept_op(config, &list);
+    let hatchling_core::ui::KeptResult::Listed { kept, .. } = shown else {
+        unreachable!("{shown:?}");
+    };
+    let [kept] = <[_; 1]>::try_from(kept).unwrap();
+    kept
+}
+
+/// The ids of the memories a correction retired, in the order of `ids`.
+fn retired_of(config: &Config, ids: &[String]) -> Vec<bool> {
+    let retired = recalled(config, SUPERSEDED_TAG);
+    ids.iter()
+        .map(|id| retired.iter().any(|item| item.id.as_str() == id))
+        .collect()
+}
+
+/// Two corrections that come to the same words, each of another memory, have
+/// a card each, and a yes to both replaces both (#1569). Asked again, neither
+/// has a second one; nor has the same without a memory to replace.
+#[test]
+fn corrections_of_two_memories_in_the_same_words_wait_apart() {
+    let (config, dir, key, ids, cards) = corrected_alike("alike-yes");
+    let again = [Some(ids[0].as_str()), Some(ids[1].as_str()), None];
+    for supersedes in again {
+        let asked = Asked {
+            supersedes,
+            ..Asked::about_owner(&cards[0].change)
+        };
+        let from = in_background();
+        let result = propose_heard(&config, Some(&key), "task-b", &asked, from, Heard::Outside);
+        assert_eq!(result, MemoryResult::Proposed, "{supersedes:?}");
+        assert_eq!(listed(&config, &key).len(), 2, "{supersedes:?}");
+    }
+    decide(&config, &key, &cards[0], true);
+    assert_eq!(retired_of(&config, &ids), [true, false]);
+    decide(&config, &key, &cards[1], true);
+    assert_eq!(retired_of(&config, &ids), [true, true]);
+    let kept = recalled(&config, RECALL_TAG);
+    let [kept] = kept.as_slice() else {
+        unreachable!("{kept:?}");
+    };
+    assert_eq!(kept.content, cards[0].change);
+    // Their page says both.
+    let kept = only_one_on_their_page(&config);
+    assert_eq!(kept.replaces.as_deref(), Some("The build runs on CI."));
+    assert_eq!(kept.merged, ["Each build is run by the CI box."]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Forgotten for good, a memory takes both it replaced along: none of the
+/// three is left, and the words of each are refused (#1569).
+#[test]
+fn forgetting_a_memory_that_replaced_two_forgets_all_three() {
+    let (config, dir, key, ids, cards) = corrected_alike("alike-forget");
+    for card in &cards {
+        decide(&config, &key, card, true);
+    }
+    assert_eq!(retired_of(&config, &ids), [true, true]);
+    let forget = hatchling_core::ui::KeptOp::Forget {
+        id: only_one_on_their_page(&config).id,
+    };
+    let forgotten = super::handle_kept_op(&config, &forget);
+    assert!(
+        matches!(forgotten, hatchling_core::ui::KeptResult::Forgotten { .. }),
+        "{forgotten:?}"
+    );
+    assert!(recalled(&config, RECALL_TAG).is_empty());
+    assert!(recalled(&config, SUPERSEDED_TAG).is_empty());
+    for words in [
+        "The build runs on CI.",
+        "Each build is run by the CI box.",
+        cards[0].change.as_str(),
+    ] {
+        let place = config.memory.place();
+        assert!(
+            crate::memory_refused::refused(&config.scheduler, place, words),
+            "{words}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record names each memory it replaces once, the first as what it
+/// corrects, and one taken back leaves the others named (#1569).
+#[test]
+fn a_record_names_each_it_replaces_and_takes_back_only_one() {
+    use super::Renaming::{Names, NoLonger};
+    let id = |name: &str| name.parse::<hatchling_memory::MemoryId>().unwrap();
+    let (first, second, third) = (id("kept-1"), id("kept-2"), id("kept-3"));
+    let mut record = hatchling_memory::KeptRecord::automatic(None, None, 1);
+    for named in [&first, &second, &third] {
+        record = Names(named).done(record).unwrap();
+        assert_eq!(Names(named).done(record.clone()), None, "named already");
+    }
+    let now =
+        |record: &hatchling_memory::KeptRecord| (record.supersedes.clone(), record.merged.clone());
+    let all = vec![second.clone(), third.clone()];
+    assert_eq!(now(&record), (Some(first.clone()), all.clone()));
+    let without = |gone| now(&NoLonger(gone).done(record.clone()).unwrap());
+    assert_eq!(without(&first), (None, all));
+    assert_eq!(NoLonger(&id("kept-4")).done(record.clone()), None);
+    assert_eq!(without(&second), (Some(first), vec![third]));
+}
+
+/// A no to one of them is no answer to the other: its yes still replaces the
+/// memory it names, and only that one (#1569).
+#[test]
+fn a_no_to_one_of_two_corrections_alike_leaves_the_other_to_decide() {
+    let (config, dir, key, ids, cards) = corrected_alike("alike-no");
+    decide(&config, &key, &cards[0], false);
+    assert_eq!(retired_of(&config, &ids), [false, false]);
+    decide(&config, &key, &cards[1], true);
+    assert_eq!(retired_of(&config, &ids), [false, true]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Chosen again with less room, what's no longer given is no longer marked
+/// (WO-068). Each is found alike, so it's one of the three whichever they are.
+#[test]
+fn a_correction_of_what_had_no_room_is_not_marked() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(85));
+    let corrected = [
+        ("Bath", "Bristol"),
+        ("Biscuit", "Pepper"),
+        ("tea", "coffee"),
+    ]
+    .map(|(old, name)| (format!("They like {old}."), long(name)));
+    let (config, dir, key, ids) = with_corrections_waiting("waiting-squeezed", &corrected);
+    let squeezed = looked_up_in(&config, &key, Some("like"), None, 800);
+    assert_marks_only_the_given(&squeezed, &ids);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// However much room is asked for, the words waiting are no more in all than
+/// two corrections at their longest: the third has its mark alone (WO-068).
+#[test]
+fn the_words_waiting_are_no_more_than_two_at_their_longest() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(70));
+    let corrected = [
+        ("Bath", "Bristol"),
+        ("Biscuit", "Pepper"),
+        ("tea", "coffee"),
+    ]
+    .map(|(old, name)| (format!("They like {old}."), long(name)));
+    let (config, dir, key, ids) = with_corrections_waiting("waiting-in-all", &corrected);
+    let all: usize = corrected.iter().map(|(_, words)| words.len()).sum();
+    assert!(all > crate::memory_ops::MAX_WAITING_WORDS);
+    let most = crate::memory_ops::MAX_INDEX_BYTES;
+    // Half of the index has room for all three and what's told of them, some
+    // 850 bytes: it isn't what stops them.
+    assert!(all + 900 < usize::try_from(most / 2).unwrap());
+    let found = looked_up_in(&config, &key, Some("like"), None, most);
+    let marked = worded(&found);
+    assert_eq!(marked.len(), ids.len(), "{found:?}");
+    let with_words = marked.iter().filter(|(_, words)| *words).count();
+    assert_eq!(with_words, 2, "{found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a search for `query` gives in the room the agent's has, or a read of
+/// the memory `id` in its own.
+fn looked_up(
+    config: &Config,
+    key: &MasterKey,
+    query: Option<&str>,
+    id: Option<&str>,
+) -> MemoryResult {
+    looked_up_in(
+        config,
+        key,
+        query,
+        id,
+        if id.is_some() { 512 } else { 2048 },
+    )
+}
+
+/// [`looked_up`], in an index of `index_bytes`.
+fn looked_up_in(
+    config: &Config,
+    key: &MasterKey,
+    query: Option<&str>,
+    id: Option<&str>,
+    index_bytes: u32,
+) -> MemoryResult {
+    let principal = MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: SessionId::generate().unwrap(),
+    };
+    let op = hatchling_core::MemoryOp::RecallBudgeted {
+        tag: String::from(RECALL_TAG),
+        index_bytes,
+        full_bytes: if id.is_some() { 2048 } else { 0 },
+        query: query.map(str::to_owned),
+        id: id.map(str::to_owned),
+    };
+    let waiting = super::waiting_corrections(config, key, &crate::chat_picks::Reads::default());
+    crate::memory_ops::recall_budgeted(&config.memory, &principal, &op, None, &waiting).unwrap()
+}
+
+/// Of the corrections `recall` marks, in order: the memory each is of, and
+/// whether its words are there.
+fn worded(recall: &MemoryResult) -> Vec<(String, bool)> {
+    waiting_given(recall)
+        .into_iter()
+        .map(|correction| {
+            (
+                correction.id.as_str().to_owned(),
+                correction.words.is_some(),
+            )
+        })
+        .collect()
+}
+
+/// Two corrections as long as they can be never take a search's room: it
+/// gives both memories, each said to wait. Read by its id, a memory has its
+/// correction's words, however long (#1567).
+#[test]
+fn long_corrections_waiting_never_empty_a_search() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(98));
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-search",
+        &[
+            (String::from("They like Bath."), long("Bristol")),
+            (String::from("They like Biscuit."), long("Pepper")),
+        ],
+    );
+    let found = looked_up(&config, &key, Some("like"), None);
+    assert!(
+        matches!(&found, MemoryResult::Recalled { index_json, left_out: 0, .. } if index_json.len() == 2),
+        "{found:?}"
+    );
+    let marked = worded(&found);
+    assert_eq!(marked.len(), 2, "{found:?}");
+    assert!(marked.iter().all(|(_, words)| !words), "{found:?}");
+    for id in &ids {
+        let read = looked_up(&config, &key, None, Some(id));
+        assert_eq!(worded(&read), [(id.clone(), true)], "{read:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nor do many short ones: what's said of all of them together is held to
+/// half of the room, not their words alone (#1567).
+#[test]
+fn many_corrections_waiting_never_empty_a_search() {
+    let corrected: Vec<(String, String)> = (0..11)
+        .map(|n| {
+            (
+                format!("They like town number {n}."),
+                format!("They like village number {n} now, and have for quite a while."),
+            )
+        })
+        .collect();
+    let (config, dir, key, _) = with_corrections_waiting("waiting-many", &corrected);
+    let found = looked_up(&config, &key, Some("like"), None);
+    let MemoryResult::Recalled { index_json, .. } = &found else {
+        unreachable!("{found:?}");
+    };
+    assert!(index_json.len() >= 5, "{} listed", index_json.len());
+    let marked = worded(&found);
+    assert_eq!(marked.len(), index_json.len(), "{found:?}");
+    assert!(marked.iter().any(|(_, words)| *words), "{found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Words too long to be given in a search at all have no room kept for them:
+/// the memories have it, also beside another correction, whose words are
+/// given (#1567).
+#[test]
+fn words_that_never_fit_have_no_room_kept_for_them() {
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-never",
+        &[
+            (
+                String::from("They like Bath best."),
+                format!("Bristol {}", "and so on ".repeat(98)),
+            ),
+            (
+                String::from("They like Bath a lot."),
+                String::from("They like York a lot."),
+            ),
+        ],
+    );
+    // With those two, as many as are kept in a day without asking.
+    for n in 10..28 {
+        kept_at_once(&config, &key, &format!("They like town number {n}."));
+    }
+    let found = looked_up(&config, &key, Some("like Bath"), None);
+    let MemoryResult::Recalled { index_json, .. } = &found else {
+        unreachable!("{found:?}");
+    };
+    let marked = worded(&found);
+    let [long, short] = &ids[..] else {
+        unreachable!("{ids:?}");
+    };
+    assert_eq!(marked.len(), 2, "{found:?}");
+    assert!(marked.contains(&(long.clone(), false)), "{found:?}");
+    assert!(marked.contains(&(short.clone(), true)), "{found:?}");
+    assert!(index_json.len() >= 9, "{} listed", index_json.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where there's room for one correction's words, a search gives those of the
+/// memory that matches best, not of the newest correction (#1567).
+#[test]
+fn a_search_gives_the_words_of_the_best_matchs_correction_waiting() {
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(30));
+    let (config, dir, key, ids) = with_corrections_waiting(
+        "waiting-best",
+        &[
+            (String::from("They like Bath in winter."), long("Bristol")),
+            (String::from("They like Biscuit."), long("Pepper")),
+        ],
+    );
+    let [best, other] = &ids[..] else {
+        unreachable!("{ids:?}");
+    };
+    let found = looked_up(&config, &key, Some("Bath winter"), None);
+    assert_eq!(
+        worded(&found),
+        [(best.clone(), true), (other.clone(), false)],
+        "{found:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1957,7 +2372,13 @@ fn a_correction_names_from_its_memory_as_it_is_now() {
         hatchling_memory::Rewrite::Done
     );
     assert_eq!(
-        super::rename(&stale, &principal, &york, (None, Some(&bath)), now),
+        super::rename(
+            &stale,
+            &principal,
+            &york,
+            super::Renaming::Names(&bath),
+            now
+        ),
         super::Naming::Named,
         "read again once it changed"
     );
@@ -1982,7 +2403,13 @@ fn a_correction_names_from_its_memory_as_it_is_now() {
         hatchling_memory::Rewrite::Done
     );
     assert_eq!(
-        super::rename(&store, &principal, &bath, (None, Some(&york)), now),
+        super::rename(
+            &store,
+            &principal,
+            &bath,
+            super::Renaming::Names(&york),
+            now
+        ),
         super::Naming::Not,
         "a retired memory names nothing"
     );

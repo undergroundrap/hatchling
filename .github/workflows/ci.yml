@@ -146,7 +146,7 @@ jobs:
       - name: Install the pinned headless Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-venv"
-          "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           # The browser's system libraries, from apt.
           bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/browser-venv/bin/python" chromium-headless-shell
           shell=$(bash scripts/fetch-test-browser.sh "$RUNNER_TEMP/browser")
@@ -356,7 +356,7 @@ jobs:
       - name: Install the pinned headless Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-venv"
-          "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/browser-venv/bin/python" chromium-headless-shell
           shell=$(bash scripts/fetch-test-browser.sh "$RUNNER_TEMP/browser")
           sudo cp -r "$(dirname "$shell")" /opt/
@@ -445,6 +445,9 @@ jobs:
 
       - name: The package lists' update passes over a source not used here, and is tried again
         run: python3 -m unittest discover -s scripts -p 'test_ci_apt_update.py' -v
+
+      - name: A download and a release that fail by a server's fault are tried again
+        run: python3 -m unittest discover -s scripts -p 'test_tried_again.py' -v
 
       # The evaluation harness's checkers against their right and wrong
       # stand-in scripts, offline (WO-045). The release workflow's bench
@@ -594,7 +597,7 @@ jobs:
       - name: Install a browser for the installed app
         run: |
           python3 -m venv "$RUNNER_TEMP/room-app-venv"
-          "$RUNNER_TEMP/room-app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/room-app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/room-app-venv/bin/python" chromium
           timeout -k 10 300 "$RUNNER_TEMP/room-app-venv/bin/python" -m playwright install chromium
       - name: Keep the browser's packages for the next run
@@ -1169,7 +1172,7 @@ jobs:
       - name: Install a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
-          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.
@@ -1245,7 +1248,7 @@ jobs:
       - name: Install the pinned headless Chromium, and a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
-          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.
@@ -1424,7 +1427,7 @@ jobs:
       - name: Install a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
-          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.

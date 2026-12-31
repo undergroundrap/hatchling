@@ -2711,7 +2711,8 @@ export type Kept = {
     readonly loop_asked?: string | null;
     /**
      * The words of the memories the memory loop merged into it, as
-     * duplicates (v21): they're retired, so they aren't listed.
+     * duplicates (v21), and of those it corrects beside the one it
+     * `replaces` (#1569): they're retired, so they aren't listed.
      */
     readonly merged?: readonly (string)[];
     /**

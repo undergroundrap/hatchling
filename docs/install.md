@@ -70,11 +70,11 @@ Any other WSL distro that runs systemd can get in the way of one thing, not only
 From a clone of the version you install, download its release into `release/` and install from it. `scripts/install.sh` checks every file against the release's `SHA256SUMS` before installing anything. With the GitHub CLI (`gh`) installed and signed in, it also checks that `SHA256SUMS` is attested by this project's release workflow, which then covers every file that matches it, and stops if it isn't. Without `gh` signed in, it can't check, and stops: install `gh` and sign in (`gh auth login`), or pass `--unverified` to install the files unchecked. It also stops before installing a release older than the one installed, which can carry a vulnerability fixed since, unless you pass `--allow-older`. The quick install above passes `--unverified` itself and says so, since only checking `get-hatchling.sh` first protects a first install.
 
 ```bash
-git -c advice.detachedHead=false clone --branch v0.13.0 https://github.com/undergroundrap/hatchling && cd hatchling
+git -c advice.detachedHead=false clone --branch v0.14.0 https://github.com/undergroundrap/hatchling && cd hatchling
 ```
 
 ```bash
-gh release download v0.13.0 --repo undergroundrap/hatchling --dir release
+gh release download v0.14.0 --repo undergroundrap/hatchling --dir release
 ```
 
 ```bash
@@ -162,6 +162,7 @@ With systemd 254 or later, the broker gets a cgroup of its own to give each cell
 ## Using it
 
 - **Your first visit.** The chat offers a checklist until you close it: choose your model, protect your vault, make a backup. You can chat straight away. Each step gives the command to copy into a terminal you opened yourself, and ticks itself when you come back. The app reads what's set up from the broker, as counts and a date: a PIN, a key or a backup code never passes through it. Find it again in Settings, under General.
+- **Call your agent**, in English: `sudo hatchling-broker voice on` fetches the speech models once (on Windows, **Turn on voice** in the Start menu), 796 MB. Then the phone at the top right of your main chat (on a phone, beside the message box) starts a call: what you say becomes a message there, and the answer is read out to you. Your voice is turned into words on this computer and no sound is kept; the words go to your model as typed ones do. Esc stops an answer being read out, "End the call" ends it, and so does closing the page. A call needs 3 GB of free memory. It approves nothing, and what you ask to be forgotten in one waits for your yes on the Memory page. `voice status` says how the models stand, and `voice off` takes them away ([what's said in a call](your-security.md#what-it-cant-do)).
 - **The app's address again**, as yourself: `hatchling-host url`. Each start of the broker makes a new one, so after a restart an open app goes offline; open the new address. It gives one only while a program of your account, or of root, serves the port: otherwise it says that nothing does, or that a program of another account has it.
 - **The Machine view's address**, as yourself: `hatchling-host url machine`. It shows whoever runs this machine the broker's version and uptime, the cells running, the connections open and the recent egress decisions, and never what anyone said. Its address is a key of its own, and new at each start too.
 

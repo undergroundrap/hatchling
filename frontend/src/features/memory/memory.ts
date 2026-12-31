@@ -381,7 +381,7 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
     else if (detail.replaces)
         lines.push(h('p', { class: 'muted' }, 'It replaced “', revealedValue(detail.replaces), '”'));
     if (detail.merged.length)
-        lines.push(h('p', { class: 'muted' }, 'It merged these, as saying the same: ', ...detail.merged.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
+        lines.push(h('p', { class: 'muted' }, 'It took the place of: ', ...detail.merged.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
     // Retired by a chain of corrections or merges (#1153), shown only here.
     if (detail.earlier.length)
         lines.push(h('p', { class: 'muted' }, 'Before that: ', ...detail.earlier.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));

@@ -29,6 +29,7 @@ on:
       - 'scripts/*call_*'
       - 'scripts/*_model.py'
       - 'scripts/approval_end_to_end.py'
+      - 'scripts/ci-try.sh'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'
@@ -59,6 +60,7 @@ on:
       - 'scripts/*call_*'
       - 'scripts/*_model.py'
       - 'scripts/approval_end_to_end.py'
+      - 'scripts/ci-try.sh'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'
@@ -236,7 +238,7 @@ jobs:
       - name: Install a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
-          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-try.sh "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/app-venv/bin/python" chromium chromium-headless-shell
           # Its download has hung for 20 minutes at a time: each try is bounded.
           for attempt in 1 2 3; do
