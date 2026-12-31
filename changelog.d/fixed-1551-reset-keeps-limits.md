@@ -1,1 +1,0 @@
-- **A reset of the agent keeps your usage limits** ([#1551](https://github.com/undergroundrap/hatchling/pull/1551)). `reset agent` leaves the token and spend limits you set, and what's been counted toward them, as they are, and says so. Only `reset everything` clears them.
