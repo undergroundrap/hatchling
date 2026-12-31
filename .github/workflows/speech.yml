@@ -24,6 +24,11 @@ on:
       - 'crates/hatchling-broker/tests/speech_cell.rs'
       # The call itself, in the broker and in the app.
       - 'crates/hatchling-broker/src/call*.rs'
+      # What a call's words go through on their way to a run, and its questions.
+      - 'crates/hatchling-broker/src/api_ops.rs'
+      - 'crates/hatchling-broker/src/chat_run.rs'
+      - 'crates/hatchling-broker/src/follow_ups.rs'
+      - 'crates/hatchling-broker/src/approval*.rs'
       - 'frontend/src/**/call*.ts'
       - 'frontend/public/call-*.js'
       - 'scripts/*call_*'
@@ -55,6 +60,11 @@ on:
       - 'crates/hatchling-broker/tests/speech_cell.rs'
       # The call itself, in the broker and in the app.
       - 'crates/hatchling-broker/src/call*.rs'
+      # What a call's words go through on their way to a run, and its questions.
+      - 'crates/hatchling-broker/src/api_ops.rs'
+      - 'crates/hatchling-broker/src/chat_run.rs'
+      - 'crates/hatchling-broker/src/follow_ups.rs'
+      - 'crates/hatchling-broker/src/approval*.rs'
       - 'frontend/src/**/call*.ts'
       - 'frontend/public/call-*.js'
       - 'scripts/*call_*'
