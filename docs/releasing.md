@@ -43,7 +43,7 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
    - **It builds the x86_64 room system image** twice on separate runners, compares the outputs byte for byte, and exercises a read-only dm-verity mount.
    - **It describes them:** a CycloneDX SBOM per program and target, `SHA256SUMS` of every file, and a build-provenance attestation of each file, SBOMs and `SHA256SUMS` included.
    - **It publishes:**
-     - the GitHub release, with those files and the version's changelog section as its notes;
+     - the GitHub release, with those files and the version's changelog section as its notes ([`scripts/publish-github-release.sh`](../scripts/publish-github-release.sh) tries again when GitHub itself fails, and first looks at what the failed try left);
      - every crate on crates.io: each is packaged and built from its package in a job with no token, then a short-lived token through trusted publishing, and [`scripts/publish-crates.sh --existing-only --no-verify`](../scripts/publish-crates.sh), which publishes each crate in dependency order without building it, and skips any already there at this version.
 
    No crates.io token is stored anywhere, and no job that builds, or runs a dependency's build script or macro, holds a token that can write, sign or publish. Watch the run under Actions.

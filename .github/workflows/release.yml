@@ -76,6 +76,8 @@ on:
       - scripts/changelog-gather.py
       - scripts/test_changelog_gather.py
       - scripts/publish-crates.sh
+      - scripts/publish-github-release.sh
+      - scripts/test_tried_again.py
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -103,8 +105,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: The notes script's tests
+      - name: The notes' and the publishing scripts' tests
         run: |
+          python3 -m unittest discover -s scripts -p 'test_tried_again.py' -v
           python3 -m unittest discover -s scripts -p 'test_release_notes.py' -v
           python3 -m unittest discover -s scripts -p 'test_changelog_gather.py' -v
 
@@ -836,7 +839,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --title "Hatchling ${TAG#v}" --notes-file downloads/notes/notes.md dist/*
+        # GitHub's own errors are tried again (v0.14.0 met one).
+        run: bash scripts/publish-github-release.sh "$TAG" downloads/notes/notes.md dist/*
 
   publish:
     name: publish to crates.io
