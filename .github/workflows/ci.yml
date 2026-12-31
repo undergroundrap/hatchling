@@ -1685,6 +1685,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\common.tests.ps1
 
+      - name: what the Start menu's scripts do, step by step
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\open.tests.ps1
+
       - name: setup.ps1's choice of model
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\setup.tests.ps1

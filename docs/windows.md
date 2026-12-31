@@ -160,7 +160,7 @@ You don't have to keep track of it. **Hatchling** in the Start menu gets the cur
 
 ## Keeping it running
 
-WSL stops a distro about 30 seconds after its last window closes, which would stop your agent too. So the setup adds **Keep Hatchling running while I'm logged in**, ticked unless you untick it: one idle process, with no window, from a shortcut in your own Startup folder.
+WSL stops a distro about 30 seconds after its last window closes, which would stop your agent too. So the setup adds **Keep Hatchling running while I'm logged in**, ticked unless you untick it: one idle process, with no window, from a shortcut in your own Startup folder. A restart of WSL ends that process; opening Hatchling from the Start menu starts it again.
 
 Hatchling's background work wakes on time only while it's running. Setup, and each time you open Hatchling, tell it whether the shortcut is there, and the app's setup checklist and `hatchling-broker doctor` say whether it's on. For a week after Hatchling wasn't running, the checklist also says from when to when. To turn it on later, run Setup again and keep the box ticked.
 

@@ -60,6 +60,7 @@ use crate::Error;
 use crate::config::VaultConfig;
 use crate::environment as env;
 use crate::vault_keyring::{Devices, KeyringConfig};
+use crate::wsl_held::{Held, held_open, once_settled};
 
 /// The subcommand that unlocks a waiting vault.
 pub const UNLOCK_SUBCOMMAND: &str = "unlock";
@@ -437,6 +438,40 @@ fn limits_told(program: &str, limits: crate::doctor::CellLimits) -> Result<Optio
     }
 }
 
+/// What `unlock` says before it asks for anything when this Linux will be
+/// closed by Windows soon after this window, and the vault locked again with
+/// it (#1575). It asks all the same: the owner may keep the window open.
+/// `keeps` is whether an install of Windows Setup's, `windows`, is to be kept
+/// running.
+fn held_said(windows: bool, keeps: Option<bool>, held: Held) -> Option<String> {
+    use crate::doctor::{HOLD_FIX, KEEP_RUNNING_FIX, NOTHING_HOLDS};
+    (held == Held::WindowOnly).then(|| match (windows, keeps) {
+        (false, _) => format!("{NOTHING_HOLDS}. {HOLD_FIX}."),
+        (true, Some(true)) => String::from(
+            "nothing holds Hatchling open yet: open it from the Start menu too, or it stops soon after this window closes and is locked again.",
+        ),
+        (true, _) => format!(
+            "Hatchling stops soon after its last window closes, and is locked again. To keep it running: {KEEP_RUNNING_FIX}."
+        ),
+    })
+}
+
+/// The same, from what `look` finds: up to ten times more, `pause` apart,
+/// where the Start menu starts what holds it just before this.
+fn held_said_once_settled(
+    windows: bool,
+    keeps: Option<bool>,
+    look: impl FnMut() -> Held,
+    pause: Duration,
+) -> Option<String> {
+    let more = if windows && keeps == Some(true) {
+        10
+    } else {
+        0
+    };
+    held_said(windows, keeps, once_settled(look, more, pause))
+}
+
 /// `sudo hatchling-broker unlock`: unlocks a vault waiting for it, asking
 /// what it needs in this terminal.
 #[must_use]
@@ -482,11 +517,19 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    let windows = crate::windows_setup::installed();
+    let keeps = crate::windows_setup::keep_running(Path::new(crate::windows_setup::KEEP_RUNNING));
+    let wsl = crate::doctor::under_wsl();
+    let look = || held_open(wsl);
+    let pause = Duration::from_millis(200);
+    if let Some(warned) = held_said_once_settled(windows, keeps, look, pause) {
+        let _ = writeln!(stderr, "{program} unlock: {warned}");
+    }
     let keys = crate::keeper::open_security_keys();
     let _ = writeln!(
         stderr,
         "Unlocking Hatchling's vault. {}",
-        first_said(keys.len(), crate::doctor::under_wsl())
+        first_said(keys.len(), wsl)
     );
     drop(stderr);
     let service = service_running();
