@@ -60,6 +60,7 @@ use crate::Error;
 use crate::config::VaultConfig;
 use crate::environment as env;
 use crate::vault_keyring::{Devices, KeyringConfig};
+use crate::wsl_held::Held;
 
 /// The subcommand that unlocks a waiting vault.
 pub const UNLOCK_SUBCOMMAND: &str = "unlock";
@@ -437,6 +438,22 @@ fn limits_told(program: &str, limits: crate::doctor::CellLimits) -> Result<Optio
     }
 }
 
+/// What `unlock` says before it asks for anything when this Linux will be
+/// closed by Windows soon after this window, and the vault locked again with
+/// it (#1575). It asks all the same: the owner may keep the window open.
+fn held_said(windows: bool, held: Held) -> Option<String> {
+    use crate::doctor::{HOLD_FIX, NOTHING_HOLDS};
+    (held == Held::WindowOnly).then(|| {
+        if windows {
+            String::from(
+                "nothing holds Hatchling open yet: open it from the Start menu too, or it stops soon after this window closes and is locked again.",
+            )
+        } else {
+            format!("{NOTHING_HOLDS}. {HOLD_FIX}.")
+        }
+    })
+}
+
 /// `sudo hatchling-broker unlock`: unlocks a vault waiting for it, asking
 /// what it needs in this terminal.
 #[must_use]
@@ -482,6 +499,12 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    if let Some(warned) = held_said(
+        crate::windows_setup::installed(),
+        crate::wsl_held::held_open(crate::doctor::under_wsl()),
+    ) {
+        let _ = writeln!(stderr, "{program} unlock: {warned}");
+    }
     let keys = crate::keeper::open_security_keys();
     let _ = writeln!(
         stderr,

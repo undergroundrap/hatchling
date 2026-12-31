@@ -39,6 +39,7 @@ use crate::Config;
 use crate::environment as env;
 use crate::room_launch::RoomMissing;
 use crate::site_blocks::LastRead;
+use crate::wsl_held::Held;
 
 mod ideas;
 mod stores;
@@ -233,6 +234,7 @@ fn checked(
             keep_running_said(
                 crate::windows_setup::installed(),
                 crate::windows_setup::keep_running(Path::new(crate::windows_setup::KEEP_RUNNING)),
+                crate::wsl_held::held_open(under_wsl()),
             ),
         ),
         ("memory", check_memory(crate::model_window::memory())),
@@ -905,11 +907,33 @@ fn room_image_said(missing: Option<RoomMissing>) -> Finding {
 /// stops the distro soon after its last window closes, and background work
 /// with it, unless the Startup shortcut holds it up. Off Windows, the
 /// service keeps the broker up.
-fn keep_running_said(windows: bool, on: Option<bool>) -> Finding {
+///
+/// `held` is what's seen in WSL of what holds it open now (#1575): an install
+/// made by hand has no shortcut of Setup's, and a restart of WSL ends what
+/// the shortcut held until the next login.
+fn keep_running_said(windows: bool, on: Option<bool>, held: Held) -> Finding {
     match (windows, on) {
-        (false, _) => Finding::Unchecked(String::from(
-            "not a Windows install: the broker's service keeps it running",
-        )),
+        (false, _) => match held {
+            Held::NotWsl => Finding::Unchecked(String::from(
+                "not a Windows install: the broker's service keeps it running",
+            )),
+            Held::Open => Finding::Fine(String::from(
+                "something in Windows, a window or a shortcut, holds this Linux open now: Hatchling runs as long as that does",
+            )),
+            Held::WindowOnly => Finding::Note {
+                what: String::from(NOTHING_HOLDS),
+                fix: String::from(HOLD_FIX),
+            },
+            Held::Unseen => Finding::Unchecked(String::from(
+                "this wasn't run from a Windows window, so it can't tell whether Windows keeps this Linux open (docs/install.md, “Keep it running on Windows”)",
+            )),
+        },
+        (true, Some(true)) if held == Held::WindowOnly => Finding::Note {
+            what: String::from(
+                "on, but nothing holds it now, as after a restart of WSL: Hatchling stops soon after its last window closes",
+            ),
+            fix: String::from("Open Hatchling from the Start menu: that holds it again"),
+        },
         (true, Some(true)) => Finding::Fine(String::from(
             "on: Windows keeps Hatchling running while you're logged in, so background work wakes on time",
         )),
@@ -925,6 +949,12 @@ fn keep_running_said(windows: bool, on: Option<bool>) -> Finding {
         },
     }
 }
+
+/// That an install made by hand in WSL stops with this window (#1575).
+pub(crate) const NOTHING_HOLDS: &str = "nothing but this window keeps this Linux open: Windows closes it soon after, Hatchling stops with it, and a vault that a security key or a code opens is locked again";
+
+/// How the owner keeps such an install running.
+pub(crate) const HOLD_FIX: &str = "To keep it running, add the shortcut in docs/install.md, “Keep it running on Windows”. If you have it, start it again: a restart of WSL ends it";
 
 /// How the owner turns keeping Hatchling running on.
 const KEEP_RUNNING_FIX: &str =
@@ -2866,15 +2896,19 @@ mod tests {
     #[test]
     fn keeping_hatchling_running_is_said_as_windows_said_it() {
         for on in [None, Some(true), Some(false)] {
-            assert_eq!(said(&keep_running_said(false, on)).0, "unchecked", "{on:?}");
+            let (kind, words) = said(&keep_running_said(false, on, Held::NotWsl));
+            assert_eq!(kind, "unchecked", "{on:?}");
+            assert!(words.contains("service keeps it running"), "{words}");
         }
-        let (kind, words) = said(&keep_running_said(true, Some(true)));
-        assert_eq!(kind, "fine");
-        assert!(
-            words.starts_with("on: ") && words.contains("wakes on time"),
-            "{words}"
-        );
-        let (kind, words) = said(&keep_running_said(true, Some(false)));
+        for held in [Held::NotWsl, Held::Unseen, Held::Open] {
+            let (kind, words) = said(&keep_running_said(true, Some(true), held));
+            assert_eq!(kind, "fine", "{held:?}");
+            assert!(
+                words.starts_with("on: ") && words.contains("wakes on time"),
+                "{words}"
+            );
+        }
+        let (kind, words) = said(&keep_running_said(true, Some(false), Held::Open));
         assert_eq!(kind, "note");
         assert!(
             words.starts_with("off: ")
@@ -2882,10 +2916,38 @@ mod tests {
                 && words.contains(KEEP_RUNNING_FIX),
             "{words}"
         );
-        let (kind, words) = said(&keep_running_said(true, None));
+        let (kind, words) = said(&keep_running_said(true, None, Held::WindowOnly));
         assert_eq!(kind, "note");
         assert!(
             words.contains("hasn't said") && words.contains("Open Hatchling"),
+            "{words}"
+        );
+    }
+
+    /// In WSL, what's seen counts (#1575): an install made by hand is told
+    /// when it stops with this window, one of Setup's when its shortcut holds
+    /// nothing, and neither is told it's well when that can't be seen.
+    #[test]
+    fn a_linux_nothing_holds_open_is_told_so() {
+        for on in [None, Some(true), Some(false)] {
+            let by_hand = |held| said(&keep_running_said(false, on, held));
+            let (kind, words) = by_hand(Held::WindowOnly);
+            assert_eq!(kind, "note");
+            assert_eq!(words, format!("{NOTHING_HOLDS} | {HOLD_FIX}"));
+            let (kind, words) = by_hand(Held::Open);
+            assert_eq!(kind, "fine");
+            assert!(words.contains("as long as that does"), "{words}");
+            let (kind, words) = by_hand(Held::Unseen);
+            assert_eq!(kind, "unchecked");
+            assert!(
+                words.contains("can't tell") && !words.contains("service"),
+                "{words}"
+            );
+        }
+        let (kind, words) = said(&keep_running_said(true, Some(true), Held::WindowOnly));
+        assert_eq!(kind, "note");
+        assert!(
+            words.starts_with("on, but nothing holds it now") && words.contains("Open Hatchling"),
             "{words}"
         );
     }

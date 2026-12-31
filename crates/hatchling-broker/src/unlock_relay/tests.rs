@@ -755,6 +755,26 @@ fn a_refused_peer_never_reaches_the_unlock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `unlock` says so before it asks for a key when Windows will close this
+/// Linux with the window (#1575), and says nothing where something holds it,
+/// where that can't be told, or outside WSL.
+#[test]
+fn an_unlock_that_wont_last_is_said_before_it_asks() {
+    for windows in [false, true] {
+        for held in [Held::NotWsl, Held::Unseen, Held::Open] {
+            assert_eq!(held_said(windows, held), None, "{windows} {held:?}");
+        }
+    }
+    let by_hand = held_said(false, Held::WindowOnly).unwrap();
+    assert!(
+        by_hand.starts_with("nothing but this window keeps this Linux open")
+            && by_hand.contains("locked again. To keep it running"),
+        "{by_hand}"
+    );
+    let setups = held_said(true, Held::WindowOnly).unwrap();
+    assert!(setups.contains("from the Start menu"), "{setups}");
+}
+
 /// `unlock` asks in its own terminal, and answers the keeper with what was
 /// typed there; a try that was stopped is said in plain words. A process of
 /// its own asks, since it's that process's stdin that's read.

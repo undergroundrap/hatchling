@@ -347,6 +347,11 @@ mod waiting_ops;
 pub mod web_ops;
 pub mod windows_seal;
 pub mod windows_setup;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "doctor and unlock both say what keeps this Linux open"
+)]
+mod wsl_held;
 
 pub use config::{
     ArtifactConfig, ChannelAccountSpec, Config, DEFAULT_MAX_CONNECTIONS, EgressAllowlist,

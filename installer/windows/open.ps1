@@ -13,6 +13,9 @@ if (-not (Wait-Broker $Distro)) {
 }
 # The owner may have changed it since: the broker says so in the app.
 Set-KeepRunningMark $Distro
+# A restart of WSL ends what held it until the next login (#1575): it would
+# stop soon after this window, and a vault unlocked here be locked again.
+if ((Get-KeepRunningSaid) -eq 'on') { Start-KeepRunning $Distro }
 $locked = Get-FromWsl $Distro @('curl', '-s', '-m', '3', 'http://127.0.0.1:7340/hatchling-locked')
 if ($locked -match '"locked":true') {
     & wsl.exe -d $Distro -u root --exec hatchling-broker unlock

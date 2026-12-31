@@ -57,6 +57,8 @@ It adds a shortcut to your own Startup folder, which holds one idle process in W
 Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Hatchling.lnk"
 ```
 
+A restart of WSL (`wsl --shutdown`) ends that process until your next login: start the shortcut again. `sudo hatchling-broker doctor` says when nothing but its own window keeps Hatchling's Linux open, and `unlock` says so before it asks for your key.
+
 Nothing runs while you're logged out or the computer is off. If a security key protects your vault, a restart of Windows leaves it locked until you run `sudo hatchling-broker unlock`.
 
 **Run Hatchling in one WSL distro at a time.** Distros share their control groups and their network, so two get in each other's way, and they'd want the same port. `scripts/install.sh` stops where another distro's Hatchling is running, before it installs anything, and says so. One that was installed already fails to start beside it, with `Failed to spawn executor: Device or resource busy`, or starts without the controllers its cells need. `sudo hatchling-broker doctor` says that another one is running: stop the other, then start it again. They share the machine too: every distro draws on the one allowance of memory WSL has, and on the one GPU, so a second copy with a model of its own takes from the first even where it could run.
