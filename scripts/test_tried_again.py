@@ -41,11 +41,12 @@ case "$1 $2" in
                 files+="${files:+,}{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"$state\\"}"
                 [ "$draft" = false ] || state=starter
             done
-            printf '{"id":%s,"tag_name":"v1.2.3","draft":%s,"assets":[%s]}' "$id" "$draft" "$files" > "$STATE/there/$id"
+            printf '{"id":%s,"tag_name":"v1.2.3","draft":%s,"author":{"login":"github-actions[bot]"},"assets":[%s]}' "$id" "$draft" "$files" > "$STATE/there/$id"
         }
         case "$(next answers)" in
             500) echo "HTTP 500" >&2; exit 1 ;;
             half) made true "$@"; exit 1 ;;
+            person) made true "$@"; sed -i 's/github-actions\\[bot\\]/somebody/' "$STATE/there/$id"; exit 1 ;;
             late) made false "$@"; exit 1 ;;
             *) made false "$@" ;;
         esac ;;
@@ -75,8 +76,10 @@ class Scripted(unittest.TestCase):
             (self.dist / name).write_text(name, encoding='utf-8')
 
     def run_script(self, script, *arguments, fails=0):
-        env = {'PATH': os.pathsep.join([str(self.bin), os.environ['PATH']]), 'STATE': self.state.as_posix(),
-               'FAILS': str(fails), 'GH_REPO': 'someone/hatchling'}
+        # On Windows a program without SystemDrive makes a folder of that name where it stands.
+        env = {name: os.environ[name] for name in ('SystemDrive', 'SystemRoot') if name in os.environ}
+        env |= {'PATH': os.pathsep.join([str(self.bin), os.environ['PATH']]), 'STATE': self.state.as_posix(),
+                'FAILS': str(fails), 'GH_REPO': 'someone/hatchling'}
         return subprocess.run([shutil.which('bash'), (SCRIPTS / script).as_posix(), *arguments], env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 
@@ -120,11 +123,11 @@ class ReleaseTests(Scripted):
         return [(one['tag_name'], one['draft'], [file['name'] for file in one['assets'] if file['state'] == 'uploaded'])
                 for one in found]
 
-    def put(self, number, tag, draft, files, state='uploaded'):
+    def put(self, number, tag, draft, files, state='uploaded', author='somebody'):
         """A release that was there before."""
         assets = [{'name': name, 'state': state} for name in files]
         (self.state / 'there' / str(number)).write_text(
-            json.dumps({'id': number, 'tag_name': tag, 'draft': draft, 'assets': assets}), encoding='utf-8')
+            json.dumps({'id': number, 'tag_name': tag, 'draft': draft, 'author': {'login': author}, 'assets': assets}), encoding='utf-8')
 
     WHOLE = [('v1.2.3', False, FILES)]
 
@@ -175,9 +178,21 @@ class ReleaseTests(Scripted):
         self.put(13, 'v1.2.3', True, [])
         result = self.publish()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('has a draft already', result.stderr)
+        self.assertIn('has a draft somebody made', result.stderr)
         self.assertEqual(self.out(), [('v1.2.3', True, [])])
         self.assertEqual(self.calls('gh release create'), [])
+
+    def test_a_draft_somebody_makes_between_two_tries_stays_too(self):
+        result = self.publish(['person', 'ok'])
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([one[:2] for one in self.out()], [('v1.2.3', True)])
+        self.assertEqual(len(self.calls('gh release create')), 1)
+
+    def test_the_draft_an_earlier_run_left_is_no_hindrance(self):
+        self.put(13, 'v1.2.3', True, FILES[:1], author='github-actions[bot]')
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.out(), self.WHOLE)
 
     def test_other_versions_releases_and_drafts_are_left_alone(self):
         others = [(11, 'v1.2.2', False, FILES), (12, 'v1.2.4', True, []), (13, 'v1.2.30', True, []), (14, 'v1.2', False, [])]
