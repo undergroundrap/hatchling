@@ -2372,6 +2372,7 @@ pub(crate) fn job_answer(
     if let Some(result) = seen {
         running.early.saw(result);
         running.unrun.quick.saw(result);
+        running.unrun.saw(result);
     }
     let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
     let hidden = seen.and_then(|result| running.hidden.saw(result));

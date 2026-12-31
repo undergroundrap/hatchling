@@ -1,0 +1,1 @@
+- **Tests that catch no break count as never seen to fail** ([#922](https://github.com/undergroundrap/hatchling/issues/922)). When none of the breaks the agent tried was caught, or the try was still running, it was no longer told before its answer that nothing shows those tests can fail. Now it is, once.

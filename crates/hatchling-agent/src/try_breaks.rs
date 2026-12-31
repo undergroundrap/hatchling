@@ -255,14 +255,12 @@ impl Tool for TryBreaksTool<'_> {
             limit_secs: Some(LIMIT),
         };
         let result = crate::room::ask(self.stream, op);
-        // It ends with another code when it showed nothing.
-        let none = matches!(&result, Ok(RoomResult::Ended { exit, .. }) if *exit != Some(0));
-        if self.running.started(&argv, &result) && !none {
-            self.running.unrun.tried();
-        }
+        self.running.started(&argv, &result);
         if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
             self.running.unrun.flaky.started_apart(job);
             self.running.unrun.quick.started_breaks(job);
+            // What it ends with says whether the tests caught any.
+            self.running.unrun.trying(job);
         }
         Ok(job_answer(self.running, takes, result))
     }
