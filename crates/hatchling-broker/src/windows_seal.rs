@@ -37,9 +37,6 @@ const WINDOWS_PATH: &str = "appendWindowsPath";
 /// on again: owners turn it off themselves too.
 const OURS: &str = " # by windows-seal";
 
-/// The setting WSL names the distro in.
-const WSL_DISTRO_NAME: &str = crate::environment::WSL_DISTRO_NAME.name;
-
 /// Runs `windows-seal` with `args`, the words after it.
 #[must_use]
 pub fn windows_seal_main(args: &[String]) -> ExitCode {
@@ -97,7 +94,7 @@ impl Machine {
             wsl: crate::doctor::under_wsl(),
             root: hatchling_sys::euid() == 0,
             by_windows_setup: crate::windows_setup::installed(),
-            distro: std::env::var(WSL_DISTRO_NAME).ok(),
+            distro: crate::windows_setup::distro(),
         }
     }
 }
@@ -154,13 +151,8 @@ fn set(path: &Path, sealed: bool, machine: &Machine) -> Result<String, String> {
 /// How to restart the distro, which is when WSL reads its settings, and what
 /// that stops. With its name where it's known, and is safe to paste.
 fn restart(distro: Option<&str>) -> String {
-    let plain = |name: &&str| {
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    };
-    let command = distro.filter(plain).map_or_else(
+    let plain = distro.filter(|name| crate::windows_setup::is_plain(name));
+    let command = plain.map_or_else(
         || {
             String::from(
                 "`wsl --terminate NAME`, with this distro's name for NAME (`wsl -l -v` lists them)",

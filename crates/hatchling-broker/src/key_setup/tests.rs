@@ -1932,3 +1932,26 @@ fn change_pin_at_a_terminal_wants_a_key_before_it_asks() {
         Err(Error::Usage { reason }) if reason.starts_with("plug in the key to change")
     ));
 }
+
+/// After an unlock, backup codes that were never confirmed saved are named,
+/// and each key that hasn't opened the vault for long.
+#[test]
+fn unlock_names_what_is_unfinished_about_the_keys() {
+    use crate::unlock_relay::unfinished;
+    let (_scratch, _vault, config, _bench, _run) = with_keys("setup-unfinished", 2);
+    let now = crate::vault_keyring::now();
+    assert_eq!(unfinished(&config, now), Vec::<String>::new());
+    let later = now + 400 * 24 * 60 * 60;
+    let quiet = unfinished(&config, later);
+    assert_eq!(quiet.len(), 2, "{quiet:?}");
+    assert!(
+        quiet.iter().all(|line| line.contains("next unlock")),
+        "{quiet:?}"
+    );
+    std::fs::write(codes_marker(config.keyring.as_deref().unwrap()), "").unwrap();
+    let codes = "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set.";
+    assert_eq!(unfinished(&config, now), [codes]);
+    let all = unfinished(&config, later);
+    assert_eq!(all.first().map(String::as_str), Some(codes));
+    assert_eq!(all.get(1..), Some(quiet.as_slice()));
+}

@@ -7,6 +7,7 @@ use hatchling_vault::MasterKey;
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::doctor::CellLimits;
 
 /// With no key plugged in, `unlock` told the owner of a vault an
 /// authenticator app protects to plug one in. It names each thing that
@@ -57,7 +58,6 @@ fn unlock_fails_where_nothing_waits_to_be_unlocked() {
 /// back, and stops with what is wrong, and the fix, when it wasn't.
 #[test]
 fn unlock_says_what_became_of_the_cells_cgroup() {
-    use crate::doctor::CellLimits;
     assert_eq!(limits_told("hatchling-broker", CellLimits::Fine), Ok(None));
     assert_eq!(
         limits_told("hatchling-broker", CellLimits::Restored(vec!["cpu"])),
@@ -80,6 +80,141 @@ fn unlock_says_what_became_of_the_cells_cgroup() {
             "hatchling-broker unlock: not asking for your key yet: it is short. Do this."
         ))
     );
+}
+
+/// What's found while `unlock` waits for the owner, over as many looks as
+/// `finds` has. The last of them is found again by any look after it.
+fn found_over(finds: &[CellLimits]) -> CellLimits {
+    let (looked, seen) = std::sync::mpsc::channel();
+    let looks = finds.len();
+    let finds = finds.to_vec();
+    let at = std::sync::atomic::AtomicUsize::new(0);
+    let look = move || {
+        let _ = looked.send(());
+        let now = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        finds.get(now).or_else(|| finds.last()).unwrap().clone()
+    };
+    // One look more than `finds` has begins once the last of them is noted.
+    let (went, found) = kept_right(look, (SOON, SOON), || {
+        for _ in 0..=looks {
+            seen.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        "opened"
+    });
+    assert_eq!(went, "opened");
+    found
+}
+
+const SOON: Duration = Duration::from_millis(1);
+
+fn back() -> CellLimits {
+    CellLimits::Restored(vec!["cpu"])
+}
+
+fn short() -> CellLimits {
+    CellLimits::Problem(String::from("it is short"), "Do this.")
+}
+
+/// A controller that goes while the owner types their PIN or touches their key
+/// is given back then (#1573). What was last found counts: one that went
+/// for good isn't said to be back, nor one that's back to be gone.
+#[test]
+fn a_controller_lost_while_the_owner_is_asked_is_given_back() {
+    use CellLimits::Fine;
+    assert_eq!(found_over(&[Fine, Fine]), Fine);
+    assert_eq!(found_over(&[back(), Fine, Fine]), back());
+    assert_eq!(found_over(&[Fine, Fine, back()]), back());
+    assert_eq!(found_over(&[back(), Fine, short()]), short());
+    assert_eq!(found_over(&[short(), back()]), back());
+    assert_eq!(found_over(&[Fine, short(), Fine]), Fine);
+}
+
+/// After a look that found what it can't put right, the next is a longer
+/// pause away: each has systemd read its settings again.
+#[test]
+fn what_cant_be_put_right_is_tried_again_less_often() {
+    let never = Duration::from_secs(600);
+    for (found, pauses) in [(short(), (SOON, never)), (CellLimits::Fine, (never, SOON))] {
+        let (looked, seen) = std::sync::mpsc::channel();
+        let look = move || {
+            let _ = looked.send(());
+            found.clone()
+        };
+        let (again, _) = kept_right(look, pauses, || {
+            seen.recv_timeout(Duration::from_secs(20)).unwrap();
+            seen.recv_timeout(Duration::from_millis(200))
+        });
+        assert!(again.is_err(), "{pauses:?}");
+    }
+}
+
+/// The looking ends with the wait, also with one that broke off, and `unlock`
+/// doesn't wait for a look that's still busy.
+#[test]
+fn the_looking_ends_with_the_wait_and_never_holds_it_up() {
+    let (looked, looks) = std::sync::mpsc::channel();
+    let ended = |looks: &std::sync::mpsc::Receiver<()>| {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_secs(20) {
+            if let Err(why) = looks.recv_timeout(Duration::from_secs(20)) {
+                return why == std::sync::mpsc::RecvTimeoutError::Disconnected;
+            }
+        }
+        false
+    };
+    let look = move || {
+        std::thread::sleep(SOON);
+        let _ = looked.send(());
+        CellLimits::Fine
+    };
+    let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        kept_right(look, (SOON, SOON), || {
+            std::panic::resume_unwind(Box::new("broke off"))
+        })
+    }));
+    assert!(broke.is_err());
+    assert!(ended(&looks), "it looks on");
+
+    let (busy, held) = std::sync::mpsc::channel::<()>();
+    let look = move || {
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        back()
+    };
+    let begun = std::time::Instant::now();
+    assert_eq!(kept_right(look, (SOON, SOON), || 7), (7, CellLimits::Fine));
+    assert!(begun.elapsed() < Duration::from_secs(30), "held up");
+    drop(busy);
+}
+
+/// At its end `unlock` says that a controller is back, and of one that isn't
+/// only where the service stopped.
+#[test]
+fn unlock_says_at_its_end_what_was_found_meanwhile() {
+    let refused = Err(String::from("wrong PIN"));
+    for went in [Ok(true), Ok(false), refused.clone()] {
+        assert_eq!(limits_after("hb", CellLimits::Fine, &went), None);
+        assert_eq!(
+            limits_after("hb", back(), &went).unwrap(),
+            "hb unlock: the service's cgroup had lost its cpu controller, and has it back."
+        );
+    }
+    assert_eq!(limits_after("hb", short(), &Ok(true)), None);
+    assert_eq!(limits_after("hb", short(), &refused), None);
+    assert_eq!(
+        limits_after("hb", short(), &Ok(false)).unwrap(),
+        "hb unlock: it is short. Do this."
+    );
+}
+
+/// `unlock` has the cgroup put right for as long as it asks, and until the
+/// service is seen to have stayed up.
+#[test]
+fn unlock_keeps_the_cgroup_right_while_it_asks() {
+    let shipped = crate::test_source::shipped(include_str!("../unlock_relay.rs"));
+    let words: Vec<&str> = shipped.split_whitespace().collect();
+    assert!(words.join(" ").contains(
+        "kept_right(put_right, LOOKS, || { operate(&stream, &keys, &mut terminal_answer).map(|()| { std::thread::sleep(SETTLE); !service || service_running() }) })"
+    ));
 }
 
 /// "Unlocked" is said only of a service still running.

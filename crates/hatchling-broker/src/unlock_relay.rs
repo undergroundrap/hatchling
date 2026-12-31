@@ -454,12 +454,15 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     // shouldn't be sent away for something root can do itself. A cgroup
     // named in this command's own settings isn't the service's unit's to
     // give back, and is only looked at.
-    let limits = std::env::var(env::HATCHLING_CELL_CGROUP.name).map_or_else(
-        |_| {
-            let own = crate::doctor::service_cell_cgroup(crate::doctor::systemctl);
-            crate::doctor::cell_limits_restored(own.as_deref())
-        },
-        |named| crate::doctor::cell_limits_seen(Some(&named)),
+    let named = std::env::var(env::HATCHLING_CELL_CGROUP.name).ok();
+    let own = if named.is_none() {
+        crate::doctor::service_cell_cgroup(crate::doctor::systemctl)
+    } else {
+        None
+    };
+    let limits = named.as_deref().map_or_else(
+        || crate::doctor::cell_limits_restored(own.as_deref()),
+        |named| crate::doctor::cell_limits_seen(Some(named)),
     );
     match limits_told(program, limits) {
         Ok(None) => {}
@@ -487,13 +490,34 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     );
     drop(stderr);
     let service = service_running();
-    match operate(&stream, &keys, &mut terminal_answer) {
-        Ok(()) => {
+    // Another distro may start while the PIN is typed or the key is touched
+    // (#1573), and the broker, once it has its keys, runs nothing as root to
+    // take the controller back: it would stop. So it's looked after until the
+    // service is seen to have stayed.
+    let put_right = move || crate::doctor::cell_limits_restored(own.as_deref());
+    let (went, limits) = kept_right(put_right, LOOKS, || {
+        operate(&stream, &keys, &mut terminal_answer).map(|()| {
             std::thread::sleep(SETTLE);
-            let stayed = !service || service_running();
+            !service || service_running()
+        })
+    });
+    if let Some(told) = limits_after(program, limits, &went) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            crate::windows_setup::here(&told)
+        );
+    }
+    match went {
+        Ok(stayed) => {
             let said = crate::windows_setup::here(unlocked_said(stayed));
             let _ = writeln!(std::io::stderr().lock(), "{said}");
-            remind();
+            if let Ok(config) = KeyringConfig::from_env() {
+                for line in unfinished(&config, crate::vault_keyring::now()) {
+                    let line = crate::windows_setup::here(&line);
+                    let _ = writeln!(std::io::stderr().lock(), "{line}");
+                }
+            }
             if stayed {
                 ExitCode::SUCCESS
             } else {
@@ -510,24 +534,89 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     }
 }
 
-/// What's still unfinished about the keys, said after an unlock.
-fn remind() {
-    let Ok(config) = KeyringConfig::from_env() else {
-        return;
-    };
-    let Some(path) = config.keyring.as_deref() else {
-        return;
-    };
-    let mut stderr = std::io::stderr().lock();
-    if crate::key_setup::codes_unconfirmed(path) {
-        let _ = writeln!(
-            stderr,
-            "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set."
-        );
+/// How long between two looks at the service's cgroup while the owner is
+/// asked, and after one that found what it can't put right: each look then has
+/// systemd read its settings again.
+const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(2));
+
+/// What `wait` comes to, and what `put_right` last found that wasn't fine
+/// meanwhile. It's called at once and again after each pause of `looks`, on a
+/// thread of its own, for as long as `wait` takes.
+///
+/// `wait` is never held up by it: one that's still busy then ends by itself,
+/// as asking systemd may take half a minute.
+fn kept_right<T>(
+    put_right: impl Fn() -> crate::doctor::CellLimits + Send + 'static,
+    (pause, long_pause): (Duration, Duration),
+    wait: impl FnOnce() -> T,
+) -> (T, crate::doctor::CellLimits) {
+    use crate::doctor::CellLimits;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    // Closed as this function ends, however it does.
+    let (_waiting, over) = channel::<()>();
+    let found = std::sync::Arc::new(std::sync::Mutex::new(CellLimits::Fine));
+    let last = std::sync::Arc::clone(&found);
+    std::thread::spawn(move || {
+        loop {
+            let limits = put_right();
+            let pause = if matches!(limits, CellLimits::Problem(..)) {
+                long_pause
+            } else {
+                pause
+            };
+            let mut last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // One it once couldn't put right, and that is fine now, is over.
+            if limits != CellLimits::Fine || matches!(*last, CellLimits::Problem(..)) {
+                *last = limits;
+            }
+            drop(last);
+            if over.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    });
+    let went = wait();
+    let found = found
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (went, found.clone())
+}
+
+/// What `unlock` says at its end of what [`kept_right`] found: that a
+/// controller is back, or, where the service didn't stay up, what's wrong and
+/// the fix.
+fn limits_after(
+    program: &str,
+    limits: crate::doctor::CellLimits,
+    went: &Result<bool, String>,
+) -> Option<String> {
+    match limits {
+        crate::doctor::CellLimits::Problem(what, fix) => {
+            matches!(went, Ok(false)).then(|| format!("{program} unlock: {what}. {fix}"))
+        }
+        found @ (crate::doctor::CellLimits::Fine | crate::doctor::CellLimits::Restored(_)) => {
+            limits_told(program, found).ok().flatten()
+        }
     }
-    for reminder in crate::key_seen::reminders(&config, crate::vault_keyring::now()) {
-        let _ = writeln!(stderr, "{reminder}");
-    }
+}
+
+/// What's still unfinished about the keys at `now`, said after an unlock.
+pub(crate) fn unfinished(config: &KeyringConfig, now: u64) -> Vec<String> {
+    let unconfirmed = config
+        .keyring
+        .as_deref()
+        .is_some_and(crate::key_setup::codes_unconfirmed)
+        .then(|| {
+            String::from(
+                "Your backup codes were never confirmed saved: sudo hatchling-broker vault-keyring setup makes a fresh set.",
+            )
+        });
+    unconfirmed
+        .into_iter()
+        .chain(crate::key_seen::reminders(config, now))
+        .collect()
 }
 
 /// An answer to `prompt` in this terminal; a secret one isn't shown.

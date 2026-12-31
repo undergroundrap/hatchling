@@ -1,0 +1,1 @@
+- **Commands that start with `wsl -d` name the Linux Hatchling is in** ([#585](https://github.com/undergroundrap/hatchling/issues/585)). If you ran the Windows Setup with a name of your own for its Linux (`-Distro`), such a command that Hatchling gives you in a terminal there has that name, not `hatchling-wsl`. The app still says `hatchling-wsl`.
