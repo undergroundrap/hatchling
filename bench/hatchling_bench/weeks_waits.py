@@ -42,7 +42,8 @@ class Telling(weeks_run.Hatchling):
     def day_ends(self):
         self.report = {}
         night, waits = super().day_ends(), self.waits()
-        # What isn't in the report was none, or its release doesn't say it.
+        # What isn't in the report was none, wasn't applied, or its release
+        # doesn't say it.
         return dict(night, waits=None if waits is None else len(waits), **{name: self.report[name] for name in REPORT if name in self.report})
 
     def measures(self):

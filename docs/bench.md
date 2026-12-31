@@ -389,9 +389,9 @@ One life is one install, removed after it, for two reasons: words once forgotten
 Each life of Hatchling's says in the round's file what waited for its owner:
 
 - **At its end, each thing that waits** (`waited`), as the Memory page has it: what would change (`change`), the sentence that says why (`why`), its kind, the memory it would replace (`target`), what else approving it does (`fields`), who asked and when (`proposed_by`, `proposed_at`) and what it cites (`evidence`).
-- **After each night, how many wait** (`waits`), and what the night's report says beside its counts: what it dropped and why (`dropped`), what it made of each message (`answers`), and what it left out, when it was said and why (`left`). What a report doesn't have was none, or its release doesn't say it.
+- **After each night, how many wait** (`waits`), and what the night's report says beside its counts: what it dropped and why (`dropped`), what it made of each message (`answers`), and what it left out, when it was said and why (`left`). A name that's missing there means there was none, that the night wasn't applied, or that its release doesn't say it.
 
-`null` stands where it couldn't be read. None of this is in the rule, which counts `waiting` and `asked` as before.
+`null` stands where it couldn't be read, and a night after Hatchling was gone has none of these. None of this is in the rule, which counts `waiting` and `asked` as before.
 
 ```bash
 python3 -m hatchling_bench weeks-waits trial-1.jsonl
