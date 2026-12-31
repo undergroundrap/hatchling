@@ -3,17 +3,19 @@ worked: ci-try.sh for downloads, publish-github-release.sh for the release.
 
     python3 -m unittest discover -s scripts -p 'test_tried_again.py' -v
 """
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 FILES = ['SHA256SUMS', 'hatchling-broker', 'hatchling-ui.tar.gz']
-# `gh` with GitHub behind it. What's there for a tag is a folder of releases,
-# each `<id>` holding a line of draft and files. `answers` says what each call
+# `gh` with GitHub behind it. What's there is a folder of releases, each
+# `<id>` a line of GitHub's JSON, given out two to a page. `answers` says what each call
 # to make one does: ok, 500 (nothing made), half (a draft is left), or late
 # (it's made whole, and the answer is an error all the same).
 GH = '''#!/bin/bash
@@ -22,21 +24,30 @@ next() { line=$(head -1 "$STATE/$1" 2>/dev/null); sed -i 1d "$STATE/$1" 2>/dev/n
 case "$1 $2" in
     "api --paginate")
         [ "$(next lists)" != down ] || { echo "HTTP 502" >&2; exit 1; }
-        for release in "$STATE"/there/*; do
-            [ -e "$release" ] || continue
-            printf '%s\\t%s\\n' "$(basename "$release")" "$(cat "$release")"
+        set -- "$STATE"/there/*
+        [ -e "$1" ] || { echo '[]'; exit; }
+        while [ $# -gt 0 ]; do
+            printf '[%s%s]\\n' "$(cat "$1")" "${2:+,$(cat "$2")}"
+            shift; [ $# = 0 ] || shift
         done ;;
     "api --method")
         rm "$STATE/there/${4##*/}" ;;
     "release create")
         shift 8
-        files=$(for file in "$@"; do basename "$file"; done | LC_ALL=C sort | tr '\\n' ' ' | sed 's/ $//')
-        id=$(($(ls "$STATE/there" | wc -l) + 7))
+        id=$(($(ls "$STATE/there" | wc -l) + 70))
+        made() {
+            local draft=$1 state=uploaded files= file; shift
+            for file in "$@"; do
+                files+="${files:+,}{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"$state\\"}"
+                [ "$draft" = false ] || state=starter
+            done
+            printf '{"id":%s,"tag_name":"v1.2.3","draft":%s,"assets":[%s]}' "$id" "$draft" "$files" > "$STATE/there/$id"
+        }
         case "$(next answers)" in
             500) echo "HTTP 500" >&2; exit 1 ;;
-            half) printf 'true\\t%s' "${files%% *}" > "$STATE/there/$id"; exit 1 ;;
-            late) printf 'false\\t%s' "$files" > "$STATE/there/$id"; exit 1 ;;
-            *) printf 'false\\t%s' "$files" > "$STATE/there/$id" ;;
+            half) made true "$@"; exit 1 ;;
+            late) made false "$@"; exit 1 ;;
+            *) made false "$@" ;;
         esac ;;
     *) echo "not expected: $*" >&2; exit 9 ;;
 esac
@@ -54,7 +65,8 @@ class Scripted(unittest.TestCase):
         (self.state / 'there').mkdir(parents=True)
         self.bin = Path(scratch.name) / 'bin'
         self.bin.mkdir()
-        for name, text in {'gh': GH, 'sleep': SLEEP, 'fetch': FETCH}.items():
+        python = f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n'
+        for name, text in {'gh': GH, 'sleep': SLEEP, 'fetch': FETCH, 'python3': python}.items():
             (self.bin / name).write_text(text, encoding='utf-8', newline='\n')
             (self.bin / name).chmod(0o755)
         self.dist = Path(scratch.name) / 'dist'
@@ -103,10 +115,18 @@ class ReleaseTests(Scripted):
                                *[(self.dist / name).as_posix() for name in FILES])
 
     def out(self):
-        """What's at GitHub now: draft or not, and the files."""
-        return sorted(path.read_text(encoding='utf-8') for path in (self.state / 'there').iterdir())
+        """What's at GitHub now: each release's tag, whether it's a draft, and the files that came whole."""
+        found = [json.loads(path.read_text(encoding='utf-8')) for path in sorted((self.state / 'there').iterdir())]
+        return [(one['tag_name'], one['draft'], [file['name'] for file in one['assets'] if file['state'] == 'uploaded'])
+                for one in found]
 
-    WHOLE = ['false\t' + ' '.join(FILES)]
+    def put(self, number, tag, draft, files, state='uploaded'):
+        """A release that was there before."""
+        assets = [{'name': name, 'state': state} for name in files]
+        (self.state / 'there' / str(number)).write_text(
+            json.dumps({'id': number, 'tag_name': tag, 'draft': draft, 'assets': assets}), encoding='utf-8')
+
+    WHOLE = [('v1.2.3', False, FILES)]
 
     def test_it_is_published_once_with_its_title_and_notes(self):
         result = self.publish()
@@ -139,12 +159,33 @@ class ReleaseTests(Scripted):
         self.assertEqual(self.out(), self.WHOLE)
 
     def test_one_out_with_other_files_stops_it_and_stays(self):
-        (self.state / 'there' / '3').write_text('false\tSHA256SUMS', encoding='utf-8')
+        self.put(13, 'v1.2.3', False, ['SHA256SUMS'])
         result = self.publish()
         self.assertEqual(result.returncode, 1)
         self.assertIn('with other files', result.stderr)
-        self.assertEqual(self.out(), ['false\tSHA256SUMS'])
+        self.assertEqual(self.out(), [('v1.2.3', False, ['SHA256SUMS'])])
         self.assertEqual(self.calls('gh release create'), [])
+
+    def test_one_whose_files_didnt_all_arrive_isnt_whole(self):
+        self.put(13, 'v1.2.3', False, FILES, 'starter')
+        self.assertEqual(self.publish().returncode, 1)
+        self.assertEqual(self.calls('gh release create'), [])
+
+    def test_a_draft_somebody_wrote_before_stops_it_and_stays(self):
+        self.put(13, 'v1.2.3', True, [])
+        result = self.publish()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('has a draft already', result.stderr)
+        self.assertEqual(self.out(), [('v1.2.3', True, [])])
+        self.assertEqual(self.calls('gh release create'), [])
+
+    def test_other_versions_releases_and_drafts_are_left_alone(self):
+        others = [(11, 'v1.2.2', False, FILES), (12, 'v1.2.4', True, []), (13, 'v1.2.30', True, []), (14, 'v1.2', False, [])]
+        for one in others:
+            self.put(*one)
+        result = self.publish(['half', 'ok'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.out(), [one[1:] for one in others] + self.WHOLE)
 
     def test_nothing_is_published_while_github_cant_say_what_is_there(self):
         result = self.publish(['ok'], ['down', 'down', 'down', 'down'])

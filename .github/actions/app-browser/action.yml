@@ -19,7 +19,7 @@ runs:
         python-version: '3.12'
     - shell: bash
       working-directory: frontend
-      run: python -m pip install -r tests/e2e/requirements.txt
+      run: bash ../scripts/ci-try.sh python -m pip install -r tests/e2e/requirements.txt
     # The system libraries, from apt: kept from an earlier run of this
     # image where they can be, as the mirror has taken 8 minutes and more
     # (#990). Then the browser: its download has hung for 20 minutes at a
