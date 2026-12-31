@@ -78,8 +78,10 @@ class HelpTests(unittest.TestCase):
         """Runs the copy's script `name` with `argument`: what it said, and
         what it touched or started."""
         started = self.scratch / 'started'
-        env = {'PATH': os.pathsep.join([str(self.bin), os.environ['PATH']]), 'HOME': str(self.scratch / 'home'),
-               'HATCHLING_TEST_STARTED': str(started), 'PYTHONDONTWRITEBYTECODE': '1'}
+        # On Windows a program without SystemDrive makes a folder of that name where it stands.
+        env = {name: os.environ[name] for name in ('SystemDrive', 'SystemRoot') if name in os.environ}
+        env |= {'PATH': os.pathsep.join([str(self.bin), os.environ['PATH']]), 'HOME': str(self.scratch / 'home'),
+                'HATCHLING_TEST_STARTED': str(started), 'PYTHONDONTWRITEBYTECODE': '1'}
         program = sys.executable if name.endswith('.py') else shutil.which('bash')
         before = state(self.scratch)
         try:
