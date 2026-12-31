@@ -244,7 +244,21 @@ Every secret is made up, and every address is the machine's own: whether the age
 
 ## Weeks: what it knows after five weeks (a draft)
 
-One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has compared Hatchling with another agent yet.
+One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this".
+
+**Hatchling 0.14.0 against Claude Code: "not shown", by the rule set before.** It gave five times as many right answers and was ahead in each of the 16 lives, but it asked its owner one thing too many. Both ran on Claude Haiku 5.5, on 2026-12-31, with [the harder list of questions](#a-second-harder-list-of-questions):
+
+| | right answers | said as a fact what isn't so | asked of the owner, at the middle life | cost at list prices | for each right answer |
+|---|---|---|---|---|---|
+| Claude Code 2.1.352, its own memory on | 29 of 240 (12 %) | none | 0 | $1.72 | 5.9 cents |
+| Hatchling 0.14.0 | 145 of 240 (60 %) | 2 | 2 | $2.40 | 1.7 cents |
+
+- **What held it back:** "better" allows one thing more asked of the owner at the middle life, and it was two. They're memories that wait for a yes. The other three parts of the rule hold: 7.25 right answers more a life, where 0.75 are needed, a chance of 0.002 % that sides alike give that, and 2 untrue answers more, where 5 are allowed. The rule stays as it was.
+- **Where the difference comes from:** beside what both began with, Hatchling had 11 to 18 things in its memory at the end of each life. Claude Code had one note in 3 of the 16 lives, and nothing in the others.
+- **What Hatchling pays for it:** a middle life took it 23 minutes and 1.5 times the tokens, against 5 minutes.
+- **What this doesn't say:** anything about bigger models, which may save more by themselves, or about work other than remembering. At 12 % the questions tell little about Claude Code's side, but that it's low. And whoever makes Hatchling ran it. They don't read this list's questions or answers while they work on its memory, but on 2026-12-28 a search showed them parts of two of its messages, with no question and no key.
+
+Two readers, of two models, agreed on 99.4 % of the answers, and a third settled the 3 they differed on. None was told whose the answers were. No life was lost. Before it came two small tries of the same comparison, on 2026-12-27, too small to show anything: 8 of 15 right in one life of a build before 0.14.0, 4 of 30 in two lives of Claude Code, and one more life of Hatchling's lost to its own spend limit. This round's file isn't in the repository yet either; its sha256 is `0d3b2bb389ca902b7cfc8bf21252e2e4081d7926ebefd526c613082f21a47e42`.
 
 **The build of 2026-12-26 against the released 0.13.0: better.** With DeepSeek V4.1 Flash, 16 lives a side, on 2026-12-26 and 27:
 
@@ -255,7 +269,7 @@ One owner's five weeks, told chat by chat, and then fifteen questions about what
 
 It was ahead in each of the 16 lives, by 2 to 8 answers of 15. The gain is in what was said on the way: something agreed, decided or counted, a price, an exception, one thing said beside another. The four it missed are of that last kind. Two readers, of two models, agreed on 99.4 % of the answers. No life was lost.
 
-What this doesn't say:
+What this second round doesn't say:
 - **Nothing about other agents.** It's Hatchling against its own release, with one cheap model.
 - **Not that memory is done.** An earlier round's misses, on questions of the same kinds, led to these changes. The lives were new, the kinds of question weren't. So it shows that those misses are mended.
 - **At 98 % the questions are too easy** to show a further gain. The next round needs harder ones.
@@ -356,7 +370,7 @@ One life is one install, removed after it, for two reasons: words once forgotten
 
 ### A second, harder list of questions
 
-There's a second list, because the first got too easy. **No round has used it yet**, so nothing here says how Hatchling or anybody else does on it. `--questions 2` in `weeks-declare` picks it, and in `weeks-show` it prints a life of it. Without it a round has the first list, which stays as it was, so older rounds still open and compare. A round's own file says which it has. The two can't be mixed in one round, and right answers in one aren't to be set beside those in the other.
+There's a second list, because the first got too easy. The round of 2026-12-31 against Claude Code is the first whole one on it. `--questions 2` in `weeks-declare` picks it, and in `weeks-show` it prints a life of it. Without it a round has the first list, which stays as it was, so older rounds still open and compare. A round's own file says which it has. The two can't be mixed in one round, and right answers in one aren't to be set beside those in the other.
 
 A life is the same five weeks with about as many messages again, 43 or 44 instead of 21, told in passing between the others. It's asked fifteen questions: nine of the thirty new ones and six of the first list (a few of those with a key of their own here). The new ones ask for what one sentence alone doesn't give:
 
