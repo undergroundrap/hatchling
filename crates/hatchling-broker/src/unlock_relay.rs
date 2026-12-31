@@ -60,7 +60,7 @@ use crate::Error;
 use crate::config::VaultConfig;
 use crate::environment as env;
 use crate::vault_keyring::{Devices, KeyringConfig};
-use crate::wsl_held::Held;
+use crate::wsl_held::{Held, held_open, once_settled};
 
 /// The subcommand that unlocks a waiting vault.
 pub const UNLOCK_SUBCOMMAND: &str = "unlock";
@@ -441,16 +441,18 @@ fn limits_told(program: &str, limits: crate::doctor::CellLimits) -> Result<Optio
 /// What `unlock` says before it asks for anything when this Linux will be
 /// closed by Windows soon after this window, and the vault locked again with
 /// it (#1575). It asks all the same: the owner may keep the window open.
-fn held_said(windows: bool, held: Held) -> Option<String> {
-    use crate::doctor::{HOLD_FIX, NOTHING_HOLDS};
-    (held == Held::WindowOnly).then(|| {
-        if windows {
-            String::from(
-                "nothing holds Hatchling open yet: open it from the Start menu too, or it stops soon after this window closes and is locked again.",
-            )
-        } else {
-            format!("{NOTHING_HOLDS}. {HOLD_FIX}.")
-        }
+/// `keeps` is whether an install of Windows Setup's, `windows`, is to be kept
+/// running.
+fn held_said(windows: bool, keeps: Option<bool>, held: Held) -> Option<String> {
+    use crate::doctor::{HOLD_FIX, KEEP_RUNNING_FIX, NOTHING_HOLDS};
+    (held == Held::WindowOnly).then(|| match (windows, keeps) {
+        (false, _) => format!("{NOTHING_HOLDS}. {HOLD_FIX}."),
+        (true, Some(true)) => String::from(
+            "nothing holds Hatchling open yet: open it from the Start menu too, or it stops soon after this window closes and is locked again.",
+        ),
+        (true, _) => format!(
+            "Hatchling stops soon after its last window closes, and is locked again. To keep it running: {KEEP_RUNNING_FIX}."
+        ),
     })
 }
 
@@ -499,17 +501,24 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    if let Some(warned) = held_said(
-        crate::windows_setup::installed(),
-        crate::wsl_held::held_open(crate::doctor::under_wsl()),
-    ) {
+    let windows = crate::windows_setup::installed();
+    let keeps = crate::windows_setup::keep_running(Path::new(crate::windows_setup::KEEP_RUNNING));
+    // The Start menu starts what holds it just before this.
+    let looks = if windows && keeps == Some(true) {
+        10
+    } else {
+        0
+    };
+    let wsl = crate::doctor::under_wsl();
+    let held = once_settled(|| held_open(wsl), looks, Duration::from_millis(200));
+    if let Some(warned) = held_said(windows, keeps, held) {
         let _ = writeln!(stderr, "{program} unlock: {warned}");
     }
     let keys = crate::keeper::open_security_keys();
     let _ = writeln!(
         stderr,
         "Unlocking Hatchling's vault. {}",
-        first_said(keys.len(), crate::doctor::under_wsl())
+        first_said(keys.len(), wsl)
     );
     drop(stderr);
     let service = service_running();

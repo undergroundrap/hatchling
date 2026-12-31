@@ -925,7 +925,7 @@ fn keep_running_said(windows: bool, on: Option<bool>, held: Held) -> Finding {
                 fix: String::from(HOLD_FIX),
             },
             Held::Unseen => Finding::Unchecked(String::from(
-                "this wasn't run from a Windows window, so it can't tell whether Windows keeps this Linux open (docs/install.md, “Keep it running on Windows”)",
+                "it can't be told from here whether Windows keeps this Linux open (docs/install.md, “Keep it running on Windows”)",
             )),
         },
         (true, Some(true)) if held == Held::WindowOnly => Finding::Note {
@@ -957,7 +957,7 @@ pub(crate) const NOTHING_HOLDS: &str = "nothing but this window keeps this Linux
 pub(crate) const HOLD_FIX: &str = "To keep it running, add the shortcut in docs/install.md, “Keep it running on Windows”. If you have it, start it again: a restart of WSL ends it";
 
 /// How the owner turns keeping Hatchling running on.
-const KEEP_RUNNING_FIX: &str =
+pub(crate) const KEEP_RUNNING_FIX: &str =
     "Run Hatchling Setup again, and keep “Keep Hatchling running while I'm logged in” ticked";
 
 /// What the owner can do about a vault anyone with the disk can open.
@@ -2940,7 +2940,7 @@ mod tests {
             let (kind, words) = by_hand(Held::Unseen);
             assert_eq!(kind, "unchecked");
             assert!(
-                words.contains("can't tell") && !words.contains("service"),
+                words.contains("can't be told") && !words.contains("service"),
                 "{words}"
             );
         }

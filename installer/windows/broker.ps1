@@ -20,6 +20,9 @@ $ErrorActionPreference = 'Continue'
 if (-not (Wait-Broker $Distro)) {
     Stop-Setup "Hatchling didn't start. To see why, in PowerShell: wsl -d $Distro -u root -- hatchling-broker doctor"
 }
+# As in open.ps1: or an unlocked vault would be locked again soon after this
+# window (#1575).
+if ($Do -eq 'unlock' -and (Get-KeepRunningSaid) -eq 'on') { Start-KeepRunning $Distro }
 & wsl.exe -d $Distro -u root --exec hatchling-broker @command
 Write-Host ''
 Read-Host 'Press Enter to close'

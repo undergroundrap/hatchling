@@ -760,19 +760,28 @@ fn a_refused_peer_never_reaches_the_unlock() {
 /// where that can't be told, or outside WSL.
 #[test]
 fn an_unlock_that_wont_last_is_said_before_it_asks() {
-    for windows in [false, true] {
+    for keeps in [None, Some(false), Some(true)] {
         for held in [Held::NotWsl, Held::Unseen, Held::Open] {
-            assert_eq!(held_said(windows, held), None, "{windows} {held:?}");
+            assert_eq!(held_said(false, keeps, held), None, "{keeps:?} {held:?}");
+            assert_eq!(held_said(true, keeps, held), None, "{keeps:?} {held:?}");
         }
+        let by_hand = held_said(false, keeps, Held::WindowOnly).unwrap();
+        assert!(
+            by_hand.starts_with("nothing but this window keeps this Linux open")
+                && by_hand.contains("locked again. To keep it running"),
+            "{by_hand}"
+        );
     }
-    let by_hand = held_said(false, Held::WindowOnly).unwrap();
-    assert!(
-        by_hand.starts_with("nothing but this window keeps this Linux open")
-            && by_hand.contains("locked again. To keep it running"),
-        "{by_hand}"
-    );
-    let setups = held_said(true, Held::WindowOnly).unwrap();
-    assert!(setups.contains("from the Start menu"), "{setups}");
+    let kept = held_said(true, Some(true), Held::WindowOnly).unwrap();
+    assert!(kept.contains("from the Start menu"), "{kept}");
+    // The Start menu holds nothing for an owner who left that off.
+    for off in [None, Some(false)] {
+        let said = held_said(true, off, Held::WindowOnly).unwrap();
+        assert!(
+            said.contains("Run Hatchling Setup again") && !said.contains("Start menu"),
+            "{said}"
+        );
+    }
 }
 
 /// `unlock` asks in its own terminal, and answers the keeper with what was

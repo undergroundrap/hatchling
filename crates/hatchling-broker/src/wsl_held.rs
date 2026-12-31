@@ -4,12 +4,12 @@
 //! whatever its services do, and a Hatchling that a security key protects is
 //! locked again with it. Each thing Windows started here is the child of a
 //! process of WSL's own that passes on what it reads and writes, `Relay(<its
-//! id>)`: a terminal's shell, or the idle process a shortcut holds.
+//! id>)`: a terminal's shell, or the idle process a shortcut holds. That one
+//! outlives its window where the window left jobs behind, takes them over, and
+//! holds nothing open any more: so it counts while what it names is there.
 
 use std::path::Path;
-
-/// How WSL names the process between Windows and what it started here.
-const RELAY: &str = "Relay(";
+use std::time::Duration;
 
 /// A process, by what its line in `/proc` says.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,33 +35,62 @@ pub(crate) enum Held {
 
 /// What keeps this Linux open now, in WSL if `wsl`.
 pub(crate) fn held_open(wsl: bool) -> Held {
-    if !wsl {
-        return Held::NotWsl;
-    }
-    match held(&processes(Path::new("/proc")), std::process::id()) {
-        Some(true) => Held::Open,
-        Some(false) => Held::WindowOnly,
-        None => Held::Unseen,
+    if wsl {
+        held(&processes(Path::new("/proc")), std::process::id())
+    } else {
+        Held::NotWsl
     }
 }
 
-/// Whether another thing of Windows' than what the process `me` was run in is
-/// among those in `all`. `None` where `me` isn't seen to be Windows'.
-fn held(all: &[Process], me: u32) -> Option<bool> {
+/// What `look` finds, looked at up to `more` times again, `pause` apart, while
+/// it's this window alone: what holds it may have been started just before.
+pub(crate) fn once_settled(mut look: impl FnMut() -> Held, more: u32, pause: Duration) -> Held {
+    let mut held = look();
+    for _ in 0..more {
+        if held != Held::WindowOnly {
+            break;
+        }
+        std::thread::sleep(pause);
+        held = look();
+    }
+    held
+}
+
+/// What of the processes in `all` keeps this Linux open, for the one of the id
+/// `me`.
+fn held(all: &[Process], me: u32) -> Held {
     let of = |id: u32| all.iter().find(|process| process.id == id);
-    let relay = |id: u32| of(id).is_some_and(|process| process.name.starts_with(RELAY));
-    let mut at = of(me)?;
-    // No further than there are processes: ids read one after another may be
-    // of two that had the same, and then lead round.
+    let holds = |relay: &Process| {
+        relay
+            .started()
+            .and_then(of)
+            .is_some_and(|started| started.parent == relay.id)
+    };
+    // No further up than there are processes: ids read one after another may
+    // be of two that had the same, and then lead round.
+    let mut at = of(me);
     let mine = all.iter().find_map(|_| {
-        let parent = at.parent;
-        at = of(parent).unwrap_or(at);
-        relay(parent).then_some(parent)
-    })?;
-    Some(
-        all.iter()
-            .any(|process| process.parent != mine && relay(process.parent)),
-    )
+        at = of(at?.parent);
+        at.filter(|process| process.started().is_some())
+    });
+    match mine {
+        Some(mine) if holds(mine) => {
+            if all.iter().any(|other| other.id != mine.id && holds(other)) {
+                Held::Open
+            } else {
+                Held::WindowOnly
+            }
+        }
+        _ => Held::Unseen,
+    }
+}
+
+impl Process {
+    /// The id of what Windows started through this one, if it's WSL's relay.
+    fn started(&self) -> Option<u32> {
+        let named = self.name.strip_prefix("Relay(")?.strip_suffix(')')?;
+        named.parse().ok()
+    }
 }
 
 /// The processes `proc` lists. One that ends meanwhile is left out.
@@ -131,7 +160,7 @@ mod tests {
         lines.push((40, 39, "hatchling-broke"));
         // What else runs in the same window goes with it.
         lines.push((41, 32, "sleep"));
-        assert_eq!(held(&all(&lines), 40), Some(false));
+        assert_eq!(held(&all(&lines), 40), Held::WindowOnly);
     }
 
     #[test]
@@ -139,13 +168,36 @@ mod tests {
         let mut lines = WINDOW.to_vec();
         lines.push((40, 39, "hatchling-broke"));
         lines.extend([(50, 2, "SessionLeader"), (51, 50, "Relay(52)")]);
-        assert_eq!(
-            held(&all(&lines), 40),
-            Some(false),
-            "a relay whose program ended holds nothing"
-        );
+        assert_eq!(held(&all(&lines), 40), Held::WindowOnly, "nothing under it");
         lines.push((52, 51, "sleep"));
-        assert_eq!(held(&all(&lines), 40), Some(true));
+        assert_eq!(held(&all(&lines), 40), Held::Open);
+    }
+
+    /// A window that closed leaves its relay behind with the jobs it had in
+    /// the background, seen on WSL 2.5: Windows closes the Linux all the same.
+    #[test]
+    fn jobs_a_closed_window_left_hold_nothing() {
+        let mut lines = WINDOW.to_vec();
+        lines.push((40, 39, "hatchling-broke"));
+        lines.extend([(51, 1, "Relay(52)"), (53, 51, "sleep")]);
+        assert_eq!(held(&all(&lines), 40), Held::WindowOnly);
+        // From such a job, it can't be told which window it's looked at in.
+        assert_eq!(held(&all(&lines), 53), Held::Unseen);
+    }
+
+    /// What was started a moment ago is waited for, and nothing else is.
+    #[test]
+    fn a_hold_just_started_is_waited_for() {
+        let looks = |found: &[Held], more| {
+            let mut left = found.iter().copied();
+            let settled = once_settled(|| left.next().unwrap(), more, Duration::ZERO);
+            (settled, left.count())
+        };
+        let (only, open) = (Held::WindowOnly, Held::Open);
+        assert_eq!(looks(&[only, only, open, only], 3), (open, 1));
+        assert_eq!(looks(&[only, only, only, open], 2), (only, 1));
+        assert_eq!(looks(&[Held::Unseen, open], 3), (Held::Unseen, 1));
+        assert_eq!(looks(&[only, open], 0), (only, 1));
     }
 
     /// A command that Windows didn't start, one that isn't in the list, and
@@ -154,10 +206,10 @@ mod tests {
     fn what_cant_be_told_isnt_said() {
         let mut lines = WINDOW.to_vec();
         lines.extend([(50, 31, "sleep"), (40, 1, "hatchling-broke")]);
-        assert_eq!(held(&all(&lines), 40), None, "a service");
-        assert_eq!(held(&all(&lines), 77), None, "not listed");
+        assert_eq!(held(&all(&lines), 40), Held::Unseen, "a service");
+        assert_eq!(held(&all(&lines), 77), Held::Unseen, "not listed");
         let round = all(&[(40, 41, "a"), (41, 40, "b"), (31, 2, "Relay(32)")]);
-        assert_eq!(held(&round, 40), None, "round");
+        assert_eq!(held(&round, 40), Held::Unseen, "round");
     }
 
     #[test]
