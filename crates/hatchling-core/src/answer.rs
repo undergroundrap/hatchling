@@ -1,13 +1,14 @@
 //! What a run answers, held to what everything that carries an answer
 //! takes (#1599).
 //!
-//! An answer over the bound isn't lost: its beginning is given, cut between
-//! words, and a line of Hatchling's own says that it was cut and how long it
-//! was. The agent cuts it, as it knows all of it. The broker cuts one that
-//! comes too long all the same.
+//! An answer over the bound isn't lost: its beginning is given, and a line
+//! of Hatchling's own says that it was cut and how long it was. The agent
+//! cuts it, as it knows all of it. The broker cuts one that comes too long
+//! all the same.
 //!
 //! An answer is checked for secrets after it's cut, so the cut never falls
-//! inside a word: part of a secret would pass for none.
+//! inside an unbroken run of ASCII characters, as keys and tokens are: part
+//! of one would pass for none.
 
 use std::borrow::Cow;
 
