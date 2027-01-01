@@ -73,4 +73,19 @@ Four calls to `anthropic/claude-haiku-5.5` through OpenRouter, with the maintain
 
 The requests were written by a script in the shape of Hatchling's, not sent by Hatchling. Each call had a session id of its own, as each of Hatchling's runs has, and the same host answered all four. OpenRouter may send another run to another host, which hasn't seen the prompt. The provider keeps a cached prompt for five minutes after its last use, so a message sent later than that pays for the instructions again.
 
-Part 2 of #996, sending reasoning back across tool calls, is still to come.
+## A chat's earlier exchanges (2027-01-01)
+
+Part of [#1594](https://github.com/undergroundrap/hatchling/issues/1594). The mark at the conversation's end stands somewhere else with each message, so a chat's earlier exchanges were written to the cache again each time. A third mark now stands on the last whole exchange before the new message.
+
+Four calls to `anthropic/claude-haiku-5.5` through OpenRouter, with the maintainer's yes, $0.0054 in all. Each pair is a chat's second message, with one long exchange before it, and its third, with one more:
+
+| Marked | Message | Prompt tokens | Read from cache | Written to cache | Cost (USD) |
+|---|---|---|---|---|---|
+| The instructions and the end | 2 | 15,729 | 0 | 15,725 | 0.001976 |
+| The instructions and the end | 3 | 16,087 | 7,190 | 8,893 | 0.001194 |
+| The last exchange too | 2 | 15,731 | 0 | 15,727 | 0.001976 |
+| The last exchange too | 3 | 16,089 | 15,679 | 406 | 0.000218 |
+
+As before, a script wrote the requests in the shape of Hatchling's, each call had a session id of its own, and the same host answered all four. Each shape was tried once. Anthropic's own API wasn't tried.
+
+Part 2 of #996, sending reasoning back across tool calls, came with [#1587](https://github.com/undergroundrap/hatchling/pull/1587).
