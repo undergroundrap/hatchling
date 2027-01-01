@@ -193,6 +193,16 @@ fn stopping_a_schedules_run_is_being_there_and_listing_them_isnt() {
     }));
 }
 
+/// So is clearing the note of where a schedule's run got to, and not reading
+/// them.
+#[test]
+fn clearing_a_schedules_note_is_being_there_and_listing_them_isnt() {
+    assert!(!counts(&UiAction::ListScheduleNotes { after: None }));
+    assert!(counts(&UiAction::ClearScheduleNote {
+        schedule_id: String::from("s"),
+    }));
+}
+
 /// Nor is reading what's remembered for every chat, or in one (WO-082).
 #[test]
 fn reading_the_list_of_memories_isnt_being_there() {

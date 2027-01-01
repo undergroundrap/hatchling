@@ -694,6 +694,8 @@ pub struct CellRun<'scope> {
     pausable: Option<Pausable>,
     /// What a chat run was given of what's outside its chat (WO-082).
     given: Option<Given<'scope>>,
+    /// What it may leave a note of, when its schedule keeps one.
+    note: Option<crate::run_note::Begun>,
     /// Its model's endpoint and name: a run that fails in a way the
     /// capability probe exists to catch forgets the model's pass (WO-061).
     model: Option<(String, String)>,
@@ -1075,6 +1077,9 @@ impl<'scope> CellLauncher<'scope, '_> {
         if request.chat {
             hit.waits_for_marks();
         }
+        // Before it starts: what's cleared or changed once it goes on is
+        // later than this.
+        let note = crate::run_note::begins(self.config, self.key, request);
         let mut started = start(run, hit.clone(), Box::new(scoped))?;
         // A chat run's owner is there, and can stop it (WO-051); any other
         // runs without them, and their pause stops it (WO-070), as they can
@@ -1089,6 +1094,7 @@ impl<'scope> CellLauncher<'scope, '_> {
                 hit,
                 request.keeps_running,
             ));
+            started.note = note;
         }
         // Its session may ask for a follow-up, kept in the broker's store.
         if self.config.scheduler.enabled() {
@@ -1231,6 +1237,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             stoppable: None,
             pausable: None,
             given: None,
+            note: None,
             model,
             memory_kills,
         })
@@ -1277,8 +1284,9 @@ fn explained(code: i32, said: Option<crate::held_check::ServerSaid>) -> i32 {
     i32::from(failure.code())
 }
 
-impl Run for CellRun<'_> {
-    fn poll(&mut self) -> Option<Result<String, String>> {
+impl CellRun<'_> {
+    /// What the run came to, once it's over, its [`Run::ending`] set.
+    fn poll_result(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
         let wait = self
             .hold_again
@@ -1369,6 +1377,18 @@ impl Run for CellRun<'_> {
             }
             RunEnd::Failed(reason) => Err(reason),
         })
+    }
+}
+
+impl Run for CellRun<'_> {
+    fn poll(&mut self) -> Option<Result<String, String>> {
+        let result = self.poll_result()?;
+        if let Some(note) = self.note.take() {
+            let model = self.model.as_ref();
+            let model = model.map(|(endpoint, name)| (endpoint.as_str(), name.as_str()));
+            note.ended(&self.token, model, &result, self.ending);
+        }
+        Some(result)
     }
 
     fn ending(&self) -> Option<hatchling_scheduler::Ending> {
@@ -2377,6 +2397,7 @@ pub(crate) mod tests {
                 root: PathBuf::from("/srv/hatchling/schedules"),
                 usage: PathBuf::from("/srv/hatchling/schedules.usage"),
                 trace: PathBuf::from("/srv/hatchling/schedules.trace"),
+                notes: PathBuf::from("/srv/hatchling/schedules.notes"),
                 ..SchedulerConfig::disabled()
             },
             log_level: LogLevel::Error,
@@ -2947,6 +2968,9 @@ pub(crate) mod tests {
         // And traced in the owner's trace store (WO-060).
         assert_eq!(run.scheduler.trace, config.scheduler.trace);
         assert!(!run.scheduler.trace.as_os_str().is_empty());
+        // Nor is it told where the notes of what schedules' runs got to are:
+        // they're the owner's to see.
+        assert!(run.scheduler.notes.as_os_str().is_empty());
         assert!(
             run.skills.skills_dir.as_os_str().is_empty(),
             "a run invokes no skills"
@@ -3915,6 +3939,7 @@ pub(crate) mod tests {
             stoppable: None,
             pausable: None,
             given: None,
+            note: None,
             model: None,
             memory_kills: crate::memory_kills::MemoryKills::default(),
         }

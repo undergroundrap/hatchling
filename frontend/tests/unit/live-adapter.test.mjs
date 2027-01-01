@@ -72,7 +72,7 @@ const replay = (transport, frames = SAMPLE_EVENTS) => {
 const answer = (transport, request_id, result) => transport.deliver({ type: 'action_result', request_id, result });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 // The actions the app sent besides what it reads each time it connects: allowed and signed-in sites, schedules, goals, side chats, and usage.
-const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['list_schedule_runs', 'read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
+const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['list_schedule_runs', 'list_schedule_notes', 'read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
 const thread = adapter => adapter.getSnapshot().threads[0];
 const lane = (adapter, id) => thread(adapter).lanes.find(item => item.id === id);
 const confirmation = (seq, revision, summary = 'Post the sample summary?') => sampleEvent(seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'confirm-1', revision, chat_id: 'main', summary, expires_at: null, digest: `digest-${revision}`, fields: [{ label: 'Operation', value: summary, source: 'broker' }, { label: 'Text', value: 'Sample text.', source: 'agent' }] });
@@ -726,6 +726,81 @@ test('what goes on now is read as a run starts and as it\'s over, however that w
     await say([]);
     assert.deepEqual(await stopping, { ok: true, message: 'Stopped.' });
     assert.equal(adapter.attention.running('sch-1'), undefined);
+});
+test('where a run got to is read once the lists are, as they are on connecting and when a run is over, and the owner\'s Clear names the schedule', async () => {
+    const { transport, adapter } = connected();
+    const asked = action => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === action);
+    const lists = async () => {
+        for (const [op, outcome] of [['list', { result: 'listed', schedules: [] }], ['list-parked', { result: 'parked', parked: [] }], ['list-held-hooks', { result: 'held-hooks', hooks: [] }]]) {
+            answer(transport, asked('manage_schedule').filter(frame => frame.action.op.op === op).at(-1).request_id, { result: 'schedule', outcome });
+            await flush();
+        }
+    };
+    const notes = async (...kept) => {
+        answer(transport, asked('list_schedule_notes').at(-1).request_id, { result: 'schedule_notes', notes: kept, next: null, unread: false });
+        await flush();
+    };
+    const note = { schedule_id: 'sch-1', text: 'Done: page 1. Left: page 2.', at: 1790000000, cut: false };
+    assert.equal(asked('list_schedule_notes').length, 0);
+    await lists();
+    await notes();
+    assert.equal(adapter.attention.note('sch-1'), undefined);
+    transport.deliver(sampleEvent(1, 1, { kind: 'schedule', outcome: 'completed', schedule_id: 'sch-1' }));
+    await flush();
+    await lists();
+    assert.equal(asked('list_schedule_notes').length, 2);
+    await notes(note);
+    assert.equal(adapter.attention.note('sch-1').text, note.text);
+    const clearing = adapter.attention.clearNote('sch-1');
+    const clear = transport.last();
+    assert.deepEqual(clear.action, { action: 'clear_schedule_note', schedule_id: 'sch-1' });
+    answer(transport, clear.request_id, { result: 'schedule_note_cleared', schedule_id: 'sch-1' });
+    await flush();
+    await notes();
+    assert.deepEqual(await clearing, { ok: true, message: 'Cleared.' });
+    assert.equal(adapter.attention.note('sch-1'), undefined);
+});
+test('where runs got to is let go of, and read anew, after each thing that has Hatchling let go of it', async () => {
+    const { transport, adapter } = connected();
+    const notes = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'list_schedule_notes');
+    const note = { schedule_id: 'sch-1', text: 'Done: page 1. Left: page 2.', at: 1790000000, cut: false };
+    const keep = async () => {
+        answer(transport, notes().at(-1).request_id, { result: 'schedule_notes', notes: [note], next: null, unread: false });
+        await flush();
+        assert.equal(adapter.attention.note('sch-1').text, note.text);
+    };
+    const does = async (action, result, goes) => {
+        const before = notes().length;
+        const from = transport.sent.length;
+        void action();
+        await flush();
+        const [asked] = transport.sent.slice(from);
+        answer(transport, asked.request_id, result);
+        await flush();
+        const what = JSON.stringify(asked.action);
+        assert.equal(adapter.attention.note('sch-1') === undefined, goes, what);
+        assert.equal(notes().length - before, goes ? 1 : 0, what);
+        if (goes)
+            await keep();
+    };
+    void adapter.attention.readNotes();
+    await flush();
+    await keep();
+    const said = outcome => ({ result: 'said', outcome });
+    const memory = outcome => ({ result: 'memory', outcome });
+    const counts = { kept: 0, changed: 0, forgotten: 1 };
+    const isRefused = { result: 'refused', reason: 'unavailable' };
+    await does(() => adapter.whatYouSaid.forgetAll(), isRefused, false);
+    await does(() => adapter.whatYouSaid.forgetAll(), said({ result: 'forgotten' }), true);
+    await does(() => adapter.whatYouSaid.keep(false), said({ result: 'kept', on: false }), true);
+    await does(() => adapter.whatYouSaid.keep(true), said({ result: 'kept', on: true }), false);
+    await does(() => adapter.conversations.start('main'), { result: 'conversation_started', chat_id: 'local' }, false);
+    await does(() => adapter.conversations.start('main', undefined, true), { result: 'conversation_started', chat_id: 'local' }, true);
+    await does(() => adapter.memoryDetails.saveDocument('a', '1', false), memory({ result: 'would_save', ...counts }), false);
+    await does(() => adapter.memoryDetails.saveDocument('a', '1', true), memory({ result: 'saved', ...counts, text: 'a', version: '2' }), true);
+    await does(() => adapter.memoryDetails.forget('user/a'), memory({ result: 'forgotten' }), true);
+    await does(() => adapter.review.decide('item-1', true), { result: 'review', outcome: { result: 'not_found' } }, true);
+    await does(() => adapter.review.decide('item-1', false), { result: 'review', outcome: { result: 'not_found' } }, false);
 });
 test('a schedule\'s run that the owner stopped is a thread of its own, once (#1584)', () => {
     const { transport, adapter } = connected();

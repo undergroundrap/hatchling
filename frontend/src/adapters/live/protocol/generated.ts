@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 52;
+export const UI_SCHEMA_VERSION = 53;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 47;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -483,7 +483,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'list_schedule_runs' | 'stop_schedule_run' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'list_waiting' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'list_schedule_runs' | 'stop_schedule_run' | 'list_schedule_notes' | 'clear_schedule_note' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'list_waiting' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -4865,6 +4865,30 @@ export type ScheduleGrant = {
  */
 export type ScheduleKind = 'task' | 'feed';
 /**
+ * Where a schedule's run got to when a limit stopped it (v53).
+ *
+ * The run's own words, which may repeat what it read anywhere: shown as
+ * plain text, and given to no run.
+ */
+export type ScheduleNote = {
+    /**
+     * When that run ended, in Unix seconds.
+     */
+    readonly at: number;
+    /**
+     * Whether the answer was longer, and only its beginning is here.
+     */
+    readonly cut: boolean;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+    /**
+     * What the run answered: at most 4 KiB, its beginning.
+     */
+    readonly text: string;
+};
+/**
  * A schedule's state change. Its time is its event's `ts`.
  */
 export type ScheduleNotice = {
@@ -7794,6 +7818,19 @@ export type UiAction = {
      */
     readonly schedule_id: string;
 } | {
+    readonly action: 'list_schedule_notes';
+    /**
+     * The schedule whose note was the last of the page before, for those
+     * after it: none for the first page.
+     */
+    readonly after?: string | null;
+} | {
+    readonly action: 'clear_schedule_note';
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
     readonly action: 'invoke_skill';
     /**
      * The skill operation, as the session protocol defines it.
@@ -8273,6 +8310,34 @@ export type UiActionResult = {
      * The run.
      */
     readonly run: string;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
+    /**
+     * The schedule to ask for those after, when there are more.
+     */
+    readonly next?: string | null;
+    /**
+     * The notes, the newest first: of a schedule that's still there as it
+     * was, and of the model that's in use.
+     */
+    readonly notes: readonly (ScheduleNote)[];
+    readonly result: 'schedule_notes';
+    /**
+     * Whether they can't be read, and why is in the broker's log: there
+     * may be some then.
+     */
+    readonly unread: boolean;
+} | {
+    readonly result: 'schedule_note_cleared';
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
+    readonly result: 'schedule_note_not_cleared';
     /**
      * The schedule.
      */

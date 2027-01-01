@@ -26,7 +26,7 @@ pub fn handle(config: &Config, keys: &dyn OpensStores, op: &SaidOp) -> SaidResul
         SaidOp::List { find, after } => list(config, &store, find.as_deref(), after.as_deref()),
         SaidOp::Forget { id } => forget(&store, id),
         SaidOp::ForgetAll => forget_all(config, keys, &store),
-        SaidOp::Keep { on } => keep(config, &store, *on),
+        SaidOp::Keep { on } => keep(config, keys, &store, *on),
     };
     crate::said::tell_healed(config, &store);
     done.unwrap_or_else(|error| {
@@ -36,15 +36,19 @@ pub fn handle(config: &Config, keys: &dyn OpensStores, op: &SaidOp) -> SaidResul
 }
 
 /// Deletes them all, and with them what schedules told the owner that a
-/// restart would show again (#1505): it can repeat what they wrote.
+/// restart would show again (#1505), and the notes of where their runs got to:
+/// each can repeat what they wrote. The messages go first: a run that begins
+/// meanwhile is given none of them, so a note it leaves holds none either.
 fn forget_all(
     config: &Config,
     keys: &dyn OpensStores,
     store: &Said<'_>,
 ) -> Result<SaidResult, String> {
+    let cleared = store.clear();
     let told = crate::conversation_store::ConversationStore::of_main(config, keys)
         .map_or(Ok(false), |chat| chat.forget_told(ToldIn::Every, |_| true));
-    store.clear().and(told).map(|_| SaidResult::Forgotten)
+    let noted = crate::run_note::forget(config, keys, |_| true);
+    cleared.and(told).and(noted).map(|()| SaidResult::Forgotten)
 }
 
 /// Those of `messages`, the first ones, that fit `room` bytes of an answer,
@@ -64,11 +68,20 @@ pub fn that_fit(messages: &[Message], room: usize) -> Vec<SaidKept> {
 
 /// Turns keeping them on or off. Off, the choice is kept first, so none
 /// comes after those there are went; and they go again each time it's said.
-fn keep(config: &Config, store: &Said<'_>, on: bool) -> Result<SaidResult, String> {
+/// The notes of where schedules' runs got to go with them, as each can repeat
+/// what they wrote.
+fn keep(
+    config: &Config,
+    keys: &dyn OpensStores,
+    store: &Said<'_>,
+    on: bool,
+) -> Result<SaidResult, String> {
     crate::said::choose(&config.scheduler, on)
         .map_err(|error| format!("the owner's choice wasn't kept: {error}"))?;
     if !on {
-        store.clear()?;
+        let cleared = store.clear();
+        let noted = crate::run_note::forget(config, keys, |_| true);
+        cleared.and(noted)?;
     }
     tracing::info!(on, "the owner chose whether their messages are kept");
     Ok(SaidResult::Kept { on })
