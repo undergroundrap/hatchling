@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::endpoint::Endpoint;
 use crate::error::Error;
+use crate::last_answer::last_answer;
 use crate::redact::Redactor;
 use crate::transport::{Transport, TransportError};
 
@@ -995,6 +996,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         let mut sent = Self::request_messages(messages)?;
         if self.marks_cache() {
             mark_prompt(&mut sent, messages);
+            mark_answer(&mut sent, messages);
         }
         if self.sends_thinking_back() {
             self.thinking
@@ -1317,6 +1319,31 @@ fn mark_prompt(sent: &mut [Value], messages: &[Message]) {
         vec![json!({"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}})];
     parts.extend(after);
     *content = Value::Array(parts);
+}
+
+/// Marks the answer that ends the earlier exchanges in `messages`, in the
+/// messages `sent` made of them, for the chat's next message to read what
+/// comes before it from the cache (#1594). One with no word in it can't be.
+fn mark_answer(sent: &mut [Value], messages: &[Message]) {
+    let Some(place) = last_answer(messages) else {
+        return;
+    };
+    // The system messages the history opens with went as one.
+    let opening = messages
+        .iter()
+        .take_while(|message| matches!(message, Message::System(_)))
+        .count();
+    let place = place - opening.saturating_sub(1);
+    let Some(content) = sent
+        .get_mut(place)
+        .filter(|turn| turn.get("role").and_then(Value::as_str) == Some("assistant"))
+        .and_then(|turn| turn.get_mut("content"))
+    else {
+        return;
+    };
+    if let Some(text) = content.as_str().filter(|text| !text.trim().is_empty()) {
+        *content = json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]);
+    }
 }
 
 /// Whether `message` is a system prompt with no word in it: a part of one
@@ -2102,6 +2129,69 @@ B."}),
             Some(&mark)
         );
         assert!(!String::from_utf8(sent).unwrap().contains("private-canary"));
+    }
+
+    /// The last whole exchange is marked as well, for a chat's next message
+    /// (#1594): with the answer's own words, in its own place, however many
+    /// system messages came first. Another model's is sent as it was, and an
+    /// answer with no word in it.
+    #[test]
+    fn the_last_exchange_is_marked_for_the_next_message_to_read() {
+        let sent = |model: &str, messages: &[Message]| {
+            let provider = ChatCompletionsProvider::new(
+                ProviderConfig {
+                    endpoint: String::from("https://openrouter.ai/api/v1"),
+                    model: String::from(model),
+                    bearer: Some(String::from("surrogate-token")),
+                    context_window: None,
+                },
+                Canned::ok(&text_reply("done")),
+            )
+            .unwrap();
+            let body = provider.request_body(messages, &no_tools()).unwrap();
+            let mut turns = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap();
+            turns.remove(0);
+            turns.truncate(4);
+            turns
+        };
+        let chat = |systems: usize, answer: &str| {
+            let mut messages = vec![Message::System(String::from("You are Hatchling.")); systems];
+            messages.extend([
+                Message::User(String::from("one")),
+                Message::Assistant(String::from("first")),
+                Message::User(String::from("two")),
+                Message::Assistant(String::from(answer)),
+                Message::Assistant(String::from("The record.")),
+                Message::Note(String::from("It's 06:31.")),
+                Message::User(String::from("three")),
+            ]);
+            messages
+        };
+        let as_it_was = |answer: &str| {
+            vec![
+                json!({"role": "user", "content": "one"}),
+                json!({"role": "assistant", "content": "first"}),
+                json!({"role": "user", "content": "two"}),
+                json!({"role": "assistant", "content": answer}),
+            ]
+        };
+        let mut marked = as_it_was("second");
+        marked.pop();
+        marked.push(json!({"role": "assistant", "content": [
+            {"type": "text", "text": "second", "cache_control": {"type": "ephemeral"}},
+        ]}));
+        let claude = "anthropic/claude-haiku-5.5";
+        assert_eq!(sent(claude, &chat(1, "second")), marked);
+        assert_eq!(sent(claude, &chat(3, "second")), marked);
+        assert_eq!(sent(claude, &chat(1, " ")), as_it_was(" "));
+        assert_eq!(
+            sent("openai/gpt-5.5", &chat(1, "second")),
+            as_it_was("second")
+        );
     }
 
     /// Each run's call marks the system prompt too, through which the next
