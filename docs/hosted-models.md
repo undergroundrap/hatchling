@@ -313,7 +313,7 @@ What the agent sends each call:
 - **Thinking:** adaptive, at the effort `HATCHLING_SCHEDULER_MODEL_REASONING` names. Default asks for `high`, `minimal` is sent as `low`, and `disabled` turns thinking off, which some models refuse.
 - **Each turn back as it came:** the model's thinking, signed, and its tool calls by their own ids, with every call's result first in the next message.
 - **Your turn first:** a chat that carries on a run that stopped can open with Hatchling's record of that run, in the agent's role. Then one line goes before it, `[Earlier in this conversation]`, since Anthropic's docs don't say whether a conversation may open with the agent's turn.
-- **A bound of 64,000 output tokens**, and cache marks on the tools, the system prompt and the conversation. When the run started comes just before your message, so the prompt is read from the cache from one message to the next.
+- **A bound of 64,000 output tokens**, and cache marks on the tools, the system prompt, the chat's earlier exchanges and the end of the conversation. What differs from one message to the next comes after the exchanges, such as when the run started. So when the next message comes within five minutes of the last call's start, the prompt is read from the cache, and from a chat's third message on all its exchanges but the newest. Once a chat is so long that its oldest exchanges are dropped, they're sent anew each time. Another model, effort, tool or skill begins the cache anew.
 
 Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
 

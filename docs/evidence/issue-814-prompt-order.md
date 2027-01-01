@@ -21,7 +21,7 @@ When the run started goes as Hatchling's note in the conversation, in your role,
 ## What it doesn't do
 
 - **A chat too long to be sent whole** drops its oldest turns as new ones come, so its start changes with each message.
-- **Claude models** cache only up to the marks a request sets, and none is set at the end of the earlier turns. They gain nothing from this yet.
+- **Claude models** cache only up to the marks a request sets, and none was set at the end of the earlier turns. They gained nothing from this until [#1594](https://github.com/undergroundrap/hatchling/issues/1594) set one.
 - **On OpenRouter**, each message may go to another host, whose cache is empty: calls are kept on one host within a run, not from one to the next.
 - **Nothing is measured yet.** The share read from the cache is to be shown on the usage page, and compared when the cheap models are tested again for 0.11. How much a local model skips is up to its server, and to the model: some can't go back to part of what they read.
 

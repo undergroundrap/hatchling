@@ -36,6 +36,8 @@
 pub mod come_back;
 pub mod endpoint;
 pub mod error;
+#[allow(clippy::redundant_pub_crate, reason = "says it's for this crate alone")]
+mod last_answer;
 pub mod messages;
 pub mod provider;
 pub mod redact;
