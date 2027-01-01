@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{Cleared, OutputGate};
-use hatchling_core::ScheduleSpec;
 use hatchling_core::room::PIECE_BYTES;
+use hatchling_core::{HookSource, ScheduleSpec};
 use hatchling_scheduler::{Dispatcher, Parked, Schedule, Store as _, TickReport};
 use hatchling_vault::MasterKey;
 
@@ -1466,10 +1466,12 @@ fn an_agents_run_whose_schedule_went_as_it_started_is_ended() {
             self.launch(request)
         }
     }
-    for (name, removed, last) in [
-        ("stays", false, false),
-        ("went", true, false),
-        ("went-last", true, true),
+    // A hook's run has no schedule that could be gone: it goes on.
+    for (name, removed, last, hook) in [
+        ("stays", false, false, false),
+        ("went", true, false, false),
+        ("went-last", true, true, false),
+        ("hook", true, false, true),
     ] {
         let world = World::new(&format!("agent-{name}"));
         let mut news = world.stored();
@@ -1484,6 +1486,9 @@ fn an_agents_run_whose_schedule_went_as_it_started_is_ended() {
         };
         let mut request = world.turn(None, false).request;
         request.schedule_id = String::from("sch-news");
+        request.event = hook.then(|| HookSource::ScheduleRunFinished {
+            schedule_id: String::from("sch-before"),
+        });
         let (root, other) = (&world.config.scheduler.root, HeldHit::default());
         let _going = Pausable::of(root, ("sch-other", "run-2"), &other, false);
         std::thread::scope(|scope| {
@@ -1494,7 +1499,7 @@ fn an_agents_run_whose_schedule_went_as_it_started_is_ended() {
                 launcher.launch(request)
             };
             assert!(started.is_ok());
-            assert_eq!(launcher.inner.hit.stopped(), removed, "{name}");
+            assert_eq!(launcher.inner.hit.stopped(), removed && !hook, "{name}");
             assert!(!other.stopped(), "{name}: another schedule's is ended");
         });
     }
