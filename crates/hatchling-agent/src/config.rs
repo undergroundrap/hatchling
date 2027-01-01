@@ -145,6 +145,12 @@ pub struct Config {
     /// (`HATCHLING_RUN_TOKEN_BUDGET`, WO-051): the run answers before its
     /// next call would cross it.
     pub run_token_budget: Option<u64>,
+    /// What a token read from the provider's cache counts toward that
+    /// budget (`HATCHLING_RUN_CACHED_SHARE`, #1583): as the broker counts it
+    /// for a chat's run on a model whose price for one it knows; in full when
+    /// it says nothing. The broker holds the run to its own count, whatever
+    /// this says.
+    pub run_cached_share: hatchling_core::CachedShare,
 }
 
 /// Whether the broker saw the model pass the capability probe
@@ -175,6 +181,13 @@ fn model_api(raw: Option<String>) -> Result<ModelApi, Error> {
             reason: String::from(ModelApi::EXPECTED),
         })
     })
+}
+
+/// What a cached token counts toward the run's token budget, as the broker
+/// set it (#1583): unset is in full.
+fn cached_share(raw: Option<String>) -> Result<hatchling_core::CachedShare, Error> {
+    let reason = "expected a whole percent from 1 to 100";
+    number(raw, "HATCHLING_RUN_CACHED_SHARE", reason).map(Option::unwrap_or_default)
 }
 
 impl Config {
@@ -266,6 +279,7 @@ impl Config {
             "HATCHLING_RUN_TOKEN_BUDGET",
             "expected a base-10 count of input tokens",
         )?;
+        let run_cached_share = cached_share(get(env::HATCHLING_RUN_CACHED_SHARE.name))?;
         let run_tools = get(env::HATCHLING_RUN_TOOLS.name)
             .map(|raw| {
                 hatchling_core::run_tools::parse(&raw).map_err(|reason| Error::InvalidConfig {
@@ -298,6 +312,7 @@ impl Config {
             run_tools,
             run_deadline,
             run_token_budget,
+            run_cached_share,
         })
     }
 }
@@ -1420,10 +1435,19 @@ mod tests {
             (parsed.run_deadline, parsed.run_token_budget),
             (Some(1_800_000_000), Some(200_000))
         );
+        // A cached token counts in full unless the broker says its share.
+        assert_eq!(parsed.run_cached_share, hatchling_core::CachedShare::FULL);
+        vars.insert("HATCHLING_RUN_CACHED_SHARE", "3");
+        let parsed = Config::parse(lookup(&vars)).unwrap();
+        assert_eq!(parsed.run_cached_share.percent(), 3);
         for (key, bad) in [
             ("HATCHLING_RUN_DEADLINE", "soon"),
             ("HATCHLING_RUN_TOKEN_BUDGET", "-1"),
             ("HATCHLING_RUN_TOKEN_BUDGET", "lots"),
+            ("HATCHLING_RUN_CACHED_SHARE", "0"),
+            ("HATCHLING_RUN_CACHED_SHARE", "101"),
+            ("HATCHLING_RUN_CACHED_SHARE", "-5"),
+            ("HATCHLING_RUN_CACHED_SHARE", "2.5"),
         ] {
             let mut vars = valid_vars();
             vars.insert(key, bad);

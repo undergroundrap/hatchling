@@ -3,6 +3,8 @@ use std::fmt::Write as _;
 
 use hatchling_loop::tool::ToolOutput;
 
+use hatchling_core::InputTokens;
+
 use super::*;
 use crate::transport::TransportError;
 
@@ -1340,4 +1342,55 @@ fn a_kept_turn_goes_back_only_for_as_many_calls() {
             output_of("call_0_0", "ls", true, &json!([])),
         ]
     );
+}
+
+/// Each reply counts toward the budget as the broker counts it (#1583), sent
+/// whole or as a stream, and its window is still kept by all it read.
+#[test]
+fn a_cached_token_counts_as_the_broker_counts_it() {
+    for (case, share, usage, counts) in crate::provider::counted_cases("responses") {
+        let whole = json!({"status": "completed", "output": [message("Hi.")],
+                           "usage": usage, "error": null});
+        for reply in [
+            whole.to_string(),
+            stream_as(&[message("Hi.")], "completed", None, &usage),
+        ] {
+            let asked = |share| {
+                let asking =
+                    ResponsesProvider::new(config(None), Scripted::answering(reply.clone()))
+                        .unwrap()
+                        .with_cached_share(share);
+                asking.next_action(&opening(), &[]).unwrap();
+                let seen = (*asking.seen()).map(|seen| seen.prompt_tokens);
+                (asking.spent(), seen)
+            };
+            let (spent, seen) = asked(share);
+            assert_eq!(spent, counts, "{case}");
+            let read = InputTokens::read(&usage).map(|read| read.all);
+            let in_full = asked(CachedShare::FULL);
+            assert_eq!(Some(in_full.0), read, "{case}");
+            assert_eq!(seen, in_full.1, "{case}");
+        }
+    }
+}
+
+/// A run reading mostly from the cache goes on past its budget in tokens sent,
+/// and the next request is still measured in full.
+#[test]
+fn a_mostly_cached_run_goes_on_past_its_budget_in_tokens() {
+    let usage = json!({"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 900}, "output_tokens": 1});
+    let asked = |budget: u64| {
+        let asking = ResponsesProvider::new(
+            config(None),
+            Scripted::answering(stream_as(&[message("Hi.")], "completed", None, &usage)),
+        )
+        .unwrap()
+        .with_token_budget(budget)
+        .with_cached_share(10.try_into().unwrap());
+        asking.next_action(&opening(), &[]).unwrap();
+        asking.affords(&opening(), &[])
+    };
+    // 190 spent of it, and 1,000 for the next.
+    assert!(asked(1_190));
+    assert!(!asked(1_189));
 }

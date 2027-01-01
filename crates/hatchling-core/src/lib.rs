@@ -22,6 +22,7 @@ pub mod cli;
 pub mod conversation;
 pub mod error;
 pub mod framing;
+pub mod input_tokens;
 pub mod log_level;
 pub mod memory_answers;
 pub mod memory_loop;
@@ -50,6 +51,7 @@ pub mod unrun;
 
 pub use error::Error;
 pub use framing::{MAX_FRAME_BYTES, PROTOCOL_VERSION, fits_one_frame};
+pub use input_tokens::{CachedShare, InputTokens};
 pub use log_level::LogLevel;
 pub use messages::{
     ActivationInput, ActivationProposal, AgentMessage, ApprovalRefusal, ArtifactInput,

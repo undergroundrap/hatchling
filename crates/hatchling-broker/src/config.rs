@@ -265,9 +265,14 @@ pub struct SchedulerConfig {
     /// never has them: its model is already chosen.
     pub other_models: Vec<OtherModel>,
     /// A run's token budget: the input tokens its session's model calls
-    /// may sum to, as their servers report them (WO-051). Set only on a
-    /// run's own session; `None` everywhere else.
+    /// may sum to, as their servers report them (WO-051), one read from the
+    /// cache counted at [`Self::cached_share`]. Set only on a run's own
+    /// session; `None` everywhere else.
     pub run_tokens: Option<u64>,
+    /// What a token its session's model reads from its provider's cache
+    /// counts toward that budget (#1583): less than the whole only on a chat
+    /// run's own session, as [`crate::run_launcher::cached_share`] says.
+    pub cached_share: hatchling_core::CachedShare,
     /// Where the computer's memory is read, what's available and all of it,
     /// in bytes: [`crate::model_window::memory`].
     pub memory: fn() -> Option<(u64, u64)>,
@@ -366,6 +371,7 @@ impl SchedulerConfig {
             trace: PathBuf::new(),
             other_models: Vec::new(),
             run_tokens: None,
+            cached_share: hatchling_core::CachedShare::FULL,
             memory: || None,
         }
     }
@@ -1706,6 +1712,7 @@ fn parse_scheduler(
         trace,
         other_models: Vec::new(),
         run_tokens: None,
+        cached_share: hatchling_core::CachedShare::FULL,
         memory: crate::model_window::memory,
     })
 }

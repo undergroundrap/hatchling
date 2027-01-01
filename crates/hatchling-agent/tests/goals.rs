@@ -58,6 +58,7 @@ fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
+        run_cached_share: hatchling_core::CachedShare::FULL,
     };
     let cell = Cell::new(config)
         .check_preconditions()?

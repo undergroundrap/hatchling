@@ -872,16 +872,28 @@ pub(crate) fn limit_spend(
 ///
 /// A run's calls stop once they've sent
 /// [`crate::run_launcher::CHAT_RUN_TOKENS`], and the call that passes it
-/// finishes, so a run sends at most that and one window more, each token
-/// at most the model's dearest way of sending one. With no window known,
-/// that last call is said apart, and the model's long price is used.
-/// What a run writes is priced apart. `OpenRouter` states each call's
-/// cost, which the limit counts.
+/// finishes, so what a run sends counts as at most that and one window
+/// more, each token at most the model's dearest way of sending one. With no
+/// window known, that last call is said apart, and the model's long price is
+/// used. A token read from the cache counts as its price's share of one
+/// (#1583), said where that's less than one: a run may send more then, for
+/// no more, as the share is rounded up. What a run writes is priced apart.
+/// `OpenRouter` states each call's cost, which the limit counts.
 fn run_cost(target: &Target, provider: Provider) -> String {
     let budget = crate::run_launcher::CHAT_RUN_TOKENS;
+    let share = crate::prices::cached_share(provider, &target.model);
+    let (cached, verb) = if share < hatchling_core::CachedShare::FULL {
+        let percent = share.percent();
+        (
+            format!(", one read from the cache counted as {percent}% of one"),
+            "count as",
+        )
+    } else {
+        (String::new(), "send")
+    };
     if provider == Provider::OpenRouter {
         return format!(
-            "One chat run stops once its calls have sent {} tokens. OpenRouter says what each call cost, and the limit counts that: {}'s price is on its page.",
+            "One chat run stops once its calls have sent {} tokens{cached}. OpenRouter says what each call cost, and the limit counts that: {}'s price is on its page.",
             crate::usage::grouped(budget),
             target.model
         );
@@ -912,20 +924,20 @@ fn run_cost(target: &Target, provider: Provider) -> String {
     let sent = last.map_or_else(
         || {
             format!(
-                "its calls send up to {}, and one more",
+                "its calls {verb} up to {}, and one more",
                 crate::usage::grouped(budget)
             )
         },
         |window| {
             format!(
-                "its calls send at most {}, its last at its {}-token window",
+                "its calls {verb} at most {}, its last at its {}-token window",
                 crate::usage::grouped(most),
                 crate::usage::grouped(u64::from(window))
             )
         },
     );
     format!(
-        "One chat run stops once its calls have sent {} tokens, so {sent}. {whose} that's at most {}{} ({} a million, its dearest for sending), and {} a million it writes.",
+        "One chat run stops once its calls have sent {} tokens{cached}, so {sent}. {whose} that's at most {}{} ({} a million, its dearest for sending), and {} a million it writes.",
         crate::usage::grouped(budget),
         crate::usage::dollars(most.saturating_mul(read) / 1_000_000),
         if last.is_some() {
@@ -2497,12 +2509,12 @@ mod tests {
         // Its budget and one window more: 3,000,000 at $8.00 a million.
         assert_eq!(
             at(&["anthropic"]),
-            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 ($8.00 a million, its dearest for sending), and $20.00 a million it writes."
+            "One chat run stops once its calls have sent 2,000,000 tokens, one read from the cache counted as 5% of one, so its calls count as at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 ($8.00 a million, its dearest for sending), and $20.00 a million it writes."
         );
         // 2,272,000 at $10.00 a million.
         assert_eq!(
             at(&["openai"]),
-            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 2,272,000, its last at its 272,000-token window. At gpt-6.2-astra's standard prices of 2026-12-04, that's at most $22.72 ($10.00 a million, its dearest for sending), and $40.00 a million it writes."
+            "One chat run stops once its calls have sent 2,000,000 tokens, one read from the cache counted as 5% of one, so its calls count as at most 2,272,000, its last at its 272,000-token window. At gpt-6.2-astra's standard prices of 2026-12-04, that's at most $22.72 ($10.00 a million, its dearest for sending), and $40.00 a million it writes."
         );
         assert!(
             at(&["openai", "--window", "272001"]).contains("at most $45.45 ($20.00 a million"),
@@ -2522,7 +2534,7 @@ mod tests {
         );
         assert_eq!(
             at(&["openai", "--model", "gpt-6.2-sol"]),
-            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send up to 2,000,000, and one more. At gpt-6.2-sol's standard prices of 2026-12-04, that's at most $10.00 and that last call ($5.00 a million, its dearest for sending), and $15.00 a million it writes."
+            "One chat run stops once its calls have sent 2,000,000 tokens, one read from the cache counted as 5% of one, so its calls count as up to 2,000,000, and one more. At gpt-6.2-sol's standard prices of 2026-12-04, that's at most $10.00 and that last call ($5.00 a million, its dearest for sending), and $15.00 a million it writes."
         );
         assert_eq!(
             at(&["anthropic", "--model", "claude-next", "--window", "200000"]),
@@ -2532,6 +2544,19 @@ mod tests {
             at(&["openrouter", "--model", "anthropic/claude-opus-5.5"]).ends_with(
                 "the limit counts that: anthropic/claude-opus-5.5's price is on its page."
             ),
+        );
+        // What a cached token counts is said for it too, and of no model
+        // whose price for one isn't known (#1583).
+        let routed = |model: &str| {
+            at(&["openrouter", "--model", model])
+                .starts_with("One chat run stops once its calls have sent 2,000,000 tokens, one read from the cache counted as 10% of one. ")
+        };
+        assert!(routed("anthropic/claude-haiku-5.5"));
+        assert!(!routed("z-ai/glm-5"));
+        assert!(
+            at(&["openai", "--model", "gpt-5.5-pro", "--window", "200000"])
+                .contains("2,000,000 tokens, so its calls send at most 2,200,000, "),
+            "its cached input is priced as input"
         );
     }
 
@@ -2656,7 +2681,7 @@ mod tests {
         );
         assert!(
             said.starts_with(
-                "The key for api.anthropic.com:443:\nA spend limit of $100.00 a month is set, as none was: change it under Settings, Usage, or with `hatchling-broker limits`.\nOne chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 "
+                "The key for api.anthropic.com:443:\nA spend limit of $100.00 a month is set, as none was: change it under Settings, Usage, or with `hatchling-broker limits`.\nOne chat run stops once its calls have sent 2,000,000 tokens, one read from the cache counted as 5% of one, so its calls count as at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 "
             ),
             "{said}"
         );

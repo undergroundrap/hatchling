@@ -50,6 +50,7 @@ fn ready_cell_offering(
         run_tools,
         run_deadline: None,
         run_token_budget: None,
+        run_cached_share: hatchling_core::CachedShare::FULL,
     };
     Cell::new(config)
         .check_preconditions()?

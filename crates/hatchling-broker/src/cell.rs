@@ -637,6 +637,11 @@ pub struct ScheduledRun {
     /// broker's session holds the run to it.
     #[serde(default)]
     pub token_budget: Option<u64>,
+    /// What a token read from the provider's cache counts toward that budget
+    /// (#1583), which its agent is told when it's less than the whole. The
+    /// broker's session counts by its own.
+    #[serde(default)]
+    pub cached_share: hatchling_core::CachedShare,
     /// Whether the run is a subagent: its agent then reports how
     /// it ended in a typed envelope.
     #[serde(default)]
@@ -721,6 +726,12 @@ impl ScheduledRun {
         }
         if let Some(budget) = self.token_budget {
             env.push(("HATCHLING_RUN_TOKEN_BUDGET", budget.to_string()));
+        }
+        if self.cached_share < hatchling_core::CachedShare::FULL {
+            env.push((
+                "HATCHLING_RUN_CACHED_SHARE",
+                self.cached_share.percent().to_string(),
+            ));
         }
         if self.subagent {
             env.push(("HATCHLING_RUN_SUBAGENT", String::from("1")));
@@ -3056,6 +3067,7 @@ mod run_cell_tests {
             max_steps: None,
             deadline: None,
             token_budget: None,
+            cached_share: hatchling_core::CachedShare::FULL,
             subagent: false,
             chat: false,
             chat_memory: None,
@@ -3256,6 +3268,7 @@ mod run_cell_tests {
             max_steps: Some(4),
             deadline: None,
             token_budget: None,
+            cached_share: hatchling_core::CachedShare::FULL,
             subagent: true,
             ..run()
         };
@@ -3735,6 +3748,45 @@ mod run_cell_tests {
             Some(String::from("200000"))
         );
         assert_eq!(told(&budget(None).env()), None);
+    }
+
+    /// What a cached token counts reaches the agent's environment when it's
+    /// less than the whole, and a run from before that was said counts it in
+    /// full (#1583).
+    #[test]
+    fn a_cached_tokens_share_is_in_its_agents_environment() {
+        let told = |percent: u64| {
+            ScheduledRun {
+                cached_share: percent.try_into().unwrap(),
+                ..run()
+            }
+            .env()
+            .into_iter()
+            .filter(|(name, _)| *name == "HATCHLING_RUN_CACHED_SHARE")
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(told(3), ["3"]);
+        assert_eq!(told(99), ["99"]);
+        assert!(told(100).is_empty());
+        let mut kept = serde_json::to_value(ScheduledRun {
+            cached_share: 3.try_into().unwrap(),
+            ..run()
+        })
+        .unwrap();
+        assert_eq!(kept.get("cached_share"), Some(&serde_json::json!(3)));
+        let fields = kept.as_object_mut().unwrap();
+        fields.remove("cached_share");
+        let old: ScheduledRun = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(old.cached_share, hatchling_core::CachedShare::FULL);
+        for wrong in [0, 101] {
+            let fields = kept.as_object_mut().unwrap();
+            fields.insert(String::from("cached_share"), wrong.into());
+            assert!(
+                serde_json::from_value::<ScheduledRun>(kept.clone()).is_err(),
+                "{wrong}"
+            );
+        }
     }
 }
 

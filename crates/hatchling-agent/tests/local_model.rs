@@ -289,6 +289,7 @@ fn ready_cell_as(broker: &FixtureBroker, set: impl FnOnce(&mut Config)) -> Cell<
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
+        run_cached_share: hatchling_core::CachedShare::FULL,
     };
     set(&mut config);
     Cell::new(config)
@@ -398,6 +399,13 @@ fn put(value: &mut Value, key: &str, to: Value) {
 /// each of `items` added, its text or arguments streamed in, and done,
 /// then the response `status` (`completed`, or `incomplete` for `why`).
 fn responses_reply(items: &[Value], status: &str, why: Option<&str>) -> String {
+    let usage = json!({"input_tokens": 120, "input_tokens_details": {"cached_tokens": 0},
+                       "output_tokens": 8, "total_tokens": 128});
+    responses_reply_of(items, status, why, usage)
+}
+
+/// [`responses_reply`], its tokens said by `usage`.
+fn responses_reply_of(items: &[Value], status: &str, why: Option<&str>, usage: Value) -> String {
     use std::fmt::Write as _;
     let response = |status: &str| {
         json!({"id": "resp_local", "object": "response", "model": "local-model",
@@ -436,12 +444,7 @@ fn responses_reply(items: &[Value], status: &str, why: Option<&str>) -> String {
         );
     }
     let mut end = response(status);
-    put(
-        &mut end,
-        "usage",
-        json!({"input_tokens": 120, "input_tokens_details": {"cached_tokens": 0},
-                          "output_tokens": 8, "total_tokens": 128}),
-    );
+    put(&mut end, "usage", usage);
     if let Some(why) = why {
         put(&mut end, "incomplete_details", json!({"reason": why}));
     }
@@ -983,6 +986,80 @@ fn a_run_at_its_token_budget_answers_with_no_tools() {
             .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
         "the answer was asked for with no tools"
     );
+}
+
+/// The same run goes on with its tools when nearly all its server read came
+/// from the cache and its broker says that counts at a tenth (#1583), over
+/// each API; told no share, it's at its budget.
+#[test]
+fn a_run_told_a_cached_tokens_share_goes_on_within_its_budget() {
+    let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
+    let mut called: Value = serde_json::from_str(&tool_call_reply("skill_invoke", &skill)).unwrap();
+    put(
+        &mut called,
+        "usage",
+        json!({"prompt_tokens": 60_000, "prompt_tokens_details": {"cached_tokens": 59_000}}),
+    );
+    let beside = json!({"input_tokens": 1_000, "cache_read_input_tokens": 59_000,
+                        "cache_creation_input_tokens": 0, "output_tokens": 8});
+    let within = json!({"input_tokens": 60_000, "input_tokens_details": {"cached_tokens": 59_000},
+                        "output_tokens": 8, "total_tokens": 60_008});
+    for (api, replies) in [
+        (
+            "chat-completions",
+            [probe_reply(), called.to_string(), text_reply("done")],
+        ),
+        (
+            "messages",
+            [
+                messages_probe_reply(),
+                messages_reply_of(
+                    &[messages_call("toolu_a", "skill_invoke", &skill)],
+                    "tool_use",
+                    &beside,
+                ),
+                messages_reply(&[json!({"type": "text", "text": "done"})], "end_turn"),
+            ],
+        ),
+        (
+            "responses",
+            [
+                responses_probe_reply(),
+                responses_reply_of(
+                    &[responses_call("call_a", "skill_invoke", &skill)],
+                    "completed",
+                    None,
+                    within,
+                ),
+                responses_reply(&[responses_message("done")], "completed", None),
+            ],
+        ),
+    ] {
+        for (share, ended) in [
+            ("10", 0),
+            (
+                "100",
+                i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_TOKENS),
+            ),
+        ] {
+            let server = LocalServer::start(replies.to_vec());
+            let (status, answer, errors) = run_binary(
+                &format!("local-share-{api}-{share}"),
+                server.port,
+                &[
+                    ("HATCHLING_MODEL_API", String::from(api)),
+                    ("HATCHLING_RUN_TOKEN_BUDGET", String::from("100000")),
+                    ("HATCHLING_RUN_CACHED_SHARE", String::from(share)),
+                    ("HATCHLING_MODEL_CONTEXT_WINDOW", String::from("262144")),
+                ],
+            );
+            assert_eq!(
+                (status, answer.as_str()),
+                (Some(ended), "done"),
+                "{api} at {share}: {errors}"
+            );
+        }
+    }
 }
 
 /// The broker holds a run's session to its token budget whatever the agent

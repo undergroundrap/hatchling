@@ -960,6 +960,7 @@ fn agent_parent(
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
+        run_cached_share: hatchling_core::CachedShare::FULL,
     };
     let cell = hatchling_agent::Cell::new(agent)
         .check_preconditions()
