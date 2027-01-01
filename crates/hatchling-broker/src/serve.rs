@@ -1688,8 +1688,12 @@ impl std::io::Write for Counted {
     }
 }
 
+/// What the agent is told of a page, or of what a search found, that was too
+/// large for its reply.
+const TOO_LARGE: &str = "what came back was too large to give you";
+
 /// The opaque error reply of the same kind as `response`.
-const fn oversize_reply(response: &SessionResponse) -> SessionResponse {
+fn oversize_reply(response: &SessionResponse) -> SessionResponse {
     match response {
         SessionResponse::Egress(_) => SessionResponse::Egress(EgressResult::EgressError),
         SessionResponse::Channel(_) => SessionResponse::Channel(ChannelResult::ChannelError),
@@ -1709,7 +1713,7 @@ const fn oversize_reply(response: &SessionResponse) -> SessionResponse {
             SessionResponse::Space(hatchling_core::SpaceResult::SpaceError)
         }
         SessionResponse::Web(_) => SessionResponse::Web(hatchling_core::WebResult::Refused {
-            reason: String::new(),
+            reason: String::from(TOO_LARGE),
         }),
         SessionResponse::Browser(_) => {
             SessionResponse::Browser(hatchling_core::BrowserResult::Refused {
@@ -2986,6 +2990,26 @@ mod reply_bound_tests {
         assert_eq!(
             oversize_reply(&big),
             SessionResponse::Channel(ChannelResult::ChannelError)
+        );
+    }
+
+    /// A search's answer too large for a frame isn't an error with nothing
+    /// said (#1600).
+    #[test]
+    fn a_web_reply_too_large_to_send_says_so() {
+        let big = SessionResponse::Web(hatchling_core::WebResult::Results {
+            results: vec![hatchling_core::WebHit {
+                title: String::from("t"),
+                url: String::from("https://a.example/"),
+                snippet: "s".repeat(MAX_FRAME_BYTES),
+            }],
+        });
+        assert_eq!(
+            *encode_reply(&big, MAX_FRAME_BYTES).unwrap(),
+            serde_json::to_vec(&SessionResponse::Web(hatchling_core::WebResult::Refused {
+                reason: String::from("what came back was too large to give you"),
+            }))
+            .unwrap()
         );
     }
 

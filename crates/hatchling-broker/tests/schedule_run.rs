@@ -1561,7 +1561,7 @@ fn a_run_that_never_connects_still_ends_and_cleans_up() {
 }
 
 #[test]
-fn run_output_is_bounded_exactly() {
+fn an_answer_is_bounded_exactly_and_past_that_it_says_it_was_cut() {
     if !guard_cell_available().unwrap() {
         return;
     }
@@ -1576,8 +1576,11 @@ fn run_output_is_bounded_exactly() {
             Ok(bound),
             "exactly the bound is kept whole"
         );
-        let over = run_to_end(&launcher, &format!("flood:{}", bound + 1)).unwrap_err();
-        assert!(over.contains("exceeds"), "{over}");
+        let over = run_to_end(&launcher, &format!("flood:{}", bound + 1)).unwrap();
+        // One unbroken word, which is never cut, so the line is all there is.
+        let line =
+            "[Cut here by Hatchling: this answer was longer than 16 KB, too long to show whole.]";
+        assert!(over == line, "{} bytes", over.len());
     });
 }
 
