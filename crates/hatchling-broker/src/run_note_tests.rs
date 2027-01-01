@@ -255,6 +255,12 @@ fn said(id: &str) -> Vec<(String, String)> {
     vec![(id.to_owned(), String::from(SAID))]
 }
 
+#[test]
+fn a_note_is_kept_seven_days_and_a_page_of_them_is_32_kib() {
+    assert_eq!(MAX_AGE_MS, 604_800_000);
+    assert_eq!(PAGE_BYTES, 32_768);
+}
+
 /// A run that answered as its steps, its time, its tokens or its room ran out
 /// leaves a note: the answer, and when it ended.
 #[test]
