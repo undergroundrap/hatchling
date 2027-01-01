@@ -725,9 +725,26 @@ struct PauseBoard {
     paused: Vec<(PathBuf, bool)>,
     /// How many times each store's owner has paused since then.
     pauses: Vec<(PathBuf, u64)>,
-    /// Each run's store, cell token and hit, and whether the away pause
-    /// spares it: a fire of a schedule its owner marked to keep running.
-    runs: Vec<(PathBuf, String, HeldHit, bool)>,
+    runs: Vec<Unattended>,
+}
+
+/// A run without its owner, in [`PAUSABLE`].
+#[derive(Debug)]
+struct Unattended {
+    /// The schedule store it belongs to.
+    root: PathBuf,
+    /// The schedule it's a run of, or the hook: what ends it if that's removed.
+    schedule: String,
+    /// Which of its runs it is: its cell's token, and a script's, which has
+    /// no cell, a name of its own.
+    run: String,
+    /// When it started, in Unix seconds.
+    since: i64,
+    /// What ends it.
+    hit: HeldHit,
+    /// Whether the away pause spares it: a fire of a schedule its owner
+    /// marked to keep running.
+    spared: bool,
 }
 
 impl PauseBoard {
@@ -744,8 +761,18 @@ impl PauseBoard {
     fn runs_of(&self, root: &Path, away: bool) -> Vec<(String, HeldHit)> {
         self.runs
             .iter()
-            .filter(|(held, _, _, spared)| held == root && !(away && *spared))
-            .map(|(_, cell, hit, _)| (cell.clone(), hit.clone()))
+            .filter(|one| one.root == root && !(away && one.spared))
+            .map(|one| (one.run.clone(), one.hit.clone()))
+            .collect()
+    }
+
+    /// Each run in flight of the schedule `id` of the store at `root`, with
+    /// its hit.
+    fn of_schedule(&self, root: &Path, id: &str) -> Vec<(String, HeldHit)> {
+        self.runs
+            .iter()
+            .filter(|one| one.root == root && one.schedule == id)
+            .map(|one| (one.run.clone(), one.hit.clone()))
             .collect()
     }
 }
@@ -759,24 +786,42 @@ fn pausable() -> MutexGuard<'static, PauseBoard> {
 pub(crate) struct Pausable(PathBuf, String);
 
 impl Pausable {
-    /// `hit`'s run, in `cell`, of the store at `root`, is stopped by a pause
-    /// until this is dropped: at once, if one has begun. A run launched as
-    /// a pause lands is stopped either way, never left running. One
-    /// `spared` is stopped only by the owner's own pause, not the away one.
-    pub(crate) fn new(root: &Path, cell: &str, hit: &HeldHit, spared: bool) -> Self {
+    /// `hit`'s run, known as `run`, of `schedule` in the store at `root`, is
+    /// stopped by a pause until this is dropped: at once, if one has begun. A
+    /// run launched as a pause lands is stopped either way, never left
+    /// running. One `spared` is stopped only by the owner's own pause, not the
+    /// away one. Until then the owner can stop it alone too, and removing its
+    /// schedule ends it (#1584).
+    pub(crate) fn of(
+        root: &Path,
+        (schedule, run): (&str, &str),
+        hit: &HeldHit,
+        spared: bool,
+    ) -> Self {
         let mut board = pausable();
         let paused = board.stops(root, spared);
         board
             .runs
-            .retain(|(held, token, _, _)| !(held == root && token == cell));
-        board
-            .runs
-            .push((root.to_path_buf(), cell.to_owned(), hit.clone(), spared));
+            .retain(|one| !(one.root == root && one.run == run));
+        board.runs.push(Unattended {
+            root: root.to_path_buf(),
+            schedule: schedule.to_owned(),
+            run: run.to_owned(),
+            since: Timestamp::now().as_second(),
+            hit: hit.clone(),
+            spared,
+        });
         drop(board);
         if paused {
             hit.pause();
         }
-        Self(root.to_path_buf(), cell.to_owned())
+        Self(root.to_path_buf(), run.to_owned())
+    }
+
+    /// [`Self::of`], for a run whose schedule is known by the same name.
+    #[cfg(test)]
+    pub(crate) fn new(root: &Path, run: &str, hit: &HeldHit, spared: bool) -> Self {
+        Self::of(root, (run, run), hit, spared)
     }
 }
 
@@ -784,7 +829,7 @@ impl Drop for Pausable {
     fn drop(&mut self) {
         pausable()
             .runs
-            .retain(|(root, cell, _, _)| !(*root == self.0 && *cell == self.1));
+            .retain(|one| !(one.root == self.0 && one.run == self.1));
     }
 }
 
@@ -826,18 +871,62 @@ fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
         .collect()
 }
 
-/// The schedule `id` is gone: the run of its script that waits for the
-/// computer, or goes on in it, is ended there and then (WO-079).
+/// The schedule `id` of the store at `root` is gone: its run going on now is
+/// ended there and then, an agent's as well as a script's that waits for the
+/// computer, or goes on in it (WO-079, #1584).
 ///
-/// Such a run is known here by its schedule's id, from before it first reads
-/// what it's to run. So one that read that before the schedule went is ended
-/// by this, and one that reads it after finds nothing.
-pub(crate) fn end_removed(id: &str) {
-    let board = pausable();
-    let of_it = board.runs.iter().filter(|(_, run, _, _)| run == id);
-    let runs: Vec<HeldHit> = of_it.map(|(_, _, hit, _)| hit.clone()).collect();
-    drop(board);
-    runs.iter().for_each(HeldHit::stop);
+/// A script's run is known here from before it first reads what it's to run.
+/// So one that read that before the schedule went is ended by this, and one
+/// that reads it after finds nothing. An agent's is known once its cell
+/// started: whether its schedule is still there is asked after that. One that
+/// was done already keeps its answer, which is delivered or kept as it was.
+///
+/// The runs this ended.
+pub(crate) fn end_removed(root: &Path, id: &str) -> Vec<String> {
+    let runs = pausable().of_schedule(root, id);
+    runs.into_iter()
+        .filter(|(_, hit)| {
+            let went_on = hit.can_be_stopped();
+            hit.remove() && went_on
+        })
+        .map(|(run, _)| run)
+        .collect()
+}
+
+/// The runs of the store at `root` that go on without their owner now and
+/// that they can still stop, the longest first (#1584).
+pub(crate) fn runs_under_way(root: &Path) -> Vec<hatchling_core::ui::ScheduleRun> {
+    pausable()
+        .runs
+        .iter()
+        .filter(|one| one.root == root && one.hit.can_be_stopped())
+        .map(|one| hatchling_core::ui::ScheduleRun {
+            schedule_id: one.schedule.clone(),
+            run: one.run.clone(),
+            since: one.since,
+        })
+        .collect()
+}
+
+/// The owner of the store at `root` stops `run`, the one of `schedule` that
+/// they saw going on, its whole tree, there and then, and no other (#1584).
+/// Whether this ended it: not one that's over, or whose end was taken.
+pub(crate) fn stop_scheduled(root: &Path, schedule: &str, run: &str) -> bool {
+    let hit = pausable()
+        .runs
+        .iter()
+        .find(|one| one.root == root && one.schedule == schedule && one.run == run)
+        .map(|one| one.hit.clone());
+    hit.is_some_and(|hit| hit.can_be_stopped() && hit.stop())
+}
+
+/// Whether `run` of the store at `root` is done, and waits to be looked at.
+#[cfg(test)]
+pub(crate) fn is_done(root: &Path, run: &str) -> bool {
+    pausable()
+        .runs
+        .iter()
+        .any(|one| one.root == root && one.run == run && one.hit.is_done())
 }
 
 /// How many times the owner of the store at `root` has paused since this
@@ -954,14 +1043,15 @@ impl<'scope> CellLauncher<'scope, '_> {
         }
         let mut started = start(run, hit.clone(), Box::new(scoped))?;
         // A chat run's owner is there, and can stop it (WO-051); any other
-        // runs without them, and their pause stops it (WO-070).
+        // runs without them, and their pause stops it (WO-070), as they can
+        // from its schedule, or by removing that (#1584).
         if request.chat {
             started.stoppable = Some(Stoppable::new(&started.token, hit));
             started.given = Some(given);
         } else {
-            started.pausable = Some(Pausable::new(
+            started.pausable = Some(Pausable::of(
                 &self.config.scheduler.root,
-                &started.token,
+                (&request.schedule_id, &started.token),
                 hit,
                 request.keeps_running,
             ));
@@ -1407,7 +1497,13 @@ impl CellRun<'_> {
     ///
     /// One that was killed, and not by Hatchling, as the kernel counted one
     /// more program stopped for want of memory, was stopped for that.
+    ///
+    /// What a run without its owner came to goes on its way from here, so a
+    /// Stop that comes later is told that it's over (#1584).
     fn ended(&self, end: RunEnd) -> RunEnd {
+        if self.pausable.is_some() {
+            self.hit.settle();
+        }
         if let Some(stopped) = self.stopped() {
             return stopped;
         }

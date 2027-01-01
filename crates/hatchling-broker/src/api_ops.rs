@@ -108,6 +108,10 @@ enum Owned<'a> {
     Edit(&'a str, &'a SchedulePlan, &'a SchedulePlan),
     /// The script one of their schedules runs (WO-079): which.
     Script(&'a str),
+    /// The runs of their schedules going on now (#1584).
+    ScheduleRuns,
+    /// Their Stop of one of them: its schedule, and which run.
+    StopScheduleRun(&'a str, &'a str),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -451,6 +455,15 @@ impl<'a> Ops<'a> {
         (UiActionResult::Schedule { outcome }, ApiOutcome::Served)
     }
 
+    /// The owner's Stop of one schedule's run (#1584).
+    fn stop_one(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
+        let UiAction::StopScheduleRun { schedule_id, run } = action else {
+            let reason = ActionRefusal::BadRequest;
+            return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        };
+        self.owned(owns, Owned::StopScheduleRun(schedule_id, run))
+    }
+
     /// Handles `action` for `caller`, and says whether the API served it
     /// (passed it to its backend) or refused it.
     pub fn handle(
@@ -491,6 +504,8 @@ impl<'a> Ops<'a> {
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
             UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
             UiAction::ReadScheduleScript { id } => self.owned(owns, Owned::Script(id)),
+            UiAction::ListScheduleRuns {} => self.owned(owns, Owned::ScheduleRuns),
+            UiAction::StopScheduleRun { .. } => self.stop_one(owns, action),
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
@@ -622,6 +637,10 @@ impl<'a> Ops<'a> {
             Owned::Script(id) => UiActionResult::ScheduleScript {
                 outcome: crate::schedule_ops::script::read(self.config, self.key, id),
             },
+            Owned::ScheduleRuns => crate::schedule_runs::list(self.config, self.key),
+            Owned::StopScheduleRun(schedule, run) => {
+                crate::schedule_runs::stop(self.config, self.key, schedule, run)
+            }
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
@@ -6269,6 +6288,53 @@ mod tests {
             Some(OccurrenceState::Stopped { started: false })
         );
         let _ = crate::follow_ups::ended(&cell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the owner sees which schedules have a run going on, and stops one
+    /// (#1584): a caller holding less than their grants gets neither, and the
+    /// run goes on.
+    #[test]
+    fn only_the_owner_lists_and_stops_a_schedules_run() {
+        let root = std::env::temp_dir().join(format!("hatchling-stop-one-{}", std::process::id()));
+        let mut config = owner_config(Some(root.to_str().unwrap()));
+        config.goals.grants = Vec::new();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let mut replies = Replies::default();
+        let (run, hit) = (String::from("run-1"), crate::held_check::HeldHit::default());
+        let _going = crate::run_launcher::Pausable::of(&root, ("sch-1", &run), &hit, false);
+        let stop = UiAction::StopScheduleRun {
+            schedule_id: String::from("sch-1"),
+            run: run.clone(),
+        };
+        let other = caller(&[ScheduleGrant::ChannelSend {
+            channel: String::from("elsewhere"),
+        }]);
+        for action in [&UiAction::ListScheduleRuns {}, &stop] {
+            let reason = ActionRefusal::NotGranted;
+            assert_eq!(
+                ops.handle(&other, action, &mut replies),
+                (UiActionResult::Refused { reason }, ApiOutcome::Refused)
+            );
+        }
+        assert!(!hit.stopped(), "another caller stopped it");
+        let owner = caller(&[local_send()]);
+        let (listed, _) = ops.handle(&owner, &UiAction::ListScheduleRuns {}, &mut replies);
+        let UiActionResult::ScheduleRuns { running, .. } = listed else {
+            unreachable!("{listed:?}");
+        };
+        assert_eq!(running.len(), 1, "{running:?}");
+        let schedule_id = String::from("sch-1");
+        assert_eq!(
+            ops.handle(&owner, &stop, &mut replies),
+            (
+                UiActionResult::ScheduleRunStopped { schedule_id, run },
+                ApiOutcome::Served
+            )
+        );
+        assert!(hit.stopped());
         let _ = std::fs::remove_dir_all(&root);
     }
 

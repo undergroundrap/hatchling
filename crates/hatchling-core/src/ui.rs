@@ -240,7 +240,13 @@ pub use surfaces::{
 ///
 /// 51: how many memories can't be read, `unread`, with those `listed` and in the
 /// memory map's `usage` (#1571).
-pub const UI_SCHEMA_VERSION: u16 = 51;
+///
+/// 52: the runs of schedules that go on now (#1584): `list_schedule_runs`,
+/// answered `schedule_runs`, which also says whose last run the owner stopped;
+/// `stop_schedule_run` stops one, answered `schedule_run_stopped` or
+/// `schedule_run_over`; the `schedule` event's outcome `ended`; and the
+/// activity event `run_stopped`.
+pub const UI_SCHEMA_VERSION: u16 = 52;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -632,6 +638,7 @@ pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
         } => ActivityState::Partial,
         SubagentEvent::Killed { .. }
         | SubagentEvent::RunInterrupted { .. }
+        | SubagentEvent::RunStopped { .. }
         | SubagentEvent::FileIn {
             ended: FileInEnded::Unknown | FileInEnded::Abandoned,
             ..
@@ -779,6 +786,13 @@ pub enum ScheduleNotice {
         schedule_id: String,
         /// Redacted detail.
         detail: String,
+    },
+    /// A scheduled run is over, and nothing of it is delivered or kept now
+    /// (v52, #1584): it was stopped, it waits to run again, or its answer
+    /// waits while Hatchling is paused.
+    Ended {
+        /// The schedule.
+        schedule_id: String,
     },
     /// The schedule was cancelled.
     Cancelled {
@@ -3359,6 +3373,30 @@ pub enum CodeRefusal {
     TooLong,
 }
 
+/// A run of a schedule that goes on now (v52, #1584).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleRun {
+    /// The schedule, or what starts on an event.
+    pub schedule_id: String,
+    /// The run: what a [`UiAction::StopScheduleRun`] names.
+    pub run: String,
+    /// When it started, in Unix seconds.
+    pub since: i64,
+}
+
+/// A schedule whose last run the owner stopped (v52, #1584).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct StoppedRun {
+    /// The schedule.
+    pub schedule_id: String,
+    /// When that run was due, in Unix seconds.
+    pub due: i64,
+}
+
 /// The script a schedule runs, as the owner's to read back (v50, WO-079).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3531,6 +3569,20 @@ pub enum UiAction {
     ReadScheduleScript {
         /// The schedule.
         id: String,
+    },
+    /// Which schedules have a run going on now, and whose last run the owner
+    /// stopped (v52, #1584): the owner's alone. No session has it.
+    ListScheduleRuns {},
+    /// Stop one run of a schedule, and no other (v52, #1584): the owner's
+    /// alone, and no session has it. Its whole tree ends at once, nothing it
+    /// says after is delivered, and its schedule stays, and runs at its next
+    /// time. It names the run as [`UiAction::ListScheduleRuns`] did, so a stop
+    /// that comes late ends no later one.
+    StopScheduleRun {
+        /// The schedule.
+        schedule_id: String,
+        /// The run.
+        run: String,
     },
     /// Invoke a skill.
     InvokeSkill {
@@ -3937,6 +3989,29 @@ pub enum UiActionResult {
     ScheduleChange {
         /// The result.
         outcome: ScheduleChange,
+    },
+    /// The answer to a [`UiAction::ListScheduleRuns`] (v52).
+    ScheduleRuns {
+        /// The runs going on now that can still be stopped.
+        running: Vec<ScheduleRun>,
+        /// The schedules whose last run the owner stopped.
+        stopped: Vec<StoppedRun>,
+    },
+    /// The run of the schedule was stopped (v52): nothing it says after this
+    /// is delivered.
+    ScheduleRunStopped {
+        /// The schedule.
+        schedule_id: String,
+        /// The run.
+        run: String,
+    },
+    /// The schedule has no such run to stop: it's over, or its answer is
+    /// already on its way (v52). Nothing was stopped.
+    ScheduleRunOver {
+        /// The schedule.
+        schedule_id: String,
+        /// The run.
+        run: String,
     },
     /// The answer to a [`UiAction::ReadScheduleScript`] (v50).
     ScheduleScript {
@@ -4519,7 +4594,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 51);
+        assert_eq!(UI_SCHEMA_VERSION, 52);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -4875,7 +4950,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 51);
+        assert_eq!(UI_SCHEMA_VERSION, 52);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -7697,6 +7772,84 @@ mod tests {
                 serde_json::from_value::<crate::messages::SessionRequest>(asked).is_err(),
                 "a session can ask for a script's text"
             );
+        }
+    }
+
+    /// v52 (#1584): the owner sees which schedules have a run going on, and
+    /// stops one by its name. No session can ask for either.
+    #[test]
+    fn a_schedules_run_is_listed_and_stopped_on_the_wire() {
+        pinned(
+            &UiAction::ListScheduleRuns {},
+            &json!({"action": "list_schedule_runs"}),
+        );
+        pinned(
+            &UiAction::StopScheduleRun {
+                schedule_id: s("sch-1"),
+                run: s("run-1"),
+            },
+            &json!({"action": "stop_schedule_run", "schedule_id": "sch-1", "run": "run-1"}),
+        );
+        pinned(
+            &UiActionResult::ScheduleRuns {
+                running: vec![ScheduleRun {
+                    schedule_id: s("sch-1"),
+                    run: s("run-1"),
+                    since: 1_790_000_000,
+                }],
+                stopped: vec![StoppedRun {
+                    schedule_id: s("sch-2"),
+                    due: 1_789_990_000,
+                }],
+            },
+            &json!({
+                "result": "schedule_runs",
+                "running": [{"schedule_id": "sch-1", "run": "run-1", "since": 1_790_000_000}],
+                "stopped": [{"schedule_id": "sch-2", "due": 1_789_990_000}],
+            }),
+        );
+        pinned(
+            &UiActionResult::ScheduleRunStopped {
+                schedule_id: s("sch-1"),
+                run: s("run-1"),
+            },
+            &json!({"result": "schedule_run_stopped", "schedule_id": "sch-1", "run": "run-1"}),
+        );
+        pinned(
+            &UiActionResult::ScheduleRunOver {
+                schedule_id: s("sch-1"),
+                run: s("run-1"),
+            },
+            &json!({"result": "schedule_run_over", "schedule_id": "sch-1", "run": "run-1"}),
+        );
+        pinned(
+            &UiEventBody::Schedule(ScheduleNotice::Ended {
+                schedule_id: s("sch-1"),
+            }),
+            &json!({"kind": "schedule", "outcome": "ended", "schedule_id": "sch-1"}),
+        );
+        for removed in [false, true] {
+            let stopped = SubagentEvent::RunStopped {
+                schedule_id: s("sch-1"),
+                removed,
+            };
+            assert_eq!(activity_state(&stopped), ActivityState::Interrupted);
+            let mut written = json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z",
+                "run_id": "run-1", "event": "run_stopped", "schedule_id": "sch-1"});
+            if removed {
+                let fields = written.as_object_mut().unwrap();
+                fields.insert(s("removed"), json!(true));
+            }
+            pinned(&event(stopped), &written);
+        }
+        for op in ["list_schedule_runs", "stop_schedule_run"] {
+            for kind in ["schedule", op] {
+                let asked = json!({"kind": kind, "op": op, "schedule_id": "sch-1", "run": "run-1"});
+                assert!(
+                    serde_json::from_value::<crate::messages::SessionRequest>(asked).is_err(),
+                    "a session can ask for {op}"
+                );
+            }
         }
     }
 

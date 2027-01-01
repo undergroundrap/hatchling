@@ -100,6 +100,17 @@ impl AppStream {
                     schedule_id: id.clone(),
                     detail: String::from(FAILED_AGAIN),
                 }),
+            )
+            .chain(
+                // Nothing else says of these that they're over.
+                (report.ended.iter())
+                    .filter(|id| {
+                        let said = [&report.delivered, &report.parked, &report.failed_again];
+                        !said.iter().any(|ids| ids.contains(id))
+                    })
+                    .map(|id| ScheduleNotice::Ended {
+                        schedule_id: id.clone(),
+                    }),
             );
         for notice in notices {
             bus.push(Timestamp::now().to_string(), UiEventBody::Schedule(notice));
@@ -388,6 +399,9 @@ mod tests {
             delivered: vec![String::from("sch-2")],
             parked: vec![String::from("sch-3")],
             failed_again: vec![String::from("sch-4")],
+            ended: ["sch-2", "sch-3", "sch-4", "sch-5"]
+                .map(String::from)
+                .to_vec(),
             removed: vec![String::from("sch-2")],
             ..TickReport::default()
         };
@@ -413,11 +427,14 @@ mod tests {
                     schedule_id: String::from("sch-4"),
                     detail: String::from(FAILED_AGAIN)
                 },
+                ScheduleNotice::Ended {
+                    schedule_id: String::from("sch-5")
+                },
             ]
         );
         // A quiet tick says nothing.
         assert!(stream.tell(&TickReport::default()));
-        assert_eq!(notices(&bus).len(), 4);
+        assert_eq!(notices(&bus).len(), 5);
     }
 
     #[test]

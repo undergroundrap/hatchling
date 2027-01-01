@@ -139,6 +139,15 @@ interface Stopped {
     /** How many of its commands were lost: never what they were. */
     readonly lost: number;
 }
+/** A schedule's run its owner stopped, or that ended as its schedule was removed (#1584). */
+interface Halted {
+    readonly kind: 'halted';
+    readonly id: string;
+    readonly schedule: string;
+    readonly isRemoved: boolean;
+    readonly startedAt: string;
+    lastAt: string;
+}
 /** A call with the agent that ended (WO-049): never what was said in it. */
 interface Called {
     readonly kind: 'called';
@@ -498,6 +507,8 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     send_message: 'Sent a message',
     new_conversation: 'Started a new conversation',
     stop_run: 'Stopped the agent',
+    list_schedule_runs: 'Read which schedules are working now',
+    stop_schedule_run: 'Stopped a schedule’s run',
     keep_going: 'Asked the agent to keep going',
     decide: 'Answered a request',
     manage_grants: 'Managed the standing grants',
@@ -777,6 +788,35 @@ function projectStopped(stopped: Stopped): ActivityThread {
         pendingSteps: [],
     };
 }
+/** The most words of a schedule's name in the name of its stopped run: with the others there, a thread's own bound. */
+const HALTED_WORDS = 6;
+function projectHalted(halted: Halted, scheduled: (id: string) => string | undefined): ActivityThread {
+    const laneId = `${halted.id}:halted`;
+    const task = firstWords(scheduled(halted.schedule) ?? '', HALTED_WORDS);
+    const [name, title, lane] = halted.isRemoved
+        ? ['A run of a schedule that was removed', 'It was stopped', 'The removal']
+        : [task === '' ? 'A schedule’s run you stopped' : `You stopped “${task}”`, 'You stopped it', 'Your Stop'];
+    const summary = halted.isRemoved
+        ? 'Its schedule was removed while this run went on, so it was stopped. Nothing it said after that was delivered.'
+        : 'You stopped this run of a schedule. Nothing it said after that was delivered, and it isn’t tried again. A schedule that repeats runs at its next time.';
+    const row: ActivityRow = { id: halted.id, workId: halted.id, laneId, title, subtitle: 'Nothing more of it was delivered', icon: 'warning', report: summary, startedAt: halted.startedAt, endedAt: halted.startedAt, durationMs: null, outputFailed: false, status: 'interrupted', phase: 'action' };
+    return {
+        id: laneId,
+        name,
+        subtitle: 'Nothing more of it was delivered',
+        statusTitle: title,
+        state: 'interrupted',
+        verdict: 'interrupted',
+        summary,
+        finishMessage: summary,
+        time: clockTime(halted.lastAt),
+        startedAt: halted.startedAt,
+        endedAt: halted.startedAt,
+        evidenceArtifactId: null,
+        lanes: [{ id: laneId, name: lane, parentId: null, rows: [row] }],
+        pendingSteps: [],
+    };
+}
 /** A call's length in words: `45 seconds`, `12 minutes`. */
 function callLength(seconds: number): string {
     return seconds < 60 ? count(seconds, 'second', 'seconds') : count(Math.round(seconds / 60), 'minute', 'minutes');
@@ -855,7 +895,7 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Trail, isUnheard: boolean, called: (chatId: string) => string): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Halted | Called | Scripted | Trail, isUnheard: boolean, called: (chatId: string) => string, scheduled: (id: string) => string | undefined): ActivityThread {
     switch (thread.kind) {
         case 'trail':
             return projectTrail(thread, called);
@@ -871,6 +911,8 @@ function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopp
             return projectHanded(thread);
         case 'stopped':
             return projectStopped(thread);
+        case 'halted':
+            return projectHalted(thread, scheduled);
         case 'called':
             return projectCalled(thread);
         case 'script':
@@ -895,6 +937,7 @@ export class ActivityBook {
     readonly #crossings = new Map<string, Crossings>();
     readonly #handed = new Map<string, Handed>();
     readonly #stopped = new Map<string, Stopped>();
+    readonly #halted = new Map<string, Halted>();
     readonly #called = new Map<string, Called>();
     readonly #scripts = new Map<string, Scripted>();
     readonly #harnessed = new Map<string, Harnessed>();
@@ -913,7 +956,7 @@ export class ActivityBook {
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
-    #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail)[] = [];
+    #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Halted | Called | Scripted | Task | Trail)[] = [];
     /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
     cellOf(threadId: string): string | undefined {
         return this.#trails.get(threadId)?.cell;
@@ -981,6 +1024,12 @@ export class ActivityBook {
             // changes nothing.
             if (!this.#stopped.has(event.event_id))
                 this.#begin<Stopped>(this.#stopped, { kind: 'stopped', id: event.event_id, startedAt: event.ts, lastAt: event.ts, lost: event.lost });
+            return;
+        }
+        if (event.event === 'run_stopped') {
+            // Written once, as it was stopped.
+            if (!this.#halted.has(event.event_id))
+                this.#begin<Halted>(this.#halted, { kind: 'halted', id: event.event_id, schedule: event.schedule_id, isRemoved: event.removed === true, startedAt: event.ts, lastAt: event.ts });
             return;
         }
         if (event.event === 'script_ran') {
@@ -1135,13 +1184,13 @@ export class ActivityBook {
         asked.lastAt = ts;
     }
     /** Records a new thread under its id, in arrival order. */
-    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Scripted | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
+    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Halted | Called | Scripted | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
         threads.set(thread.id, thread);
         this.#order.push(thread);
         return thread;
     }
-    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. What the agent does in one the app hears nothing of, as `isUnheard` says, isn't said; nor, of work that names no chat (null), while there's any such chat. A chat that's named is as it's `called` now. */
-    threads(hasChat: (chatId: string) => boolean, isUnheard: (chatId: string | null) => boolean, called: (chatId: string) => string): ActivityThread[] {
-        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId), isUnheard(thread.chatId)) : projectAny(thread, isUnheard(null), called));
+    /** Fresh thread objects, newest first. What was asked in a chat that isn't there, as `hasChat` says, is in the owner's words, and isn't among them. What the agent does in one the app hears nothing of, as `isUnheard` says, isn't said; nor, of work that names no chat (null), while there's any such chat. A chat that's named is as it's `called` now, and a schedule as its task is, if it's `scheduled` and shown. */
+    threads(hasChat: (chatId: string) => boolean, isUnheard: (chatId: string | null) => boolean, called: (chatId: string) => string, scheduled: (id: string) => string | undefined): ActivityThread[] {
+        return this.#order.filter((thread) => thread.kind !== 'task' || (!this.#joined.has(thread) && hasChat(thread.chatId))).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#in(thread.chatId), isUnheard(thread.chatId)) : projectAny(thread, isUnheard(null), called, scheduled));
     }
 }

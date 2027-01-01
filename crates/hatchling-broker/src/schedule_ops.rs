@@ -227,7 +227,7 @@ fn creatable(config: &Config, creator: Creator) -> BTreeSet<ScheduleGrant> {
 
 /// What a cancel came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cancel {
+pub(crate) enum Cancel {
     /// It's gone.
     Done,
     /// There's none that the caller reaches.
@@ -310,20 +310,38 @@ impl<'k> SealedScheduleStore<'k> {
     ///
     /// Returns [`Error`] on a backend failure.
     pub fn cancel(&self, id: &str, by: Creator) -> Result<bool, Error> {
-        Ok(self.cancel_as(id, by)? == Cancel::Done)
+        Ok(self.cancel_as(id, by)?.0 == Cancel::Done)
     }
 
-    /// As [`Self::cancel`], and says when it's on hold.
-    fn cancel_as(&self, id: &str, by: Creator) -> Result<Cancel, Error> {
+    /// As [`Self::cancel`], and says when it's on hold, and which of its runs
+    /// that ended (#1584). What those had asked to do later is held for the
+    /// owner, as at their Stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn cancel_as(&self, id: &str, by: Creator) -> Result<(Cancel, Vec<String>), Error> {
+        let (done, ended) = self.remove_as(id, by)?;
+        // The store's lock is let go of: this takes it again.
+        self.hold_asked_by_each(&ended);
+        Ok((done, ended))
+    }
+
+    /// What [`Self::cancel_as`] does with the store's lock held.
+    fn remove_as(&self, id: &str, by: Creator) -> Result<(Cancel, Vec<String>), Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let mut index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let Some(position) = index.iter().position(|stored| stored == id) else {
-            return Ok(Cancel::NotFound);
+            return Ok((Cancel::NotFound, Vec::new()));
         };
         let (parked, unread) = match record(&vault, id) {
-            Ok(stored) if !by.reaches(stored.creator) => return Ok(Cancel::NotFound),
-            Ok(stored) if by != Creator::Owner && on_hold(&stored) => return Ok(Cancel::OnHold),
+            Ok(stored) if !by.reaches(stored.creator) => {
+                return Ok((Cancel::NotFound, Vec::new()));
+            }
+            Ok(stored) if by != Creator::Owner && on_hold(&stored) => {
+                return Ok((Cancel::OnHold, Vec::new()));
+            }
             Ok(stored) => (undelivered_answer(stored), None),
             Err(error) if by == Creator::Owner && damaged(&error) => (None, Some(error)),
             Err(error) => return Err(error),
@@ -337,8 +355,7 @@ impl<'k> SealedScheduleStore<'k> {
             tracing::warn!(schedule = %id, %error, "the owner removed a schedule whose record can't be read");
         }
         let _ = vault.remove(&secret_name(&entry_name(id))?);
-        Self::drop_script(&vault, id);
-        Ok(Cancel::Done)
+        Ok((Cancel::Done, self.drop_script(&vault, id)))
     }
 
     /// Marks `id`, a schedule the owner wrote, to keep running while
@@ -394,7 +411,7 @@ impl<'k> SealedScheduleStore<'k> {
         let resolved =
             Self::change_fire(&vault, id, due, |stored| stored.ledger.occurrence = None)?;
         if resolved.is_some_and(|stored| stored.ledger.exhausted) {
-            Self::drop_schedule(&vault, id)?;
+            self.drop_schedule(&vault, id)?;
         }
         Ok(true)
     }
@@ -609,6 +626,23 @@ impl<'k> SealedScheduleStore<'k> {
             held.push(id.clone());
         }
         Ok(held)
+    }
+
+    /// [`Self::hold_asked_by`] for each of `runs`. One that can't be held now is
+    /// tried again as its run ends.
+    fn hold_asked_by_each(&self, runs: &[String]) {
+        for run in runs {
+            match self.hold_asked_by(run) {
+                Ok(held) => {
+                    for followup in held {
+                        tracing::warn!(%run, %followup, "a stopped run's follow-up is held for the owner");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%run, %error, "a stopped run's follow-ups not held yet: tried again as it ends");
+                }
+            }
+        }
     }
 
     /// The side chat `chat`, for a schedule asked in it now (WO-078): when it
@@ -934,7 +968,7 @@ impl SealedScheduleStore<'_> {
                 stored.ledger.revision = stored.ledger.revision.saturating_add(1);
                 write_json(&vault, &entry_name(id), &stored)?;
             } else {
-                Self::drop_schedule(&vault, id)?;
+                self.drop_schedule(&vault, id)?;
             }
         }
         Ok(missed)
@@ -1033,7 +1067,7 @@ impl SealedScheduleStore<'_> {
     }
 
     /// Removes `id` from the index, then its record.
-    fn drop_schedule(vault: &SealedVault<'_>, id: &str) -> Result<bool, Error> {
+    fn drop_schedule(&self, vault: &SealedVault<'_>, id: &str) -> Result<bool, Error> {
         let mut index: Vec<String> = read_json(vault, INDEX)?.unwrap_or_default();
         let Some(position) = index.iter().position(|stored| stored == id) else {
             return Ok(false);
@@ -1041,7 +1075,7 @@ impl SealedScheduleStore<'_> {
         index.remove(position);
         write_json(vault, INDEX, &index)?;
         let _ = vault.remove(&secret_name(&entry_name(id))?);
-        Self::drop_script(vault, id);
+        self.drop_script(vault, id);
         Ok(true)
     }
 }
@@ -1155,19 +1189,7 @@ pub(crate) fn hold_asked_by_each(
     if !scheduler.enabled() {
         return;
     }
-    let store = SealedScheduleStore::new(&scheduler.root, key);
-    for run in runs {
-        match store.hold_asked_by(run) {
-            Ok(held) => {
-                for followup in held {
-                    tracing::warn!(%run, %followup, "a stopped run's follow-up is held for the owner");
-                }
-            }
-            Err(error) => {
-                tracing::error!(%run, %error, "a stopped run's follow-ups not held yet: tried again as it ends");
-            }
-        }
-    }
+    SealedScheduleStore::new(&scheduler.root, key).hold_asked_by_each(runs);
 }
 
 impl Store for SealedScheduleStore<'_> {
@@ -1205,6 +1227,7 @@ impl Store for SealedScheduleStore<'_> {
             state: OccurrenceState::Claimed,
         });
         stored.ledger.retried = false;
+        stored.ledger.stopped = None;
         match next_due {
             Some(next) => stored.next_due = next,
             None => stored.ledger.exhausted = true,
@@ -1273,10 +1296,9 @@ impl Store for SealedScheduleStore<'_> {
         if let Some(parked) = parked {
             Self::keep_parked(&vault, parked)?;
         }
-        let resolved =
-            Self::change_fire(&vault, id, due, |stored| stored.ledger.occurrence = None)?;
+        let resolved = Self::change_fire(&vault, id, due, |stored| stored.ledger.resolve())?;
         if resolved.is_some_and(|stored| stored.ledger.exhausted) {
-            Self::drop_schedule(&vault, id)?;
+            self.drop_schedule(&vault, id)?;
         }
         Ok(true)
     }
@@ -1368,7 +1390,7 @@ impl Store for SealedScheduleStore<'_> {
     fn remove(&self, id: &str) -> Result<bool, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        Self::drop_schedule(&vault, id)
+        self.drop_schedule(&vault, id)
     }
 
     fn hooks(&self) -> Result<Vec<Hook>, Error> {
@@ -1567,9 +1589,12 @@ pub fn handle_schedule_op(
         }
         ScheduleOp::Cancel { id } => {
             match SealedScheduleStore::new(&config.scheduler.root, key).cancel_as(id, caller) {
-                Ok(Cancel::Done) => ScheduleResult::Cancelled,
-                Ok(Cancel::NotFound) => ScheduleResult::NotFound,
-                Ok(Cancel::OnHold) => ScheduleResult::Denied,
+                Ok((Cancel::Done, ended)) => {
+                    crate::schedule_runs::note_removed(config, id, &ended);
+                    ScheduleResult::Cancelled
+                }
+                Ok((Cancel::NotFound, _)) => ScheduleResult::NotFound,
+                Ok((Cancel::OnHold, _)) => ScheduleResult::Denied,
                 Err(error) => {
                     tracing::error!(%error, "schedule store failed on cancel");
                     ScheduleResult::ScheduleError
@@ -4204,8 +4229,8 @@ mod tests {
         };
         SealedScheduleStore::keep_parked(&vault, &parked).unwrap();
         assert_eq!(store.parked().unwrap(), [parked]);
-        assert!(SealedScheduleStore::drop_schedule(&vault, "sch-cadence").unwrap());
-        assert!(!SealedScheduleStore::drop_schedule(&vault, "sch-cadence").unwrap());
+        assert!(store.drop_schedule(&vault, "sch-cadence").unwrap());
+        assert!(!store.drop_schedule(&vault, "sch-cadence").unwrap());
         let _ = std::fs::remove_dir_all(&root);
         assert!(missing("sch-x").to_string().contains("record is missing"));
     }

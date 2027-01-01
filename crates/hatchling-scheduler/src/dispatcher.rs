@@ -82,6 +82,11 @@
 //!      one-shot too, doesn't fire again until the owner resolves or
 //!      retries it, as for a fire of unknown outcome. Each fire is another
 //!      run of tries at a secret, with nobody asked.
+//!    - **A run its owner stopped is let go of** ([`Ending::OwnerStopped`],
+//!      #1584). Nothing of it is delivered, told or kept, nothing waits on
+//!      its finishing, and it isn't tried again: they know, as it was their
+//!      doing. Its schedule fires at its next time, and a one-shot is done.
+//!      A run whose schedule was removed ends the same way.
 //! 3. **Events fire hooks.** An event is a [`HookSource`] the
 //!    broker asserts:
 //!    - **From outside the dispatcher,** only a channel message that
@@ -754,6 +759,13 @@ pub struct TickReport {
     pub delivered: Vec<String>,
     /// Results parked, by schedule id.
     pub parked: Vec<String>,
+    /// Runs their owner stopped, or whose schedule was removed meanwhile
+    /// (#1584), by schedule or hook id: nothing of them was delivered or kept.
+    pub stopped: Vec<String>,
+    /// Runs that are over, by schedule or hook id, whatever becomes of what
+    /// they came to: an answer may wait for the owner's resume, say. One that
+    /// was stopped is said again once the store lets go of it, if that was later.
+    pub ended: Vec<String>,
     /// Those whose run was turned away on its last try once more, less than a
     /// day after their owner was told of that (#1444): it failed, and is
     /// neither told of nor kept.
@@ -1105,8 +1117,7 @@ impl<R: Run> Dispatcher<R> {
         // Looked at whatever else the tick does, so it's right after a pause.
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.poll();
-        self.put_back_refused(now, services, &mut report);
-        self.store_ended(now, services, &mut report);
+        self.settle_ended(now, services, &mut report);
         self.forget_events(services.paused, services.pauses);
         // Taken before anything the store can fail: the caller has them no
         // more, and their hooks start on a later look (#1293).
@@ -1596,8 +1607,7 @@ impl<R: Run> Dispatcher<R> {
     {
         let mut report = TickReport::default();
         let hold = self.short.holds(services.memory_low, now.as_second());
-        self.put_back_refused(now, services, &mut report);
-        self.store_ended(now, services, &mut report);
+        self.settle_ended(now, services, &mut report);
         self.forget_events(services.paused, services.pauses);
         self.deliver_stored(now, services, &mut report)?;
         // What was delivered is reported all the same. The one try is the
@@ -1606,6 +1616,23 @@ impl<R: Run> Dispatcher<R> {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
+    }
+
+    /// Puts back each run that was refused, stores or hands over what any other
+    /// that ended came to, and says which are over by that.
+    fn settle_ended<S: Store, L, D: Delivery>(
+        &mut self,
+        now: Timestamp,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        let started = self.active.iter().filter(|(_, one)| one.run.is_some());
+        let mut over: Vec<String> = started.map(|(id, _)| id.clone()).collect();
+        self.put_back_refused(now, services, report);
+        self.store_ended(now, services, report);
+        over.retain(|id| !self.active.contains_key(id));
+        report.ended.extend(over);
+        report.ended.sort_unstable();
     }
 
     /// How many runs haven't ended, as far as was last looked.
@@ -1649,10 +1676,13 @@ impl<R: Run> Dispatcher<R> {
             });
             // A run stopped for a secret didn't finish: what waits on its
             // finishing waits with it, held, for the owner. Nor did one the
-            // pause stopped, and nothing waits on it. One to be put back
-            // hasn't run yet.
+            // owner or their pause stopped, and nothing waits on it. One to
+            // be put back hasn't run yet.
             let unfinished = active.ended.as_ref().is_some_and(|outcome| {
-                outcome.stopped_for_a_secret() || paused(outcome) || refused_unstarted(outcome)
+                outcome.stopped_for_a_secret()
+                    || outcome.stopped_by_owner()
+                    || paused(outcome)
+                    || refused_unstarted(outcome)
             });
             if active.kind == Kind::Schedule && !unfinished {
                 events.push(HookSource::ScheduleRunFinished {
@@ -1874,14 +1904,14 @@ impl<R: Run> Dispatcher<R> {
             else {
                 continue;
             };
-            if matches!(outcome, Outcome::Output { .. }) && answers_wait(services) {
+            let id = &schedule.id;
+            let waits = matches!(outcome, Outcome::Output { .. }) && answers_wait(services);
+            let in_hand = active.get(id).map(|run| run.due.as_second()) == Some(*due);
+            if waits || in_hand {
                 continue;
             }
-            let id = &schedule.id;
-            if active
-                .get(id)
-                .is_some_and(|run| run.due.as_second() == *due)
-            {
+            if outcome.stopped_by_owner() {
+                let_go_of_stopped(&schedule, *due, services.store, report);
                 continue;
             }
             let parked = |text: &str, reason: String| Parked {
@@ -1969,6 +1999,12 @@ impl<R: Run> Dispatcher<R> {
         let Some(active) = self.active.get(id) else {
             return;
         };
+        if outcome.stopped_by_owner() {
+            tracing::info!(%id, "its owner stopped this run, or removed what it was for: nothing of it is delivered");
+            self.active.remove(id);
+            report.stopped.push(id.to_owned());
+            return;
+        }
         if nothing_said(outcome, active.script) {
             self.active.remove(id);
             return;
@@ -2477,6 +2513,32 @@ fn hold_stopped<S: Store>(
         store.park(parked)?;
     }
     store.record(id, due, OccurrenceState::Stopped { started: true })
+}
+
+/// Lets go of `schedule`'s fire due at `due`, whose run its owner stopped
+/// (#1584): nothing of it is delivered, told or kept, and its schedule fires
+/// at its next time. One the store can't let go of yet stays as it is, and is
+/// tried again.
+fn let_go_of_stopped<S: Store>(schedule: &Schedule, due: i64, store: &S, report: &mut TickReport) {
+    let id = &schedule.id;
+    match store.resolve(id, due, None) {
+        Ok(true) => {
+            tracing::info!(schedule = %id, "its owner stopped this run: nothing of it is delivered");
+            report.stopped.push(id.clone());
+            // Said again when the store couldn't let go of it at first: only
+            // now does its schedule say that it was stopped.
+            if !report.ended.contains(id) {
+                report.ended.push(id.clone());
+            }
+            if schedule.ledger.exhausted {
+                report.removed.push(id.clone());
+            }
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::error!(schedule = %id, %error, "a run its owner stopped not let go of yet: it stays stored");
+        }
+    }
 }
 
 /// What [`tell_failed`] tells of.

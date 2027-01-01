@@ -531,6 +531,25 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "ran"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "event": {
+                        "const": "run_stopped",
+                        "type": "string"
+                    },
+                    "removed": {
+                        "type": "boolean"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "event",
+                    "schedule_id"
+                ],
+                "type": "object"
             }
         ],
         "properties": {
@@ -670,6 +689,14 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "manage_schedule",
+                "type": "string"
+            },
+            {
+                "const": "list_schedule_runs",
+                "type": "string"
+            },
+            {
+                "const": "stop_schedule_run",
                 "type": "string"
             },
             {
@@ -6401,6 +6428,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "outcome": {
+                        "const": "ended",
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "outcome",
+                    "schedule_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
                         "const": "cancelled",
                         "type": "string"
                     },
@@ -7001,6 +7044,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "object"
             }
         ]
+    },
+    "ScheduleRun": {
+        "additionalProperties": false,
+        "properties": {
+            "run": {
+                "type": "string"
+            },
+            "schedule_id": {
+                "type": "string"
+            },
+            "since": {
+                "type": "integer"
+            }
+        },
+        "required": [
+            "schedule_id",
+            "run",
+            "since"
+        ],
+        "type": "object"
     },
     "ScheduleScript": {
         "oneOf": [
@@ -8481,6 +8544,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "StoppedRun": {
+        "additionalProperties": false,
+        "properties": {
+            "due": {
+                "type": "integer"
+            },
+            "schedule_id": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "schedule_id",
+            "due"
+        ],
+        "type": "object"
+    },
     "StoppedView": {
         "properties": {
             "from": {
@@ -9379,6 +9458,38 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "action",
                     "id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "list_schedule_runs",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "stop_schedule_run",
+                        "type": "string"
+                    },
+                    "run": {
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "schedule_id",
+                    "run"
                 ],
                 "type": "object"
             },
@@ -10420,6 +10531,72 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "schedule_runs",
+                        "type": "string"
+                    },
+                    "running": {
+                        "items": {
+                            "$ref": "#/$defs/ScheduleRun"
+                        },
+                        "type": "array"
+                    },
+                    "stopped": {
+                        "items": {
+                            "$ref": "#/$defs/StoppedRun"
+                        },
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "result",
+                    "running",
+                    "stopped"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "schedule_run_stopped",
+                        "type": "string"
+                    },
+                    "run": {
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "schedule_id",
+                    "run"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "schedule_run_over",
+                        "type": "string"
+                    },
+                    "run": {
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "schedule_id",
+                    "run"
                 ],
                 "type": "object"
             },

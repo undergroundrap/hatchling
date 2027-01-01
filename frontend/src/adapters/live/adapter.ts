@@ -585,6 +585,8 @@ export class LiveAdapter implements ProtocolAdapter {
                 return undefined;
             case 'schedule':
                 this.#happenings.scheduled(body, event.ts, event.seq);
+                // One started, or one is over.
+                void this.#schedules.readRuns();
                 // A run ended: the lists and the Feed page may have changed.
                 if (body.outcome !== 'fired')
                     void this.#schedules.refresh().then(() => {
@@ -671,7 +673,7 @@ export class LiveAdapter implements ProtocolAdapter {
         const { work } = this.#surfaces;
         // Work that names no chat may be any chat's, and in the background none may be at work.
         const isUnheard = (chatId: string | null): boolean => chatId === null ? !this.#isOpen || work.chats().some(isUnheard) : this.#missed(chatId) !== null;
-        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), isUnheard, chatId => this.#sides.called(chatId)), ...this.#surfaces.threads(chatId => !this.#isOpen || isUnheard(chatId)), ...(covered === undefined ? [] : [covered])];
+        const threads = [...this.#activity.threads(chatId => this.#chats.has(chatId), isUnheard, chatId => this.#sides.called(chatId), id => this.#schedules.summaries().find(one => one.id === id)?.task ?? undefined), ...this.#surfaces.threads(chatId => !this.#isOpen || isUnheard(chatId)), ...(covered === undefined ? [] : [covered])];
         return {
             skills: [...this.#skills.skills()],
             websitePermissions: this.#sites.grants().map(grant => ({ host: grant.target, policy: 'allow' as const, grant: { key: grant.key, scope: grant.scope === 'day' ? 'day' as const : 'always' as const, madeAt: grant.made_at, endsAt: grant.ends_at ?? null, covering: grant.state === 'covering' } })),

@@ -72,7 +72,7 @@ const replay = (transport, frames = SAMPLE_EVENTS) => {
 const answer = (transport, request_id, result) => transport.deliver({ type: 'action_result', request_id, result });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 // The actions the app sent besides what it reads each time it connects: allowed and signed-in sites, schedules, goals, side chats, and usage.
-const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
+const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['list_schedule_runs', 'read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
 const thread = adapter => adapter.getSnapshot().threads[0];
 const lane = (adapter, id) => thread(adapter).lanes.find(item => item.id === id);
 const confirmation = (seq, revision, summary = 'Post the sample summary?') => sampleEvent(seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'confirm-1', revision, chat_id: 'main', summary, expires_at: null, digest: `digest-${revision}`, fields: [{ label: 'Operation', value: summary, source: 'broker' }, { label: 'Text', value: 'Sample text.', source: 'agent' }] });
@@ -700,6 +700,67 @@ test('a call that ended is a thread of its own, with how long it was and never w
     assert.equal(last.summary, 'You had a call with the agent. It lasted 13 minutes. What was said in it is in your chat; its sound was never kept.');
     const [row] = last.lanes[0].rows;
     assert.deepEqual([last.lanes.length, last.lanes[0].rows.length, row.id, row.title, row.status, row.report, row.startedAt], [1, 1, 'c-4', 'The call ended', 'success', last.summary, sampleTime(4)]);
+});
+test('what goes on now is read as a run starts and as it\'s over, however that was, and the owner\'s Stop names it (#1584)', async () => {
+    const { transport, adapter } = connected();
+    const reads = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'list_schedule_runs');
+    const say = async (running) => {
+        answer(transport, reads().at(-1).request_id, { result: 'schedule_runs', running, stopped: [] });
+        await flush();
+    };
+    const run = { schedule_id: 'sch-1', run: 'run-1', since: 1790000000 };
+    assert.equal(reads().length, 1, 'asked for on connecting');
+    await say([run]);
+    assert.equal(adapter.attention.running('sch-1').run, 'run-1');
+    for (const [at, outcome] of ['fired', 'completed', 'failed', 'ended'].entries()) {
+        transport.deliver(sampleEvent(at + 1, at + 1, { kind: 'schedule', outcome, schedule_id: 'sch-1', ...(outcome === 'failed' ? { detail: 'the run failed' } : {}) }));
+        await flush();
+        assert.equal(reads().length, at + 2, outcome);
+        await say([run]);
+    }
+    const stopping = adapter.attention.stopRun('sch-1', 'run-1');
+    const stop = transport.last();
+    assert.deepEqual(stop.action, { action: 'stop_schedule_run', schedule_id: 'sch-1', run: 'run-1' });
+    answer(transport, stop.request_id, { result: 'schedule_run_stopped', schedule_id: 'sch-1', run: 'run-1' });
+    await flush();
+    await say([]);
+    assert.deepEqual(await stopping, { ok: true, message: 'Stopped.' });
+    assert.equal(adapter.attention.running('sch-1'), undefined);
+});
+test('a schedule\'s run that the owner stopped is a thread of its own, once (#1584)', () => {
+    const { transport, adapter } = connected();
+    const stopped = seq => sampleEvent(seq, seq, { kind: 'activity', state: 'interrupted', event: { event: 'run_stopped', event_id: 'run-1:stopped', run_id: 'run-1', ts: sampleTime(seq), schedule_id: 'sch-1' } });
+    replay(transport, [stopped(1), stopped(2)]);
+    const threads = adapter.getSnapshot().threads;
+    assert.deepEqual(threads.map(item => [item.id, item.state, item.statusTitle, item.name]), [['run-1:stopped:halted', 'interrupted', 'You stopped it', 'A schedule’s run you stopped']]);
+    assert.ok(validThreadCopy(threads[0].name, threads[0].subtitle, threads[0].statusTitle));
+    const [row] = threads[0].lanes[0].rows;
+    assert.deepEqual([row.title, row.status, row.outputFailed], ['You stopped it', 'interrupted', false]);
+    assert.match(row.report, /Nothing it said after that was delivered, and it isn’t tried again/u);
+});
+test('a stopped run is named as its schedule is, when that\'s known, and one whose schedule was removed says that (#1584)', async () => {
+    const { transport, adapter } = connected();
+    const asked = (op, outcome) => answer(transport, transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === op).request_id, { result: 'schedule', outcome });
+    const schedule = (id, task) => ({ id, kind: 'task', channel: 'local', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, ...(task === undefined ? {} : { task }), grants: [], next_due: 1790000000 });
+    asked('list', { result: 'listed', schedules: [schedule('sch-1', 'Look at the news of the day for me'), schedule('sch-2')] });
+    await flush();
+    asked('list-parked', { result: 'parked', parked: [] });
+    await flush();
+    asked('list-held-hooks', { result: 'held-hooks', hooks: [] });
+    await flush();
+    const stopped = (seq, schedule_id, more = {}) => sampleEvent(seq, seq, { kind: 'activity', state: 'interrupted', event: { event: 'run_stopped', event_id: `run-${seq}:stopped`, run_id: `run-${seq}`, ts: sampleTime(seq), schedule_id, ...more } });
+    replay(transport, [stopped(1, 'sch-1'), stopped(2, 'sch-2'), stopped(3, 'sch-gone', { removed: true })]);
+    await flush();
+    const threads = adapter.getSnapshot().threads;
+    assert.deepEqual(threads.map(item => [item.name, item.statusTitle]), [
+        ['A run of a schedule that was removed', 'It was stopped'],
+        ['A schedule’s run you stopped', 'You stopped it'],
+        ['You stopped “Look at the news of the…”', 'You stopped it'],
+    ]);
+    for (const thread of threads)
+        assert.ok(validThreadCopy(thread.name, thread.subtitle, thread.statusTitle), thread.name);
+    assert.match(threads[0].summary, /^Its schedule was removed while this run went on/u);
+    assert.doesNotMatch(threads[0].summary, /You stopped/u);
 });
 test('a script\'s run on a schedule is a thread of its own, with how it went and never what it printed (WO-079)', () => {
     const { transport, adapter } = connected();
@@ -1527,11 +1588,11 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
     assert.match((await writing).message, /Writing your post now/);
     assert.equal(adapter.feed.current().writing, true);
     assert.match((await adapter.execute({ type: 'feed.react', id: 'post-1' })).message, /Reactions aren’t kept yet/);
-    // A run that only started reads nothing; one that ended reads the lists, then the page.
+    // A run that only started has what goes on now read, and nothing else; one that ended has the lists read, then the page.
     const sent = transport.sent.length;
     transport.deliver(sampleEvent(1, 1, { kind: 'schedule', outcome: 'fired', schedule_id: 'sch-3' }));
     await flush();
-    assert.equal(transport.sent.length, sent);
+    assert.deepEqual(transport.sent.slice(sent).map(frame => frame.action), [{ action: 'list_schedule_runs' }]);
     transport.deliver(sampleEvent(2, 2, { kind: 'schedule', outcome: 'completed', schedule_id: 'sch-3' }));
     await flush();
     await lists([shorter]);

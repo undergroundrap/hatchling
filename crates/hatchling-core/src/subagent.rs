@@ -551,6 +551,17 @@ pub enum SubagentEvent {
         /// How it went.
         ran: crate::ScriptRan,
     },
+    /// The owner stopped this run of a schedule while it went on, or its
+    /// schedule was removed (UI v52, #1584): nothing it said after that is
+    /// delivered.
+    #[serde(rename = "run_stopped")]
+    RunStopped {
+        /// Its schedule.
+        schedule_id: String,
+        /// Whether it ended because its schedule was removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removed: bool,
+    },
 }
 
 /// How a file the agent began handing its owner ended.

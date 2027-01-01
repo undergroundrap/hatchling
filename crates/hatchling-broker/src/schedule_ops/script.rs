@@ -118,7 +118,7 @@ impl SealedScheduleStore<'_> {
         if let Err(error) = kept {
             // A schedule that landed all the same finds no copy, and runs
             // nothing.
-            Self::drop_script(&vault, &schedule.id);
+            self.drop_script(&vault, &schedule.id);
             return Err(error);
         }
         for old in old {
@@ -126,7 +126,7 @@ impl SealedScheduleStore<'_> {
             if let Ok(name) = secret_name(&entry_name(&old.id)) {
                 let _ = vault.remove(&name);
             }
-            Self::drop_script(&vault, &old.id);
+            self.drop_script(&vault, &old.id);
         }
         Ok(true)
     }
@@ -198,12 +198,14 @@ impl SealedScheduleStore<'_> {
     }
 
     /// Lets go of the copy kept for the schedule `id`, if there's one, as its
-    /// schedule goes: a run of it that waits or goes on is ended first.
-    pub(super) fn drop_script(vault: &SealedVault<'_>, id: &str) {
-        crate::run_launcher::end_removed(id);
+    /// schedule goes: a run of it that waits or goes on is ended first, an
+    /// agent's too. The runs that ended.
+    pub(super) fn drop_script(&self, vault: &SealedVault<'_>, id: &str) -> Vec<String> {
+        let ended = crate::run_launcher::end_removed(self.root, id);
         if let Ok(name) = secret_name(&script_name(id)) {
             let _ = vault.remove(&name);
         }
+        ended
     }
 
     /// The script that the schedule `id` runs, held against what the owner
@@ -232,6 +234,19 @@ impl SealedScheduleStore<'_> {
         } else {
             KeptScript::Changed
         })
+    }
+
+    /// Whether there's a schedule `id`: it may have been removed since its run
+    /// was claimed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn is_kept(&self, id: &str) -> Result<bool, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        Ok(index.iter().any(|stored| stored == id))
     }
 
     /// Whether a copy is kept for `id`, whose record names no script: an

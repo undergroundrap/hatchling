@@ -182,6 +182,17 @@ fn only_what_the_owner_does_counts_as_being_there() {
     }
 }
 
+/// A Stop of one schedule's run is the owner's own doing, and the list of
+/// those going on, which the app reads by itself, isn't (#1584).
+#[test]
+fn stopping_a_schedules_run_is_being_there_and_listing_them_isnt() {
+    assert!(!counts(&UiAction::ListScheduleRuns {}));
+    assert!(counts(&UiAction::StopScheduleRun {
+        schedule_id: String::from("s"),
+        run: String::from("r"),
+    }));
+}
+
 /// Nor is reading what's remembered for every chat, or in one (WO-082).
 #[test]
 fn reading_the_list_of_memories_isnt_being_there() {

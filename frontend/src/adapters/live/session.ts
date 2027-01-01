@@ -102,6 +102,9 @@ export class LiveChatSession implements ChatSessionPort {
             case 'schedule':
             case 'schedule_change':
             case 'schedule_script':
+            case 'schedule_runs':
+            case 'schedule_run_stopped':
+            case 'schedule_run_over':
             case 'setup':
             case 'paused':
             case 'resumed':

@@ -178,6 +178,10 @@ type Held = Weak<dyn Supervised + Send + Sync>;
 
 /// A [`HeldHit`]'s state.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one thing that happened to the run, and they come in any order"
+)]
 struct Tree {
     /// Where the first hit was on its way to.
     to: Option<SentTo>,
@@ -185,6 +189,8 @@ struct Tree {
     owner: bool,
     /// Whether the owner's pause stopped it (WO-070).
     paused: bool,
+    /// Whether its run's end was taken ([`HeldHit::settle`]).
+    settled: bool,
     /// The tree's cells, while their runs last and until a hit.
     cells: Vec<Held>,
     /// How many of the tree's sessions are being served: what a cell sent
@@ -311,16 +317,59 @@ impl HeldHit {
         cells.iter().for_each(kill);
     }
 
-    /// Ends the run: its owner stopped it, from the app (WO-051), or removed
-    /// the schedule whose script it is (WO-079). As for a hit, every cell
-    /// held is killed before this returns.
-    pub fn stop(&self) {
+    /// Ends the run: its owner stopped it, from the app (WO-051). As for a
+    /// hit, every cell held is killed before this returns.
+    ///
+    /// Returns whether it ended the run: not one whose end was taken by then
+    /// ([`Self::settle`]), which ends as it did.
+    #[allow(
+        clippy::must_use_candidate,
+        reason = "it ends the run, whether or not the caller asks if it did"
+    )]
+    pub fn stop(&self) -> bool {
+        self.end(false)
+    }
+
+    /// Ends the run as [`Self::stop`] does, as the schedule it's a run of was
+    /// removed (WO-079, #1584). One that was done already, and only waits to be
+    /// looked at, keeps its answer, as at a pause.
+    pub(crate) fn remove(&self) -> bool {
+        self.end(true)
+    }
+
+    /// Ends the run, unless its end was taken, or it was done and is
+    /// `kept_if_done`.
+    fn end(&self, kept_if_done: bool) -> bool {
         let cells = {
             let mut tree = self.tree();
+            if tree.settled || (kept_if_done && tree.done()) {
+                return false;
+            }
             tree.owner = true;
             std::mem::take(&mut tree.cells)
         };
         cells.iter().for_each(kill);
+        true
+    }
+
+    /// Whether its cells have all ended, with nothing they sent still read.
+    #[cfg(test)]
+    pub(crate) fn is_done(&self) -> bool {
+        self.tree().done()
+    }
+
+    /// The run's end is being taken: a Stop that comes after this is too late,
+    /// and says so, as what the run came to is on its way. One that came
+    /// before has ended it: asked after this, [`Self::stopped`] is the last
+    /// word.
+    pub(crate) fn settle(&self) {
+        self.tree().settled = true;
+    }
+
+    /// Whether a Stop still ends the run: nothing has yet, and its end wasn't
+    /// taken.
+    pub(crate) fn can_be_stopped(&self) -> bool {
+        !self.over() && !self.tree().settled
     }
 
     /// Ends the run: the owner paused Hatchling while it ran (WO-070). As
@@ -827,6 +876,26 @@ mod tests {
         assert!(dies(&late), "a cell held after the Stop dies as it's held");
         assert_eq!(elsewhere.try_wait().unwrap(), None, "another tree runs on");
         assert!(!other.over());
+        let _ = elsewhere.terminate();
+        assert!(dies(&elsewhere));
+    }
+
+    /// The owner's Stop of one schedule's run ends a subagent's cell with it
+    /// (#1584), and not that of another run of the same store.
+    #[test]
+    fn a_stop_of_a_schedules_run_ends_a_childs_cell_too() {
+        use crate::run_launcher::{Pausable, stop_scheduled};
+        let root = Path::new("/a-childs-store");
+        let (hit, other) = (HeldHit::default(), HeldHit::default());
+        let _places = [("sch-a", "run-a", &hit), ("sch-b", "run-b", &other)]
+            .map(|(schedule, run, hit)| Pausable::of(root, (schedule, run), hit, false));
+        let (parent, child, elsewhere) = (lingering(), lingering(), lingering());
+        hit.hold(&parent);
+        hit.hold(&child);
+        other.hold(&elsewhere);
+        assert!(stop_scheduled(root, "sch-a", "run-a"));
+        assert!(dies(&parent) && dies(&child), "the whole tree");
+        assert_eq!(elsewhere.try_wait().unwrap(), None, "another run's");
         let _ = elsewhere.terminate();
         assert!(dies(&elsewhere));
     }

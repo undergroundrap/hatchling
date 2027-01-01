@@ -68,6 +68,10 @@ pub enum ApiRequest {
     /// [`UiAction::ManageSchedule`], [`UiAction::ChangeSchedule`] and
     /// [`UiAction::ReadScheduleScript`].
     ManageSchedule,
+    /// [`UiAction::ListScheduleRuns`] (v52).
+    ListScheduleRuns,
+    /// [`UiAction::StopScheduleRun`] (v52).
+    StopScheduleRun,
     /// [`UiAction::ManageGrants`]. Activity kept before v9 named it
     /// `manage_sites`.
     #[serde(alias = "manage_sites")]
@@ -200,6 +204,8 @@ impl ApiRequest {
             UiAction::ManageSchedule { .. }
             | UiAction::ChangeSchedule { .. }
             | UiAction::ReadScheduleScript { .. } => Self::ManageSchedule,
+            UiAction::ListScheduleRuns {} => Self::ListScheduleRuns,
+            UiAction::StopScheduleRun { .. } => Self::StopScheduleRun,
             UiAction::ManageGrants { .. } => Self::ManageGrants,
             UiAction::InvokeSkill { .. } => Self::InvokeSkill,
             UiAction::OpenArtifact { .. } => Self::OpenArtifact,
@@ -360,6 +366,17 @@ mod tests {
             (
                 action(UiAction::ReadScheduleScript { id: id() }),
                 ApiRequest::ManageSchedule,
+            ),
+            (
+                action(UiAction::ListScheduleRuns {}),
+                ApiRequest::ListScheduleRuns,
+            ),
+            (
+                action(UiAction::StopScheduleRun {
+                    schedule_id: id(),
+                    run: id(),
+                }),
+                ApiRequest::StopScheduleRun,
             ),
             (
                 action(UiAction::InvokeSkill {
