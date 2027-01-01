@@ -1592,6 +1592,72 @@ fn a_keep_a_memory_says_in_other_words_is_already_kept() {
     );
 }
 
+/// A memory that says no to something holds every word of one that says yes to
+/// it, and doesn't say it (#1480). One that tells more as well does, as before.
+#[test]
+fn a_memory_that_says_the_opposite_does_not_say_it_already() {
+    for (kept, words, said) in [
+        ("They don't eat meat.", "They eat meat.", false),
+        (
+            "The owner never works Fridays.",
+            "The owner works Fridays.",
+            false,
+        ),
+        ("They eat no nuts.", "They eat nuts.", false),
+        ("They don't eat nuts at work.", "They don't eat nuts.", true),
+        (
+            "Rook is a dog who isn't allowed upstairs.",
+            "Rook is a dog.",
+            true,
+        ),
+        ("Use Celsius, not Fahrenheit.", "Use Celsius.", true),
+        ("Don't use tables, use lists.", "Use lists.", true),
+        (
+            "Use 24-hour times, not 12-hour ones.",
+            "Use 24-hour times.",
+            true,
+        ),
+        (
+            "Don't forget that the owner's baker is called Miller.",
+            "The owner's baker is called Miller.",
+            true,
+        ),
+    ] {
+        assert_eq!(says_already(kept, words), said, "{kept:?} says {words:?}");
+    }
+}
+
+/// What the owner said since a memory that says the opposite isn't dropped as
+/// kept already, and neither of the two is merged away (#1480).
+#[test]
+fn what_says_the_opposite_of_a_memory_is_kept_beside_it() {
+    let mut run = run();
+    let says = |run: &mut Run, id: &str, words: &str| {
+        let (_, item) = run.given.memories.get_mut(&handle(id)).unwrap();
+        words.clone_into(&mut item.content);
+    };
+    let judged = |run: &Run, claims: &serde_json::Value| -> Vec<Verdict> {
+        let judged = judged_with(claims, run, &facts(run));
+        judged.into_iter().map(|judged| judged.verdict).collect()
+    };
+    let no = "The owner doesn't have a dog called Rook.";
+    says(&mut run, "memory:user/m2", no);
+    says(
+        &mut run,
+        "memory:user/m5",
+        "The owner has a dog called Rook.",
+    );
+    let merge = json!([{"claim": "merge", "memories": ["memory:user/m2", "memory:user/m5"], "keep": "memory:user/m2",
+                        "cites": [{"handle": "memory:user/m2"}, {"handle": "memory:user/m5"}]}]);
+    assert_eq!(judged(&run, &merge), [Verdict::Drop(Dropped::LosesWords)]);
+    let keep = json!([{"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+                       "cites": quoted("My dog is called Rook.")}]);
+    let already = [Verdict::Drop(Dropped::AlreadyKept)];
+    assert_eq!(judged(&run, &keep), already);
+    run.given.memories.remove(&handle("memory:user/m5"));
+    assert_eq!(judged(&run, &keep), [Verdict::Apply]);
+}
+
 /// #866: a keep or correction resting only on what the owner said before
 /// they last curated their memory waits for them, and gives its place in
 /// the day's keeps back; one citing a message said since is kept. Never

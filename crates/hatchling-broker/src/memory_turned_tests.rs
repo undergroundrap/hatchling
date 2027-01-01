@@ -91,3 +91,39 @@ fn a_memory_looks_turned_when_it_says_no_more_or_less_often() {
         assert!(!looks_turned(memory, said), "the pair {at}");
     }
 }
+
+/// Two memories say the opposite when they're the same but for a no, whichever
+/// has it. Where one tells more, or the noes even out, they don't.
+#[test]
+fn two_memories_say_the_opposite_when_only_a_no_is_between_them() {
+    for (one, other, opposite) in [
+        ("They don't eat nuts.", "They eat nuts.", true),
+        ("They no longer eat meat.", "They eat meat.", true),
+        (
+            "They don\u{2019}t eat meat any more.",
+            "The owner: they eat meat.",
+            true,
+        ),
+        ("They used to live in York.", "They live in York.", true),
+        ("Coffee without sugar.", "Coffee with sugar.", true),
+        (
+            "They never skip breakfast.",
+            "They don't have breakfast.",
+            true,
+        ),
+        ("They don't eat nuts.", "They never eat nuts.", false),
+        ("They eat nuts.", "They eat nuts.", false),
+        ("Don't forget the keys.", "The keys.", false),
+        ("They don't work 3 days.", "They work 4 days.", false),
+        ("They don't work three days.", "They work 3 days.", true),
+        ("Use Celsius, not Fahrenheit.", "Use Celsius.", false),
+        (
+            "They don't usually work Fridays.",
+            "They don't work Fridays.",
+            false,
+        ),
+    ] {
+        assert_eq!(opposed(one, other), opposite, "{one:?} and {other:?}");
+        assert_eq!(opposed(other, one), opposite, "{other:?} and {one:?}");
+    }
+}
