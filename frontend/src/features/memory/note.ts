@@ -12,13 +12,10 @@ import { unlessPressed } from '../../components/press.js';
 import { button, selectField, textareaField } from '../../components/ui.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { DocumentBullet, MemoryDetailsPort, MemorySave } from '../../session/memory.js';
+import { MOST_MEMORY, MOST_MEMORY_FILE, utf8Bytes } from '../../session/limits.js';
 import { documentBullets, MEMORY_KINDS, sameWordsKey, trimmed, withBullet, withoutBullet } from '../../session/memory.js';
 import { revealedText } from '../approvals/fields.js';
 import { UNREAD } from '../library/memory-viewer.js';
-/** The most one memory's words hold, in UTF-8 bytes: MAX_PROPOSAL_BYTES in the broker's memory_keep.rs. */
-const MOST_WORDS = 1000;
-/** The most a MEMORY file saved to Hatchling holds, in bytes: MAX_SAVE_BYTES in its memory_document.rs. */
-const MOST_FILE = 48 * 1024;
 const NOTHING = 'Nothing was saved.';
 const MAYBE = 'What you saved before may or may not be kept.';
 const OFFLINE = 'Hatchling isn’t connected. Your words stay here.';
@@ -166,14 +163,13 @@ type Outcome = {
     readonly isOwn: boolean;
 };
 const not = (why: string, next?: string): Outcome => next === undefined ? { went: 'not', why } : { went: 'not', why, next };
-const bytes = (text: string): number => new TextEncoder().encode(text).length;
 /** What was typed, as it's kept: no spaces around it, and no tabs, which the broker doesn't take. */
 function typed(text: string): string {
     return trimmed(text.replaceAll('\r\n', '\n').replaceAll('\t', ' '));
 }
 /** How much room is left for `words`, in letters: each of an accent, an emoji or another script takes that of more than one. */
 export function roomFor(words: string): string {
-    const left = MOST_WORDS - bytes(words);
+    const left = MOST_MEMORY - utf8Bytes(words);
     const letters = Math.abs(left) === 1 ? '1 letter' : `${Math.abs(left)} letters`;
     return left < 0 ? `Too long by about ${letters}. Shorten it, or make it two notes.` : `Room for about ${letters} more. Accents, emoji and other scripts take more room.`;
 }
@@ -181,7 +177,7 @@ export function roomFor(words: string): string {
 function unfit({ words }: Asked): string | null {
     if (words === '')
         return 'Write the note first.';
-    if (bytes(words) > MOST_WORDS)
+    if (utf8Bytes(words) > MOST_MEMORY)
         return roomFor(words);
     return /<!--\s*m:/u.test(words) ? 'Take out “<!-- m:”: Hatchling marks the memories in your MEMORY file with it.' : null;
 }
@@ -265,7 +261,7 @@ async function save(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, aske
     // The same words, spaced otherwise, are the same memory to the broker: only its kind changes.
     const isMove = changing !== null && key === sameWordsKey(changing.words);
     const text = changing === null ? withBullet(file.text, kind, words, null) : withBullet(withoutBullet(file.text, changing.id), kind, isMove ? changing.words : words, changing.id);
-    if (bytes(text) > MOST_FILE)
+    if (utf8Bytes(text) > MOST_MEMORY_FILE)
         return not(`${NOTHING} Your MEMORY file would be over the 48 KB Hatchling keeps.`, 'Forget something you don’t need first.');
     const changedSince = (now: string): Outcome => settled(tried, asked, now) ?? not('Your memory changed just now, so nothing was saved.', 'Try again.');
     const would = await port.saveDocument(text, file.version, false);

@@ -5,6 +5,7 @@
 // not conform ends the connection loudly instead of being skipped, because a
 // skipped event would be lost for good.
 import type { ConnectionState } from '../../session/chat-session.js';
+import { fitsIn, MOST_FRAME } from '../../session/limits.js';
 import { HatchlingClock } from './clock.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
@@ -108,6 +109,7 @@ const REPEATED = 'Hatchling repeated its handshake in the middle of the session,
 const TOO_BIG = 'Hatchling’s answer was too long to send here. If you asked it to change something, it may have: check before you try again.';
 const UNANSWERED = 'The connection closed before Hatchling answered. It may still have been received.';
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
+const TOO_LONG = 'This is too long to send to Hatchling at once, so nothing was sent. Make it shorter and try again.';
 const NOT_CHOSEN = 'Nothing was started, as your change of model wasn’t confirmed. Check the model, then try again.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
 /** What the owner is told of an action for a side chat that was deleted, and of one only the main chat takes (WO-078). */
@@ -388,7 +390,8 @@ export class LiveClient {
      * Send an action under the caller's request id. While one is waiting, the
      * same id gets the same answer and nothing is sent twice. One that would
      * start the agent isn't sent while the app has a reason not to, and what's
-     * said in a call is silence then: a call that's sent nothing is over.
+     * said in a call is silence then: a call that's sent nothing is over. Nor is
+     * one longer than a frame sent: the host would end the connection (#1602).
      */
     request(requestId: string, action: UiAction): Promise<Reply> {
         const waiting = this.#replies.get(requestId);
@@ -400,6 +403,9 @@ export class LiveClient {
         if (why !== '')
             return Promise.resolve({ kind: 'unsent', detail: why, held: 'file' });
         const asked = action.action === 'call_sound' && this.#guard(null, true) !== '' ? { ...action, data: silence(action.data) } : action;
+        const frame = encodeRequest({ type: 'action', request_id: requestId, action: asked });
+        if (!fitsIn(frame, MOST_FRAME))
+            return Promise.resolve({ kind: 'unsent', detail: TOO_LONG });
         const choice = this.#choice;
         if (choice !== null && this.#waits(action)) {
             const settled = new Promise<Reply>(answer => { choice.push({ requestId, action: asked, answer }); });
@@ -412,7 +418,7 @@ export class LiveClient {
                 this.#answered(asked, came.result);
         });
         this.#replies.set(requestId, reply);
-        this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action: asked }));
+        this.#transport.send(frame);
         return reply;
     }
     /** Calls `run` after `ms`, by the clock the app's waits on Hatchling are timed by, unless the returned cancel comes first. */

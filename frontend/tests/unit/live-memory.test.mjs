@@ -623,6 +623,11 @@ test('how much is kept, and what was forgotten, are read for a page that shows t
     assert.deepEqual(asked(5), ['usage', 'recently_forgotten']);
     assert.deepEqual([live.usage().kind, live.forgotten().kind], ['read', 'read']);
 });
+test('an edit of the MEMORY file whose answer was too long is told apart: it may have been saved (#1602)', async () => {
+    const { live } = surface([{ kind: 'unknown', detail: 'Too long.', tooLong: true }, { kind: 'unknown', detail: 'Lost.' }]);
+    assert.deepEqual(await live.saveDocument('t', 'v1', true), { kind: 'failed', message: 'Too long.', tooLong: true });
+    assert.deepEqual(await live.saveDocument('t', 'v1', true), { kind: 'failed', message: 'Lost.' });
+});
 test('how much is kept is measured again once the app changes a memory, where a page has shown it, and on connecting again (#526)', async () => {
     const done = result => memory({ result });
     const ops = (client, from) => client.sent.slice(from).map(action => action.op.op);
