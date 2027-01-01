@@ -5355,8 +5355,8 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A run with the longest chat one is given: nearly all quotes, each
-    /// escaped in the chat and again in the spec.
+    /// A run with the longest chat one is given: nearly all quotes, which
+    /// are escaped in the spec.
     fn longest_chat() -> crate::cell::ScheduledRun {
         use hatchling_core::conversation::{Bounds, ChatExchange, parse_earlier, parse_history};
         let most = Bounds::MOST;
@@ -5459,6 +5459,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         let (ours, theirs) = UnixStream::pair().unwrap();
         for end in [&ours, &theirs] {
             end.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            end.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         }
         assert_eq!(
             read_spec(&theirs, MAX_SPEC_BYTES + 1).unwrap_err(),
