@@ -9,8 +9,8 @@ no task call sends anyway (#1100); then without `max_tokens`, where the agent
 sends it, forced again; then without both. Unforced, the check still passes
 only on a call to its tool. The agent currently sends
 `model`, `messages` and `tools`, plus `reasoning` when thinking is turned off,
-and to OpenRouter a tool-call turn's `reasoning_details` as they came
-([model thinking mode](model-thinking.md)); it does not send `response_format`.
+and to OpenRouter a tool-call turn's `reasoning_details`, where they can go
+back ([model thinking mode](model-thinking.md)); it does not send `response_format`.
 
 **Streaming (WO-064).** The agent asks for each task call's reply as a
 stream (`"stream": true`, with `stream_options: {"include_usage": true}`), and

@@ -3,17 +3,25 @@
 //! A model that thinks before it calls a tool has to start over after each
 //! result when its thinking isn't there. `OpenRouter` gives a reply's
 //! thinking in parts (`reasoning_details`) and takes them back on the same
-//! message, unchanged and in order. So the chat-completions provider keeps
-//! each tool-call turn's parts for its run, and sends them back by the rules
-//! the Messages provider has for its own ([`crate::messages`]):
+//! message, in order. So the chat-completions provider keeps each tool-call
+//! turn's parts for its run, and sends them back to `OpenRouter`, where they
+//! came from, and nowhere else, by the rules the Messages provider has for
+//! its own ([`crate::messages`]):
 //!
 //! - **Only after the same history:** the same tools, the same messages, and
 //!   the same earlier turns with their thinking or without it. A turn the
 //!   loop recorded otherwise, or shortened, goes as the loop recorded it.
-//! - **Whole, or none of it.** A turn with a part that isn't of a kind known
-//!   here, one that isn't signed where its maker signs them, or one that
-//!   would have to be changed first (by the session's redaction, or as it
-//!   holds a tag of Hatchling's own note) goes without its thinking.
+//! - **Each part as it came, or none of the turn's.** A turn with a part that
+//!   isn't of a kind known here, one that isn't signed where its maker signs
+//!   them, or one that holds a tag of Hatchling's own note goes without its
+//!   thinking. So does one whose calls can't go back by their own ids.
+//! - **Two kinds of part are left out**, as `OpenRouter`'s own client leaves
+//!   them ([`sendable`]): one the request holds already, unless the turn is
+//!   signed, and Google's unsigned text beside a sealed part.
+//! - **It never ends a run.** A request refused with thinking in it is asked
+//!   again without, and the rest of the run goes without too
+//!   ([`ThinkingBack::refuse`]). One that would leave the run no room lets
+//!   it go first ([`ThinkingBack::let_go`]).
 //! - **A call that offers no tools**, a run's last, sends none: tools that
 //!   changed would fail the check of what a signed part came after.
 //! - **Bounded** ([`most_kept`]). Past it all of it is let go, and the turns
@@ -24,9 +32,10 @@
 //! the run's provider, and goes when that does. The loop's record of the
 //! conversation never has it.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash as _, Hasher as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::chat_stream::THINKING_PARTS;
@@ -71,11 +80,11 @@ fn most_kept(window: Option<u32>) -> usize {
 struct Kept {
     /// What the loop will record of the turn ([`made`]).
     made: String,
-    /// Its parts, in order.
+    /// Its parts as they go back, in order ([`sendable`]).
     parts: Vec<Value>,
-    /// Its calls' ids, when they can go back too: some makers' sealed
+    /// Its calls' ids, which go back with them: some makers' sealed
     /// thinking names the call it came before.
-    ids: Option<Vec<String>>,
+    ids: Vec<String>,
     /// The size of its parts, in bytes.
     bytes: usize,
 }
@@ -86,6 +95,8 @@ pub(super) struct ThinkingBack {
     turns: Mutex<BTreeMap<u64, Kept>>,
     /// The most bytes of it kept ([`most_kept`]).
     most: usize,
+    /// Whether a request was refused with thinking in it ([`Self::refuse`]).
+    refused: AtomicBool,
 }
 
 impl ThinkingBack {
@@ -94,7 +105,26 @@ impl ThinkingBack {
         Self {
             turns: Mutex::new(BTreeMap::new()),
             most: most_kept(window),
+            refused: AtomicBool::new(false),
         }
+    }
+
+    /// Lets go of all that's kept. The turns after this start anew.
+    pub(super) fn let_go(&self) {
+        self.turns().clear();
+    }
+
+    /// Lets go of it for good: a server refused a request that had some. It
+    /// may not have been the thinking, and the next request with some may be
+    /// refused again, so the run goes on as one that never had any.
+    pub(super) fn refuse(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+        self.let_go();
+    }
+
+    /// Whether a server refused a request that had some.
+    pub(super) fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
     }
 
     fn turns(&self) -> MutexGuard<'_, BTreeMap<u64, Kept>> {
@@ -121,7 +151,7 @@ impl ThinkingBack {
             };
             if let Some(calls) = fields.get_mut("tool_calls").and_then(Value::as_array_mut) {
                 let kept = back.next().flatten();
-                ids = kept.and_then(|kept| kept.ids.as_deref());
+                ids = kept.map(|kept| kept.ids.as_slice());
                 results = 0;
                 for (call, id) in calls.iter_mut().zip(ids.unwrap_or_default()) {
                     if let Some(own) = call.get_mut("id") {
@@ -154,19 +184,25 @@ impl ThinkingBack {
         let Some((parts, ids)) = thinking_of(reply) else {
             return;
         };
+        let mut turns = self.turns();
+        let (before, key) = walk(&turns, messages, tools, redactor);
+        let before = before.into_iter().flatten().flat_map(|kept| &kept.parts);
+        let Some(parts) = sendable(parts, before) else {
+            return;
+        };
+        let Some(ids) = usable(ids, calls.len(), &turns) else {
+            return;
+        };
         let bytes = parts.iter().map(|part| part.to_string().len()).sum();
-        if bytes > self.most || !parts.iter().all(goes_back) {
+        if bytes > self.most {
             return;
         }
-        let mut turns = self.turns();
         let held: usize = turns.values().map(|kept| kept.bytes).sum();
         if held.saturating_add(bytes) > self.most {
             // This turn came after them, so it goes without its own too.
             turns.clear();
             return;
         }
-        let (_, key) = walk(&turns, messages, tools, redactor);
-        let ids = usable(ids, calls.len(), &turns);
         let made = made_by(&ModelAction::ToolCalls(calls.to_vec()));
         turns.insert(
             key,
@@ -221,22 +257,82 @@ fn thinking_of(reply: &[u8]) -> Option<(Vec<Value>, Vec<String>)> {
     Some((parts, ids))
 }
 
+/// A turn's `parts` as they go back in a request that holds those `before`;
+/// `None` when the turn goes without its thinking.
+///
+/// Two kinds are left out, as `OpenRouter`'s own client leaves them
+/// (`ai-sdk-provider`, read 2026-12-31): Google's unsigned text where a
+/// sealed part stands beside it, which is what Google goes on from, and one
+/// whose [`key_of`] the request holds already. But a signed turn is never
+/// cut by a repeat: Anthropic takes its thinking back whole or not at all.
+fn sendable<'p>(parts: Vec<Value>, before: impl Iterator<Item = &'p Value>) -> Option<Vec<Value>> {
+    let sealed = parts.iter().any(is_sealed);
+    let left: Vec<Value> = parts
+        .into_iter()
+        .filter(|part| !(sealed && is_googles_unsigned(part)))
+        .collect();
+    if !left.iter().all(goes_back) {
+        return None;
+    }
+    let all = left.len();
+    let signed = left.iter().any(is_signed);
+    let mut keys: BTreeSet<String> = before.filter_map(key_of).map(str::to_owned).collect();
+    let once: Vec<Value> = left
+        .into_iter()
+        .filter(|part| key_of(part).is_some_and(|key| keys.insert(key.to_owned())))
+        .collect();
+    let whole = once.len() == all;
+    (whole || !(signed || once.is_empty())).then_some(once)
+}
+
+/// The text a part says in `field`, when it says any.
+fn said<'p>(part: &'p Value, field: &str) -> Option<&'p str> {
+    part.get(field)
+        .and_then(Value::as_str)
+        .filter(|said| !said.is_empty())
+}
+
+/// What `OpenRouter`'s own client tells a part by: a sealed one's id, or its
+/// data when it has none; a summary's words; a text's, or its signature when
+/// it has none. Parts of two kinds may have one key, as there.
+fn key_of(part: &Value) -> Option<&str> {
+    match said(part, "type") {
+        Some("reasoning.text") => said(part, "text").or_else(|| said(part, "signature")),
+        Some("reasoning.summary") => part.get("summary").and_then(Value::as_str),
+        Some("reasoning.encrypted") => said(part, "id").or_else(|| said(part, "data")),
+        Some(_) | None => None,
+    }
+}
+
+/// Whether `part` is a sealed one.
+fn is_sealed(part: &Value) -> bool {
+    said(part, "type") == Some("reasoning.encrypted")
+}
+
+/// Whether `part` is text of Google's that isn't signed.
+fn is_googles_unsigned(part: &Value) -> bool {
+    said(part, "type") == Some("reasoning.text")
+        && said(part, "signature").is_none()
+        && said(part, "format").is_some_and(|format| format.starts_with("google"))
+}
+
+/// Whether `part` is of a signed turn: it has a signature, or is
+/// Anthropic's, whose sealed parts have none of their own.
+fn is_signed(part: &Value) -> bool {
+    said(part, "signature").is_some()
+        || said(part, "format").is_some_and(|format| format.starts_with("anthropic"))
+}
+
 /// Whether `part` is one of the three kinds `OpenRouter` names, holding
 /// what it says, with no field but [`PART_FIELDS`].
 fn goes_back(part: &Value) -> bool {
     let Some(fields) = part.as_object() else {
         return false;
     };
-    let said = |field: &str| {
-        fields
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|said| !said.is_empty())
-    };
-    let known = match said("type") {
-        Some("reasoning.text") => said("signature").is_some() || !signs(said("format")),
+    let known = match said(part, "type") {
+        Some("reasoning.text") => said(part, "signature").is_some() || !signs(said(part, "format")),
         Some("reasoning.summary") => fields.get("summary").is_some_and(Value::is_string),
-        Some("reasoning.encrypted") => said("data").is_some_and(|data| data != LEFT_OUT),
+        Some("reasoning.encrypted") => said(part, "data").is_some_and(|data| data != LEFT_OUT),
         Some(_) | None => false,
     };
     known
@@ -252,9 +348,10 @@ fn signs(format: Option<&str>) -> bool {
     format.is_none_or(|format| format.starts_with("anthropic") || format.starts_with("google"))
 }
 
-/// Whether `parts` can go as they are: neither the session's redaction nor
-/// what keeps Hatchling's note its own ([`hatchling_prompt::neutralize_note_tags`])
-/// would change a word of them.
+/// Whether `parts` can go as they are: they hold no tag of Hatchling's own
+/// note ([`hatchling_prompt::neutralize_note_tags`]), and nothing the
+/// provider's [`Redactor`] was given. Nothing in the product gives it
+/// anything, so no more than that is promised of it.
 fn as_it_is(parts: &[Value], redactor: &Redactor) -> bool {
     parts
         .iter()
@@ -268,15 +365,12 @@ fn as_it_is(parts: &[Value], redactor: &Redactor) -> bool {
 
 /// A turn's own call `ids`, when its `calls` can go back by them: one each,
 /// no two alike, none another kept turn's, and none as this provider writes
-/// its own for a turn that goes as recorded.
+/// its own for a turn that goes as recorded. Otherwise the turn goes by ids
+/// of the provider's own, and without its thinking, which may name the
+/// calls by theirs.
 fn usable(ids: Vec<String>, calls: usize, turns: &BTreeMap<u64, Kept>) -> Option<Vec<String>> {
-    let taken = |id: &String| {
-        id.starts_with("call-")
-            || turns
-                .values()
-                .filter_map(|kept| kept.ids.as_ref())
-                .any(|ids| ids.contains(id))
-    };
+    let taken =
+        |id: &String| id.starts_with("call-") || turns.values().any(|kept| kept.ids.contains(id));
     let alike = ids
         .iter()
         .enumerate()

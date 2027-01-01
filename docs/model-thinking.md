@@ -38,12 +38,15 @@ A model that thinks before it calls a tool starts over after the result when its
 
 To OpenRouter it goes by these rules:
 
-- **Unchanged and in order, or not at all.** A turn goes without its thinking when redaction would change a word of it, when it holds a tag of Hatchling's own note, when a part is of a kind Hatchling doesn't know, or when a part isn't signed where its maker signs them (Anthropic, Google).
+- **To OpenRouter, where it came from, and nowhere else.**
+- **Each part as it came, in order, or none of the turn's.** A turn goes without its thinking when it holds a tag of Hatchling's own note, when a part is of a kind Hatchling doesn't know, when a part isn't signed where its maker signs them (Anthropic, Google), or when its calls can't go back by their own ids.
+- **Two kinds of part are left out,** as OpenRouter's own client leaves them out. One is a part the request holds already: the same id or sealed data, or the same words. Where that would cut a signed turn, as Claude's are, the turn goes without its thinking: Anthropic takes it back whole or not at all. The other is Gemini's own text, which comes unsigned, where a sealed part stands beside it: the sealed part goes back. A Gemini turn with such text and no sealed part goes without.
 - **After the same history only.** When the tools, or a message before it, have changed, the turn goes as Hatchling recorded it. So does every turn in a run's last call, which offers no tools, and every turn once thinking is off.
 - **The model's own turn, never anyone's word.** It's a field of its own on the agent's message. It isn't in Hatchling's record of the conversation, so it never counts as what you said, as an instruction or as a source, and it's kept in no conversation and no memory. It's gone when the run ends. While traces are kept, a trace holds what was sent, this too ([reading a trace](model-trace.md)).
-- **Bounded.** A quarter of the model's window, and 256 KiB at most, for a whole run. Past that Hatchling lets all of it go, and the turns after that start anew. It counts toward the prompt's size and the run's token budget.
+- **Bounded.** A quarter of the model's window, and 256 KiB at most, for a whole run. Past that Hatchling lets all of it go, and the turns after that start anew. It's sent with each call, and counts toward the run's token budget each time, so a run that reaches its budget makes fewer calls than it would without.
+- **It gives way to the work.** It goes along only while the model's window has room for it twice. A step that fills most of the window at once can still have its results cut shorter, or the run wrap up, sooner than without it.
 
-OpenRouter takes calls to the host that answered a run's first one when it can. It may hand one to another host of the same model, and the thinking goes with it. A server that refuses a request with thinking in it refuses the request: the run ends, and the chat says so, as below.
+OpenRouter takes calls to the host that answered a run's first one when it can. It may hand one to another host of the same model, and the thinking goes with it. That host may not be able to read what the first one sealed. So when a request with thinking in it is refused as a bad one (400 or 422), Hatchling sends it once more without, and no thinking goes back for the rest of that run. Only if that is refused too does it go on as with any refused request, below.
 
 ## Choosing how hard the model thinks
 
@@ -62,7 +65,7 @@ A local model may not heed the levels at all. `gemma4:12b` on Ollama 0.40.13
 thought about as much at `low` as at `high`, and only `none`, thinking off,
 changed it (2026-11-30). Check yours before relying on a level.
 
-**A server that won't take something in a request refuses it** (400 or 422), and Hatchling doesn't send it again without it: the run ends, and the chat says the server refused the request (WO-063). Most often that's how hard the model was asked to think (Claude, for one, refuses `disabled`), so it says to choose Default for the model in Settings, or change `HATCHLING_SCHEDULER_MODEL_REASONING` (`HATCHLING_SCHEDULER_MODEL_OTHER_REASONING` for the second server). Other refusals happen too, such as a prompt past the server's real window: the server's reply is in the run's trace, under What the model saw, while traces are kept ([reading a trace](model-trace.md)), and `sudo hatchling-broker doctor` checks the setup.
+**A server that won't take something in a request refuses it** (400 or 422), and Hatchling doesn't send it again without it, but for a run's own thinking (above): the run ends, and the chat says the server refused the request (WO-063). Most often that's how hard the model was asked to think (Claude, for one, refuses `disabled`), so it says to choose Default for the model in Settings, or change `HATCHLING_SCHEDULER_MODEL_REASONING` (`HATCHLING_SCHEDULER_MODEL_OTHER_REASONING` for the second server). Other refusals happen too, such as a prompt past the server's real window: the server's reply is in the run's trace, under What the model saw, while traces are kept ([reading a trace](model-trace.md)), and `sudo hatchling-broker doctor` checks the setup.
 
 An effort you chose is never turned off by Hatchling: the fallback below
 applies only to `provider-default`. A reply that is all thinking is then

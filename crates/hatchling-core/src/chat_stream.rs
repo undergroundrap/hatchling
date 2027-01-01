@@ -179,7 +179,9 @@ fn pieced(part: &Value) -> Option<&'static str> {
 /// the pieces of one part join. So they join as its own client joins them
 /// (`ai-sdk-provider`, read 2026-12-31): text or a summary goes on the part
 /// just before it of the same type, unless that one is signed already, as a
-/// signature ends its part. Any other field is kept as it first came.
+/// signature ends its part. Any other field is kept as it first came. What
+/// came twice is kept twice: that client leaves a repeat out as it sends the
+/// parts back, and so does `hatchling-model`.
 fn thinking_part(kept: &mut Vec<Value>, part: &Value) {
     let signed = |part: &Value| {
         part.get("signature")
@@ -537,11 +539,13 @@ mod tests {
     /// A reply's thinking in parts is put back together as `OpenRouter`'s own
     /// client does: pieces of text or of a summary go on the one before, a
     /// signature ends its part, and a sealed one is kept as it came (#996).
+    /// Each here has an id of its own: one that came before is left out when
+    /// they're sent back, and not here.
     #[test]
     fn thinking_in_parts_is_joined_piece_by_piece() {
         let parts = |parts: Value| delta(&json!({"reasoning_details": parts}));
         let text = |text: Value| json!({"type": "reasoning.text", "text": text, "index": 0, "format": "anthropic-claude-v1"});
-        let sealed = |data: &str| json!({"type": "reasoning.encrypted", "data": data, "id": "rs_1", "index": 0});
+        let sealed = |data: &str| json!({"type": "reasoning.encrypted", "data": data, "id": format!("rs_{data}"), "index": 0});
         let body = sent(&[
             parts(json!([text(json!("Let me "))])),
             parts(

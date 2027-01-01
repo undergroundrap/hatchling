@@ -272,12 +272,41 @@ pub const fn refused_as_written(status: u16) -> bool {
 }
 
 /// What the model's server said the last request it answered came to:
-/// its prompt in tokens, as the server counted them, and in bytes as
-/// sent.
+/// its prompt in tokens, as the server counted them, and its size as sent.
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     prompt_tokens: u64,
-    bytes: u64,
+    size: Size,
+}
+
+/// A request's size in bytes.
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    /// As it's sent.
+    bytes: usize,
+    /// Without the run's own thinking ([`ThinkingBack`]): what it would be
+    /// had none been kept.
+    plain: usize,
+}
+
+impl Size {
+    /// Of the same request without the thinking.
+    const fn without(self) -> Self {
+        Self {
+            bytes: self.plain,
+            plain: self.plain,
+        }
+    }
+
+    /// The thinking in it, in tokens.
+    fn thinking(self) -> u64 {
+        in_tokens(self.bytes.saturating_sub(self.plain))
+    }
+}
+
+/// `bytes` in tokens, one for each [`BYTES_PER_TOKEN`].
+fn in_tokens(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX) / BYTES_PER_TOKEN
 }
 
 /// The prompt tokens a reply reports, when it reports any.
@@ -444,17 +473,46 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A request of `bytes`, in tokens: what the server counted for the
+    /// A request of `size`, in tokens: what the server counted for the
     /// last one, and a token for each [`BYTES_PER_TOKEN`] bytes added
     /// since; or, before the server has said, a token for each
     /// [`BYTES_PER_TOKEN`] bytes of the whole.
-    fn tokens_in(&self, bytes: usize) -> u64 {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        let per = BYTES_PER_TOKEN;
-        (*self.seen()).map_or(bytes / per, |seen| {
-            seen.prompt_tokens
-                .saturating_add(bytes.saturating_sub(seen.bytes) / per)
-        })
+    ///
+    /// What was added is counted without the thinking too, and the more of
+    /// the two holds: thinking that was let go since hides nothing new. It
+    /// stays in the server's own count until the next one, as nobody says
+    /// what part of that it was.
+    fn tokens_in(&self, size: Size) -> u64 {
+        (*self.seen()).map_or_else(
+            || in_tokens(size.bytes),
+            |seen| {
+                let added = size.bytes.saturating_sub(seen.size.bytes);
+                let plain = size.plain.saturating_sub(seen.size.plain);
+                seen.prompt_tokens
+                    .saturating_add(in_tokens(added.max(plain)))
+            },
+        )
+    }
+
+    /// The size of `body`, which goes as `bytes`.
+    fn size_of(&self, body: &Value, bytes: usize) -> Size {
+        let plain = if holds_thinking(body) {
+            let mut body = body.clone();
+            unthought(&mut body);
+            self.wire(&body).map_or(bytes, |wire| wire.len())
+        } else {
+            bytes
+        };
+        Size { bytes, plain }
+    }
+
+    /// The size of the request these make, redacted as it would be sent;
+    /// `None` for one this can't build.
+    fn measured(&self, messages: &[Message], tools: &[ToolDescription]) -> Option<Size> {
+        let mut body = self.request_body(messages, tools).ok()?;
+        self.redactor.redact_value(&mut body);
+        let wire = self.wire(&body).ok()?;
+        Some(self.size_of(&body, wire.len()))
     }
 
     /// Whether its requests carry `max_tokens`, as a probe that passed
@@ -685,6 +743,23 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                     self.fallback.store(LEFT_ON, Ordering::Relaxed);
                     return Err(Error::ThoughtOnly);
                 }
+                // It refused a request with the run's own thinking in it,
+                // at once or mid-stream: asked again without, as a run
+                // that kept none asks, and none goes back in this run
+                // again (#996). Another host may not open what the first
+                // one sealed. This comes before the stream is given up, so
+                // what's refused next is what would have been without.
+                Err(
+                    Error::Transport(TransportError::HttpStatus(status))
+                    | Error::FailedMidStream {
+                        status: Some(status),
+                        ..
+                    },
+                ) if refused_as_written(status) && holds_thinking(&body) => {
+                    self.thinking.refuse();
+                    unthought(&mut body);
+                    continue;
+                }
                 // It won't take a request that asks for a stream: asked
                 // again without, once. Only if that is answered was it the
                 // stream it refused, and no request of this provider's
@@ -752,10 +827,11 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// Whether a tool-call turn goes back with the thinking it came with
-    /// (#996): to `OpenRouter` alone, whose docs ask for it, and not with
-    /// thinking off. Another server isn't known to take the field.
+    /// (#996): to `OpenRouter` alone, whose docs ask for it, not with
+    /// thinking off, and not once it was refused. Another server isn't known
+    /// to take the field.
     fn sends_thinking_back(&self) -> bool {
-        self.on_openrouter() && !self.thinking_is_off()
+        self.on_openrouter() && !self.thinking_is_off() && !self.thinking.refused()
     }
 
     /// Whether thinking is on by the endpoint's own choice and nothing
@@ -817,9 +893,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 self.spent().saturating_add(prompt_tokens),
                 Ordering::Relaxed,
             );
+            let size = self.size_of(body, body_bytes.len());
             *self.seen() = Some(Seen {
                 prompt_tokens,
-                bytes: u64::try_from(body_bytes.len()).unwrap_or(u64::MAX),
+                size,
             });
         }
         Ok(reply)
@@ -1113,12 +1190,36 @@ fn unstreamed(body: &mut Value) {
     }
 }
 
-/// `body` with no thinking in its turns, as it's asked with thinking off.
+/// Whether a turn in `body` has its thinking.
+fn holds_thinking(body: &Value) -> bool {
+    let messages = body.get("messages").and_then(Value::as_array);
+    messages
+        .into_iter()
+        .flatten()
+        .any(|message| message.get(THINKING_PARTS).is_some())
+}
+
+/// `body` as a run that kept no thinking asks it: none in its turns, and
+/// their calls by the ids this provider writes ([`tool_call_id`]).
 fn unthought(body: &mut Value) {
     let messages = body.get_mut("messages").and_then(Value::as_array_mut);
-    for turn in messages.into_iter().flatten() {
-        if let Some(turn) = turn.as_object_mut() {
-            turn.remove(THINKING_PARTS);
+    let (mut next, mut results) = (0_usize, 0);
+    for message in messages.into_iter().flatten() {
+        let Some(fields) = message.as_object_mut() else {
+            continue;
+        };
+        fields.remove(THINKING_PARTS);
+        if let Some(calls) = fields.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (index, call) in calls.iter_mut().enumerate() {
+                if let Some(id) = call.get_mut("id") {
+                    *id = Value::from(tool_call_id(next, index));
+                }
+            }
+            next += 1;
+            results = 0;
+        } else if let Some(id) = fields.get_mut("tool_call_id") {
+            *id = Value::from(tool_call_id(next.saturating_sub(1), results));
+            results += 1;
         }
     }
 }
@@ -1199,16 +1300,26 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
     /// Whether the request fits ([`fits_in`]), measured as it would be
     /// sent, redacted. One this can't build does: `next_action` then does
     /// what it would.
+    ///
+    /// The run's own thinking never takes the room a run needs (#996): what
+    /// counts is whether the request fits without it. It goes along only
+    /// while there's room for it twice. Short of that it's let go here, a
+    /// step before it would matter: the server's count has it until it has
+    /// counted a request without.
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
-        let Ok(mut body) = self.request_body(messages, tools) else {
-            return true;
-        };
-        self.redactor.redact_value(&mut body);
-        let Ok(wire) = self.wire(&body) else {
+        let Some(size) = self.measured(messages, tools) else {
             return true;
         };
         // A run's last request drops the tools, so it's smaller anyway.
-        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, false)
+        let fits = |size: Size, more: u64| {
+            let tokens = self.tokens_in(size).saturating_add(more);
+            fits_in(size.bytes, tokens, self.window, false)
+        };
+        let alone = fits(size.without(), 0);
+        if alone && !fits(size, size.thinking()) {
+            self.thinking.let_go();
+        }
+        alone
     }
 
     /// Whether the request, measured as [`fits`](Self::fits) measures
@@ -1218,14 +1329,8 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
         let Some(budget) = self.budget else {
             return true;
         };
-        let Ok(mut body) = self.request_body(messages, tools) else {
-            return true;
-        };
-        self.redactor.redact_value(&mut body);
-        let Ok(wire) = self.wire(&body) else {
-            return true;
-        };
-        self.spent().saturating_add(self.tokens_in(wire.len())) <= budget
+        self.measured(messages, tools)
+            .is_none_or(|size| self.spent().saturating_add(self.tokens_in(size)) <= budget)
     }
 
     fn next_action(
