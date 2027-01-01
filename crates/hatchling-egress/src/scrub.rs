@@ -683,6 +683,27 @@ mod tests {
         assert!(!echoed_in_reply(&deltas(&["a", "b"]), b""));
     }
 
+    /// So is one split across the pieces of a stream's thinking in parts, and
+    /// its signature's: the agent joins them, and sends them back (#996).
+    #[test]
+    fn an_echo_split_across_thinking_in_parts_is_found() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        let (first, rest) = key.split_at(5);
+        let part = |part: Value| serde_json::json!({"choices": [{"index": 0, "delta": {"reasoning_details": [part]}}]});
+        for (kind, field) in [("reasoning.text", "text"), ("reasoning.summary", "summary")] {
+            let piece = |said: &str| part(serde_json::json!({"type": kind, field: said}));
+            let body = sent(&[piece(first), piece(rest), Value::from("[DONE]")]);
+            assert!(echoed_in_reply(&body, KEY), "{kind}");
+            let clean = sent(&[piece(first), piece("."), Value::from("[DONE]")]);
+            assert!(!echoed_in_reply(&clean, KEY), "{kind}");
+        }
+        let sealed = part(serde_json::json!({"type": "reasoning.encrypted", "data": key}));
+        assert!(echoed_in_reply(
+            &sent(&[sealed, Value::from("[DONE]")]),
+            KEY
+        ));
+    }
+
     /// A string is read as JSON says it, every escape decoded: a letter
     /// written `s` is an `s`, which the byte scan doesn't look for.
     #[test]

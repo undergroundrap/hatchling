@@ -32,6 +32,10 @@ use crate::error::Error;
 use crate::redact::Redactor;
 use crate::transport::{Transport, TransportError};
 
+#[path = "thinking_back.rs"]
+mod thinking_back;
+use thinking_back::ThinkingBack;
+
 /// Thinking is as the operator set it.
 const AS_SET: u8 = 0;
 /// A reply was all thinking, and thinking is off for every request after
@@ -42,7 +46,7 @@ const TURNED_OFF: u8 = 1;
 const LEFT_ON: u8 = 2;
 
 // Where an endpoint may put a model's thinking, beside its answer.
-pub(crate) use hatchling_core::chat_stream::THINKING_FIELDS;
+pub(crate) use hatchling_core::chat_stream::{THINKING_FIELDS, THINKING_PARTS};
 
 /// The host `OpenRouter` answers on, as an endpoint's destination names it.
 const OPENROUTER: &str = "openrouter.ai:443";
@@ -380,6 +384,9 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// What its calls to `OpenRouter` name themselves as one session by
     /// ([`Self::sticky`]).
     session: String,
+    /// The run's own thinking, to send back to `OpenRouter` with the tool
+    /// calls it came with ([`Self::sends_thinking_back`]).
+    thinking: ThinkingBack,
 }
 
 impl<T: Transport> ChatCompletionsProvider<T> {
@@ -414,6 +421,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             bounded: AtomicBool::new(local),
             streams: AtomicBool::new(true),
             session: session_id(),
+            thinking: ThinkingBack::new(config.context_window),
         })
     }
 
@@ -726,13 +734,28 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 // with thinking off, and every request after is too.
                 Err(Error::ThoughtOnly) if tries < ATTEMPTS && self.may_turn_thinking_off() => {
                     self.fallback.store(TURNED_OFF, Ordering::Relaxed);
+                    unthought(&mut body);
                     turned_off = true;
                     tries += 1;
                 }
                 Err(Error::EmptyReply | Error::ThoughtOnly) if tries < ATTEMPTS => tries += 1,
+                Ok(ModelAction::ToolCalls(calls)) => {
+                    if self.sends_thinking_back() {
+                        self.thinking
+                            .keep(&reply, &calls, messages, tools, &self.redactor);
+                    }
+                    return Ok(ModelAction::ToolCalls(calls));
+                }
                 parsed => return parsed,
             }
         }
+    }
+
+    /// Whether a tool-call turn goes back with the thinking it came with
+    /// (#996): to `OpenRouter` alone, whose docs ask for it, and not with
+    /// thinking off. Another server isn't known to take the field.
+    fn sends_thinking_back(&self) -> bool {
+        self.on_openrouter() && !self.thinking_is_off()
     }
 
     /// Whether thinking is on by the endpoint's own choice and nothing
@@ -845,6 +868,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         let mut sent = Self::request_messages(messages)?;
         if self.marks_cache() {
             mark_prompt(&mut sent, messages);
+        }
+        if self.sends_thinking_back() {
+            self.thinking
+                .put_in(&mut sent, messages, tools, &self.redactor);
         }
         fields.insert(String::from("messages"), Value::Array(sent));
         if !tools.is_empty() {
@@ -1083,6 +1110,16 @@ fn unstreamed(body: &mut Value) {
     if let Some(fields) = body.as_object_mut() {
         fields.remove("stream");
         fields.remove("stream_options");
+    }
+}
+
+/// `body` with no thinking in its turns, as it's asked with thinking off.
+fn unthought(body: &mut Value) {
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    for turn in messages.into_iter().flatten() {
+        if let Some(turn) = turn.as_object_mut() {
+            turn.remove(THINKING_PARTS);
+        }
     }
 }
 

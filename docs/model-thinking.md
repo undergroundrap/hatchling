@@ -24,7 +24,26 @@ capability probes and task requests: the two names an endpoint may know
 `enabled`; Ollama's OpenAI-style endpoint heeds only `effort`. An endpoint
 that does not support this extension may refuse it. There is no model
 substitution. Text-only or malformed capability replies still stop the
-task. Hatchling does not replay provider-specific reasoning history.
+task.
+
+## The thinking a tool call came with
+
+A model that thinks before it calls a tool starts over after the result when its thinking isn't there. So within one run, a turn with tool calls goes back with the thinking it came with, where the server is known to take it:
+
+| The model is reached through | What goes back with a tool-call turn |
+| --- | --- |
+| OpenRouter's chat completions | its thinking in parts (`reasoning_details`), and its calls by their own ids (#996) |
+| Anthropic's Messages API, OpenAI's Responses API | the turn as it came ([hosted models](hosted-models.md)) |
+| Any other server, Ollama among them | nothing of it: the turn as Hatchling recorded it |
+
+To OpenRouter it goes by these rules:
+
+- **Unchanged and in order, or not at all.** A turn goes without its thinking when redaction would change a word of it, when it holds a tag of Hatchling's own note, when a part is of a kind Hatchling doesn't know, or when a part isn't signed where its maker signs them (Anthropic, Google).
+- **After the same history only.** When the tools, or a message before it, have changed, the turn goes as Hatchling recorded it. So does every turn in a run's last call, which offers no tools, and every turn once thinking is off.
+- **The model's own turn, never anyone's word.** It's a field of its own on the agent's message. It isn't in Hatchling's record of the conversation, so it never counts as what you said, as an instruction or as a source, and it's kept in no conversation and no memory. It's gone when the run ends. While traces are kept, a trace holds what was sent, this too ([reading a trace](model-trace.md)).
+- **Bounded.** A quarter of the model's window, and 256 KiB at most, for a whole run. Past that Hatchling lets all of it go, and the turns after that start anew. It counts toward the prompt's size and the run's token budget.
+
+OpenRouter takes calls to the host that answered a run's first one when it can. It may hand one to another host of the same model, and the thinking goes with it. A server that refuses a request with thinking in it refuses the request: the run ends, and the chat says so, as below.
 
 ## Choosing how hard the model thinks
 
