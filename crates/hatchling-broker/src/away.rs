@@ -140,6 +140,7 @@ pub const fn counts(action: &UiAction) -> bool {
         UiAction::SendMessage { .. }
         | UiAction::NewConversation { .. }
         | UiAction::StopRun { .. }
+        | UiAction::StopScheduleRun { .. }
         | UiAction::KeepGoing { .. }
         | UiAction::Decide { .. }
         | UiAction::ShareArtifact { .. }
@@ -175,6 +176,7 @@ pub const fn counts(action: &UiAction) -> bool {
         // is there once words of theirs are heard, not before.
         UiAction::CallSound { .. }
         | UiAction::ReadScheduleScript { .. }
+        | UiAction::ListScheduleRuns {}
         | UiAction::OpenArtifact { .. }
         | UiAction::ListDecisions { .. }
         | UiAction::ListCovered {}

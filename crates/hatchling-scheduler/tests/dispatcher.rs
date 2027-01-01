@@ -186,7 +186,7 @@ impl Store for MemStore {
         if let Some(parked) = parked {
             self.park(parked)?;
         }
-        let exhausted = self.change_fire(id, due, |stored| stored.ledger.occurrence = None)
+        let exhausted = self.change_fire(id, due, |stored| stored.ledger.resolve())
             && self
                 .schedules
                 .borrow()
@@ -292,6 +292,12 @@ impl FakeRun {
     fn stop(&self) {
         *self.ending.borrow_mut() = Some(Ending::Stopped(SentTo::Website));
         self.finish(Err("Hatchling stopped this run"));
+    }
+
+    /// Ends it as a run its owner stopped.
+    fn stop_by_owner(&self) {
+        *self.ending.borrow_mut() = Some(Ending::OwnerStopped);
+        self.finish(Err("You stopped it."));
     }
 
     /// Ends it as a run whose model's provider refused the key, once it had
@@ -2777,6 +2783,113 @@ fn a_stopped_hook_run_holds_its_hook() {
         .filter(|request| request.schedule_id == stopped)
         .count();
     assert_eq!(runs, 1, "a held hook ran again");
+}
+
+/// A run its owner stopped (#1584) is no failure and no pause: nothing of it is
+/// delivered, told or kept, no hook fires on its finishing, and it isn't put
+/// back. Its schedule goes on to its next time, and says that this one was
+/// stopped. One the store can't let go of yet is tried again.
+#[test]
+fn a_run_its_owner_stopped_is_let_go_of_and_its_schedule_goes_on() {
+    let mut world = running_s();
+    world.launcher.run(0).stop_by_owner();
+    *world.store.stuck.borrow_mut() = true;
+    let report = world.gather("2026-09-21T13:00:10Z");
+    assert!(report.stopped.is_empty(), "said before it was let go of");
+    let said_over = report.ended;
+    *world.store.stuck.borrow_mut() = false;
+    let report = world.tick("2026-09-21T13:01:00Z");
+    let only = TickReport {
+        stopped: vec![String::from("s")],
+        // Again, as only now does its schedule say that it was stopped.
+        ended: vec![String::from("s")],
+        ..TickReport::default()
+    };
+    assert_eq!(said_over, ["s"], "it isn't said to be over");
+    assert_eq!(report, only, "no more comes of it, and no hook fires");
+    assert!(world.delivery.delivered.borrow().is_empty());
+    assert!(world.delivery.failures.borrow().is_empty(), "told of");
+    assert!(world.store.parked.borrow().is_empty(), "kept");
+    let stored = world.store.load().unwrap().remove(0);
+    assert_eq!(
+        stored.ledger.stopped,
+        Some(ts("2026-09-21T13:00:00Z").as_second())
+    );
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert_eq!(report.launched, [(String::from("s"), false)]);
+    world.launcher.run(1).finish(Ok("as ever"));
+    assert_eq!(world.tick("2026-09-21T14:01:00Z").delivered, ["s"]);
+}
+
+/// A run is said to be over as it ends, and once: also one whose answer waits
+/// for the owner's resume, and one that's put back to run again (#1584).
+#[test]
+fn a_run_is_said_to_be_over_as_it_ends() {
+    let mut world = running_s();
+    world.paused = Pause::On;
+    world.launcher.run(0).finish(Ok("done"));
+    let report = world.tick("2026-09-21T13:01:00Z");
+    assert_eq!(report.ended, ["s"]);
+    assert!(report.delivered.is_empty(), "{report:?}");
+    world.paused = Pause::Off;
+    let report = world.tick("2026-09-21T13:02:00Z");
+    assert_eq!(report.delivered, ["s"]);
+    assert!(report.ended.is_empty(), "said twice");
+    let schedule = world.store.load().unwrap().remove(0);
+    assert_eq!(schedule.ledger.stopped, None, "it's said to be stopped");
+    let mut world = running_s();
+    assert!(
+        world.tick("2026-09-21T13:00:30Z").ended.is_empty(),
+        "it goes on"
+    );
+    world.launcher.run(0).refuse(false);
+    let report = world.gather("2026-09-21T13:01:00Z");
+    assert_eq!(
+        (report.ended, report.put_back),
+        (vec![String::from("s")], vec![String::from("s")])
+    );
+}
+
+/// So is one of what fires once, which is done then; a hook's, which fires on
+/// its next event; and one whose schedule was removed as it ran.
+#[test]
+fn a_run_its_owner_stopped_is_let_go_of_whatever_it_was_for() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-21T13:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "once", once, "2026-09-21T12:00:00Z");
+    let _ = world.tick("2026-09-21T13:00:00Z");
+    world.launcher.run(0).stop_by_owner();
+    let report = world.tick("2026-09-21T13:01:00Z");
+    assert_eq!(report.stopped, ["once"]);
+    assert_eq!(report.removed, ["once"], "it waits for the owner");
+    world.hook("hk-1", message("local"), vec![send("local")]);
+    let _ = world.tick_with("2026-09-21T13:02:00Z", &[message("local")]);
+    world.launcher.run(1).stop_by_owner();
+    let report = world.tick_with("2026-09-21T13:03:00Z", &[message("local")]);
+    assert_eq!(report.stopped, ["hk-1"]);
+    assert_eq!(report.launched, [(String::from("hk-1"), false)], "held");
+    world.launcher.run(2).finish(Ok("triaged"));
+    let _ = world.tick("2026-09-21T13:04:00Z");
+    schedule(
+        &world.store,
+        "gone",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T13:05:00Z",
+    );
+    let _ = world.tick("2026-09-21T14:00:00Z");
+    world.store.remove("gone").unwrap();
+    world.launcher.run(3).stop_by_owner();
+    assert_eq!(world.tick("2026-09-21T14:01:00Z").stopped, ["gone"]);
+    assert_eq!(
+        world.delivery.delivered.borrow().len(),
+        1,
+        "the hook's answer"
+    );
+    assert!(world.delivery.failures.borrow().is_empty(), "told of");
+    assert!(world.store.parked.borrow().is_empty(), "kept");
 }
 
 /// The world with an hourly schedule, `s`, a hook on its finishing, and its

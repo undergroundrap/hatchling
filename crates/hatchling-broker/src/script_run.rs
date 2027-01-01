@@ -188,6 +188,27 @@ impl<L> ScriptLauncher<'_, '_, L> {
         }
         Ok(())
     }
+
+    /// Ends the agent's run just started for `request` if its schedule was
+    /// removed since its claim (#1584): that ends only the runs known by then,
+    /// and this one wasn't until it had started.
+    fn end_if_removed(&self, request: &RunRequest) {
+        // A hook's has an event, and no schedule.
+        if request.chat || request.event.is_some() || !self.config.scheduler.enabled() {
+            return;
+        }
+        let id = &request.schedule_id;
+        match SealedScheduleStore::new(&self.config.scheduler.root, self.key).is_kept(id) {
+            Ok(true) => {}
+            Ok(false) => {
+                let ended = crate::run_launcher::end_removed(&self.config.scheduler.root, id);
+                crate::schedule_runs::note_removed(self.config, id, &ended);
+            }
+            Err(error) => {
+                tracing::error!(schedule = %id, %error, "whether a run's schedule is still there can't be read: it goes on");
+            }
+        }
+    }
 }
 
 impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
@@ -197,12 +218,16 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
     /// ([`ScriptLauncher::has_its_script`]).
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String> {
         self.has_its_script(&request)?;
-        self.inner.launch(request).map(ScriptRun::Other)
+        let started = self.inner.launch(request.clone())?;
+        self.end_if_removed(&request);
+        Ok(ScriptRun::Other(started))
     }
 
     fn launch_last(&self, request: RunRequest) -> Result<Self::Run, String> {
         self.has_its_script(&request)?;
-        self.inner.launch_last(request).map(ScriptRun::Other)
+        let started = self.inner.launch_last(request.clone())?;
+        self.end_if_removed(&request);
+        Ok(ScriptRun::Other(started))
     }
 
     fn script_may_start(&self) -> bool {
@@ -215,9 +240,12 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
         script: &ScheduledScript,
     ) -> Result<Self::Run, String> {
         let hit = HeldHit::default();
-        let pausable = Pausable::new(
+        // A name of its own: a stop names this run, and not the next (#1584).
+        let run = crate::approval::random_hex("script-")
+            .map_err(|error| format!("no name for the script's run: {error}"))?;
+        let pausable = Pausable::of(
             &self.config.scheduler.root,
-            &request.schedule_id,
+            (&request.schedule_id, &run),
             &hit,
             request.keeps_running,
         );
@@ -261,26 +289,34 @@ pub enum ScriptRun<R> {
 pub struct Going {
     /// What it came to, once it's over.
     answer: Receiver<Result<String, String>>,
-    /// What a pause ends it by.
+    /// What a pause ends it by, or its owner.
     hit: HeldHit,
-    /// Its place among the runs a pause ends.
+    /// Its place among the runs they end.
     _pausable: Pausable,
 }
 
 impl<R: Run> Run for ScriptRun<R> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         match self {
-            Self::Script(going) => match going.answer.try_recv() {
-                Ok(outcome) => Some(outcome),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(String::from(UNHEARD))),
-            },
+            Self::Script(going) => {
+                let outcome = match going.answer.try_recv() {
+                    Ok(outcome) => outcome,
+                    Err(TryRecvError::Empty) => return None,
+                    Err(TryRecvError::Disconnected) => Err(String::from(UNHEARD)),
+                };
+                Some(if going.hit.stopped() {
+                    Err(String::from(crate::chat_run::YOU_STOPPED))
+                } else {
+                    outcome
+                })
+            }
             Self::Other(run) => run.poll(),
         }
     }
 
     fn ending(&self) -> Option<Ending> {
         match self {
+            Self::Script(going) if going.hit.stopped() => Some(Ending::OwnerStopped),
             Self::Script(going) => going.hit.paused().then_some(Ending::Paused),
             Self::Other(run) => run.ending(),
         }
@@ -426,11 +462,14 @@ impl Turn<'_> {
 
     /// Runs the script, keeps how it went, and says what the owner is told:
     /// nothing, when it ended well, printed nothing and there's nothing else
-    /// to say, or when its schedule is gone.
+    /// to say, or when its schedule is gone, or its owner stopped it.
     fn take(&self) -> Result<String, String> {
         let id = &self.request.schedule_id;
-        let Some(came) = self.run()? else {
-            tracing::info!(schedule = %id, "a script's schedule was removed: nothing of it runs");
+        let came = self.run()?;
+        // What it came to is kept from here: a Stop after this is too late.
+        self.hit.settle();
+        let Some(came) = came.filter(|_| !self.hit.stopped()) else {
+            tracing::info!(schedule = %id, "a script's run was stopped, or its schedule removed: nothing of it is told");
             return Ok(String::new());
         };
         let now = Timestamp::now();
@@ -453,8 +492,10 @@ impl Turn<'_> {
     }
 
     /// Runs the script, once the computer is free: `None` when its schedule
-    /// went first, or while it ran. What there is to run is read before each
-    /// try, and the store ends this run if the schedule goes after that.
+    /// went first, or while it ran, or its owner stopped it. One that was over
+    /// by itself just then is for [`Self::take`] to let go of. What there is to
+    /// run is read before each try, and the store ends this run if the
+    /// schedule goes after that.
     ///
     /// # Errors
     ///
@@ -482,12 +523,9 @@ impl Turn<'_> {
                 return Ok(Some(Came::nowhere(ScriptEnd::NotStarted, NO_ROOM)));
             };
             if !answering(self.hub) {
-                let asked = self.once(rooms, &bytes);
-                if self.hit.stopped() {
-                    return Ok(None);
-                }
-                match asked {
+                match self.once(rooms, &bytes) {
                     Asked::Came(came) => return Ok(Some(came)),
+                    Asked::CutOff if self.hit.stopped() => return Ok(None),
                     Asked::CutOff => return Err(String::from(PAUSED)),
                     Asked::NotStarted => {}
                 }

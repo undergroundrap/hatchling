@@ -554,6 +554,23 @@ pub struct Ledger {
     /// (WO-070).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retried: bool,
+    /// When its last fire was due, in Unix seconds, if the owner stopped that
+    /// one's run (#1584): until its next fire is claimed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<i64>,
+}
+
+impl Ledger {
+    /// Resolves the fire in hand, if there is one: the next may be claimed. One
+    /// whose run the owner stopped is noted as the last there was.
+    pub fn resolve(&mut self) {
+        self.stopped = self.occurrence.take().and_then(|fire| {
+            let OccurrenceState::Finished { outcome } = &fire.state else {
+                return None;
+            };
+            outcome.stopped_by_owner().then_some(fire.due)
+        });
+    }
 }
 
 /// One fire of a schedule, from its claim until it is resolved (WO-025).
@@ -733,6 +750,19 @@ impl Outcome {
             self,
             Self::Failed {
                 ending: Some(crate::dispatcher::Ending::Stopped(_)),
+                ..
+            }
+        )
+    }
+
+    /// Whether it's a run its owner stopped, by itself or as they removed what
+    /// it was for (#1584).
+    #[must_use]
+    pub const fn stopped_by_owner(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                ending: Some(crate::dispatcher::Ending::OwnerStopped),
                 ..
             }
         )

@@ -34,7 +34,7 @@ use super::{
 };
 use crate::Config;
 use crate::memory_sealed::{piece_of, remove_own, remove_piece};
-use crate::schedule_ops::SealedScheduleStore;
+use crate::schedule_ops::{Cancel, SealedScheduleStore};
 use crate::trace_store::{Forgotten, forget_deleted_chat, forget_unlisted_chats};
 
 /// What of a deleted chat couldn't all be removed, for now.
@@ -1270,8 +1270,11 @@ impl<'k> SideChats<'k> {
         }
         let store = SealedScheduleStore::new(&scheduler.root, self.keys);
         for id in &chat.cancel {
-            match store.cancel(id, Creator::Owner) {
-                Ok(was_there) => settled.cancelled += usize::from(was_there),
+            match store.cancel_as(id, Creator::Owner) {
+                Ok((done, ended)) => {
+                    crate::schedule_runs::note_removed(self.config, id, &ended);
+                    settled.cancelled += usize::from(done == Cancel::Done);
+                }
                 Err(error) => {
                     tracing::error!(schedule = %id, %error, "a schedule cancelled with its chat may still be there: the next start tries again");
                     settled.stayed = Some(error.to_string());

@@ -36,7 +36,14 @@ class FakeClient {
         for (const listener of this.listeners)
             listener();
     }
+    /** What it says of the runs going on, in turn and then the last again: asked for beside everything else, and counted apart. */
+    runs = [{ kind: 'unsent', detail: 'not now' }];
+    runReads = 0;
     request(id, action) {
+        if (action.action === 'list_schedule_runs') {
+            this.runReads++;
+            return Promise.resolve(this.runs.length > 1 ? this.runs.shift() : this.runs[0]);
+        }
         this.sent.push(action);
         const next = this.answers.shift();
         assert.ok(next !== undefined, `no answer scripted for ${JSON.stringify(action)}`);
@@ -737,5 +744,101 @@ test('a schedule’s script is read back as approved, and every other answer say
         const { kind, why } = await schedules.readScript('sch-1');
         assert.equal(kind, 'none');
         assert.match(why, says);
+    }
+});
+const runs = (running, stopped = []) => ({ kind: 'answered', result: { result: 'schedule_runs', running, stopped } });
+const went = (schedule_id, run) => ({ schedule_id, run, since: 1790000000 });
+test('which schedule works now is known while connected, by its run, and read again when asked (#1584)', async () => {
+    const { client, schedules, changes } = surface([listed([summary('sch-1'), summary('sch-2')]), kept([]), heldHooks(), listed([]), kept([]), heldHooks()]);
+    client.runs = [runs([went('sch-1', 'run-1')]), { kind: 'unsent', detail: 'gone' }, runs([])];
+    assert.equal(schedules.running('sch-1'), undefined);
+    client.open();
+    await flush();
+    await flush();
+    assert.equal(client.runReads, 1);
+    const now = schedules.running('sch-1');
+    assert.equal(now.run, 'run-1');
+    assert.match(now.since, /\d/u);
+    assert.equal(schedules.running('sch-2'), undefined, 'the other one isn’t working');
+    // No answer isn't taken for none.
+    await schedules.readRuns();
+    assert.equal(schedules.running('sch-1')?.run, 'run-1');
+    const before = changes();
+    await schedules.readRuns();
+    assert.equal(schedules.running('sch-1'), undefined);
+    assert.equal(changes(), before + 1, 'the page isn’t drawn anew');
+});
+test('what worked before the connection was lost isn’t said to work, until it’s read again (#1584)', async () => {
+    const lists = [listed([summary('sch-1')]), kept([]), heldHooks()];
+    const { client, schedules } = surface([...lists, ...lists]);
+    client.runs = [runs([went('sch-1', 'run-1')]), { kind: 'unsent', detail: 'gone' }, runs([went('sch-1', 'run-2')])];
+    client.open();
+    await flush();
+    assert.equal(schedules.running('sch-1').run, 'run-1');
+    client.drop();
+    assert.equal(schedules.running('sch-1'), undefined);
+    client.open();
+    await flush();
+    assert.equal(schedules.running('sch-1'), undefined, 'an old run is shown as going on');
+    await schedules.readRuns();
+    assert.equal(schedules.running('sch-1').run, 'run-2');
+});
+test('an answer a later one overtook says nothing of which schedule works (#1584)', async () => {
+    const { client, schedules } = surface([listed([summary('sch-1')]), kept([]), heldHooks()]);
+    client.open();
+    await flush();
+    let late;
+    client.runs = [new Promise(resolve => { late = resolve; }), runs([])];
+    const first = schedules.readRuns();
+    await schedules.readRuns();
+    late(runs([went('sch-1', 'run-1')]));
+    await first;
+    assert.equal(schedules.running('sch-1'), undefined);
+});
+test('a schedule whose last run the owner stopped says so, and only that one (#1584)', async () => {
+    const { client, schedules } = surface([listed([summary('sch-1'), summary('sch-2')]), kept([]), heldHooks()]);
+    client.runs = [runs([], [{ schedule_id: 'sch-1', due: 1790000000 }])];
+    client.open();
+    await flush();
+    await flush();
+    const [one, two] = schedules.jobs();
+    assert.match(one.lastRun, /\d.*: you stopped it$/u);
+    assert.equal(two.lastRun, '');
+});
+test('a run that was stopped, or was over, isn’t shown as working when the list can’t be read after it (#1584)', async () => {
+    const of = { schedule_id: 'sch-1', run: 'run-1' };
+    for (const [result, left] of [['schedule_run_stopped', undefined], ['schedule_run_over', undefined], ['paused', 'run-1']]) {
+        const { client, schedules } = surface([listed([summary('sch-1'), summary('sch-2')]), kept([]), heldHooks(), { kind: 'answered', result: { result, ...of } }]);
+        client.runs = [runs([went('sch-1', 'run-1'), went('sch-2', 'run-2')]), { kind: 'unknown', detail: 'No answer came.' }];
+        client.open();
+        await flush();
+        await flush();
+        assert.equal(schedules.running('sch-1').run, 'run-1');
+        await schedules.stopRun('sch-1', 'run-1');
+        assert.equal(client.runReads, 2);
+        assert.equal(schedules.running('sch-1')?.run, left, result);
+        assert.equal(schedules.running('sch-2').run, 'run-2', 'the other goes on');
+    }
+});
+test('a stop names the schedule’s run, and every answer is a sentence (#1584)', async () => {
+    const said = result => ({ kind: 'answered', result });
+    const over = { schedule_id: 'sch-1', run: 'run-1' };
+    const refused = reason => said({ result: 'refused', reason });
+    for (const [answer, ok, message, reads] of [
+        [said({ result: 'schedule_run_stopped', ...over }), true, /^Stopped\.$/u, 1],
+        [said({ result: 'schedule_run_over', ...over }), true, /already over/u, 1],
+        [said({ result: 'paused' }), false, /isn’t confirmed/u, 1],
+        [refused('not_granted'), false, /Only you can stop/u, 0],
+        [refused('unavailable'), false, /goes on/u, 0],
+        [refused('bad_request'), false, /nothing was stopped/u, 0],
+        [refused('not_connected'), false, /goes on/u, 0],
+        [{ kind: 'unknown', detail: 'No answer came.' }, false, /^No answer came\.$/u, 0],
+    ]) {
+        const { client, schedules } = surface([answer]);
+        const result = await schedules.stopRun('sch-1', 'run-1');
+        assert.equal(result.ok, ok, String(message));
+        assert.match(result.message, message);
+        assert.deepEqual(client.sent, [{ action: 'stop_schedule_run', schedule_id: 'sch-1', run: 'run-1' }]);
+        assert.equal(client.runReads, reads, String(message));
     }
 });

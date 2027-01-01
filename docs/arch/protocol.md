@@ -13,7 +13,7 @@ There are two versioned protocols. Don't confuse them:
   wire protocol. `PROTOCOL_VERSION` in
   `crates/hatchling-core/src/framing.rs`, which carries the
   authoritative per-version history.
-- **Local API** (currently **v51**): the Unix-socket JSON API
+- **Local API** (currently **v52**): the Unix-socket JSON API
   for external clients. `UI_SCHEMA_VERSION` in
   `crates/hatchling-core/src/ui.rs`. From v50 an app can say it
   knows side chats (`side_chats` in `hello`): only then is it

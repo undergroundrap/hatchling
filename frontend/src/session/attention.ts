@@ -56,6 +56,13 @@ export interface ScheduledScript {
     /** That it's stopped until its owner starts it: enough of its runs failed in a row, or it came back from a backup. */
     readonly isStopped: boolean;
 }
+/** The run of a schedule that's going on now (#1584). */
+export interface RunningNow {
+    /** That run alone: a later one of the same schedule has another name. */
+    readonly run: string;
+    /** When it started, on the person's clock. */
+    readonly since: string;
+}
 /** The approved copy of a script, whole, or why it can't be shown. */
 export type ScriptText = {
     readonly kind: 'script';
@@ -65,6 +72,10 @@ export type ScriptText = {
     readonly why: string;
 };
 export interface AttentionPort {
+    /** The run of the schedule `id` that's going on now: none when none is, or while Hatchling can't be asked. */
+    running?(id: string): RunningNow | undefined;
+    /** Stop the run `run` of the schedule `id`, and no other: the schedule stays. */
+    stopRun?(id: string, run: string): Promise<CommandResult>;
     /** The script the schedule `id` runs: none for one an agent does. */
     script?(id: string): ScheduledScript | undefined;
     /** Read that script back, as the owner approved it. */

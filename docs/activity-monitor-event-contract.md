@@ -215,6 +215,25 @@ Frontend mapping: its own thread, "An answer Hatchling stopped",
 `interrupted`, with one row saying how many commands it lost and that
 nothing was run again.
 
+### `run_stopped`
+
+Emitted once as the owner stops one run of a schedule from the app, or as a
+run ends because its schedule was removed (v52,
+[#1584](https://github.com/undergroundrap/hatchling/issues/1584)): `removed`
+is true then, and left out otherwise. Its `run_id` is the run's own. What the
+run did until then is in its `run_summary`, when an agent did it. A run that
+ended because Hatchling was paused emits none, nor does a script's whose
+schedule was replaced by another for the same file.
+
+| Field | Type | Notes |
+|---|---|---|
+| `schedule_id` | string | The schedule it ran for, or what started it on an event. |
+
+Frontend mapping: its own thread, "You stopped “…”" with the schedule's name
+when the app has it listed, else "A schedule's run you stopped", and "A run of
+a schedule that was removed" with `removed`,
+`interrupted`, with one row.
+
 ### `script_ran`
 
 Emitted once for each run of a script its owner approved for a schedule,
@@ -238,4 +257,4 @@ The record is `success` for `done`, `interrupted` for `busy`, which is
 neither, and `failed` for the rest. `lost` is among those: the broker counts
 it as one of the three failures in a row that stop a schedule. `busy` and
 `not-started` are told as a script that didn't run. A run that was ended as
-the owner paused, or removed its schedule, emits none.
+the owner paused, stopped it, or removed its schedule, emits none.

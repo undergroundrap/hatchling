@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{Cleared, OutputGate};
-use hatchling_core::ScheduleSpec;
 use hatchling_core::room::PIECE_BYTES;
+use hatchling_core::{HookSource, ScheduleSpec};
 use hatchling_scheduler::{Dispatcher, Parked, Schedule, Store as _, TickReport};
 use hatchling_vault::MasterKey;
 
@@ -257,7 +257,9 @@ impl Alone for Computer {
     fn output(&self, job: &JobId, stream: Stream, end: End) -> Result<Vec<u8>, String> {
         let ends = self.ends.lock().unwrap().take();
         match ends {
-            Some((hit, true)) => hit.stop(),
+            Some((hit, true)) => {
+                hit.stop();
+            }
             Some((hit, false)) => {
                 let _ = hit.pause();
             }
@@ -1033,7 +1035,10 @@ fn a_script_ended_as_its_time_ends_is_not_told_as_busy() {
         ended(&turn.hit);
         turn.take()
     };
-    assert_eq!(none_left(HeldHit::stop), Ok(String::new()));
+    let removed = none_left(|hit| {
+        hit.stop();
+    });
+    assert_eq!(removed, Ok(String::new()));
     let paused = none_left(|hit| {
         hit.pause();
     });
@@ -1335,7 +1340,7 @@ fn the_owners_pause_reaches_a_scripts_run() {
             }
             let root = &world.config.scheduler.root;
             let stopped = crate::run_launcher::pause_runs(root, false);
-            assert_eq!(stopped, std::slice::from_ref(&world.id));
+            assert_eq!(stopped.len(), 1, "{stopped:?}");
             let outcome = loop {
                 if let Some(outcome) = run.poll() {
                     break outcome;
@@ -1348,6 +1353,155 @@ fn the_owners_pause_reaches_a_scripts_run() {
         });
         let paused = (Err(String::from(told)), Some(Ending::Paused));
         assert_eq!(ended, paused, "{name}");
+    }
+}
+
+/// The owner's Stop of a script's run ends it as it ends an agent's (#1584):
+/// it's stopped there and then, or never starts, nothing is said, it doesn't
+/// count as a failure, and its schedule stays. A Stop of its next run names
+/// another one.
+#[test]
+fn the_owner_stops_a_scripts_run_and_its_schedule_stays() {
+    for (name, out) in [
+        ("runs", Out::Stays),
+        ("ends", Out::EndsFirst(Ended::Exited(1), b"dry\n")),
+        ("waits", Out::Refused(IN_USE)),
+    ] {
+        let world = World::new(&format!("owner-stops-it-{name}"));
+        let root = &world.config.scheduler.root;
+        let (computer, agents) = (Computer::with(&[out]), Agents::default());
+        let due = world.stored().next_due;
+        let hub = LocalHub::new(OutputGate::disabled());
+        let mut named: Vec<String> = Vec::new();
+        for second in [due, due + 3_600] {
+            std::thread::scope(|scope| {
+                let launcher = world.launcher(scope, Some(&hub), &computer, &agents);
+                let mut runs = Dispatcher::default();
+                let asked = computer.ran.lock().unwrap().len();
+                let _ = world.tick(&mut runs, &hub, &launcher, second);
+                let from = Instant::now();
+                while computer.ran.lock().unwrap().len() == asked {
+                    assert!(from.elapsed() < Duration::from_secs(20), "it never asked");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let going = crate::run_launcher::runs_under_way(root);
+                let run = going.first().unwrap().run.clone();
+                assert_eq!(going.first().unwrap().schedule_id, world.id);
+                for late in &named {
+                    let stop = crate::run_launcher::stop_scheduled(root, &world.id, late);
+                    assert!(!stop, "{name}: a stop of the last run ended this one");
+                }
+                assert!(crate::run_launcher::stop_scheduled(root, &world.id, &run));
+                named.push(run);
+                let mut ends = TickReport::default();
+                while runs.active() > 0 {
+                    assert!(
+                        from.elapsed() < Duration::from_secs(40),
+                        "{name}: it goes on"
+                    );
+                    let (config, key) = (&world.config, &world.key);
+                    let now = at(second);
+                    let one = gather_once(&mut runs, config, key, Some(&hub), &launcher, now);
+                    let one = one.unwrap();
+                    ends.stopped.extend(one.stopped);
+                    ends.delivered.extend(one.delivered);
+                    ends.parked.extend(one.parked);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let only = TickReport {
+                    stopped: vec![world.id.clone()],
+                    ..TickReport::default()
+                };
+                assert_eq!(ends, only, "{name}");
+            });
+            assert_eq!(world.kept(), (None, 0), "{name}: it's kept as a failure");
+            assert_eq!(world.stored().ledger.stopped, Some(second), "{name}");
+        }
+    }
+}
+
+/// Once how a script's run went is kept, a Stop is too late, and says so: what
+/// it came to is told.
+#[test]
+fn a_stop_after_a_scripts_end_is_too_late() {
+    let world = World::new("stopped-late");
+    let computer = Computer::with(&[DRY]);
+    let turn = world.turn(Some(&computer), false);
+    let root = &world.config.scheduler.root;
+    let _pausable = Pausable::of(root, (&world.id, "run-1"), &turn.hit, false);
+    assert!(turn.take().unwrap().contains("dry"));
+    assert!(!crate::run_launcher::stop_scheduled(
+        root, &world.id, "run-1"
+    ));
+    assert!(!turn.hit.stop(), "it says it ended one that was over");
+    assert!(!turn.hit.stopped());
+}
+
+/// An agent's run is among those that removing its schedule ends only once it
+/// has started. One whose schedule went before that is ended all the same
+/// (#1584), and another schedule's isn't.
+#[test]
+fn an_agents_run_whose_schedule_went_as_it_started_is_ended() {
+    /// Starts an agent's run, while its owner removes its schedule or doesn't.
+    struct Slow<'w> {
+        world: &'w World,
+        remove: Option<&'w str>,
+        hit: HeldHit,
+        place: Mutex<Option<Pausable>>,
+    }
+    impl Launcher for Slow<'_> {
+        type Run = Never;
+        fn launch(&self, request: RunRequest) -> Result<Never, String> {
+            if let Some(id) = self.remove {
+                let by = hatchling_scheduler::Creator::Owner;
+                assert!(self.world.store().cancel(id, by).unwrap());
+            }
+            let of = (request.schedule_id.as_str(), "run-1");
+            let root = &self.world.config.scheduler.root;
+            let place = Pausable::of(root, of, &self.hit, false);
+            *self.place.lock().unwrap() = Some(place);
+            Ok(Never)
+        }
+        fn launch_last(&self, request: RunRequest) -> Result<Never, String> {
+            self.launch(request)
+        }
+    }
+    // A hook's run has no schedule that could be gone: it goes on.
+    for (name, removed, last, hook) in [
+        ("stays", false, false, false),
+        ("went", true, false, false),
+        ("went-last", true, true, false),
+        ("hook", true, false, true),
+    ] {
+        let world = World::new(&format!("agent-{name}"));
+        let mut news = world.stored();
+        news.id = String::from("sch-news");
+        news.script = None;
+        assert!(world.store().insert(&news).unwrap());
+        let slow = Slow {
+            world: &world,
+            remove: removed.then_some("sch-news"),
+            hit: HeldHit::default(),
+            place: Mutex::new(None),
+        };
+        let mut request = world.turn(None, false).request;
+        request.schedule_id = String::from("sch-news");
+        request.event = hook.then(|| HookSource::ScheduleRunFinished {
+            schedule_id: String::from("sch-before"),
+        });
+        let (root, other) = (&world.config.scheduler.root, HeldHit::default());
+        let _going = Pausable::of(root, ("sch-other", "run-2"), &other, false);
+        std::thread::scope(|scope| {
+            let launcher = ScriptLauncher::new(scope, &world.config, &world.key, None, slow);
+            let started = if last {
+                launcher.launch_last(request)
+            } else {
+                launcher.launch(request)
+            };
+            assert!(started.is_ok());
+            assert_eq!(launcher.inner.hit.stopped(), removed && !hook, "{name}");
+            assert!(!other.stopped(), "{name}: another schedule's is ended");
+        });
     }
 }
 

@@ -874,6 +874,7 @@ mod tests {
                     | SubagentEvent::FileIn { .. }
                     | SubagentEvent::FileOut { .. }
                     | SubagentEvent::RunInterrupted { .. }
+                    | SubagentEvent::RunStopped { .. }
                     | SubagentEvent::Called { .. }
                     | SubagentEvent::ScriptRan { .. } => None,
                 },

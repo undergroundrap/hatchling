@@ -702,6 +702,28 @@
             "ran"
           ],
           "type": "object"
+        },
+        {
+          "description": "The owner stopped this run of a schedule while it went on, or its\nschedule was removed (UI v52, #1584): nothing it said after that is\ndelivered.",
+          "properties": {
+            "event": {
+              "const": "run_stopped",
+              "type": "string"
+            },
+            "removed": {
+              "description": "Whether it ended because its schedule was removed.",
+              "type": "boolean"
+            },
+            "schedule_id": {
+              "description": "Its schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "schedule_id"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -905,6 +927,16 @@
         {
           "const": "manage_schedule",
           "description": "[`UiAction::ManageSchedule`], [`UiAction::ChangeSchedule`] and\n[`UiAction::ReadScheduleScript`].",
+          "type": "string"
+        },
+        {
+          "const": "list_schedule_runs",
+          "description": "[`UiAction::ListScheduleRuns`] (v52).",
+          "type": "string"
+        },
+        {
+          "const": "stop_schedule_run",
+          "description": "[`UiAction::StopScheduleRun`] (v52).",
           "type": "string"
         },
         {
@@ -11509,6 +11541,24 @@
           "type": "object"
         },
         {
+          "description": "A scheduled run is over, and nothing of it is delivered or kept now\n(v52, #1584): it was stopped, it waits to run again, or its answer\nwaits while Hatchling is paused.",
+          "properties": {
+            "outcome": {
+              "const": "ended",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "schedule_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The schedule was cancelled.",
           "properties": {
             "outcome": {
@@ -12195,6 +12245,31 @@
           "type": "object"
         }
       ]
+    },
+    "ScheduleRun": {
+      "additionalProperties": false,
+      "description": "A run of a schedule that goes on now (v52, #1584).",
+      "properties": {
+        "run": {
+          "description": "The run: what a [`UiAction::StopScheduleRun`] names.",
+          "type": "string"
+        },
+        "schedule_id": {
+          "description": "The schedule, or what starts on an event.",
+          "type": "string"
+        },
+        "since": {
+          "description": "When it started, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "run",
+        "since"
+      ],
+      "type": "object"
     },
     "ScheduleScript": {
       "description": "The script a schedule runs, as the owner's to read back (v50, WO-079).",
@@ -17206,6 +17281,26 @@
       ],
       "type": "object"
     },
+    "StoppedRun": {
+      "additionalProperties": false,
+      "description": "A schedule whose last run the owner stopped (v52, #1584).",
+      "properties": {
+        "due": {
+          "description": "When that run was due, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "schedule_id": {
+          "description": "The schedule.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "due"
+      ],
+      "type": "object"
+    },
     "StoppedView": {
       "description": "A stretch Hatchling wasn't running, stopped or with the machine asleep,\nin Unix seconds: its last tick before, and its first after.",
       "properties": {
@@ -18526,6 +18621,42 @@
           "type": "object"
         },
         {
+          "description": "Which schedules have a run going on now, and whose last run the owner\nstopped (v52, #1584): the owner's alone. No session has it.",
+          "properties": {
+            "action": {
+              "const": "list_schedule_runs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop one run of a schedule, and no other (v52, #1584): the owner's\nalone, and no session has it. Its whole tree ends at once, nothing it\nsays after is delivered, and its schedule stays, and runs at its next\ntime. It names the run as [`UiAction::ListScheduleRuns`] did, so a stop\nthat comes late ends no later one.",
+          "properties": {
+            "action": {
+              "const": "stop_schedule_run",
+              "type": "string"
+            },
+            "run": {
+              "description": "The run.",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "schedule_id",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Invoke a skill.",
           "properties": {
             "action": {
@@ -19710,6 +19841,81 @@
           "required": [
             "result",
             "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to a [`UiAction::ListScheduleRuns`] (v52).",
+          "properties": {
+            "result": {
+              "const": "schedule_runs",
+              "type": "string"
+            },
+            "running": {
+              "description": "The runs going on now that can still be stopped.",
+              "items": {
+                "$ref": "#/$defs/ScheduleRun"
+              },
+              "type": "array"
+            },
+            "stopped": {
+              "description": "The schedules whose last run the owner stopped.",
+              "items": {
+                "$ref": "#/$defs/StoppedRun"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "result",
+            "running",
+            "stopped"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The run of the schedule was stopped (v52): nothing it says after this\nis delivered.",
+          "properties": {
+            "result": {
+              "const": "schedule_run_stopped",
+              "type": "string"
+            },
+            "run": {
+              "description": "The run.",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "schedule_id",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The schedule has no such run to stop: it's over, or its answer is\nalready on its way (v52). Nothing was stopped.",
+          "properties": {
+            "result": {
+              "const": "schedule_run_over",
+              "type": "string"
+            },
+            "run": {
+              "description": "The run.",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "schedule_id",
+            "run"
           ],
           "type": "object"
         },
@@ -22511,7 +22717,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 47,
-    "ui_schema_version": 51
+    "ui_schema_version": 52
   },
   "x-roots": {
     "ActivityEvent": {

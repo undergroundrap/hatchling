@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 51;
+export const UI_SCHEMA_VERSION = 52;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 47;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -416,6 +416,16 @@ export type ActivityEvent = {
      * The SHA-256 of the approved copy.
      */
     readonly sha256: string;
+} | {
+    readonly event: 'run_stopped';
+    /**
+     * Whether it ended because its schedule was removed.
+     */
+    readonly removed?: boolean;
+    /**
+     * Its schedule.
+     */
+    readonly schedule_id: string;
 });
 /**
  * The state the activity feed shows for an event. `Interrupted` is a
@@ -473,7 +483,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'list_waiting' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'list_schedule_runs' | 'stop_schedule_run' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'answer_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'list_waiting' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder' | 'manage_said';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -4880,6 +4890,12 @@ export type ScheduleNotice = {
      */
     readonly schedule_id: string;
 } | {
+    readonly outcome: 'ended';
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
     readonly outcome: 'cancelled';
     /**
      * The schedule.
@@ -5125,6 +5141,23 @@ export type ScheduleResult = {
      */
     readonly reason: string;
     readonly result: 'unasked';
+};
+/**
+ * A run of a schedule that goes on now (v52, #1584).
+ */
+export type ScheduleRun = {
+    /**
+     * The run: what a [`UiAction::StopScheduleRun`] names.
+     */
+    readonly run: string;
+    /**
+     * The schedule, or what starts on an event.
+     */
+    readonly schedule_id: string;
+    /**
+     * When it started, in Unix seconds.
+     */
+    readonly since: number;
 };
 /**
  * The script a schedule runs, as the owner's to read back (v50, WO-079).
@@ -7224,6 +7257,19 @@ export type StandingGrant = {
     readonly target: string;
 };
 /**
+ * A schedule whose last run the owner stopped (v52, #1584).
+ */
+export type StoppedRun = {
+    /**
+     * When that run was due, in Unix seconds.
+     */
+    readonly due: number;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+};
+/**
  * A stretch Hatchling wasn't running, stopped or with the machine asleep,
  * in Unix seconds: its last tick before, and its first after.
  */
@@ -7736,6 +7782,18 @@ export type UiAction = {
      */
     readonly id: string;
 } | {
+    readonly action: 'list_schedule_runs';
+} | {
+    readonly action: 'stop_schedule_run';
+    /**
+     * The run.
+     */
+    readonly run: string;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
     readonly action: 'invoke_skill';
     /**
      * The skill operation, as the session protocol defines it.
@@ -8189,6 +8247,36 @@ export type UiActionResult = {
      */
     readonly outcome: ScheduleChange;
     readonly result: 'schedule_change';
+} | {
+    readonly result: 'schedule_runs';
+    /**
+     * The runs going on now that can still be stopped.
+     */
+    readonly running: readonly (ScheduleRun)[];
+    /**
+     * The schedules whose last run the owner stopped.
+     */
+    readonly stopped: readonly (StoppedRun)[];
+} | {
+    readonly result: 'schedule_run_stopped';
+    /**
+     * The run.
+     */
+    readonly run: string;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+} | {
+    readonly result: 'schedule_run_over';
+    /**
+     * The run.
+     */
+    readonly run: string;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
 } | {
     /**
      * The result.

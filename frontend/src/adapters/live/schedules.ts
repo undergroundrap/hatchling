@@ -6,18 +6,25 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, ScheduledScript, ScheduleListView, ScriptText } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, RunningNow, ScheduledScript, ScheduleListView, ScriptText } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import { siteShown } from '../../session/site.js';
-import type { LiveClient } from './client.js';
+import type { LiveClient, Refusal } from './client.js';
 import { Reading } from './reading.js';
 import { endWords, failuresWords, NOT_SHOWN, STOPS_AFTER } from './scripts.js';
 import { count } from './text.js';
-import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
+import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleRun, ScheduleSpec, ScheduleSummary, StoppedRun } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
 const GONE = 'This schedule was already gone.';
+/** Why a schedule's run wasn't stopped. */
+const NOT_STOPPED: Readonly<Record<Refusal, string>> = {
+    not_connected: 'Hatchling isn’t connected, so the run goes on.',
+    bad_request: 'Hatchling couldn’t tell which run that was, so nothing was stopped.',
+    unavailable: 'Hatchling can’t stop it right now, so the run goes on.',
+    not_granted: 'Only you can stop a schedule’s run, from your own app.',
+};
 /** A keep-running mark the broker didn't find: gone, or not one whose task the owner wrote. */
 const NOT_MARKABLE = 'Only a schedule whose task you wrote can keep running while you’re away, and this one isn’t, or is gone.';
 /** A keep-running mark refused this connection. */
@@ -330,6 +337,13 @@ export class LiveSchedules implements AttentionPort {
     readonly #nextId: () => string;
     readonly #zone: () => string;
     #jobs: readonly ScheduledJob[] = [];
+    /** The runs going on now, and the schedules whose last run the owner stopped, as last read. */
+    #runs: {
+        readonly running: readonly ScheduleRun[];
+        readonly stopped: readonly StoppedRun[];
+    } = { running: [], stopped: [] };
+    /** Reads of them begun: the last one says what's so. */
+    #runReads = 0;
     #summaries: readonly ScheduleSummary[] = [];
     #parked: readonly ParkedSummary[] = [];
     #hooks: readonly HeldHook[] = [];
@@ -356,7 +370,38 @@ export class LiveSchedules implements AttentionPort {
     }
     /** The schedules this connection may see, in the broker's order. */
     jobs(): readonly ScheduledJob[] {
-        return this.#jobs;
+        return this.#jobs.map(job => {
+            const stopped = this.#runs.stopped.find(({ schedule_id }) => schedule_id === job.id);
+            return stopped === undefined ? job : { ...job, lastRun: `${localTime(stopped.due)}: you stopped it` };
+        });
+    }
+    /** Ask the broker which runs go on now. One it doesn't answer leaves what it last said. */
+    async readRuns(): Promise<void> {
+        const read = ++this.#runReads;
+        const reply = await this.#client.request(this.#nextId(), { action: 'list_schedule_runs' });
+        if (read !== this.#runReads || reply.kind !== 'answered' || reply.result.result !== 'schedule_runs')
+            return;
+        this.#runs = reply.result;
+        this.#changed();
+    }
+    running(id: string): RunningNow | undefined {
+        const run = this.#ready ? this.#runs.running.find(({ schedule_id }) => schedule_id === id) : undefined;
+        return run && { run: run.run, since: localTime(run.since) };
+    }
+    async stopRun(id: string, run: string): Promise<CommandResult> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'stop_schedule_run', schedule_id: id, run });
+        if (reply.kind !== 'answered')
+            return { ok: false, message: reply.detail };
+        const { result } = reply;
+        if (result.result === 'refused')
+            return { ok: false, message: NOT_STOPPED[result.reason] };
+        // It's over, whether or not the list can be read again.
+        if (result.result === 'schedule_run_stopped' || result.result === 'schedule_run_over')
+            this.#runs = { ...this.#runs, running: this.#runs.running.filter(one => one.run !== run) };
+        await this.readRuns();
+        if (result.result === 'schedule_run_stopped')
+            return { ok: true, message: 'Stopped.' };
+        return result.result === 'schedule_run_over' ? { ok: true, message: 'That run was already over.' } : { ok: false, message: 'Hatchling answered with something else, so the stop isn’t confirmed.' };
     }
     listed(): ScheduleListView {
         return this.#listed;
@@ -652,7 +697,9 @@ export class LiveSchedules implements AttentionPort {
             if (this.#listed === 'failed')
                 this.#listed = 'unread';
             [this.#view, this.#named, this.#missing] = ['unread', 'unread', []];
+            this.#runs = { ...this.#runs, running: [] };
             void this.refresh();
+            void this.readRuns();
         }
         this.#ready = ready;
     }

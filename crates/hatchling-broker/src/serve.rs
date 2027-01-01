@@ -6882,7 +6882,9 @@ mod run_record_tests {
         assert!(!answered("run-over-for-a-secret", |hit| {
             hit.record(hatchling_scheduler::SentTo::Website);
         }));
-        assert!(!answered("run-over-by-its-owner", HeldHit::stop));
+        assert!(!answered("run-over-by-its-owner", |hit| {
+            hit.stop();
+        }));
     }
 
     /// No session op writes the journal (WO-053): an op of every kind, sent
