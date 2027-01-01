@@ -740,6 +740,8 @@ fn child_run_with(
         // Told the budget its session is held to, so that its last
         // turn says where it got to (WO-051).
         token_budget: Some(crate::run_launcher::RUN_TOKENS),
+        // Nobody is there: a cached token counts in full (#1583).
+        cached_share: hatchling_core::CachedShare::FULL,
         subagent: true,
         chat: false,
         chat_memory: None,
@@ -1060,6 +1062,7 @@ mod tests {
         parent.web.credentials = std::path::PathBuf::from("/srv/h/sign-ins");
         parent.scheduler.usage = std::path::PathBuf::from("/srv/h/schedules.usage");
         parent.scheduler.side_chat = Some(String::from("chat-1"));
+        parent.scheduler.cached_share = 10.try_into().unwrap();
         parent.scheduler.used_others = true;
         parent.scheduler.asked_in = Some(String::from("chat-1"));
         parent.scheduler.asked_apart = true;
@@ -1092,6 +1095,16 @@ mod tests {
         assert_eq!(
             child.scheduler.run_tokens,
             Some(crate::run_launcher::RUN_TOKENS)
+        );
+        // And counts a cached token in full, whatever its parent does (#1583).
+        assert!(parent.scheduler.cached_share < hatchling_core::CachedShare::FULL);
+        assert_eq!(
+            child.scheduler.cached_share,
+            hatchling_core::CachedShare::FULL
+        );
+        assert_eq!(
+            child_run(&parent, "t", 3, &[]).cached_share,
+            hatchling_core::CachedShare::FULL
         );
         // Its one capability; a child given none holds none (below).
         assert_eq!(child.egress.grants, ["api.example.com:443"]);

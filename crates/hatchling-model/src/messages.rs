@@ -44,9 +44,9 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hatchling_core::ModelReasoning;
 use hatchling_core::chat_stream::is_stream;
 use hatchling_core::messages_stream::{self, ANTHROPIC_VERSION};
+use hatchling_core::{CachedShare, ModelReasoning};
 use hatchling_loop::tool::{ToolCall, ToolDescription};
 use hatchling_loop::{
     BYTES_PER_TOKEN, Error as LoopError, Message, Model, ModelAction, ToolResultView,
@@ -58,7 +58,7 @@ use crate::endpoint::Endpoint;
 use crate::error::Error;
 use crate::provider::{
     ATTEMPTS, ProviderConfig, check_context_window, fits_in, loop_error, refused, server_failed,
-    when_ready,
+    spend, when_ready,
 };
 use crate::redact::Redactor;
 use crate::transport::{Transport, TransportError};
@@ -177,8 +177,9 @@ pub(crate) struct Said {
 }
 
 /// The input tokens a Messages reply's usage counts: those it read
-/// uncached, from the cache, and into it. Each is billed, so each counts
-/// toward the run's budget (#661). None when it counts none.
+/// uncached, from the cache, and into it: how large its request was. None
+/// when it counts none. What they count toward the run's budget is
+/// [`spend`]'s to say.
 fn input_tokens(reply: &Value) -> Option<u64> {
     let usage = reply.get("usage")?;
     let count = |field: &str| usage.get(field).and_then(Value::as_u64);
@@ -254,7 +255,9 @@ pub struct MessagesProvider<T: Transport> {
     seen: Mutex<Option<Seen>>,
     /// The run's token budget, in input tokens summed over its calls.
     budget: Option<u64>,
-    /// The input tokens its server reported, summed.
+    /// What a token read from the cache counts toward it (#1583).
+    share: CachedShare,
+    /// The input tokens its server reported, summed as they count toward it.
     spent: AtomicU64,
     /// Each assistant turn this provider was answered, by the history it
     /// was answered after ([`history_key`]).
@@ -285,6 +288,7 @@ impl<T: Transport> MessagesProvider<T> {
             window: config.context_window,
             seen: Mutex::new(None),
             budget: None,
+            share: CachedShare::FULL,
             spent: AtomicU64::new(0),
             said: Mutex::new(BTreeMap::new()),
             offered: Mutex::new(Vec::new()),
@@ -314,7 +318,16 @@ impl<T: Transport> MessagesProvider<T> {
         self
     }
 
-    /// The input tokens its server has reported, summed.
+    /// Counts a token its server read from the cache as `share` of one toward
+    /// that budget (#1583), as the broker counts it.
+    #[must_use]
+    pub const fn with_cached_share(mut self, share: CachedShare) -> Self {
+        self.share = share;
+        self
+    }
+
+    /// The input tokens its server has reported, summed as they count toward
+    /// the budget.
     fn spent(&self) -> u64 {
         self.spent.load(Ordering::Relaxed)
     }
@@ -578,13 +591,8 @@ impl<T: Transport> MessagesProvider<T> {
             )?;
             read(&reply)
         })?;
+        spend(&self.spent, self.share, reply.get("usage"));
         if let Some(prompt_tokens) = input_tokens(&reply) {
-            // One request is answered at a time: a load and a store don't
-            // race.
-            self.spent.store(
-                self.spent().saturating_add(prompt_tokens),
-                Ordering::Relaxed,
-            );
             *self.seen() = Some(Seen {
                 prompt_tokens,
                 bytes: u64::try_from(wire.len()).unwrap_or(u64::MAX),

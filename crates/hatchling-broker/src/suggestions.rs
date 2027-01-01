@@ -2770,9 +2770,10 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A time `secs` after a fixed one.
+    /// A time `secs` after a fixed one, in 2100: some of these tests list by
+    /// the real clock too, and by that one no idea here may be stale yet.
     fn at(secs: i64) -> hatchling_scheduler::Timestamp {
-        hatchling_scheduler::Timestamp::from_second(1_800_000_000 + secs).unwrap()
+        hatchling_scheduler::Timestamp::from_second(4_102_444_800 + secs).unwrap()
     }
 
     /// These ids, as a set of the owner's open goals.

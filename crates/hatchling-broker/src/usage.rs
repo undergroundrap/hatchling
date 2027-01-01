@@ -101,6 +101,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use hatchling_core::InputTokens;
 use hatchling_core::conversation::BYTES_PER_TOKEN;
 use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_core::ui::{UsageDay, UsageLimits, UsageModel, UsageReport, UsageSpent};
@@ -222,6 +223,10 @@ pub struct Call {
     /// whole, and so counted from what it sent and what came ([`count_cut`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
+    /// Of the tokens read, those a run's budget counts as read from the cache
+    /// ([`InputTokens::cached`]): the session's alone, never kept.
+    #[serde(skip)]
+    cached: u64,
 }
 
 /// Counts `request`'s answer `response` in the usage directory `dir`.
@@ -243,20 +248,22 @@ pub fn count(
     at: i64,
 ) -> Option<(Option<u64>, Option<u64>)> {
     count_asking(dir, request, response, at, &|_| None)
+        .map(|(read, wrote)| (read.map(|read| read.all), wrote))
 }
 
 /// As [`count`], asking `ask` what an `OpenRouter` call cost, by the id in
 /// its answer's headers, when its reply doesn't say (#1054).
 ///
 /// `ask` gives `None` when it can't be known, and the call is then counted
-/// as [`count`] counts it.
+/// as [`count`] counts it. With what the call read comes what of it was read
+/// from the cache (#1583).
 pub fn count_asking(
     dir: &Path,
     request: &EgressRequest,
     response: &EgressResponse,
     at: i64,
     ask: &dyn Fn(&str) -> Option<Told>,
-) -> Option<(Option<u64>, Option<u64>)> {
+) -> Option<(Option<InputTokens>, Option<u64>)> {
     if !(200..=299).contains(&response.status) {
         return None;
     }
@@ -292,7 +299,11 @@ pub fn count_asking(
             tracing::warn!(error = %error, "a model call's usage couldn't be written yet: it waits to be");
         }
     }
-    is_model_call(&request.method, &request.path).then_some((call.input, call.output))
+    let read = call.input.map(|all| InputTokens {
+        all,
+        cached: call.cached,
+    });
+    is_model_call(&request.method, &request.path).then_some((read, call.output))
 }
 
 /// Counts `request`, sent whole and cut off, in the usage directory `dir`
@@ -1026,13 +1037,9 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
             .reduce(u64::saturating_add)
     };
     // Anthropic counts cached prompt tokens apart; the others count
-    // them in.
-    let read = tokens(&[
-        "prompt_tokens",
-        "input_tokens",
-        "cache_read_input_tokens",
-        "cache_creation_input_tokens",
-    ]);
+    // them in. Read as the agent reads it.
+    let said = usage.and_then(InputTokens::read);
+    let read = said.map(|said| said.all);
     // An embedding's reply is its vectors: it wrote nothing.
     let wrote = if is_embedding(asked.path) {
         Some(0)
@@ -1086,6 +1093,7 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         cost: None,
         unlisted: false,
         cut: false,
+        cached: said.map_or(0, |said| said.cached),
     };
     if let Some(provider) = asked.provider {
         // A paid call is priced from what it used, or what it's counted as
@@ -1177,10 +1185,7 @@ fn cached(usage: &Value) -> Used {
             .try_fold(usage, |value, key| value.get(key))?
             .as_u64()
     };
-    let cache_read = at(&["cache_read_input_tokens"])
-        .or_else(|| at(&["input_tokens_details", "cached_tokens"]))
-        .or_else(|| at(&["prompt_tokens_details", "cached_tokens"]))
-        .unwrap_or(0);
+    let cache_read = hatchling_core::input_tokens::cache_read(usage).unwrap_or(0);
     let (cache_write, cache_write_long) = at(&["cache_creation_input_tokens"]).map_or_else(
         || {
             let written = at(&["input_tokens_details", "cache_write_tokens"])
@@ -2545,7 +2550,12 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         let told = count(&dir, &asking, &reply(200, answer), NOW);
         let kept = calls(&dir, "2026-11-03");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(kept, std::slice::from_ref(&call), "{destination} {answer}");
+        // What a run counts of its cache isn't kept: what was cached is.
+        let on_disk = Call {
+            cached: 0,
+            ..call.clone()
+        };
+        assert_eq!(kept, [on_disk], "{destination} {answer}");
         let tokens = is_model_call("POST", path).then_some((call.input, call.output));
         assert_eq!(told, tokens, "{destination} {answer}");
         assert!(!call.cut, "{destination} {answer}");

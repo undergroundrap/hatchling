@@ -1132,6 +1132,7 @@ fn serve_session(
     .counting_in(&config.scheduler.usage)
     .with_window(config.scheduler.model_context_window)
     .with_budget(config.scheduler.run_tokens)
+    .with_cached_share(config.scheduler.cached_share)
     .asking(
         config.scheduler.model_endpoint.as_deref(),
         config.scheduler.model_name.as_deref(),
@@ -3408,6 +3409,26 @@ mod gate_scope_tests {
         }
     }
 
+    /// A run's session counts a cached token at the share its broker launched
+    /// it with (#1583): one that reads 900 of 1,000 from the cache at a tenth
+    /// has its fourth call after 570 of its 600, and is refused its fifth. In
+    /// full it's refused its second.
+    #[test]
+    fn a_session_counts_a_cached_token_at_its_runs_share() {
+        let body = r#"{"model":"mine:9b","choices":[{"message":{"role":"assistant","content":"a"}}],"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":900},"completion_tokens":1}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        for (name, percent, answered) in [("serve-share", 10, 4), ("serve-whole", 100, 1)] {
+            let held = (Some(600), percent.try_into().unwrap());
+            let (statuses, _, _) = asks_within(held, name, vec![reply.clone(); 5]);
+            let mut expected = vec![Some(200); answered];
+            expected.resize(5, None);
+            assert_eq!(statuses, expected, "{name}");
+        }
+    }
+
     /// [`asks_its_server`] of one call, which it answers with `reply`.
     fn turned_away_by_its_server(
         name: &str,
@@ -3423,6 +3444,18 @@ mod gate_scope_tests {
     /// empty: the status its agent got for each, none for one that failed,
     /// what's known of the run, and what holds after.
     fn asks_its_server(
+        name: &str,
+        replies: Vec<String>,
+    ) -> (Vec<Option<u16>>, HeldHit, hatchling_scheduler::ModelHold) {
+        let unheld = (None, hatchling_core::CachedShare::FULL);
+        asks_within(unheld, name, replies)
+    }
+
+    /// [`asks_its_server`], by a run whose calls are held to a token budget,
+    /// when it's given one, with a cached token's share of it: one that fails
+    /// is then one the broker refused.
+    fn asks_within(
+        (run_tokens, cached_share): (Option<u64>, hatchling_core::CachedShare),
         name: &str,
         replies: Vec<String>,
     ) -> (Vec<Option<u16>>, HeldHit, hatchling_scheduler::ModelHold) {
@@ -3454,6 +3487,8 @@ mod gate_scope_tests {
         };
         config.scheduler.model_endpoint = Some(format!("http://{destination}/v1"));
         config.scheduler.model_name = Some(String::from("mine:9b"));
+        config.scheduler.run_tokens = run_tokens;
+        config.scheduler.cached_share = cached_share;
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
@@ -3509,8 +3544,9 @@ mod gate_scope_tests {
                     if let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered {
                         return Some(status);
                     }
-                    let failed = SessionResponse::Egress(EgressResult::EgressError);
-                    assert!(answered == failed, "not a reply");
+                    let failed =
+                        run_tokens.map_or(EgressResult::EgressError, |_| EgressResult::Denied);
+                    assert!(answered == SessionResponse::Egress(failed), "not a reply");
                     None
                 })
                 .collect();

@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::ChatMemory;
 use hatchling_core::ui::operator::CellKind;
-use hatchling_core::{CellId, LogLevel, ScheduleGrant, SocketPath};
+use hatchling_core::{CachedShare, CellId, LogLevel, ScheduleGrant, SocketPath};
 use hatchling_isolation::Supervised;
 use hatchling_scheduler::{Dispatcher, InFlight, Launcher, Run, RunRequest, Timestamp};
 use hatchling_vault::OpensStores;
@@ -245,8 +245,10 @@ pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const CHAT_RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// A chat run's token budget: the input tokens its model calls may sum to
-/// (WO-051). About $6 at a frontier model's list price, and room for 200
-/// turns at a 10,000-token prompt.
+/// (WO-051), one read from the cache counted at [`cached_share`] (#1583).
+///
+/// With none of it cached, about $6 at a frontier model's list price, and
+/// room for 200 turns at a 10,000-token prompt.
 pub const CHAT_RUN_TOKENS: u64 = 2_000_000;
 
 /// The token budget of a run with nobody there: a schedule's, a hook's, a
@@ -258,6 +260,26 @@ pub const RUN_TOKENS: u64 = 200_000;
 #[must_use]
 pub const fn run_tokens(chat: bool) -> u64 {
     if chat { CHAT_RUN_TOKENS } else { RUN_TOKENS }
+}
+
+/// What a token read from its provider's cache counts toward the budget of a
+/// run that calls the model `name` at `endpoint` (#1583).
+///
+/// For a chat's, the share of the input price the price list has for one
+/// there ([`crate::prices::cached_share`]). In full for a run with nobody
+/// there, and for a model or a server the list doesn't have.
+#[must_use]
+pub fn cached_share(chat: bool, endpoint: Option<&str>, name: Option<&str>) -> CachedShare {
+    if !chat {
+        return CachedShare::FULL;
+    }
+    endpoint
+        .and_then(crate::model_choice::destination)
+        .and_then(|destination| crate::prices::provider_of(&destination))
+        .zip(name)
+        .map_or(CachedShare::FULL, |(provider, name)| {
+            crate::prices::cached_share(provider, name)
+        })
 }
 
 /// Most output a run may produce, in bytes.
@@ -333,6 +355,11 @@ fn clocked(env: &RunEnv, run: ScheduledRun) -> (ScheduledRun, Duration) {
     let run = ScheduledRun {
         deadline: Some(deadline_after(timeout)),
         token_budget: Some(run_tokens(run.chat)),
+        cached_share: cached_share(
+            run.chat,
+            run.model_endpoint.as_deref(),
+            run.model_name.as_deref(),
+        ),
         ..run
     };
     (run, timeout)
@@ -495,6 +522,13 @@ pub(crate) fn scoped_config_with(
         used_others: !reach.uses(request).is_empty(),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
+        // And one read from the cache counts toward it as its model's price
+        // says (#1583).
+        cached_share: cached_share(
+            request.chat,
+            model.endpoint.as_deref(),
+            model.name.as_deref(),
+        ),
         ..SchedulerConfig::disabled()
     };
     run
@@ -1587,6 +1621,7 @@ fn scheduled_run_with(
         max_steps: None,
         deadline: None,
         token_budget: None,
+        cached_share: CachedShare::FULL,
         subagent: false,
         chat: request.chat,
         // As its launch says, which knows what its chat shares.
@@ -3575,6 +3610,79 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// What a cached token counts toward a run's budget is its model's price
+    /// for a chat's run, and the whole for one with nobody there, on the same
+    /// model (#1583). Its session is held to what its agent is told.
+    #[test]
+    fn a_cached_token_counts_at_its_price_in_a_chats_run_alone() {
+        let server = |endpoint: Option<&str>, name: Option<&str>| {
+            let mut config = config();
+            config.scheduler.model_endpoint = endpoint.map(String::from);
+            config.scheduler.model_name = name.map(String::from);
+            config
+        };
+        let env = RunEnv {
+            spawner: PathBuf::from("/bin/true"),
+            agent_bin: PathBuf::from("/bin/true"),
+            run_root: PathBuf::from("/tmp"),
+            timeout: Duration::from_secs(600),
+            chat_timeout: Duration::from_secs(1800),
+        };
+        let claude = "https://api.anthropic.com/v1";
+        let routed = "https://openrouter.ai/api/v1";
+        for (endpoint, name, percent) in [
+            (Some(claude), Some("claude-fable-5-2"), 3),
+            (Some(routed), Some("anthropic/claude-haiku-5.5"), 10),
+            (
+                Some("https://eu.api.openai.com/v1"),
+                Some("gpt-6.2-astra"),
+                5,
+            ),
+            (Some(claude), Some("claude-unknown"), 100),
+            (Some(routed), Some("z-ai/glm-5"), 100),
+            (
+                Some("https://api.example.com/v1"),
+                Some("claude-opus-5-5"),
+                100,
+            ),
+            (
+                Some("http://localhost:11434/v1"),
+                Some("claude-opus-5-5"),
+                100,
+            ),
+            (Some("not an address"), Some("claude-opus-5-5"), 100),
+            (Some(claude), None, 100),
+            (None, Some("claude-opus-5-5"), 100),
+        ] {
+            let config = server(endpoint, name);
+            let hook = Some(hatchling_core::HookSource::ChannelMessage {
+                channel: String::from("f"),
+            });
+            for (chat, depth, event) in [
+                (true, 0, None),
+                (false, 0, None),
+                (false, 1, None),
+                (false, 0, hook),
+            ] {
+                let asked = RunRequest {
+                    chat,
+                    depth,
+                    event,
+                    ..request(Vec::new())
+                };
+                let (run, scoped) = launch_parts(&config, &asked, &Reach::Shared);
+                let (run, _) = clocked(&env, run);
+                let session = scoped("run-1", run_socket()).scheduler;
+                let said = if chat { percent } else { 100 };
+                assert_eq!(session.cached_share.percent(), said, "{name:?} {chat}");
+                assert_eq!(run.cached_share, session.cached_share, "{name:?} {chat}");
+                assert_eq!(session.run_tokens, run.token_budget);
+            }
+        }
+        // The broker's own session has none of its own to say.
+        assert_eq!(server(None, None).scheduler.cached_share, CachedShare::FULL);
+    }
+
     #[test]
     fn a_run_with_no_grants_holds_nothing() {
         let run = scoped_config(&config(), &request(Vec::new()), "run-1", run_socket());
@@ -3822,6 +3930,7 @@ pub(crate) mod tests {
             max_steps: None,
             deadline: None,
             token_budget: None,
+            cached_share: CachedShare::FULL,
             subagent: false,
             chat: false,
             chat_memory: None,
@@ -5176,6 +5285,7 @@ echo the answer
             max_steps: None,
             deadline: None,
             token_budget: None,
+            cached_share: CachedShare::FULL,
             subagent: false,
             chat: false,
             chat_memory: None,
@@ -5229,6 +5339,7 @@ echo the answer
             max_steps: None,
             deadline: None,
             token_budget: None,
+            cached_share: CachedShare::FULL,
             subagent: false,
             chat: false,
             chat_memory: None,

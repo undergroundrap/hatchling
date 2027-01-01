@@ -281,6 +281,7 @@ impl Cell<Ready> {
                 let provider = ChatCompletionsProvider::new(provider, transport)
                     .map_err(|error| unusable_endpoint(&error))?
                     .with_reasoning(config.model_reasoning)
+                    .with_cached_share(config.run_cached_share)
                     .with_redactor(Redactor::default());
                 let provider = match config.run_token_budget {
                     Some(budget) => provider.with_token_budget(budget),
@@ -301,6 +302,7 @@ impl Cell<Ready> {
                 let provider = MessagesProvider::new(provider, transport)
                     .map_err(|error| unusable_endpoint(&error))?
                     .with_reasoning(config.model_reasoning)
+                    .with_cached_share(config.run_cached_share)
                     .with_redactor(Redactor::default());
                 let provider = match config.run_token_budget {
                     Some(budget) => provider.with_token_budget(budget),
@@ -319,6 +321,7 @@ impl Cell<Ready> {
                 let provider = ResponsesProvider::new(provider, transport)
                     .map_err(|error| unusable_endpoint(&error))?
                     .with_reasoning(config.model_reasoning)
+                    .with_cached_share(config.run_cached_share)
                     .with_redactor(Redactor::default());
                 let provider = match config.run_token_budget {
                     Some(budget) => provider.with_token_budget(budget),
@@ -804,6 +807,7 @@ mod tests {
             run_tools: None,
             run_deadline: None,
             run_token_budget: None,
+            run_cached_share: hatchling_core::CachedShare::FULL,
         };
         assert_eq!(prompt_for(&config), hatchling_loop::PromptKind::Worker);
         config.run_chat = true;
