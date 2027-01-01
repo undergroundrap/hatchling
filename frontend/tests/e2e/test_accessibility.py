@@ -124,6 +124,12 @@ WAITS = CONNECTED + """
     app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
         items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
+# A schedule whose last run ran out, with where it got to, long and with a word that doesn't break.
+NOTED = WAITS + """
+    const [first] = app.adapter.state.jobs;
+    app.adapter.attention.note = id => id === first.id ? { text: 'Done: pages 1 to 12.\\nLeft: ' + 'https://a.example/'.padEnd(300, 'page') + '\\n' + 'Look at the next page. '.repeat(80), at: 'Mon 08:00', isCut: true } : undefined;
+    app.adapter.attention.clearNote = async () => { app.adapter.attention.note = () => undefined; return { ok: true, message: 'Cleared.' }; };
+"""
 # Side chats, connected (WO-078): the demo's stand in for the owner's, and `sides` says how they are. 'chat-far' is one
 # the app doesn't know yet.
 SIDES = CONNECTED + """
@@ -308,6 +314,7 @@ STATES = {
     'connected, notifications, with a title that goes on and on': WAITS + "const [held] = app.adapter.attention.items(); app.adapter.attention.items = () => [{ ...held, title: 'Look at the plan and say what is next. '.repeat(100) }, { ...held, id: 'held:s2' }]; app.navigate('notifications');",
     'connected, notifications, not connected any more': WAITS + LOST + "app.navigate('notifications');",
     'connected, a number in the rail': WAITS + "app.navigate('goals');",
+    'connected, schedule, with where a run got to': NOTED + "app.navigate('schedule');",
     'connected, a number in the rail that may be too low': WAITS + "app.adapter.attention.view = () => 'failed'; app.navigate('goals');",
     'connected, a number in the rail beside the chat': WAITS + "app.navigate('chat', 'main');",
     'connected, not connected any more': CONNECTED + LOST + "app.adapter.goals = { listed: () => 'read', opened: async () => {}, fresh: () => false }; app.navigate('goals');",

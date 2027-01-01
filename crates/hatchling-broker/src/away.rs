@@ -141,6 +141,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::NewConversation { .. }
         | UiAction::StopRun { .. }
         | UiAction::StopScheduleRun { .. }
+        | UiAction::ClearScheduleNote { .. }
         | UiAction::KeepGoing { .. }
         | UiAction::Decide { .. }
         | UiAction::ShareArtifact { .. }
@@ -177,6 +178,7 @@ pub const fn counts(action: &UiAction) -> bool {
         UiAction::CallSound { .. }
         | UiAction::ReadScheduleScript { .. }
         | UiAction::ListScheduleRuns {}
+        | UiAction::ListScheduleNotes { .. }
         | UiAction::OpenArtifact { .. }
         | UiAction::ListDecisions { .. }
         | UiAction::ListCovered {}

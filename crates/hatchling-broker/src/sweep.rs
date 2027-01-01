@@ -468,7 +468,8 @@ fn start_in(
 ///
 /// In between it looks each minute whether a sweep of the files that wait for
 /// the owner's yes is due, in the store `keys` open ([`crate::waiting_ops`]);
-/// what goes is told on `bus`.
+/// what goes is told on `bus`. With each sweep go the notes of where
+/// schedules' runs got to that are past their time ([`crate::run_note`]).
 pub fn sweep_forever(
     config: &Config,
     redaction: Option<&RedactionConfig>,
@@ -478,7 +479,7 @@ pub fn sweep_forever(
     use crate::waiting_ops::{LOOK_EVERY, Rounds, unix_now};
     let mut waiting = Rounds::after_start(Instant::now(), unix_now());
     loop {
-        let _swept = sweep_in(config, redaction, &std::env::temp_dir());
+        let _swept = round_in(config, redaction, keys, &std::env::temp_dir());
         let swept = Instant::now();
         while is_recent(swept.elapsed()) {
             std::thread::sleep(LOOK_EVERY);
@@ -491,6 +492,18 @@ pub fn sweep_forever(
 /// is looked at.
 fn is_recent(ran: Duration) -> bool {
     ran < SWEEP_EVERY
+}
+
+/// What [`sweep_forever`] does at once and then each [`SWEEP_EVERY`], with
+/// staging directories in `staging_root`.
+pub(crate) fn round_in(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    keys: &dyn hatchling_vault::OpensStores,
+    staging_root: &Path,
+) -> Vec<String> {
+    crate::run_note::tidy(config, keys);
+    sweep_in(config, redaction, staging_root)
 }
 
 /// One of [`sweep_forever`]'s sweeps, with staging directories in

@@ -134,9 +134,12 @@ impl Store {
     /// What each run's model was sent and answered, as the broker
     /// forwarded it (WO-060).
     pub const TRACE: Self = Self("trace");
+    /// Where each schedule's run got to when a limit stopped it, for the owner
+    /// to see.
+    pub const NOTES: Self = Self("notes");
 
     /// Every store there is.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::SECRETS,
         Self::SCHEDULES,
         Self::ARTIFACTS,
@@ -151,6 +154,7 @@ impl Store {
         Self::MEMORY,
         Self::GOALS,
         Self::TRACE,
+        Self::NOTES,
     ];
 
     /// The store's label.

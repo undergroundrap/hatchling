@@ -762,6 +762,7 @@ fn the_owner_is_told_what_went() {
             asks: LetGo::default(),
             alike,
             unread,
+            noted: false,
             beyond: false,
             stayed: Vec::new(),
         }
@@ -778,6 +779,11 @@ fn the_owner_is_told_what_went() {
         ..Went::default()
     };
     assert_eq!(beyond.told(), NOT_LOOKED_AT);
+    let noted = Went {
+        noted: true,
+        ..Went::default()
+    };
+    assert_eq!(noted.told(), MAY_NOTE);
     let asks = |waited, unread| Went {
         asks: LetGo {
             waited,

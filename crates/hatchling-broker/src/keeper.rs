@@ -974,6 +974,9 @@ fn receive(stream: &UnixStream) -> Result<Reply, Error> {
 /// as the store keeps it, wrapped, read here, where the stores are the
 /// broker's. The vault is the keeper's own: asking for it is refused.
 ///
+/// The notes' store may be thrown away ([`crate::run_note`]): with its key
+/// missing or damaged, it's given as a store that has none yet.
+///
 /// # Errors
 ///
 /// [`Error::Keeper`] for an asking for the vault, and [`Error::Vault`]
@@ -989,10 +992,19 @@ fn kept_keys(asked: &[(Store, PathBuf)]) -> Result<Vec<u8>, Error> {
                 ),
             });
         }
-        kept.push(
-            hatchling_vault::wrapped_store_key(root, *store)
-                .map_err(|source| Error::Vault { source })?,
-        );
+        let wrapped = match hatchling_vault::wrapped_store_key(root, *store) {
+            Err(error) if *store == Store::NOTES && crate::run_note::lost_key(&error) => None,
+            // One of another length than a key's is none, and no answer
+            // could hold it.
+            Ok(Some(key)) if *store == Store::NOTES => {
+                let key = [Some(key)];
+                let is_one = hatchling_vault::handoff::kept_bytes(&key).is_ok();
+                let [key] = key;
+                key.filter(|_| is_one)
+            }
+            read => read.map_err(|source| Error::Vault { source })?,
+        };
+        kept.push(wrapped);
     }
     hatchling_vault::handoff::kept_bytes(&kept).map_err(|source| Error::Vault { source })
 }
@@ -1001,11 +1013,14 @@ fn kept_keys(asked: &[(Store, PathBuf)]) -> Result<Vec<u8>, Error> {
 /// on `stream` as its stores keep them, wrapped, and unwrapped here,
 /// where none of them is opened.
 ///
+/// The notes' store alone is given a fresh key when its own doesn't unwrap:
+/// the broker then empties it, unopened ([`crate::run_note::empty_unopened`]).
+///
 /// # Errors
 ///
 /// [`Error::Keeper`] when the broker can't be asked or doesn't answer,
-/// and [`Error::Vault`] for an answer that isn't one, or a key that
-/// doesn't unwrap as its store's.
+/// and [`Error::Vault`] for an answer that isn't one, or another store's key
+/// that doesn't unwrap as its store's.
 fn broker_keys(
     stream: &UnixStream,
     master: &MasterKey,
@@ -1022,7 +1037,17 @@ fn broker_keys(
     frame.extend_from_slice(&asking);
     write_frame(stream, &frame).map_err(keeper_gone)?;
     let answer = read_frame(stream).map_err(keeper_gone)?;
-    let kept = hatchling_vault::handoff::kept(&answer).map_err(|source| Error::Vault { source })?;
+    let mut kept =
+        hatchling_vault::handoff::kept(&answer).map_err(|source| Error::Vault { source })?;
+    for (&(store, root), wrapped) in stores.iter().zip(&mut kept) {
+        let own = [(store, root)];
+        if store == Store::NOTES
+            && StoreKeys::unwrap_kept(master, &own, std::slice::from_ref(&*wrapped))
+                .is_err_and(|error| crate::run_note::lost_key(&error))
+        {
+            *wrapped = None;
+        }
+    }
     StoreKeys::unwrap_kept(master, &stores, &kept).map_err(|source| Error::Vault { source })
 }
 
@@ -2319,6 +2344,48 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The notes' store may be thrown away: whatever became of its key, the
+    /// start goes on with a fresh one, which opens it once it's emptied. Another
+    /// store's key that's lost stops it.
+    #[test]
+    fn a_start_goes_on_without_the_key_of_the_notes() {
+        use crate::run_note::tests::KeyLost;
+        use hatchling_vault::{SealedVault, Secret};
+        let master = MasterKey::generate().unwrap();
+        for lost in KeyLost::ALL {
+            for (store, goes_on) in [(Store::NOTES, true), (Store::SPACES, false)] {
+                let dir = crate::api_auth::tests::scratch("keeper-notes-key");
+                let root = dir.0.join(store.label());
+                let held = Secret::new(b"x".to_vec()).unwrap();
+                let name = "record".parse().unwrap();
+                let filled = SealedVault::open_in(&root, &master, store).unwrap();
+                filled.store(&name, &held).unwrap();
+                lost.befalls(&root, store);
+                let (keeper, broker) = UnixStream::pair().unwrap();
+                for end in [&keeper, &broker] {
+                    end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                }
+                let answering = std::thread::spawn(move || {
+                    let asking = read_frame(&broker).unwrap();
+                    let (_, asking) = asking.split_first().unwrap();
+                    let asked = hatchling_vault::handoff::asked(asking).unwrap();
+                    kept_keys(&asked).map(|kept| write_frame(&broker, &kept).unwrap())
+                });
+                let keys = broker_keys(&keeper, &master, &[(store, root.clone())]);
+                let answered = answering.join().unwrap();
+                let went_on = answered.is_ok() && keys.is_ok();
+                assert_eq!(went_on, goes_on, "{lost:?}, {}", store.label());
+                if let Ok(keys) = keys {
+                    // It isn't the store's own, which is emptied first.
+                    let why = SealedVault::open_in(&root, &keys, store).err().unwrap();
+                    assert!(crate::run_note::lost_key(&why), "{lost:?}: {why}");
+                    crate::run_note::empty_unopened(&root, &why).unwrap();
+                    assert!(SealedVault::open_in(&root, &keys, store).is_ok());
+                }
+            }
+        }
     }
 
     /// A gate scans for the broker's own credentials, and for what a cell

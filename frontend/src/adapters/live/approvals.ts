@@ -323,6 +323,9 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'schedule_runs':
             case 'schedule_run_stopped':
             case 'schedule_run_over':
+            case 'schedule_notes':
+            case 'schedule_note_cleared':
+            case 'schedule_note_not_cleared':
             case 'setup':
             case 'paused':
             case 'resumed':

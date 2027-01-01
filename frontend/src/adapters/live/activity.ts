@@ -509,6 +509,8 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     stop_run: 'Stopped the agent',
     list_schedule_runs: 'Read which schedules are working now',
     stop_schedule_run: 'Stopped a schedule’s run',
+    list_schedule_notes: 'Read where schedules’ runs got to',
+    clear_schedule_note: 'Cleared where a schedule’s run got to',
     keep_going: 'Asked the agent to keep going',
     decide: 'Answered a request',
     manage_grants: 'Managed the standing grants',

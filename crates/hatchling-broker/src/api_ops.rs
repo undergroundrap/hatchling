@@ -112,6 +112,10 @@ enum Owned<'a> {
     ScheduleRuns,
     /// Their Stop of one of them: its schedule, and which run.
     StopScheduleRun(&'a str, &'a str),
+    /// Where their schedules' last runs got to: those after the one of which.
+    ScheduleNotes(Option<&'a str>),
+    /// Their clear of one of those notes: of which schedule.
+    ClearScheduleNote(&'a str),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -464,6 +468,19 @@ impl<'a> Ops<'a> {
         self.owned(owns, Owned::StopScheduleRun(schedule_id, run))
     }
 
+    /// The owner's look at where their schedules' runs got to, and their clear
+    /// of one.
+    fn notes(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
+        if let UiAction::ListScheduleNotes { after } = action {
+            return self.owned(owns, Owned::ScheduleNotes(after.as_deref()));
+        }
+        let UiAction::ClearScheduleNote { schedule_id } = action else {
+            let reason = ActionRefusal::BadRequest;
+            return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        };
+        self.owned(owns, Owned::ClearScheduleNote(schedule_id))
+    }
+
     /// Handles `action` for `caller`, and says whether the API served it
     /// (passed it to its backend) or refused it.
     pub fn handle(
@@ -506,6 +523,9 @@ impl<'a> Ops<'a> {
             UiAction::ReadScheduleScript { id } => self.owned(owns, Owned::Script(id)),
             UiAction::ListScheduleRuns {} => self.owned(owns, Owned::ScheduleRuns),
             UiAction::StopScheduleRun { .. } => self.stop_one(owns, action),
+            UiAction::ListScheduleNotes { .. } | UiAction::ClearScheduleNote { .. } => {
+                self.notes(owns, action)
+            }
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
@@ -518,12 +538,7 @@ impl<'a> Ops<'a> {
             UiAction::ReadModel {}
             | UiAction::SetModel { .. }
             | UiAction::SetModelReasoning { .. }
-            | UiAction::SwitchModelServer { .. } => {
-                if !owns {
-                    return refused(ActionRefusal::NotGranted);
-                }
-                self.model(action)
-            }
+            | UiAction::SwitchModelServer { .. } => self.model(owns, action),
             UiAction::ManageGoals { op } => self.owned(owns, Owned::Goals(op)),
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
             UiAction::ManageSaid { op } => self.owned(owns, Owned::Said(op)),
@@ -641,6 +656,8 @@ impl<'a> Ops<'a> {
             Owned::StopScheduleRun(schedule, run) => {
                 crate::schedule_runs::stop(self.config, self.key, schedule, run)
             }
+            Owned::ScheduleNotes(after) => crate::run_note::list(self.config, self.key, after),
+            Owned::ClearScheduleNote(id) => crate::run_note::clear(self.config, self.key, id),
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
@@ -726,10 +743,14 @@ impl<'a> Ops<'a> {
         }
     }
 
-    /// The owner's `action` on the model: read it, choose it, choose how
-    /// hard it thinks, or switch its server.
-    fn model(&self, action: &UiAction) -> (UiActionResult, ApiOutcome) {
+    /// The owner's `action` on the model, theirs alone: read it, choose it,
+    /// choose how hard it thinks, or switch its server.
+    fn model(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::Shown;
+        if !owns {
+            let reason = ActionRefusal::NotGranted;
+            return (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        }
         if let UiAction::SetModel {
             name,
             server,
@@ -1512,7 +1533,8 @@ impl Ops<'_> {
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
     /// new conversation like any. With `forget`, what the owner wrote in the
-    /// last one is deleted (WO-081). A side chat starts its own (WO-078).
+    /// last one is deleted (WO-081), and so are the notes of where schedules'
+    /// runs got to. A side chat starts its own (WO-078).
     fn new_conversation(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if !owns {
@@ -1596,11 +1618,19 @@ impl Ops<'_> {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
-        self.conversation_started(
-            LOCAL_CHAT,
-            message_id,
-            self.new_conversation_says(forget, gone),
-        )
+        // Each can repeat what the owner wrote: they go once that has.
+        let stayed = forget
+            && crate::run_note::forget(self.config, self.key, |_| true)
+                .inspect_err(|error| {
+                    tracing::error!(%error, "a note of where a schedule's run got to may still say what the owner wrote");
+                })
+                .is_err();
+        let mut says = self.new_conversation_says(forget, gone);
+        if stayed {
+            says.push(' ');
+            says.push_str(NOTES_STAYED);
+        }
+        self.conversation_started(LOCAL_CHAT, message_id, says)
     }
 
     /// Starts a new conversation in the side chat `side` (WO-078). Nothing of
@@ -1716,6 +1746,11 @@ pub const NEW_CONVERSATION_FORGOTTEN: &str =
 /// What comes after [`NEW_CONVERSATION_FORGOTTEN`] when that isn't sure of
 /// all of it.
 pub const MESSAGES_UNREAD: &str = "Some of your earlier messages couldn't be read or deleted, so one of it may still be there: delete them all on your Memory page to be sure.";
+
+/// What comes after it when the notes of where schedules' runs got to, which can
+/// repeat what the owner wrote, couldn't all be deleted.
+pub const NOTES_STAYED: &str =
+    "A note of where a schedule's run got to couldn't be deleted: clear it on your Schedule page.";
 
 /// What comes after it when where the last conversation began isn't known,
 /// and what's kept of an earlier one may be of it.
@@ -6336,6 +6371,94 @@ mod tests {
         );
         assert!(hit.stopped());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the owner sees where their schedules' runs got to, and clears it: a
+    /// caller holding less than their grants gets neither, and it stays.
+    #[test]
+    fn only_the_owner_reads_and_clears_a_schedules_note() {
+        let (config, key, _dir) = crate::run_note::tests::with_a_note("api");
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let mut replies = Replies::default();
+        let schedule_id = String::from("sch-1");
+        let list = UiAction::ListScheduleNotes { after: None };
+        let clear = UiAction::ClearScheduleNote {
+            schedule_id: schedule_id.clone(),
+        };
+        let owner = caller(&held_grants(&config).into_iter().collect::<Vec<_>>());
+        let mut notes = |who: &Caller| {
+            let (listed, _) = ops.handle(who, &list, &mut replies);
+            if let UiActionResult::ScheduleNotes { notes, .. } = listed {
+                return Some(notes.len());
+            }
+            let reason = ActionRefusal::NotGranted;
+            assert_eq!(listed, UiActionResult::Refused { reason });
+            None
+        };
+        let other = caller(&[local_send()]);
+        let reason = ActionRefusal::NotGranted;
+        assert_eq!(notes(&other), None);
+        let refused = ops.handle(&other, &clear, &mut Replies::default());
+        assert_eq!(
+            refused,
+            (UiActionResult::Refused { reason }, ApiOutcome::Refused)
+        );
+        assert_eq!(notes(&owner), Some(1));
+        assert_eq!(
+            ops.handle(&owner, &clear, &mut Replies::default()),
+            (
+                UiActionResult::ScheduleNoteCleared { schedule_id },
+                ApiOutcome::Served
+            )
+        );
+        assert_eq!(notes(&owner), Some(0));
+    }
+
+    /// A new conversation that deletes what the owner wrote in the last one
+    /// takes the notes of where schedules' runs got to along, and says so when
+    /// one may still be there. One that keeps it leaves them, and so does a side
+    /// chat's: no schedule asked for there has any.
+    #[test]
+    fn a_new_conversation_that_deletes_takes_the_notes_along() {
+        let (mut config, key, dir) = crate::run_note::tests::with_a_note("api-new");
+        config.scheduler.conversation = dir.0.join("conversation");
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sides = SideChats::at_start(&config, &key, &hub);
+        let side = sides.open("Taxes").unwrap().id;
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops =
+            Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus)).with_sides(Some(&sides));
+        let owner = caller(&held_grants(&config).into_iter().collect::<Vec<_>>());
+        let notes = || {
+            let listed = crate::run_note::list(&config, &key, None);
+            if let UiActionResult::ScheduleNotes { notes, unread, .. } = listed {
+                return (!unread).then_some(notes.len());
+            }
+            None
+        };
+        let new = |chat: &str, forget| {
+            let new = UiAction::NewConversation {
+                chat_id: chat.to_owned(),
+                idea: None,
+                forget,
+            };
+            let done = ops.handle(&owner, &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text).unwrap_or_default()
+        };
+        for (chat, forget) in [(LOCAL_CHAT, false), (side.as_str(), true)] {
+            let _ = new(chat, forget);
+            assert_eq!(notes(), Some(1), "{forget}");
+        }
+        assert_eq!(new(LOCAL_CHAT, true), NEW_CONVERSATION_FORGOTTEN);
+        assert_eq!(notes(), Some(0));
+        std::fs::remove_dir_all(&config.scheduler.notes).unwrap();
+        std::fs::write(&config.scheduler.notes, b"in the way").unwrap();
+        let told = format!("{NEW_CONVERSATION_FORGOTTEN} {NOTES_STAYED}");
+        assert_eq!(new(LOCAL_CHAT, true), told);
+        assert_eq!(new(LOCAL_CHAT, false), NEW_CONVERSATION_KEPT);
     }
 
     /// Only the owner stops the chat's run in flight, in the local chat:

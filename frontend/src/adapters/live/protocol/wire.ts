@@ -700,6 +700,14 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "list_schedule_notes",
+                "type": "string"
+            },
+            {
+                "const": "clear_schedule_note",
+                "type": "string"
+            },
+            {
                 "const": "manage_grants",
                 "type": "string"
             },
@@ -6371,6 +6379,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "ScheduleNote": {
+        "additionalProperties": false,
+        "properties": {
+            "at": {
+                "type": "integer"
+            },
+            "cut": {
+                "type": "boolean"
+            },
+            "schedule_id": {
+                "type": "string"
+            },
+            "text": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "schedule_id",
+            "text",
+            "at",
+            "cut"
+        ],
+        "type": "object"
+    },
     "ScheduleNotice": {
         "oneOf": [
             {
@@ -9496,6 +9528,40 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "list_schedule_notes",
+                        "type": "string"
+                    },
+                    "after": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "clear_schedule_note",
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "schedule_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "invoke_skill",
                         "type": "string"
                     },
@@ -10597,6 +10663,67 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result",
                     "schedule_id",
                     "run"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "next": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "notes": {
+                        "items": {
+                            "$ref": "#/$defs/ScheduleNote"
+                        },
+                        "type": "array"
+                    },
+                    "result": {
+                        "const": "schedule_notes",
+                        "type": "string"
+                    },
+                    "unread": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "result",
+                    "notes",
+                    "unread"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "schedule_note_cleared",
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "schedule_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "schedule_note_not_cleared",
+                        "type": "string"
+                    },
+                    "schedule_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "schedule_id"
                 ],
                 "type": "object"
             },

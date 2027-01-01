@@ -617,6 +617,8 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .job-card h2 { font-size: calc(16px * var(--ui-scale, 1)); }
 .job-card .feature-icon { width: 40px; height: 40px; border-radius: 11px; }
 .job-running { margin-top: 15px; }
+.job-note { display: grid; gap: 8px; margin: 15px 0; }
+.job-note-text { max-height: 12em; overflow: auto; padding: 11px 13px; border: 1px solid var(--border); border-radius: 11px; font-size: calc(12px * var(--ui-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .job-limit { display: flex; align-items: center; gap: 8px; font-size: calc(11px * var(--ui-scale, 1)); color: var(--muted); margin: 17px 0; }
 .job-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; border-top: 1px solid var(--border); padding-top: 15px; margin-top: 17px; }
 .job-dates > div:only-child { grid-column: 1 / -1; }
@@ -823,7 +825,7 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
   .queue-row { flex-wrap: wrap; }
   .queue-row > .row-copy { flex-basis: 65%; }
   .job-card { padding: 17px; }
-  .job-running .button { min-height: var(--control-touch); }
+  .job-running .button, .job-note .button { min-height: var(--control-touch); }
   .job-card header { flex-wrap: wrap; gap: 10px; }
   /* Its words take the row; how it stands goes under them. */
   .job-card > header > .row-copy { flex: 1 1 calc(100% - 100px); }

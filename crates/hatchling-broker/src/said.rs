@@ -702,6 +702,9 @@ pub struct Went {
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
     pub unread: bool,
+    /// Whether a note of where a schedule's run got to may still say it, as
+    /// those couldn't be looked through or removed.
+    pub noted: bool,
     /// Whether there are some that weren't looked at, or something a schedule
     /// said, being of a chat kept apart from the one they were forgotten in
     /// (WO-082). It says nothing of what they say.
@@ -714,6 +717,11 @@ pub struct Went {
 /// What the owner is told when a deletion couldn't read some of them.
 pub const MAY_STAY: &str =
     " Some of your messages couldn't be read, so one that says it may still be there.";
+
+/// What the owner is told when the notes of where schedules' runs got to
+/// couldn't be looked through, or one couldn't be removed.
+pub const MAY_NOTE: &str =
+    " A note of where a schedule's run got to may still say it: clear it on your Schedule page.";
 
 /// What the owner is told when an ask to remember it waited for them.
 pub const WAITED: &str = " What waited on your Memory page for your OK to remember it is gone too.";
@@ -782,6 +790,9 @@ impl Went {
         }
         if self.unread {
             told.push_str(MAY_STAY);
+        }
+        if self.noted {
+            told.push_str(MAY_NOTE);
         }
         if self.beyond {
             told.push_str(if reads {
@@ -910,8 +921,11 @@ fn forget_said(
     };
     let left = answers_that_say(config, keys, words, of);
     let went = forget_messages(config, keys, words, asking, finds);
+    let noted =
+        matches!(finds, Finds::Of { apart: true, .. }) || notes_that_say(config, keys, words);
     Went {
         unread: went.unread || left.is_none(),
+        noted: !noted,
         beyond: went.beyond || left == Some(true),
         asks: LetGo {
             cards: !cards_that_say(config, words, finds),
@@ -1096,6 +1110,19 @@ fn answers_that_say(
         tracing::error!(%error, "what a schedule told the owner of what they forgot may be shown again");
     })
     .ok()
+}
+
+/// Drops the notes of where schedules' runs got to that say one of `words`,
+/// which the owner forgot, or something near it: whether that could be done.
+///
+/// They're of schedules that answer in the main chat, so a separate chat's own
+/// forget doesn't reach them. A note is short-lived, so one too many is no loss.
+fn notes_that_say(config: &Config, keys: &dyn OpensStores, words: &[String]) -> bool {
+    crate::run_note::forget(config, keys, says_or_nearly(words))
+        .inspect_err(|error| {
+            tracing::error!(%error, "a note of where a schedule's run got to may still say what they forgot");
+        })
+        .is_ok()
 }
 
 /// Takes what says `words`, which the owner forgot, off their Memory page, and

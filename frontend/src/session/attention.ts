@@ -63,6 +63,15 @@ export interface RunningNow {
     /** When it started, on the person's clock. */
     readonly since: string;
 }
+/** Where a schedule's run that ran out got to, in the agent's own words. */
+export interface RunNote {
+    /** Text, and nothing else: no markup of it runs, and no link of it leads anywhere. */
+    readonly text: string;
+    /** When that run ended, on the person's clock. */
+    readonly at: string;
+    /** Whether only its beginning was kept. */
+    readonly isCut: boolean;
+}
 /** The approved copy of a script, whole, or why it can't be shown. */
 export type ScriptText = {
     readonly kind: 'script';
@@ -76,6 +85,14 @@ export interface AttentionPort {
     running?(id: string): RunningNow | undefined;
     /** Stop the run `run` of the schedule `id`, and no other: the schedule stays. */
     stopRun?(id: string, run: string): Promise<CommandResult>;
+    /** How far a run of the schedule `id` that stopped before it was finished got: none when nothing is kept of it. */
+    note?(id: string): RunNote | undefined;
+    /** Read those again: Hatchling lets go of them without the app being told. */
+    readNotes?(): Promise<void>;
+    /** Whether Hatchling said that it can't read them: none is shown then, and there may be some. */
+    notesUnread?(): boolean;
+    /** Clear what's kept of it. The schedule stays. */
+    clearNote?(id: string): Promise<CommandResult>;
     /** The script the schedule `id` runs: none for one an agent does. */
     script?(id: string): ScheduledScript | undefined;
     /** Read that script back, as the owner approved it. */
