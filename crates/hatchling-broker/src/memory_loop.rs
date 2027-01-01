@@ -898,13 +898,22 @@ pub(crate) fn number(word: &str) -> Option<u64> {
 /// every term of `words` is one of its terms, names and numbers by value.
 /// "Pepper is the owner's cat." is said by "The user's cat is named
 /// Pepper."; "green apples" isn't by "green tea". Words with no terms say
-/// nothing new, but aren't said either.
+/// nothing new, but aren't said either. "They don't eat nuts." has every term
+/// of "They eat nuts." and says the opposite (#1480).
 pub(crate) fn says_already(kept: &str, words: &str) -> bool {
-    let said: std::collections::BTreeSet<String> =
-        terms(kept).iter().map(|term| compared(term)).collect();
-    let new: std::collections::BTreeSet<String> =
-        terms(words).iter().map(|term| compared(term)).collect();
-    !new.is_empty() && new.is_subset(&said)
+    holds_all(kept, words) && !crate::memory_turned::opposed(kept, words)
+}
+
+/// Whether every term of `words`, and there is one, is a term of `kept`,
+/// whatever either says with them.
+fn holds_all(kept: &str, words: &str) -> bool {
+    let new = compared_terms(words);
+    !new.is_empty() && new.is_subset(&compared_terms(kept))
+}
+
+/// The [`terms`] of `words`, names and numbers by value.
+pub(crate) fn compared_terms(words: &str) -> std::collections::BTreeSet<String> {
+    terms(words).iter().map(|term| compared(term)).collect()
 }
 
 /// The most merges one run applies, and those that follow it (#1458).
@@ -1047,13 +1056,15 @@ fn judge_merge(memories: &[String], keep: &str, facts: &Facts<'_>) -> Ruling {
         return (Verdict::Drop(Dropped::NotTheOwners), None);
     }
     // A duplicate says nothing the kept memory doesn't: a merge retires
-    // only words that stay said.
+    // only words that stay said, and not their opposite.
     let says = terms(&kept.content);
     for said in memories {
         let Some((_, item)) = memory(said, facts) else {
             return (Verdict::Drop(Dropped::Unknown), None);
         };
-        if !terms(&item.content).is_subset(&says) {
+        if !terms(&item.content).is_subset(&says)
+            || crate::memory_turned::opposed(&kept.content, &item.content)
+        {
             return (Verdict::Drop(Dropped::LosesWords), None);
         }
     }
@@ -1315,9 +1326,10 @@ impl Judging<'_> {
         let (mut verdict, proposal) =
             judge_one(&claim, self.snapshot, facts, &beside, &mut self.keeps_left);
         match (&claim, verdict) {
-            // Its own words say it, and stand already.
+            // Its own words say it, and stand already. One that lost the
+            // wish's no on the way is dropped too: the wish is as they said it.
             (LoopClaim::Keep { words, .. }, Verdict::Apply | Verdict::Wait(_))
-                if self.wished.iter().any(|wish| says_already(wish, words)) =>
+                if self.wished.iter().any(|wish| holds_all(wish, words)) =>
             {
                 if verdict == Verdict::Apply {
                     self.keeps_left = self.keeps_left.saturating_add(1);
