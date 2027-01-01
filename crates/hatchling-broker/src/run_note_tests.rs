@@ -852,6 +852,129 @@ fn an_answer_that_waits_leaves_its_note_once_its_sent() {
     assert!(!world.waits(), "what was said is still in memory");
 }
 
+/// What a run said waits for its answer whatever another schedule's run does,
+/// or a change of another: only its own schedule's next run shows that it's
+/// over.
+#[test]
+fn another_schedules_run_ends_no_wait() {
+    let world = World::hourly("waits-apart");
+    world.schedule("sch-2", |_| {});
+    for (id, run) in [("sch-1", "apart-1"), ("sch-2", "apart-2")] {
+        let begun = world.begins(id).unwrap();
+        let said = Ok(String::from(SAID));
+        begun.ended(run, world.model(), &said, Some(out_of_steps()));
+    }
+    world.settles(None);
+    schedule_changed(&world.config, &world.key, "sch-3");
+    for run in ["apart-1", "apart-2"] {
+        judged(Some(run), SAID, true);
+    }
+    world.settles(None);
+    let mut shown = world.shown();
+    shown.sort();
+    assert_eq!(shown, [said("sch-1"), said("sch-2")].concat());
+}
+
+/// A note of the schedule `id` that says `text`.
+fn note_of(id: &str, text: &str) -> Note {
+    Note {
+        schedule: id.to_owned(),
+        text: text.to_owned(),
+        cut: false,
+        at: 5_000,
+        first: 5_000,
+        runs: 1,
+        plan: String::new(),
+        model: String::new(),
+    }
+}
+
+/// Each limit, to the millisecond and the word: how old a note gets, which
+/// run began after a clear, and which note another one still holds.
+#[test]
+fn each_limit_is_where_its_said_to_be() {
+    let note = note_of("sch-1", SAID);
+    for (now, expired) in [
+        (4_999, true),
+        (5_000, false),
+        (5_000 + MAX_AGE_MS, false),
+        (5_001 + MAX_AGE_MS, true),
+    ] {
+        assert_eq!(note.expired(now), expired, "{now}");
+    }
+    let mut kept = Kept {
+        notes: vec![note.clone()],
+        ..Kept::default()
+    };
+    kept.cleared.insert(String::from("sch-1"), 5_000);
+    for (begun, takes) in [(4_999, false), (5_000, false), (5_001, true)] {
+        assert_eq!(kept.takes("sch-1", begun, 6_000), takes, "{begun}");
+    }
+    assert!(!kept.takes("sch-1", 6_001, 6_000), "from a time to come");
+    for (was, lacks) in [
+        (note, false),
+        (note_of("sch-2", SAID), true),
+        (note_of("sch-1", "Done: page 1."), true),
+    ] {
+        let was = Kept {
+            notes: vec![was],
+            ..Kept::default()
+        };
+        assert_eq!(kept.lacks_one_of(&was), lacks, "{was:?}");
+    }
+}
+
+/// Notes that fill a page to its last byte are on one, and a byte more makes
+/// it two.
+#[test]
+fn a_page_is_filled_to_its_last_byte() {
+    let sent = |length: usize| {
+        let UiActionResult::ScheduleNotes { mut notes, .. } =
+            page(vec![note_of("sch-2", &"x".repeat(length))], None)
+        else {
+            unreachable!("another answer");
+        };
+        serde_json::to_vec(&notes.pop().unwrap()).unwrap().len()
+    };
+    let rest = PAGE_BYTES - 2 * sent(0);
+    for (more, on_it) in [(0, 2), (1, 1)] {
+        let second = "x".repeat(rest - 100 + more);
+        let all = vec![
+            note_of("sch-1", &"x".repeat(100)),
+            note_of("sch-2", &second),
+        ];
+        let UiActionResult::ScheduleNotes { notes, next, .. } = page(all, None) else {
+            unreachable!("another answer");
+        };
+        assert_eq!((notes.len(), next.is_some()), (on_it, on_it == 1), "{more}");
+    }
+}
+
+/// Notes that can't be read just now aren't damaged: nothing lets go of them.
+#[test]
+fn notes_that_cant_be_read_just_now_stay() {
+    use hatchling_vault::fault::{Step, fail_next, fail_no_more};
+    let world = World::hourly("just-now");
+    world.runs_out("sch-1", SAID);
+    let notes = Notes::of(&world.config, &world.key).unwrap();
+    fail_next(Step::Read);
+    let told = notes.forget_one("sch-2", now_ms()).unwrap_err();
+    assert!(fail_no_more());
+    assert!(told.contains("couldn't read them"), "{told}");
+    assert_eq!(world.shown(), said("sch-1"));
+}
+
+/// The notes are found again under the name they were kept by, whichever
+/// version kept them, and what couldn't be done with them is said.
+#[test]
+fn the_store_keeps_its_name_and_says_what_it_couldnt_do() {
+    assert_eq!(key(), "b4f22769a7f71fc5bdaa74cb42a1844d13178049");
+    assert_eq!(
+        failed("write them", &Failure::Corrupt),
+        "the notes' store couldn't write them: Corrupt"
+    );
+}
+
 /// Forgetting a memory drops the notes that say it, or something near it, and
 /// no run begun before leaves one. A separate chat's own forget is of that
 /// chat, and reaches none.
