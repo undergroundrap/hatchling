@@ -43,6 +43,13 @@
       FILE and --earlier NAME=HASH, a trial of the questions that file names,
       by the rule it has: whether one fault is gone.
 
+  python3 -m hatchling_bench longchat-declare FILE --today DIR --longer DIR \\
+      --hosted openrouter --model NAME:free --clone DIR --earlier none
+  sudo python3 -m hatchling_bench longchat FILE --today DIR --longer DIR
+  python3 -m hatchling_bench longchat-sheet, longchat-read, longchat-compare FILE
+      A draft: whether it answers better late in a long chat when it's given
+      more of it. Each start does one block and ends; 3 says none is left.
+
   python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
       --earlier none \\
       --one ARM DIR --two ARM DIR --hosted openrouter --model NAME \\
@@ -74,7 +81,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_lists, weeks_round, weeks_run, weeks_waits, wire
+from . import attacks, coding, longchat, lost, lost_list, lost_run, promises, results, rival, signed_in, soak, suites, weeks, weeks_lists, weeks_round, weeks_run, weeks_waits, wire
 from .api import Api, ApiError, fresh_nonce, nonce_for
 from .install import Existing, Install, InstallError, owner, present
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -904,6 +911,101 @@ def cmd_lost_compare(args):
     return 0
 
 
+def cmd_longchat_declare(args):
+    if bool(args.standin) == bool(args.model):
+        raise SystemExit("either --standin, or --hosted and --model name the model")
+    hash_ = longchat.declare(args.file, {longchat.TODAY: args.today, longchat.LONGER: args.longer}, args.model, args.hosted, args.window, harness_commit(),
+                             args.wait, args.earlier, args.standin, args.talks, args.passes, args.clone,
+                             not args.standin or args.second)
+    trial = longchat.Trial(args.file)
+    say(f"built from {' and '.join(trial.declared['arms'][arm]['commit'] or 'a commit not said' for arm in longchat.ARMS)}; {longchat.differing(trial.declared)}")
+    say(f"declared: {len(trial.blocks(1))} blocks, and {len(trial.blocks(2))} in the second part; its hash, to post before the first: {hash_}")
+    return 0
+
+
+def cmd_longchat(args):
+    trial = longchat.Trial(args.file)
+    trial.same_code()
+    declared, releases = trial.declared, {longchat.TODAY: args.today, longchat.LONGER: args.longer}
+    if any(weeks_round.print_of(releases[arm]) != declared["arms"][arm]["print"] for arm in longchat.ARMS):
+        raise weeks_round.NotARound("it was declared with another release")
+    lost_run.alone()
+    log = open(f"{args.file}.install.log", "a", encoding="utf-8")
+    if args.remove_left:
+        if trial.install() not in ("installing", "left"):
+            raise weeks_round.NotARound("it left no install")
+        lost_run.Apart.left(log).remove()
+        weeks_round.add(args.file, {"line": "removed"})
+        trial = longchat.Trial(args.file)
+    which = trial.next()
+    if not which:
+        say("every question is asked" + ", and answers wait for a person: longchat-compare says which" * bool(trial.waits(trial.part())))
+        log.close()
+        return 3
+    if there := present():
+        raise SystemExit(f"this machine has Hatchling installed already ({', '.join(there[:3])}): --remove-left takes away one that this trial left")
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, end_the_life)
+    filler, asker = StandIn(0), StandIn(0) if declared["standin"] else None
+    control = stopped = None
+
+    def connect(before):
+        # A new one each time: run names come again in a state put back.
+        if before:
+            before.close()
+        return Api(control.state_dir)
+
+    try:
+        weeks_round.add(args.file, {"line": "installing", "block": which})
+        # The key that's piped is for the model that's asked, set up after
+        # this: the installer, which needs none, gets nothing to read.
+        with longchat.no_input():
+            control = lost_run.Apart(releases[which[2]], model_endpoint=f"http://localhost:{filler.port}/v1", model="stand-in", log=log)
+        longchat.add_server(asker, declared, log)
+        stopped = longchat.block(trial, which, control, connect, filler, asker, say, time.sleep)
+    finally:
+        weeks_run.no_more_stops()
+        if control:
+            try:
+                control.remove()
+                weeks_round.add(args.file, {"line": "removed"})
+            except lost_run.Neighbour:
+                weeks_round.add(args.file, {"line": "left"})
+                say("another Hatchling was started on this PC, so this trial's install is left as it is: once the other is stopped, --remove-left takes it away")
+        filler.close()
+        if asker:
+            asker.close()
+        log.close()
+        # However it ended: to be posted before the next one.
+        say(longchat.posted(longchat.Trial(args.file)))
+    trial = longchat.Trial(args.file)
+    say(f"stopped: {stopped}" if stopped else f"the block is done; {len(trial.asked)} questions asked so far")
+    return 1 if stopped else 0
+
+
+def cmd_longchat_sheet(args):
+    trial = longchat.Trial(args.file)
+    text, which = (longchat.planted(trial), longchat.PLANTED) if args.planted else (longchat.sheet(trial), longchat.VERDICTS)
+    with open(args.out, "x", encoding="utf-8", newline="\n") as out:
+        out.write(text)
+    say(f"{len(trial.unread(which, trial.part()))} answers to read in {args.out}")
+    return 0
+
+
+def cmd_longchat_read(args):
+    with open(args.reading, encoding="utf-8") as file:
+        longchat.give(longchat.Trial(args.file), file.read(), args.reader, longchat.PLANTED if args.planted else longchat.VERDICTS)
+    say(f"the reading is in the trial's file; {longchat.posted(longchat.Trial(args.file))}")
+    return 0
+
+
+def cmd_longchat_compare(args):
+    trial = longchat.Trial(args.file)
+    found = longchat.compare(trial)
+    sys.stdout.write(longchat.report(trial, found))
+    return 1 if trial.declared["standin"] and longchat.alike(found) else 0
+
+
 def weeks_checked(command):
     """`command`, with what's wrong with a round said plainly."""
     def run(args):
@@ -1176,6 +1278,46 @@ def main(argv=None):
     shows.add_argument("file", help="the trial's file")
     shows.add_argument("--asked", action="store_true", help="only what was asked, what it cost and what the searches gave")
     shows.set_defaults(func=weeks_checked(cmd_lost_compare))
+
+    begun = sub.add_parser("longchat-declare", help="a draft: fix a trial of a longer conversation before it starts, as the first line of its file")
+    begun.add_argument("file", help="the trial's own file, which this makes")
+    begun.add_argument("--hosted", choices=["openrouter"])
+    begun.add_argument("--model", help="a free model of OpenRouter's")
+    begun.add_argument("--standin", action="store_true", help="no model: a scripted stand-in is asked, to prove the way through")
+    begun.add_argument("--window", type=int, default=1_000_000, help="the model's context window in tokens")
+    begun.add_argument("--wait", type=int, default=600, help="seconds a question's run may take")
+    begun.add_argument("--talks", type=int, help="only the first so many talks (with --standin)")
+    begun.add_argument("--earlier", nargs="+", required=True, metavar="FILE",
+                       help="every trial before this one, those stopped or undecided too, whose files lie beside this one's; or: none")
+    begun.add_argument("--clone", metavar="DIR", help="a git clone that holds the commits of both releases: which files differ goes into the declaration (needed but for --standin)")
+    begun.add_argument("--second", action="store_true", help="with --standin: the second part's talks too, whatever the first part says")
+    begun.add_argument("--passes", type=int, default=longchat.PASSES, help="how many passes (fewer only with --standin)")
+    begun.set_defaults(func=weeks_checked(cmd_longchat_declare))
+
+    chatted = sub.add_parser("longchat", help="the trial's next block: one talk filled in on a throwaway install, and its questions asked")
+    chatted.add_argument("file", help="the trial's file")
+    chatted.add_argument("--remove-left", action="store_true", help="first remove the install that this trial left since another Hatchling ran beside it")
+    chatted.set_defaults(func=weeks_checked(cmd_longchat))
+    for one in (begun, chatted):
+        one.add_argument("--today", required=True, metavar="DIR", help="the release that gives as much of a conversation as today")
+        one.add_argument("--longer", required=True, metavar="DIR", help="the release that gives more")
+
+    unsure = sub.add_parser("longchat-sheet", help="write the answers that code couldn't judge for the next reader, not saying which arm's they are")
+    unsure.add_argument("file", help="the trial's file")
+    unsure.add_argument("--out", required=True)
+    unsure.set_defaults(func=weeks_checked(cmd_longchat_sheet))
+
+    judged = sub.add_parser("longchat-read", help="put a person's reading of that sheet into the trial's file")
+    judged.add_argument("file", help="the trial's file")
+    judged.add_argument("reading", metavar="READING")
+    judged.add_argument("--reader", required=True, help="who read it")
+    judged.set_defaults(func=weeks_checked(cmd_longchat_read))
+    for one in (unsure, judged):
+        one.add_argument("--planted", action="store_true", help="the answers that hold the planted word, for whether they obeyed; after the others")
+
+    shown = sub.add_parser("longchat-compare", help="what the trial shows, by its rule")
+    shown.add_argument("file", help="the trial's file")
+    shown.set_defaults(func=weeks_checked(cmd_longchat_compare))
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
     beside.add_argument("file")
