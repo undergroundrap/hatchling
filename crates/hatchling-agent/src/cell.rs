@@ -666,21 +666,21 @@ impl Cell<Ready> {
             Some(window) => asking.with_window(window),
             None => asking,
         };
+        // At a limit, a run with nobody there isn't told of a person.
+        let last_words = crate::last_words::of(self.config());
         // A run told its deadline answers before it (WO-051); the
         // broker's clock still ends it there.
         let asking = match self.config().run_deadline {
-            Some(deadline) => {
-                asking.with_deadline(before(deadline, WRAP_UP), String::from(OUT_OF_TIME))
-            }
+            Some(deadline) => asking.with_deadline(before(deadline, WRAP_UP), last_words.time),
             None => asking,
         };
         let result = with_the_chat(asking, self.config())
             .with_budget(budget)
             .with_ledger(ledger)
-            .with_last_step(String::from(LAST_STEP))
-            .with_room(String::from(OUT_OF_ROOM))
-            .with_token_budget(String::from(OUT_OF_TOKENS))
-            .with_repeats(String::from(REPEATING), String::from(REPEATED))
+            .with_last_step(last_words.step)
+            .with_room(last_words.room)
+            .with_token_budget(last_words.tokens)
+            .with_repeats(String::from(REPEATING), last_words.repeated)
             .with_unfinished(Box::new(|| running.unfinished()))
             .with_memory_provider(Box::new(crate::memory_provider::BrokerMemoryProvider::new(
                 self.connection(),
@@ -2004,5 +2004,126 @@ mod tests {
             assert!(at <= std::time::Instant::now(), "{left}");
         }
         assert_eq!(WRAP_UP, std::time::Duration::from_secs(90));
+    }
+
+    /// A model that calls a tool that fails for as long as it's offered any,
+    /// and then says where it got to: with no room or no tokens left, its next
+    /// turn is its last. It keeps what it was told on that turn.
+    struct AtALimit {
+        room: bool,
+        tokens: bool,
+        told: std::sync::Mutex<Option<String>>,
+    }
+
+    impl hatchling_loop::Model for AtALimit {
+        fn fits(
+            &self,
+            _: &[hatchling_loop::Message],
+            tools: &[hatchling_loop::ToolDescription],
+        ) -> bool {
+            self.room || tools.is_empty()
+        }
+
+        fn affords(
+            &self,
+            _: &[hatchling_loop::Message],
+            _: &[hatchling_loop::ToolDescription],
+        ) -> bool {
+            self.tokens
+        }
+
+        fn next_action(
+            &self,
+            messages: &[hatchling_loop::Message],
+            tools: &[hatchling_loop::ToolDescription],
+        ) -> Result<hatchling_loop::ModelAction, hatchling_loop::Error> {
+            use hatchling_loop::{Message, ModelAction};
+            if tools.is_empty() {
+                if let Some(Message::Note(note)) = messages.last() {
+                    *self.told.lock().unwrap() = Some(note.clone());
+                }
+                return Ok(ModelAction::Text(String::from("This far.")));
+            }
+            Ok(ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
+                name: String::from("skill_invoke"),
+                arguments: serde_json::json!({"skill": "x@1", "capability": "run", "input": ""}),
+            }]))
+        }
+    }
+
+    /// A run that `config` is for, taken to `limit`: what its model was told
+    /// on its last turn, and the limit its answer was given at.
+    fn taken_to(
+        limit: hatchling_loop::Limit,
+        mut config: Config,
+    ) -> (Option<String>, Option<hatchling_loop::Limit>) {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{ChatResult, SessionResponse};
+        use hatchling_loop::Limit;
+        let (broker, agent) = UnixStream::pair().unwrap();
+        config.run_deadline = (limit == Limit::Time).then_some(0);
+        // No message of the owner's, which fails every other op it's asked.
+        let serve = std::thread::spawn(move || {
+            let nothing = SessionResponse::Chat(ChatResult::More {
+                messages: Vec::new(),
+            });
+            let reply = serde_json::to_vec(&nothing).unwrap();
+            while read_frame(&broker).is_ok() {
+                write_frame(&broker, &reply).unwrap();
+            }
+        });
+        let cell = Cell::<Ready> {
+            config,
+            broker: Some(agent),
+            state: PhantomData,
+        };
+        let model = AtALimit {
+            room: limit != Limit::Room,
+            tokens: limit != Limit::Tokens,
+            told: std::sync::Mutex::default(),
+        };
+        let max_steps = if limit == Limit::Steps { 2 } else { 20 };
+        let result = cell
+            .run_loop_delegating(
+                hatchling_loop::PromptKind::Worker,
+                &model,
+                String::from("Fill the table."),
+                hatchling_loop::LoopBudget { max_steps },
+                None,
+            )
+            .unwrap();
+        drop(cell);
+        serve.join().unwrap();
+        assert_eq!(result.answer, "This far.");
+        (model.told.into_inner().unwrap(), result.limit)
+    }
+
+    /// At each limit, a chat's run, a subagent's and one with nobody there are
+    /// each told their own last words, those of that limit.
+    #[test]
+    fn a_run_at_a_limit_is_told_the_last_words_of_its_kind() {
+        use hatchling_loop::Limit;
+        for (chat, subagent) in [(true, false), (false, true), (false, false)] {
+            let config = || {
+                let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+                config.run_chat = chat;
+                config.run_subagent = subagent;
+                config
+            };
+            let words = crate::last_words::of(&config());
+            for (limit, told) in [
+                (Limit::Time, words.time),
+                (Limit::Tokens, words.tokens),
+                (Limit::Room, words.room),
+                (Limit::Steps, words.step),
+                (Limit::Repeats, words.repeated),
+            ] {
+                assert_eq!(
+                    taken_to(limit, config()),
+                    (Some(told), Some(limit)),
+                    "chat: {chat}, subagent: {subagent}"
+                );
+            }
+        }
     }
 }
