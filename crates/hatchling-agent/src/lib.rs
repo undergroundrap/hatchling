@@ -33,6 +33,7 @@ pub mod goals;
 pub mod handshake;
 pub mod hidden;
 pub mod ideas;
+pub mod last_words;
 pub mod memory;
 pub mod memory_claims;
 pub mod memory_provider;

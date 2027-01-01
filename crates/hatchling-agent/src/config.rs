@@ -214,7 +214,7 @@ impl Config {
     ///
     /// Split out so tests can inject values without touching process
     /// environment (tests run in parallel; the process env is shared).
-    fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Self, Error> {
+    pub(crate) fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Self, Error> {
         let cell_id = get(env::HATCHLING_CELL_ID.name)
             .ok_or(Error::MissingConfig("HATCHLING_CELL_ID"))?
             .parse::<CellId>()?;
