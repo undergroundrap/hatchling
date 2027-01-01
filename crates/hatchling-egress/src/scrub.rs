@@ -207,8 +207,10 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
             Ok(reply) => says(reply, &forms),
             Err(error) => says(Value::String(error.to_string()), &forms),
         };
-        // A Messages one (WO-066) and a Responses one (slice 3) are read
-        // joined too.
+        // Each is read joined too: a chat-completions one's thinking in
+        // parts (#996), a Messages one (WO-066), a Responses one (slice 3).
+        let chat = chat_stream::assemble(body);
+        let thought = chat.as_ref().is_ok_and(|reply| joined_says(reply, &forms));
         let messages = messages_stream::assemble(body);
         let joined = messages
             .as_ref()
@@ -221,7 +223,8 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
         // as it comes sees, whatever an assembler leaves out of the reply
         // it makes (an item as it was added, a text's own end, an end's
         // own output, or all a failed stream sent before it failed).
-        read(chat_stream::assemble(body))
+        read(chat)
+            || thought
             || read(messages)
             || joined
             || read(responses)
@@ -237,12 +240,22 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
 /// Whether what `reply` says in pieces says a form of the secret once they're
 /// joined, as a client shows them: a Messages reply's text blocks, and its
 /// thinking; a Responses one's answer, text and refusal parts, its reasoning
-/// summaries and its reasoning text. A chat-completions reply says each as
-/// one string.
+/// summaries and its reasoning text; a chat-completions one's thinking in
+/// parts ([`chat_stream::THINKING_PARTS`]), their text and their summaries.
+/// What else a chat-completions reply says, it says as one string.
 fn joined_says(reply: &Value, forms: &Forms) -> bool {
-    ["text", "thinking"]
-        .into_iter()
-        .any(|field| says(Value::String(blocks_joined(reply, field)), forms))
+    let blocks = reply.get("content");
+    let thinking = reply
+        .pointer("/choices/0/message")
+        .and_then(|message| message.get(chat_stream::THINKING_PARTS));
+    [
+        (blocks, "text"),
+        (blocks, "thinking"),
+        (thinking, "text"),
+        (thinking, "summary"),
+    ]
+    .into_iter()
+    .any(|(blocks, field)| says(Value::String(blocks_joined(blocks, field)), forms))
         || [
             ("message", "content"),
             ("reasoning", "summary"),
@@ -252,11 +265,11 @@ fn joined_says(reply: &Value, forms: &Forms) -> bool {
         .any(|(kind, list)| says(Value::String(parts_joined(reply, kind, list)), forms))
 }
 
-/// The `field` of each of a Messages reply's content blocks that has one,
-/// joined in order: a text block's `text`, a thinking block's `thinking`.
-fn blocks_joined(reply: &Value, field: &str) -> String {
-    reply
-        .get("content")
+/// The `field` of each of `blocks` that has one, joined in order: of a
+/// Messages reply's content, a text block's `text`, a thinking block's
+/// `thinking`.
+fn blocks_joined(blocks: Option<&Value>, field: &str) -> String {
+    blocks
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -681,6 +694,54 @@ mod tests {
         let clean = deltas(&["sk-real", "-key-12", " and sk-real-key-12"]);
         assert!(!echoed_in_reply(&clean, KEY));
         assert!(!echoed_in_reply(&deltas(&["a", "b"]), b""));
+    }
+
+    /// So is one split across the pieces of a stream's thinking in parts, and
+    /// its signature's: the agent joins them, and sends them back (#996).
+    #[test]
+    fn an_echo_split_across_thinking_in_parts_is_found() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        let (first, rest) = key.split_at(5);
+        let part = |part: Value| serde_json::json!({"choices": [{"index": 0, "delta": {"reasoning_details": [part]}}]});
+        for (kind, field) in [("reasoning.text", "text"), ("reasoning.summary", "summary")] {
+            let piece = |said: &str| part(serde_json::json!({"type": kind, field: said}));
+            let body = sent(&[piece(first), piece(rest), Value::from("[DONE]")]);
+            assert!(echoed_in_reply(&body, KEY), "{kind}");
+            let clean = sent(&[piece(first), piece("."), Value::from("[DONE]")]);
+            assert!(!echoed_in_reply(&clean, KEY), "{kind}");
+        }
+        let sealed = part(serde_json::json!({"type": "reasoning.encrypted", "data": key}));
+        assert!(echoed_in_reply(
+            &sent(&[sealed, Value::from("[DONE]")]),
+            KEY
+        ));
+    }
+
+    /// And one split across two parts, which no part says whole: read joined,
+    /// as a Messages reply's blocks are, streamed or not, whatever stands
+    /// between them.
+    #[test]
+    fn an_echo_split_across_separate_parts_of_thinking_is_found() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        for (kind, field) in [("reasoning.text", "text"), ("reasoning.summary", "summary")] {
+            let part = |said: &str, mark: &str| serde_json::json!({"type": kind, field: said, "signature": mark});
+            let sealed = serde_json::json!({"type": "reasoning.encrypted", "data": "AAAA"});
+            for at in 1..key.len() {
+                let (first, rest) = key.split_at(at);
+                for (rest, found) in [(rest, true), (".", false)] {
+                    let parts = serde_json::json!([part(first, "s1"), sealed, part(rest, "s2")]);
+                    let thinking = serde_json::json!({"reasoning_details": parts});
+                    let whole = serde_json::json!({"choices": [{"message": thinking}]});
+                    let stream = sent(&[
+                        serde_json::json!({"choices": [{"index": 0, "delta": thinking}]}),
+                        Value::from("[DONE]"),
+                    ]);
+                    for body in [whole.to_string().into_bytes(), stream] {
+                        assert_eq!(echoed_in_reply(&body, KEY), found, "{kind} at {at}");
+                    }
+                }
+            }
+        }
     }
 
     /// A string is read as JSON says it, every escape decoded: a letter
