@@ -158,6 +158,8 @@ export type MemorySave = {
     readonly message: string;
     /** Hatchling answered, that it couldn't: nothing is still on its way. */
     readonly answered?: true;
+    /** It answered, and the answer was too long to send: a confirmed save may have been made, whole or in part. */
+    readonly tooLong?: true;
 };
 /** What a save would do, in the page's words: "Keep 1, change 2, forget 1". */
 export function saveSaid(save: {

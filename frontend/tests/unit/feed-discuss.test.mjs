@@ -85,10 +85,11 @@ test('it goes in the owner’s own chat, under what they were writing, once', ()
     discussPost(writing.ctx, post);
     assert.equal(writing.ctx.ui.draft.split('A quiet week').length, 2);
 });
-test('more than one message holds is said, before it’s sent', () => {
-    const full = app({ draft: 'x'.repeat(16 * 1024 - 20) });
+test('more than one message holds is all in the box, where the chat says so (#1602)', () => {
+    const draft = 'x'.repeat(16 * 1024 - 20);
+    const full = app({ draft });
     discussPost(full.ctx, untitled('One goal open.'));
-    assert.deepEqual(full.did, [['toast', 'That’s more than one message can hold. Shorten it before you send it.', true]]);
+    assert.deepEqual([full.ctx.ui.draft, full.did], [`${draft}\n${postQuote(untitled('One goal open.'))}`, []], 'nothing is cut, and it isn’t said twice: live-pages.test.mjs has what the chat says');
 });
 const findAll = (node, wanted) => node.childNodes.flatMap(child => child instanceof FakeElement ? [...wanted(child) ? [child] : [], ...findAll(child, wanted)] : []);
 test('each live post’s Discuss is named for its post, and quotes it', () => {

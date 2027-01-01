@@ -12,21 +12,19 @@
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, FeedPost } from '../../protocol/models.js';
 import { isUntitled } from '../../session/feed.js';
+import { utf8Bytes } from '../../session/limits.js';
 import { revealedText } from '../approvals/fields.js';
-/** The most a chat message holds, in UTF-8 bytes: MAX_INGRESS_TEXT_BYTES in the broker's hatchling-channel. */
-const MOST_MESSAGE = 16 * 1024;
 /** The most of it a quote takes, in UTF-8 bytes, so there's room for the owner's words. */
 export const MOST_QUOTE = 4000;
 /** What ends a quote: the owner's words come after it. */
 const END = 'That’s the end of what Hatchling wrote.';
 /** The owner's own chat with Hatchling: the one the app may send in. */
 const MAIN = 'main';
-const bytes = (text: string): number => new TextEncoder().encode(text).length;
 /** As much of `text`'s start as takes `most` bytes, cut between characters. */
 function within(text: string, most: number): string {
     let [kept, left] = ['', most];
     for (const character of text) {
-        left -= bytes(character);
+        left -= utf8Bytes(character);
         if (left < 0)
             break;
         kept += character;
@@ -49,23 +47,21 @@ export function postQuote(post: Quoted): string {
         if (at === title.length && at > 0)
             quoted.push('');
         const whole = line === '' ? '>' : `> ${line}`;
-        if (bytes(whole) >= left) {
+        if (utf8Bytes(whole) >= left) {
             quoted.push(within(whole, left), '> […]');
             cut = true;
             break;
         }
         quoted.push(whole);
-        left -= bytes(whole) + 1;
+        left -= utf8Bytes(whole) + 1;
     }
     return `About this post on my Feed page, which Hatchling wrote${cut ? ' (only its start is here)' : ''}:\n\n${quoted.join('\n')}\n\n${END}\n\n`;
 }
-/** Puts `post` in the chat box of the owner's own chat, under what's already written there, and the keyboard after it. Quoted there already, it isn't again. */
-export function discussPost(ctx: Pick<AppContext, 'ui' | 'navigate' | 'prefillComposer' | 'toast'>, post: Quoted): void {
+/** Puts `post` in the chat box of the owner's own chat, under what's already written there, and the keyboard after it. Quoted there already, it isn't again. More than one message holds, the chat says so over the box, as of any other (`too-long.ts`). */
+export function discussPost(ctx: Pick<AppContext, 'ui' | 'navigate' | 'prefillComposer'>, post: Quoted): void {
     if (ctx.ui.chatId !== MAIN)
         ctx.navigate('chat', MAIN);
     const quote = postQuote(post);
     const draft = ctx.ui.draft;
     ctx.prefillComposer(draft.includes(quote.trimEnd()) ? '\n' : draft.trim() === '' ? quote : `\n${quote}`);
-    if (bytes(ctx.ui.draft.trim()) > MOST_MESSAGE)
-        ctx.toast('That’s more than one message can hold. Shorten it before you send it.', true);
 }

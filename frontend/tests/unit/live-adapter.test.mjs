@@ -3070,6 +3070,82 @@ test('sending: the typed send_message action under the UI\'s request id, with ho
     transport.deliver(SAMPLE_WELCOME);
     assert.equal(heard, 1, 'a stopped listener hears nothing more');
 });
+/** The transport over the host: it reads at most one frame, and closes on a longer one (websocket.rs, read_frame). */
+const hosted = () => {
+    const { transport, adapter } = connected();
+    const bytes = [];
+    transport.send = text => {
+        bytes.push(Buffer.byteLength(text));
+        transport.sent.push(JSON.parse(text));
+        if (bytes.at(-1) > 64 * 1024)
+            transport.drop('The connection to Hatchling ended.');
+    };
+    return { transport, adapter, bytes, state: () => adapter.chatSession.getSnapshot().connection.kind };
+};
+test('a message longer than one may be isn’t sent, and says by how much (#1602)', async () => {
+    const cases = [
+        ['x'.repeat(16 * 1024 + 1), '1 character'],
+        ['x'.repeat(16 * 1024 + 1240), '1,240 characters'],
+        // Three bytes each: 16,386 of them, in 5,462 characters.
+        ['語'.repeat(5462), '1 character'],
+        [`${'x'.repeat(16 * 1024 - 3)}🌱`, '1 character'],
+        // Over what the host reads at once, which would end the connection.
+        ['x'.repeat(70000), '53,616 characters'],
+    ];
+    for (const [index, [text, by]] of cases.entries()) {
+        const { transport, adapter, state } = hosted();
+        void adapter.chatSession.send({ id: `long-${index}`, command: { type: 'chat.send', chatId: 'main', text } }).then(outcome => { cases[index].push(outcome); });
+        await flush();
+        assert.deepEqual([sentActions(transport).length, state()], [0, 'ready'], by);
+        assert.deepEqual(cases[index][2], { state: 'rejected', detail: `This message is too long, by about ${by}, so it was not sent. Edit it to shorten it.` });
+    }
+    const { transport, adapter } = hosted();
+    void adapter.chatSession.send({ id: 'whole', command: { type: 'chat.send', chatId: 'main', text: `${'語'.repeat(5461)}x` } });
+    await flush();
+    assert.equal(transport.last().action.action, 'send_message', 'as long as one may be is sent');
+});
+test('nothing over one frame is sent: the connection stands, and it’s said that nothing was sent (#1602)', async () => {
+    const { transport, adapter, bytes, state } = hosted();
+    const create = detail => adapter.goals.create('Learn to sail', detail, 'personal');
+    void create('');
+    await flush();
+    // What a goal's frame has around its words: its request's id may be one longer by then.
+    const room = 64 * 1024 - bytes.at(-1) - 1;
+    const sent = bytes.length;
+    const said = [];
+    for (const detail of ['x'.repeat(room + 2), '"'.repeat(room / 2 + 2), 'é'.repeat(room / 2 + 2), '\u0001'.repeat(room / 6 + 2)])
+        void create(detail).then(({ ok, message }) => { said.push([ok, message]); });
+    await flush();
+    assert.deepEqual([bytes.length, state()], [sent, 'ready']);
+    assert.deepEqual(said, Array.from({ length: 4 }, () => [false, 'This is too long to send to Hatchling at once, so nothing was sent. Make it shorter and try again.']));
+    void create('x'.repeat(room - 8));
+    await flush();
+    assert.ok(bytes.at(-1) <= 64 * 1024 && bytes.at(-1) > 64 * 1024 - 12, String(bytes.at(-1)));
+    assert.equal(state(), 'ready');
+});
+test('a frame as long as the host reads is sent, and one byte more isn’t (#1602)', async () => {
+    const sent = [];
+    let handlers;
+    const client = new LiveClient({ connect: given => { handlers = given; }, send: text => { sent.push(text); }, close() { }, wait: () => () => undefined }, 'test-ui', () => undefined);
+    client.connect();
+    handlers.opened();
+    handlers.received(JSON.stringify(SAMPLE_WELCOME));
+    const save = text => ({ action: 'manage_memory', op: { op: 'save_document', text, version: 'v1', confirm: false } });
+    const around = Buffer.byteLength(encodeRequest({ type: 'action', request_id: 'r1', action: save('') }));
+    const asked = sent.length;
+    void client.request('r1', save('x'.repeat(64 * 1024 - around)));
+    assert.deepEqual([sent.length, Buffer.byteLength(sent.at(-1))], [asked + 1, 64 * 1024]);
+    const more = client.request('r2', save('x'.repeat(64 * 1024 - around + 1)));
+    assert.equal(sent.length, asked + 1);
+    assert.equal((await Promise.race([more, flush()]))?.kind, 'unsent');
+    // One that waits for a choice of a model is refused at once, and not once that's settled.
+    const settled = client.hold();
+    const held = client.request('r3', { action: 'send_message', chat_id: 'local', text: 'x'.repeat(64 * 1024) });
+    assert.equal((await Promise.race([held, flush()]))?.kind, 'unsent');
+    settled(true);
+    await flush();
+    assert.equal(sent.length, asked + 1);
+});
 test('Stop: the typed stop_run action on the local chat, with honest outcomes (WO-051)', async () => {
     const { transport, adapter } = connected();
     const stop = () => adapter.execute({ type: 'turn.interrupt' });
