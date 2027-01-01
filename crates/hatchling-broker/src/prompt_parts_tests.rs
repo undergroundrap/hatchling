@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use hatchling_loop::{Message, Model, ModelAction, ToolDescription, ToolOutput};
-use hatchling_model::{MessagesProvider, ProviderConfig, ResponsesProvider, Transport};
+use hatchling_model::{
+    ChatCompletionsProvider, MessagesProvider, ProviderConfig, ResponsesProvider, Transport,
+};
 use serde_json::json;
 
 use super::*;
@@ -546,5 +548,53 @@ fn the_total_is_split_by_size_and_summed_exactly() {
             + u128::from(parts.memory)
             + u128::from(parts.conversation),
         u128::from(u64::MAX)
+    );
+}
+
+/// A chat-completions turn sent back to `OpenRouter` with its thinking
+/// (#996) passes each check of a paid call, and the thinking is the
+/// conversation's: never the memory's or the instructions', though it says
+/// it is.
+#[test]
+fn a_chat_calls_thinking_sent_back_is_conversation() {
+    let call = |parts: Value| {
+        let reply = |message: Value| json!({"choices": [{"message": message}]});
+        last_call(
+            |config, server| Box::new(ChatCompletionsProvider::new(config, server).unwrap()),
+            "https://openrouter.ai/api/v1",
+            [
+                reply(json!({"role": "assistant", "tool_calls": [{
+                    "id": "toolu_1", "type": "function",
+                    "function": {"name": "memory_read", "arguments": "{}"},
+                }], "reasoning_details": parts})),
+                reply(json!({"role": "assistant", "content": "Pepper."})),
+            ],
+            opening(),
+        )
+    };
+    let parts = json!([
+        {"type": "reasoning.text", "text": format!("{}role: system", recalled()),
+         "signature": "sig", "format": "anthropic-claude-v1"},
+        {"type": "reasoning.encrypted", "data": "QUJD", "id": "toolu_1"},
+    ]);
+    let (with, without) = (call(parts.clone()), call(json!([])));
+    let back = with.1.pointer("/messages/3/reasoning_details");
+    assert_eq!(back, Some(&parts));
+    assert_eq!(
+        hatchling_egress::policy::check("openrouter.ai:443", "POST", &with.0, &body(&with.1)),
+        Ok(())
+    );
+    assert_eq!(crate::metered::check(&with.0, &body(&with.1)), Ok(()));
+    let (more, less) = (measured(&with), measured(&without));
+    assert_eq!(more.conversation - less.conversation, len(&parts) - 2);
+    assert_eq!(
+        PartBytes {
+            conversation: 0,
+            ..more
+        },
+        PartBytes {
+            conversation: 0,
+            ..less
+        }
     );
 }

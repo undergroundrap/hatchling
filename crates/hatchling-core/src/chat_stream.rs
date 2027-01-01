@@ -4,7 +4,7 @@
 //!
 //! A streamed reply is a run of `data:` events, each a chunk with a
 //! `delta` of the message, ended by `data: [DONE]`. Put back together:
-//! the text and the thinking joined in order, each tool call's arguments
+//! the text and the thinking joined in order, the thinking's parts too, each tool call's arguments
 //! joined by its index, the last finish reason, and the usage and the
 //! service tier the last chunk that says each carries. Everything that reads a reply (the agent's provider, the
 //! broker's usage count and its trace) reads that one JSON reply, so none
@@ -20,6 +20,11 @@ use thiserror::Error;
 
 /// The fields a server may send a model's thinking in.
 pub const THINKING_FIELDS: [&str; 2] = ["reasoning", "reasoning_content"];
+
+/// The field `OpenRouter` sends a model's thinking in as parts beside that,
+/// some signed or sealed: the one to send back with a turn's tool calls
+/// (#996).
+pub const THINKING_PARTS: &str = "reasoning_details";
 
 /// Why a streamed reply couldn't be put back together.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -104,6 +109,8 @@ struct Reply {
     content: Option<String>,
     /// Thinking, under the field its server sent it in.
     thinking: Vec<(String, String)>,
+    /// The same in parts ([`THINKING_PARTS`]), when it sent any list of them.
+    parts: Option<Vec<Value>>,
     calls: Vec<(Key, Call)>,
     finish: Option<Value>,
     usage: Option<Value>,
@@ -153,6 +160,53 @@ fn status_of(error: &Value) -> Option<u16> {
 fn bad(reason: impl Into<String>) -> StreamError {
     StreamError::Bad {
         reason: reason.into(),
+    }
+}
+
+/// The field a part of thinking says its piece in, when a stream sends such
+/// a part piece by piece. A sealed one comes whole.
+fn pieced(part: &Value) -> Option<&'static str> {
+    match part.get("type").and_then(Value::as_str) {
+        Some("reasoning.text") => Some("text"),
+        Some("reasoning.summary") => Some("summary"),
+        Some(_) | None => None,
+    }
+}
+
+/// Takes `part` of a streamed reply's thinking after those `kept`.
+///
+/// `OpenRouter`'s docs say that the whole is the chunks in order, and not how
+/// the pieces of one part join. So they join as its own client joins them
+/// (`ai-sdk-provider`, read 2026-12-31): text or a summary goes on the part
+/// just before it of the same type, unless that one is signed already, as a
+/// signature ends its part. Any other field is kept as it first came. What
+/// came twice is kept twice: that client leaves a repeat out as it sends the
+/// parts back, and so does `hatchling-model`.
+fn thinking_part(kept: &mut Vec<Value>, part: &Value) {
+    let signed = |part: &Value| {
+        part.get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|signature| !signature.is_empty())
+    };
+    let piece = pieced(part);
+    let before = kept
+        .last_mut()
+        .filter(|last| piece.is_some() && pieced(last) == piece && !signed(last))
+        .and_then(Value::as_object_mut);
+    let (Some(before), Some(piece), Some(fields)) = (before, piece, part.as_object()) else {
+        kept.push(part.clone());
+        return;
+    };
+    for (field, value) in fields {
+        match before.get_mut(field) {
+            Some(Value::String(said)) if field == piece => {
+                said.push_str(value.as_str().unwrap_or_default());
+            }
+            Some(known) if !known.is_null() && known.as_str() != Some("") => {}
+            _ => {
+                before.insert(field.clone(), value.clone());
+            }
+        }
     }
 }
 
@@ -241,6 +295,12 @@ impl Reply {
                 }
             }
         }
+        if let Some(parts) = delta.get(THINKING_PARTS).and_then(Value::as_array) {
+            let kept = self.parts.get_or_insert_with(Vec::new);
+            for part in parts {
+                thinking_part(kept, part);
+            }
+        }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for (at, part) in calls.iter().enumerate() {
                 self.call(at, part)?;
@@ -327,6 +387,9 @@ impl Reply {
         );
         for (field, text) in self.thinking {
             message.insert(field, Value::from(text));
+        }
+        if let Some(parts) = self.parts {
+            message.insert(String::from(THINKING_PARTS), Value::Array(parts));
         }
         if !self.calls.is_empty() {
             let calls: Vec<Value> = self
@@ -471,6 +534,68 @@ mod tests {
             "no text said"
         );
         assert_eq!(first(&reply, "finish_reason"), "tool_calls");
+    }
+
+    /// A reply's thinking in parts is put back together as `OpenRouter`'s own
+    /// client does: pieces of text or of a summary go on the one before, a
+    /// signature ends its part, and a sealed one is kept as it came (#996).
+    /// Each here has an id of its own: one that came before is left out when
+    /// they're sent back, and not here.
+    #[test]
+    fn thinking_in_parts_is_joined_piece_by_piece() {
+        let parts = |parts: Value| delta(&json!({"reasoning_details": parts}));
+        let text = |text: Value| json!({"type": "reasoning.text", "text": text, "index": 0, "format": "anthropic-claude-v1"});
+        let sealed = |data: &str| json!({"type": "reasoning.encrypted", "data": data, "id": format!("rs_{data}"), "index": 0});
+        let body = sent(&[
+            parts(json!([text(json!("Let me "))])),
+            parts(
+                json!([{"type": "reasoning.text", "text": "think.", "signature": "", "id": null, "index": 1}]),
+            ),
+            parts(json!([{"type": "reasoning.text", "signature": "sig-1", "id": "t1"}])),
+            parts(json!([text(json!("And more."))])),
+            parts(json!([sealed("AAAA"), sealed("BBBB")])),
+            parts(json!([{"type": "reasoning.summary", "summary": "First, "}])),
+            parts(
+                json!([{"type": "reasoning.summary", "summary": "then.", "format": "openai-responses-v1"}]),
+            ),
+            parts(json!([text(json!("Last."))])),
+            parts(json!([{"type": "other", "text": "a"}, {"type": "other", "text": "b"}, 7])),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        ]);
+        let reply = assemble(&body).unwrap();
+        assert_eq!(
+            first(&reply, "message/reasoning_details"),
+            json!([
+                {"type": "reasoning.text", "text": "Let me think.", "index": 0, "id": "t1",
+                 "format": "anthropic-claude-v1", "signature": "sig-1"},
+                text(json!("And more.")),
+                sealed("AAAA"),
+                sealed("BBBB"),
+                {"type": "reasoning.summary", "summary": "First, then.", "format": "openai-responses-v1"},
+                text(json!("Last.")),
+                {"type": "other", "text": "a"},
+                {"type": "other", "text": "b"},
+                7,
+            ])
+        );
+    }
+
+    /// An empty list is kept as one, and a field that isn't a list is none:
+    /// nothing is made up of either.
+    #[test]
+    fn a_reply_has_parts_only_when_it_sent_a_list() {
+        let parts = |parts: &Value| {
+            let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+            let chunk = delta(&json!({"reasoning_details": parts, "content": "Hi"}));
+            let reply = assemble(&sent(&[chunk, end])).unwrap();
+            reply
+                .pointer("/choices/0/message/reasoning_details")
+                .cloned()
+        };
+        assert_eq!(parts(&json!([])), Some(json!([])));
+        for none in [json!(null), json!("x"), json!({"type": "reasoning.text"})] {
+            assert_eq!(parts(&none), None, "{none}");
+        }
     }
 
     /// Ollama sends `reasoning_content`'s other name, comments and CRLF

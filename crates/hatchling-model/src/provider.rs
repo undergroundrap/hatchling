@@ -19,7 +19,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hatchling_core::ModelReasoning;
+use hatchling_core::{CachedShare, InputTokens, ModelReasoning};
 use hatchling_loop::tool::{ToolCall, ToolDescription};
 use hatchling_loop::{
     BYTES_PER_TOKEN, Error as LoopError, Message, Model, ModelAction, ToolResultView,
@@ -32,6 +32,10 @@ use crate::error::Error;
 use crate::redact::Redactor;
 use crate::transport::{Transport, TransportError};
 
+#[path = "thinking_back.rs"]
+mod thinking_back;
+use thinking_back::ThinkingBack;
+
 /// Thinking is as the operator set it.
 const AS_SET: u8 = 0;
 /// A reply was all thinking, and thinking is off for every request after
@@ -42,7 +46,7 @@ const TURNED_OFF: u8 = 1;
 const LEFT_ON: u8 = 2;
 
 // Where an endpoint may put a model's thinking, beside its answer.
-pub(crate) use hatchling_core::chat_stream::THINKING_FIELDS;
+pub(crate) use hatchling_core::chat_stream::{THINKING_FIELDS, THINKING_PARTS};
 
 /// The host `OpenRouter` answers on, as an endpoint's destination names it.
 const OPENROUTER: &str = "openrouter.ai:443";
@@ -268,21 +272,92 @@ pub const fn refused_as_written(status: u16) -> bool {
 }
 
 /// What the model's server said the last request it answered came to:
-/// its prompt in tokens, as the server counted them, and in bytes as
-/// sent.
+/// its prompt in tokens, as the server counted them, and its size as sent.
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     prompt_tokens: u64,
-    bytes: u64,
+    size: Size,
 }
 
-/// The prompt tokens a reply reports, when it reports any.
-fn prompt_tokens(reply: &[u8]) -> Option<u64> {
+/// A request's size in bytes.
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    /// As it's sent.
+    bytes: usize,
+    /// Without the run's own thinking ([`ThinkingBack`]): what it would be
+    /// had none been kept.
+    plain: usize,
+}
+
+impl Size {
+    /// Of the same request without the thinking.
+    const fn without(self) -> Self {
+        Self {
+            bytes: self.plain,
+            plain: self.plain,
+        }
+    }
+
+    /// The thinking in it, in tokens.
+    fn thinking(self) -> u64 {
+        in_tokens(self.bytes.saturating_sub(self.plain))
+    }
+}
+
+/// `bytes` in tokens, one for each [`BYTES_PER_TOKEN`].
+fn in_tokens(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX) / BYTES_PER_TOKEN
+}
+
+/// What a reply says its request used.
+fn usage(reply: &[u8]) -> Option<Value> {
     serde_json::from_slice::<Value>(reply)
         .ok()?
-        .get("usage")?
-        .get("prompt_tokens")?
-        .as_u64()
+        .get_mut("usage")
+        .map(Value::take)
+}
+
+/// The prompt tokens a reply's `usage` reports, when it reports any.
+fn prompt_tokens(usage: &Value) -> Option<u64> {
+    usage.get("prompt_tokens")?.as_u64()
+}
+
+/// Adds what a reply's `usage` says it read to what the run `spent` of its
+/// budget, a cached token at `share` of one: counted as the broker counts it
+/// ([`InputTokens::read`]), whatever API the reply came by.
+pub(crate) fn spend(spent: &AtomicU64, share: CachedShare, usage: Option<&Value>) {
+    let counted = usage
+        .and_then(InputTokens::read)
+        .map_or(0, |read| share.counts(read));
+    // One request is answered at a time: a load and a store don't race.
+    spent.store(
+        spent.load(Ordering::Relaxed).saturating_add(counted),
+        Ordering::Relaxed,
+    );
+}
+
+/// The replies `hatchling_core::input_tokens` is held to that are `api`'s, as
+/// what each is, its cached share, its usage, and what it counts (#1583). The
+/// broker's count is held to the same.
+#[cfg(test)]
+pub(crate) fn counted_cases(api: &str) -> Vec<(String, CachedShare, Value, u64)> {
+    const CASES: &str = include_str!("../../hatchling-core/src/input_tokens_cases.json");
+    let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
+    let cases: Vec<_> = cases
+        .iter()
+        .filter(|case| case.get("api").and_then(Value::as_str) == Some(api))
+        .map(|case| {
+            let number = |key: &str| case.get(key).and_then(Value::as_u64).unwrap();
+            (
+                case.to_string(),
+                number("share").try_into().unwrap(),
+                case.get("usage").unwrap().clone(),
+                number("counts"),
+            )
+        })
+        .collect();
+    assert!(cases.len() >= 3, "{api}");
+    cases
 }
 
 /// Refuses a declared context window below [`MIN_CONTEXT_WINDOW`]; an
@@ -360,8 +435,10 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// The run's token budget, in input tokens summed over its calls,
     /// when it has one (WO-051).
     budget: Option<u64>,
+    /// What a token read from the cache counts toward it (#1583).
+    share: CachedShare,
     /// The input tokens its server reported, summed over every request it
-    /// answered.
+    /// answered as they count toward the budget.
     spent: AtomicU64,
     /// Whether requests carry `max_tokens` ([`answer_tokens`]): only to a
     /// local endpoint, and until it refuses the capability probe with it
@@ -380,6 +457,9 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// What its calls to `OpenRouter` name themselves as one session by
     /// ([`Self::sticky`]).
     session: String,
+    /// The run's own thinking, to send back to `OpenRouter` with the tool
+    /// calls it came with ([`Self::sends_thinking_back`]).
+    thinking: ThinkingBack,
 }
 
 impl<T: Transport> ChatCompletionsProvider<T> {
@@ -410,10 +490,12 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             window: config.context_window,
             seen: Mutex::new(None),
             budget: None,
+            share: CachedShare::FULL,
             spent: AtomicU64::new(0),
             bounded: AtomicBool::new(local),
             streams: AtomicBool::new(true),
             session: session_id(),
+            thinking: ThinkingBack::new(config.context_window),
         })
     }
 
@@ -425,7 +507,16 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         self
     }
 
-    /// The input tokens its server has reported, summed.
+    /// Counts a token its server read from the cache as `share` of one toward
+    /// that budget (#1583), as the broker counts it.
+    #[must_use]
+    pub const fn with_cached_share(mut self, share: CachedShare) -> Self {
+        self.share = share;
+        self
+    }
+
+    /// The input tokens its server has reported, summed as they count toward
+    /// the budget.
     fn spent(&self) -> u64 {
         self.spent.load(Ordering::Relaxed)
     }
@@ -436,17 +527,46 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A request of `bytes`, in tokens: what the server counted for the
+    /// A request of `size`, in tokens: what the server counted for the
     /// last one, and a token for each [`BYTES_PER_TOKEN`] bytes added
     /// since; or, before the server has said, a token for each
     /// [`BYTES_PER_TOKEN`] bytes of the whole.
-    fn tokens_in(&self, bytes: usize) -> u64 {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        let per = BYTES_PER_TOKEN;
-        (*self.seen()).map_or(bytes / per, |seen| {
-            seen.prompt_tokens
-                .saturating_add(bytes.saturating_sub(seen.bytes) / per)
-        })
+    ///
+    /// What was added is counted without the thinking too, and the more of
+    /// the two holds: thinking that was let go since hides nothing new. It
+    /// stays in the server's own count until the next one, as nobody says
+    /// what part of that it was.
+    fn tokens_in(&self, size: Size) -> u64 {
+        (*self.seen()).map_or_else(
+            || in_tokens(size.bytes),
+            |seen| {
+                let added = size.bytes.saturating_sub(seen.size.bytes);
+                let plain = size.plain.saturating_sub(seen.size.plain);
+                seen.prompt_tokens
+                    .saturating_add(in_tokens(added.max(plain)))
+            },
+        )
+    }
+
+    /// The size of `body`, which goes as `bytes`.
+    fn size_of(&self, body: &Value, bytes: usize) -> Size {
+        let plain = if holds_thinking(body) {
+            let mut body = body.clone();
+            unthought(&mut body);
+            self.wire(&body).map_or(bytes, |wire| wire.len())
+        } else {
+            bytes
+        };
+        Size { bytes, plain }
+    }
+
+    /// The size of the request these make, redacted as it would be sent;
+    /// `None` for one this can't build.
+    fn measured(&self, messages: &[Message], tools: &[ToolDescription]) -> Option<Size> {
+        let mut body = self.request_body(messages, tools).ok()?;
+        self.redactor.redact_value(&mut body);
+        let wire = self.wire(&body).ok()?;
+        Some(self.size_of(&body, wire.len()))
     }
 
     /// Whether its requests carry `max_tokens`, as a probe that passed
@@ -677,6 +797,23 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                     self.fallback.store(LEFT_ON, Ordering::Relaxed);
                     return Err(Error::ThoughtOnly);
                 }
+                // It refused a request with the run's own thinking in it,
+                // at once or mid-stream: asked again without, as a run
+                // that kept none asks, and none goes back in this run
+                // again (#996). Another host may not open what the first
+                // one sealed. This comes before the stream is given up, so
+                // what's refused next is what would have been without.
+                Err(
+                    Error::Transport(TransportError::HttpStatus(status))
+                    | Error::FailedMidStream {
+                        status: Some(status),
+                        ..
+                    },
+                ) if refused_as_written(status) && holds_thinking(&body) => {
+                    self.thinking.refuse();
+                    unthought(&mut body);
+                    continue;
+                }
                 // It won't take a request that asks for a stream: asked
                 // again without, once. Only if that is answered was it the
                 // stream it refused, and no request of this provider's
@@ -726,13 +863,29 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 // with thinking off, and every request after is too.
                 Err(Error::ThoughtOnly) if tries < ATTEMPTS && self.may_turn_thinking_off() => {
                     self.fallback.store(TURNED_OFF, Ordering::Relaxed);
+                    unthought(&mut body);
                     turned_off = true;
                     tries += 1;
                 }
                 Err(Error::EmptyReply | Error::ThoughtOnly) if tries < ATTEMPTS => tries += 1,
+                Ok(ModelAction::ToolCalls(calls)) => {
+                    if self.sends_thinking_back() {
+                        self.thinking
+                            .keep(&reply, &calls, messages, tools, &self.redactor);
+                    }
+                    return Ok(ModelAction::ToolCalls(calls));
+                }
                 parsed => return parsed,
             }
         }
+    }
+
+    /// Whether a tool-call turn goes back with the thinking it came with
+    /// (#996): to `OpenRouter` alone, whose docs ask for it, not with
+    /// thinking off, and not once it was refused. Another server isn't known
+    /// to take the field.
+    fn sends_thinking_back(&self) -> bool {
+        self.on_openrouter() && !self.thinking_is_off() && !self.thinking.refused()
     }
 
     /// Whether thinking is on by the endpoint's own choice and nothing
@@ -787,16 +940,13 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 }
             })
         })?;
-        if let Some(prompt_tokens) = prompt_tokens(&reply) {
-            // One request is answered at a time: a load and a store don't
-            // race.
-            self.spent.store(
-                self.spent().saturating_add(prompt_tokens),
-                Ordering::Relaxed,
-            );
+        let usage = usage(&reply);
+        spend(&self.spent, self.share, usage.as_ref());
+        if let Some(prompt_tokens) = usage.as_ref().and_then(prompt_tokens) {
+            let size = self.size_of(body, body_bytes.len());
             *self.seen() = Some(Seen {
                 prompt_tokens,
-                bytes: u64::try_from(body_bytes.len()).unwrap_or(u64::MAX),
+                size,
             });
         }
         Ok(reply)
@@ -845,6 +995,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         let mut sent = Self::request_messages(messages)?;
         if self.marks_cache() {
             mark_prompt(&mut sent, messages);
+        }
+        if self.sends_thinking_back() {
+            self.thinking
+                .put_in(&mut sent, messages, tools, &self.redactor);
         }
         fields.insert(String::from("messages"), Value::Array(sent));
         if !tools.is_empty() {
@@ -1086,6 +1240,40 @@ fn unstreamed(body: &mut Value) {
     }
 }
 
+/// Whether a turn in `body` has its thinking.
+fn holds_thinking(body: &Value) -> bool {
+    let messages = body.get("messages").and_then(Value::as_array);
+    messages
+        .into_iter()
+        .flatten()
+        .any(|message| message.get(THINKING_PARTS).is_some())
+}
+
+/// `body` as a run that kept no thinking asks it: none in its turns, and
+/// their calls by the ids this provider writes ([`tool_call_id`]).
+fn unthought(body: &mut Value) {
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    let (mut next, mut results) = (0_usize, 0);
+    for message in messages.into_iter().flatten() {
+        let Some(fields) = message.as_object_mut() else {
+            continue;
+        };
+        fields.remove(THINKING_PARTS);
+        if let Some(calls) = fields.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (index, call) in calls.iter_mut().enumerate() {
+                if let Some(id) = call.get_mut("id") {
+                    *id = Value::from(tool_call_id(next, index));
+                }
+            }
+            next += 1;
+            results = 0;
+        } else if let Some(id) = fields.get_mut("tool_call_id") {
+            *id = Value::from(tool_call_id(next.saturating_sub(1), results));
+            results += 1;
+        }
+    }
+}
+
 /// A call's `arguments` as they're sent back: none for a call whose weren't
 /// an object, which ran nothing. Servers read them as an object's JSON, and
 /// may refuse the conversation otherwise (#1062).
@@ -1162,16 +1350,26 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
     /// Whether the request fits ([`fits_in`]), measured as it would be
     /// sent, redacted. One this can't build does: `next_action` then does
     /// what it would.
+    ///
+    /// The run's own thinking never takes the room a run needs (#996): what
+    /// counts is whether the request fits without it. It goes along only
+    /// while there's room for it twice. Short of that it's let go here, a
+    /// step before it would matter: the server's count has it until it has
+    /// counted a request without.
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
-        let Ok(mut body) = self.request_body(messages, tools) else {
-            return true;
-        };
-        self.redactor.redact_value(&mut body);
-        let Ok(wire) = self.wire(&body) else {
+        let Some(size) = self.measured(messages, tools) else {
             return true;
         };
         // A run's last request drops the tools, so it's smaller anyway.
-        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, false)
+        let fits = |size: Size, more: u64| {
+            let tokens = self.tokens_in(size).saturating_add(more);
+            fits_in(size.bytes, tokens, self.window, false)
+        };
+        let alone = fits(size.without(), 0);
+        if alone && !fits(size, size.thinking()) {
+            self.thinking.let_go();
+        }
+        alone
     }
 
     /// Whether the request, measured as [`fits`](Self::fits) measures
@@ -1181,14 +1379,8 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
         let Some(budget) = self.budget else {
             return true;
         };
-        let Ok(mut body) = self.request_body(messages, tools) else {
-            return true;
-        };
-        self.redactor.redact_value(&mut body);
-        let Ok(wire) = self.wire(&body) else {
-            return true;
-        };
-        self.spent().saturating_add(self.tokens_in(wire.len())) <= budget
+        self.measured(messages, tools)
+            .is_none_or(|size| self.spent().saturating_add(self.tokens_in(size)) <= budget)
     }
 
     fn next_action(
@@ -3496,12 +3688,13 @@ B."}),
 
     #[test]
     fn a_reply_says_its_prompt_tokens_when_it_has_them() {
+        let reported = |reply: &[u8]| usage(reply).as_ref().and_then(prompt_tokens);
         assert_eq!(
-            prompt_tokens(br#"{"usage": {"prompt_tokens": 512, "completion_tokens": 9}}"#),
+            reported(br#"{"usage": {"prompt_tokens": 512, "completion_tokens": 9}}"#),
             Some(512)
         );
         for silent in [&br#"{"choices": []}"#[..], br#"{"usage": {}}"#, b"not json"] {
-            assert_eq!(prompt_tokens(silent), None);
+            assert_eq!(reported(silent), None);
         }
     }
 
@@ -3626,6 +3819,46 @@ B."}),
             provider.next_action(&asking(100), &no_tools()).unwrap();
         }
         assert_eq!(provider.spent(), 2700);
+    }
+
+    /// Each reply counts toward the budget as the broker counts it (#1583),
+    /// sent whole or as a stream, and the next request is measured by all the
+    /// last one read.
+    #[test]
+    fn a_cached_token_counts_as_the_broker_counts_it() {
+        for (case, share, usage, counts) in counted_cases("chat-completions") {
+            let whole = json!({"choices": [{"message": {"role": "assistant", "content": "a"}}], "usage": usage});
+            let stream = streamed(&[
+                json!({"choices": [{"delta": {"content": "a"}, "finish_reason": "stop"}]}),
+                json!({"choices": [], "usage": usage}),
+            ]);
+            for reply in [whole.to_string(), stream] {
+                let provider = windowed(65_536, Canned::ok(&reply)).with_cached_share(share);
+                provider.next_action(&asking(100), &no_tools()).unwrap();
+                assert_eq!(provider.spent(), counts, "{case}");
+                let seen = (*provider.seen()).map(|seen| seen.prompt_tokens);
+                assert_eq!(seen, prompt_tokens(&usage), "{case}");
+            }
+        }
+    }
+
+    /// A run reading mostly from the cache goes on past its budget in tokens
+    /// sent, and the next request is still measured in full.
+    #[test]
+    fn a_mostly_cached_run_goes_on_past_its_budget_in_tokens() {
+        let reply = json!({"choices": [{"message": {"role": "assistant", "content": "a"}}],
+            "usage": {"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 900}}})
+        .to_string();
+        let asked = |budget: u64| {
+            let provider = windowed(65_536, Canned::ok(&reply))
+                .with_token_budget(budget)
+                .with_cached_share(10.try_into().unwrap());
+            provider.next_action(&asking(100), &no_tools()).unwrap();
+            provider.affords(&asking(100), &no_tools())
+        };
+        // 190 spent of it, and 1,000 for the next.
+        assert!(asked(1_190));
+        assert!(!asked(1_189));
     }
 
     /// `events` as a server streams them, ended by `[DONE]`.

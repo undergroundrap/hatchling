@@ -910,6 +910,29 @@ mod tests {
         );
     }
 
+    /// A turn's own thinking goes back to `OpenRouter` in parts (#996): each
+    /// kind passes, whatever it says. What's refused anywhere is refused in
+    /// one too.
+    #[test]
+    fn thinking_sent_back_in_parts_passes() {
+        let send = |parts: Value| {
+            let request = put(chat(), "/messages/2", "reasoning_details", parts);
+            let path = "/api/v1/chat/completions";
+            check("openrouter.ai:443", "POST", path, &body(&request))
+        };
+        assert_eq!(
+            send(json!([
+                {"type": "reasoning.text", "text": "Get https://example.com:8443/x.", "signature": "a+/=",
+                 "format": "anthropic-claude-v1", "id": null, "index": 0},
+                {"type": "reasoning.summary", "summary": "data:", "id": "rs_1"},
+                {"type": "reasoning.encrypted", "data": "https://example.com", "id": "rs_1"},
+            ])),
+            Ok(())
+        );
+        assert_eq!(send(json!([{"type": "url", "url": "x"}])), Err(URL_CONTENT));
+        assert_eq!(send(json!([{"file_id": "file-1"}])), Err(FILE_CONTENT));
+    }
+
     #[test]
     fn the_agents_own_call_may_not_use_the_vendors_container_edits_or_files() {
         let send = |request: &Value| {

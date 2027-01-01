@@ -29,9 +29,13 @@
 //!   provider's dearest listed price, `OpenAI`'s at 6x that, and marked
 //!   so. Anthropic's Priority Tier draws on a capacity commitment and
 //!   publishes no price of its own.
+//! - **A chat run's token budget** counts a token read from the cache at its
+//!   price's share of the input price here ([`cached_share`], #1583).
 //! - **Embeddings** are priced at their input price; they write nothing.
 //! - **Any other server** is priced at nothing: a local model, or one the
 //!   table can't know. Its tokens are still counted.
+
+use hatchling_core::CachedShare;
 
 /// When the prices below were read, `YYYY-MM-DD`.
 pub const PRICES_OF: &str = "2026-12-04";
@@ -606,6 +610,28 @@ pub fn at_tier(provider: Provider, model: &str, tier: &str, used: &Used) -> Cost
     }
 }
 
+/// What a token read from the cache costs on `provider`'s `model`, as a share
+/// of what one read anew does: what it counts toward a chat run's token budget
+/// (#1583).
+///
+/// The model is read as [`routed`] reads `OpenRouter`'s. In full for one the
+/// table doesn't list, and for one that has no price for a cached token, whose
+/// row has its input price there.
+#[must_use]
+pub fn cached_share(provider: Provider, model: &str) -> CachedShare {
+    row_of(provider, model).map_or(CachedShare::FULL, share_in)
+}
+
+/// [`cached_share`], of `row`: the larger of its two when a long prompt has
+/// prices of its own.
+fn share_in(row: &Row) -> CachedShare {
+    let share = |rates: &Rates| CachedShare::of_prices(rates.cache_read, rates.input);
+    let short = share(&row.rates);
+    row.long
+        .as_ref()
+        .map_or(short, |(_, long)| short.max(share(long)))
+}
+
 /// The most a listed model writes in one answer, in tokens (WO-066).
 ///
 /// Each model the table lists that writes says 128K on its provider's
@@ -622,15 +648,20 @@ pub const LISTED_MOST: u64 = 131_072;
 /// for any other.
 #[must_use]
 pub fn most_written(provider: Provider, model: &str) -> Option<u64> {
-    let row = match (provider, model.split_once('/')) {
+    row_of(provider, model).map(|_| LISTED_MOST)
+}
+
+/// The row that prices `provider`'s `model`, `OpenRouter`'s `openai/` and
+/// `anthropic/` ids read as [`routed`] reads them.
+fn row_of(provider: Provider, model: &str) -> Option<&'static Row> {
+    match (provider, model.split_once('/')) {
         (Provider::OpenRouter, Some(("openai", id))) => listed(Provider::OpenAi, id),
         (Provider::OpenRouter, Some(("anthropic", id))) => {
             listed(Provider::Anthropic, &id.replace('.', "-"))
         }
         (Provider::OpenRouter, _) => None,
         _ => listed(provider, model),
-    };
-    row.map(|_| LISTED_MOST)
+    }
 }
 
 /// Whether `provider`'s `model` costs nothing: `OpenRouter`'s `:free`, and

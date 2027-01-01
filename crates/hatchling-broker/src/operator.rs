@@ -696,6 +696,7 @@ mod tests {
             max_steps: None,
             deadline: None,
             token_budget: None,
+            cached_share: hatchling_core::CachedShare::FULL,
             subagent: false,
             chat: false,
             chat_memory: None,

@@ -184,7 +184,8 @@ fn what_a_night_keeps_of_a_call_says_so() {
         [true, true, false]
     );
     let told = Owner::told(&bus);
-    let says = "(you said so in a call on 18 December)";
+    // No further: a day of another year is told with its year.
+    let says = "(you said so in a call on 18 December";
     assert!(told.iter().any(|(_, notice)| notice.text.contains(says)));
 }
 
@@ -448,8 +449,9 @@ fn a_newer_wish_takes_the_place_of_the_one_the_run_names() {
     let told = Owner::told(&bus);
     let (_, notice) = told.last().unwrap();
     assert_eq!((told.len(), notice.brings_back.as_ref()), (2, Some(&older)));
+    // No further: a day of another year is told with its year.
     let taken =
-        "It takes the place of \u{201c}Answer in German.\u{201d}, which you said on 18 December.";
+        "It takes the place of \u{201c}Answer in German.\u{201d}, which you said on 18 December";
     assert!(notice.text.contains(taken));
     let restore = hatchling_core::ui::KeptOp::Restore { id: older };
     let done = crate::memory_keep::handle_kept_op(&owner.config, &restore);

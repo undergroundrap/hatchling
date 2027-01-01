@@ -23,11 +23,11 @@ use std::sync::Arc;
 
 use hatchling_core::subagent::{MAX_REFUSAL_BYTES, MAX_REFUSALS};
 use hatchling_core::{
-    ActivityEvent, ArtifactResult, BrowserResult, ChannelOp, ChannelResult, EgressOp, EgressResult,
-    GoalsResult, HookResult, MemoryOp, MemoryResult, QueryOp, QueryResult, RoomResult, ScheduleOp,
-    ScheduleResult, SessionRequest, SessionResponse, SkillOp, SkillResult, SpaceResult,
-    SubagentEvent, SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, WebOp,
-    WebResult,
+    ActivityEvent, ArtifactResult, BrowserResult, CachedShare, ChannelOp, ChannelResult, EgressOp,
+    EgressResult, GoalsResult, HookResult, InputTokens, MemoryOp, MemoryResult, QueryOp,
+    QueryResult, RoomResult, ScheduleOp, ScheduleResult, SessionRequest, SessionResponse, SkillOp,
+    SkillResult, SpaceResult, SubagentEvent, SubagentResult, SuggestResult, ToolRefusal, ToolTally,
+    ToolUse, WebOp, WebResult,
 };
 
 /// How one use of a tool ended.
@@ -109,8 +109,13 @@ pub struct Trail {
     output_tokens: u64,
     /// The input tokens of every model call answered, summed.
     input_tokens: u64,
+    /// The same, as they count toward the run's budget: one read from the
+    /// cache at `cached_share` (#1583).
+    spent: u64,
     /// The run's token budget, when the session is a run's (WO-051).
     budget: Option<u64>,
+    /// What a token its model reads from the cache counts toward it.
+    cached_share: CachedShare,
     /// The owner's app, told each step a chat run starts.
     app: Option<Arc<crate::app_stream::AppStream>>,
     /// The step last told.
@@ -178,7 +183,9 @@ impl Trail {
             estimated: std::cell::Cell::new(false),
             rate: std::cell::Cell::new(crate::event_tokens::Rate::ONE_EACH),
             input_tokens: 0,
+            spent: 0,
             budget: None,
+            cached_share: CachedShare::FULL,
             trace: None,
             app: None,
             step: None,
@@ -578,11 +585,20 @@ impl Trail {
         self
     }
 
+    /// Counts a token the run's own model reads from its provider's cache as
+    /// `share` of one toward that budget (#1583): what the broker took from
+    /// its own price list as it launched the run.
+    #[must_use]
+    pub const fn with_cached_share(mut self, share: CachedShare) -> Self {
+        self.cached_share = share;
+        self
+    }
+
     /// Whether the session's model calls have reached its budget: the
     /// next is refused. The call that crossed it finished, as the call
     /// that crosses an owner's limit does. A refusal is counted.
     pub fn over_budget(&mut self) -> Option<u64> {
-        let budget = self.budget.filter(|budget| self.input_tokens >= *budget)?;
+        let budget = self.budget.filter(|budget| self.spent >= *budget)?;
         self.model_calls_refused = self.model_calls_refused.saturating_add(1);
         Some(budget)
     }
@@ -644,6 +660,8 @@ impl Trail {
         {
             self.model_calls = self.model_calls.saturating_add(1);
             self.input_tokens = self.input_tokens.saturating_add(input);
+            // Nobody says what of it came from the cache: in full.
+            self.spent = self.spent.saturating_add(input);
             self.output_tokens = self.output_tokens.saturating_add(output);
         }
     }
@@ -689,11 +707,20 @@ impl Trail {
             // The largest prompt yet: what filled it, from the request the
             // broker forwarded, never from the cell's word (WO-056). One it
             // can't read has no parts: a smaller call's aren't its.
-            if let Some(read) = input.filter(|read| *read >= self.peak_input_tokens) {
+            if let Some(read) = input
+                .map(|input| input.all)
+                .filter(|read| *read >= self.peak_input_tokens)
+            {
                 self.peak_parts = crate::prompt_parts::measure(&request.path, &request.body)
                     .map(|bytes| crate::prompt_parts::split(read, bytes));
             }
-            self.model_call(input, output);
+            // The share is its own model's price: any other call is in full.
+            let share = if self.own_call(request).is_some() {
+                self.cached_share
+            } else {
+                CachedShare::FULL
+            };
+            self.read_and_wrote(input, output, share);
             // Thinking turned off after a call that thought is the agent's
             // fallback, not the owner's setting (#876).
             if asked_thinking_off(&request.body) {
@@ -841,11 +868,24 @@ impl Trail {
     }
 
     /// Notes a model call answered, with the tokens it read and wrote as
-    /// its server reported them.
+    /// its server reported them, each counted in full.
     pub fn model_call(&mut self, input: Option<u64>, output: Option<u64>) {
+        self.read_and_wrote(input.map(InputTokens::in_full), output, CachedShare::FULL);
+    }
+
+    /// Notes a model call answered: all it read is the owner's to see, and
+    /// what came from the cache counts toward the budget at `share` (#1583).
+    fn read_and_wrote(
+        &mut self,
+        input: Option<InputTokens>,
+        output: Option<u64>,
+        share: CachedShare,
+    ) {
+        let input = input.unwrap_or_default();
         self.model_calls = self.model_calls.saturating_add(1);
-        self.peak_input_tokens = self.peak_input_tokens.max(input.unwrap_or(0));
-        self.input_tokens = self.input_tokens.saturating_add(input.unwrap_or(0));
+        self.peak_input_tokens = self.peak_input_tokens.max(input.all);
+        self.input_tokens = self.input_tokens.saturating_add(input.all);
+        self.spent = self.spent.saturating_add(share.counts(input));
         self.output_tokens = self.output_tokens.saturating_add(output.unwrap_or(0));
     }
 
@@ -3419,6 +3459,217 @@ mod tests {
             unreachable!("a run's summary");
         };
         assert_eq!(model_calls_refused, 2, "each refusal noted");
+    }
+
+    /// A run on `model` at `endpoint`, held to `budget`, a cached token at
+    /// `share` of one, and a call of its to its own model that asks `path`.
+    fn counting_run(
+        (endpoint, model): (&str, &str),
+        budget: u64,
+        share: CachedShare,
+        path: &str,
+    ) -> (Trail, hatchling_egress::EgressRequest) {
+        let trail = Trail::new(None, "session", "run")
+            .asking(Some(endpoint), Some(model))
+            .own_model(true)
+            .with_budget(Some(budget))
+            .with_cached_share(share);
+        let server = crate::model_choice::destination(endpoint).unwrap();
+        let mut request = model_call(&server, model);
+        request.path = s(path);
+        (trail, request)
+    }
+
+    /// A reply that says `usage`, as `api` sends it: the path asked, its stream
+    /// to the end, and its stream broken off once it had said that.
+    fn streams_of(api: &str, usage: &serde_json::Value) -> (&'static str, String, String) {
+        use serde_json::json;
+        let sent = |events: &[serde_json::Value]| -> String {
+            events
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        match api {
+            "messages" => {
+                let start = json!({"type": "message_start", "message":
+                    {"id": "msg_1", "type": "message", "role": "assistant", "model": "mine",
+                     "content": [], "stop_reason": null, "usage": usage}});
+                let error = json!({"type": "error", "error":
+                    {"type": "overloaded_error", "message": "Overloaded"}});
+                let ended = [
+                    start.clone(),
+                    json!({"type": "content_block_start", "index": 0,
+                           "content_block": {"type": "text", "text": ""}}),
+                    json!({"type": "content_block_delta", "index": 0,
+                           "delta": {"type": "text_delta", "text": "a"}}),
+                    json!({"type": "content_block_stop", "index": 0}),
+                    json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                           "usage": usage}),
+                    json!({"type": "message_stop"}),
+                ];
+                ("/v1/messages", sent(&ended), sent(&[start, error]))
+            }
+            "responses" => {
+                let end = |kind: &str, status: &str| {
+                    json!({"type": kind, "response":
+                        {"id": "resp_1", "object": "response", "model": "mine",
+                         "status": status, "output": [], "usage": usage}})
+                };
+                (
+                    "/v1/responses",
+                    sent(&[end("response.completed", "completed")]),
+                    sent(&[end("response.failed", "failed")]),
+                )
+            }
+            _ => {
+                let said = json!({"model": "mine", "choices": [], "usage": usage});
+                let ended = [
+                    json!({"model": "mine", "choices":
+                        [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}),
+                    said.clone(),
+                ];
+                (
+                    "/v1/chat/completions",
+                    sent(&ended) + "data: [DONE]\n\n",
+                    sent(&[said]),
+                )
+            }
+        }
+    }
+
+    /// What each reply counts toward its run's budget, in each API's words, is
+    /// what the agent counts, whole and streamed (#1583), and so for a stream
+    /// that broke off once it had said what it read. Its owner sees what it
+    /// read. A call that isn't to the run's own model, and a session that has
+    /// none, count it in full.
+    #[test]
+    fn a_cached_token_counts_as_the_agent_counts_it() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../hatchling-core/src/input_tokens_cases.json"
+        ))
+        .unwrap();
+        assert_eq!(cases.len(), 23);
+        for case in cases {
+            let number = |key: &str| case.get(key).and_then(serde_json::Value::as_u64).unwrap();
+            let (read, counts) = (number("read"), number("counts"));
+            let usage = case.get("usage").unwrap();
+            let (path, ended, broken) =
+                streams_of(case.get("api").unwrap().as_str().unwrap(), usage);
+            let together =
+                |body: &str| hatchling_core::messages_stream::assemble_either(body.as_bytes());
+            assert!(together(&ended).is_some(), "{ended}");
+            assert!(together(&broken).is_none(), "{broken}");
+            let of = ("https://api.anthropic.com/v1", "mine");
+            let share = number("share").try_into().unwrap();
+            let run = || counting_run(of, 1, share, path);
+            let whole = serde_json::json!({"model": "mine", "usage": usage}).to_string();
+            for body in [&whole, &ended, &broken] {
+                let (mut trail, mut request) = run();
+                request.body = br#"{"model":"mine","max_tokens":100}"#.to_vec();
+                trail.count(&request, &reply(200, body.as_bytes()), 1_798_034_700);
+                assert_eq!(trail.spent, counts, "{case}");
+                assert_eq!(trail.spend().input_tokens, read, "{case}");
+                assert_eq!(trail.peak_input_tokens, read, "{case}");
+            }
+            let (mut trail, mut request) = run();
+            request.body = br#"{"model":"other"}"#.to_vec();
+            trail.count(&request, &reply(200, whole.as_bytes()), 1_798_034_700);
+            assert_eq!(trail.spent, read, "another model: {case}");
+            let (trail, mut request) = run();
+            let mut trail = trail.own_model(false);
+            trail.count(&request, &reply(200, whole.as_bytes()), 1_798_034_700);
+            assert_eq!(trail.spent, read, "no run's: {case}");
+            let (mut trail, _) = run();
+            request.destination = s("elsewhere.said.test:443");
+            trail.count(&request, &reply(200, whole.as_bytes()), 1_798_034_700);
+            assert_eq!(trail.spent, read, "another server: {case}");
+        }
+    }
+
+    /// A chat's run that reads mostly from the cache goes on past its budget in
+    /// tokens sent, and is refused at no more than its budget costs read anew;
+    /// a schedule's on the same model is refused where it always was, as is a
+    /// chat's whose model's price for a cached token isn't known (#1583).
+    #[test]
+    fn a_mostly_cached_chat_run_is_refused_at_the_same_cost() {
+        use crate::prices::{Provider, Used, priced};
+        use crate::run_launcher::{cached_share, run_tokens};
+        // As measured on 2026-12-31: nearly all of each call was cached.
+        let body = br#"{"usage":{"prompt_tokens":50000,"prompt_tokens_details":{"cached_tokens":48000},"completion_tokens":1}}"#;
+        let endpoint = "https://openrouter.ai/api/v1";
+        let calls = |chat: bool, model: &str| {
+            let share = cached_share(chat, Some(endpoint), Some(model));
+            let (mut trail, request) = counting_run(
+                (endpoint, model),
+                run_tokens(chat),
+                share,
+                "/api/v1/chat/completions",
+            );
+            let mut calls = 0_u64;
+            while trail.over_budget().is_none() {
+                assert!(calls < 1_000, "never refused");
+                trail.count(&request, &reply(200, body), 1_798_034_700);
+                calls += 1;
+            }
+            assert_eq!(trail.spend().input_tokens, calls * 50_000);
+            calls
+        };
+        let haiku = "anthropic/claude-haiku-5.5";
+        // 6,800 each: 14,750,000 tokens sent.
+        assert_eq!(calls(true, haiku), 295);
+        assert_eq!(calls(true, "anthropic/claude-unknown"), 40);
+        assert_eq!(calls(false, haiku), 4);
+        assert_eq!(calls(false, "anthropic/claude-unknown"), 4);
+        let cost = |used: Used| priced(Provider::Anthropic, "claude-haiku-5-5", &used).micro_usd;
+        let sent = 295
+            * cost(Used {
+                input: 50_000,
+                cache_read: 48_000,
+                ..Used::default()
+            });
+        let anew = 41
+            * cost(Used {
+                input: 50_000,
+                ..Used::default()
+            });
+        assert!(sent <= anew, "{sent} of {anew}");
+    }
+
+    /// A call cut off counts in full, whatever its run's share: nobody says
+    /// what of it came from the cache (#1583).
+    #[test]
+    fn a_call_cut_off_counts_in_full() {
+        let (mut trail, mut request) = counting_run(
+            ("https://api.anthropic.com/v1", "claude-opus-5-5"),
+            1_000,
+            1.try_into().unwrap(),
+            "/v1/messages",
+        );
+        request.body.resize(2_997, b' ');
+        trail.cut_off(&request, 0, 1_798_034_700, true, &|| None, None);
+        assert_eq!((trail.spent, trail.over_budget()), (999, None));
+        request.body.resize(3, b' ');
+        trail.cut_off(&request, 0, 1_798_034_700, true, &|| None, None);
+        assert_eq!(trail.over_budget(), Some(1_000));
+        assert_eq!(trail.spend().input_tokens, 1_000);
+    }
+
+    /// A reply that doesn't say what it read is counted from what was sent, in
+    /// full (#1583).
+    #[test]
+    fn a_reply_that_says_no_input_counts_in_full() {
+        let (mut trail, mut request) = counting_run(
+            ("https://api.openai.com/v1", "gpt-6.2-astra"),
+            1_000,
+            5.try_into().unwrap(),
+            "/v1/chat/completions",
+        );
+        request.body.resize(3_000, b' ');
+        let silent = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens_details\":{\"cached_tokens\":900},\"completion_tokens\":3}}\n\n";
+        trail.count(&request, &reply(200, silent), 1_798_034_700);
+        assert_eq!(trail.spent, 1_000);
     }
 
     /// A streamed reply is traced put back together, as the reply it

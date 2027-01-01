@@ -845,3 +845,56 @@ fn a_call_costs_what_the_price_listed_says() {
     };
     assert_eq!(most.cost(&used), u64::MAX);
 }
+
+/// What a cached token counts toward a chat run's budget is its price's share
+/// of an input token's, rounded up (#1583): in full for a model the table
+/// doesn't list, a free one, and one with no price for a cached token.
+#[test]
+fn a_cached_token_counts_at_its_prices_share() {
+    for (provider, model, percent) in [
+        (Provider::Anthropic, "claude-opus-5-5", 5),
+        (Provider::Anthropic, "claude-opus-5-5-20261101", 5),
+        (Provider::Anthropic, "claude-fable-5-2", 3),
+        (Provider::Anthropic, "claude-haiku-5-5", 10),
+        (Provider::OpenAi, "gpt-6.2-astra", 5),
+        (Provider::OpenAi, "gpt-6-astra", 10),
+        (Provider::OpenRouter, "anthropic/claude-haiku-5.5", 10),
+        (Provider::OpenRouter, "openai/gpt-6.2-sol", 5),
+        (Provider::OpenAi, "gpt-5.5-pro", 100),
+        (Provider::OpenAi, "text-embedding-3-small", 100),
+        (Provider::OpenAi, "gpt-unknown", 100),
+        (Provider::Anthropic, "claude-haiku-5.5", 100),
+        (Provider::OpenRouter, "claude-haiku-5-5", 100),
+        (Provider::OpenRouter, "deepseek/deepseek-v4.1-flash", 100),
+        (Provider::OpenRouter, "anthropic/claude-haiku-5.5:free", 100),
+        (Provider::OpenRouter, "openrouter/free", 100),
+    ] {
+        assert_eq!(cached_share(provider, model).percent(), percent, "{model}");
+    }
+}
+
+/// A cached token never costs more than what it counts for would, read anew,
+/// at the short prices or the long: so a run costs no more for what it sends
+/// than one that reads its whole budget anew (#1583). Where the two lengths'
+/// shares differ, it's the larger that counts.
+#[test]
+fn a_cached_token_counts_for_no_less_than_it_costs() {
+    for row in &TABLE {
+        let share = u128::from(cached_share(row.provider, row.id).percent());
+        for rates in std::iter::once(row.rates).chain(row.long.map(|(_, long)| long)) {
+            assert!(
+                u128::from(rates.cache_read) * 100 <= share * u128::from(rates.input),
+                "{}",
+                row.id
+            );
+        }
+    }
+    let row = |short, long| Row {
+        provider: Provider::OpenAi,
+        id: "made-up",
+        rates: openai(100, short, 100, 0),
+        long: Some((OPENAI_LONG, openai(200, long, 200, 0))),
+    };
+    assert_eq!(share_in(&row(10, 40)).percent(), 20);
+    assert_eq!(share_in(&row(20, 20)).percent(), 20);
+}
