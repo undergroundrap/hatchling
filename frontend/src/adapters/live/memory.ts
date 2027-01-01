@@ -8,7 +8,7 @@ import { MEMORY_KINDS, NONE_READABLE } from '../../session/memory.js';
 import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
 import { siteShown } from '../../session/site.js';
-import type { LiveClient } from './client.js';
+import type { LiveClient, Reply } from './client.js';
 import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopLeft, LoopReport, MemoryUsage, SaidKept, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 /** What the broker says became of the owner's messages as a memory was forgotten (WO-081). */
@@ -568,7 +568,10 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     /** The owner's edit of the MEMORY file, saved or previewed by the broker (WO-059 slice 2). */
     async saveDocument(text: string, version: string, confirm: boolean): Promise<MemorySave> {
-        const outcome = await this.#change({ op: 'save_document', text, version, confirm });
+        const reply = await this.#client.request(this.#nextId(), { action: 'manage_memory', op: { op: 'save_document', text, version, confirm } });
+        if (reply.kind === 'unknown' && reply.tooLong)
+            return { kind: 'failed', message: reply.detail, tooLong: true };
+        const outcome = this.#changedBy(reply);
         if (typeof outcome === 'string')
             return { kind: 'failed', message: outcome };
         switch (outcome.result) {
@@ -726,7 +729,9 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     /** A change's answer, or a sentence when there was none, or another. */
     async #change(op: KeptOp): Promise<Changed | string> {
-        const reply = await this.#client.request(this.#nextId(), { action: 'manage_memory', op });
+        return this.#changedBy(await this.#client.request(this.#nextId(), { action: 'manage_memory', op }));
+    }
+    #changedBy(reply: Reply): Changed | string {
         if (reply.kind !== 'answered')
             return reply.detail;
         const result = reply.result;

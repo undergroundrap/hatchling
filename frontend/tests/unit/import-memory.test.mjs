@@ -43,7 +43,7 @@ globalThis.FormData = class {
     get(name) { return this.form.querySelector(`[name="${name}"]`)?.value ?? null; }
 };
 const { importMemory, importedMemories, withImported } = await import('../../dist/app/features/settings/import-memory.js');
-const { readable } = await import('../../dist/app/session/memory.js');
+const { documentBullets, readable, withBullet, withoutBullet } = await import('../../dist/app/session/memory.js');
 const said = node => node instanceof FakeText ? node.data : node.childNodes.map(said).join('');
 /** What a confirm lists, in order: each heading, and each memory under it. */
 const listed = node => node.childNodes.flatMap(child => !(child instanceof FakeElement) ? [] : child.tagName === 'h3' ? [`# ${said(child)}`] : child.tagName === 'li' ? [said(child)] : listed(child));
@@ -294,4 +294,89 @@ test('a save that fails after the yes may have added some: it says so, and reads
     await made.give('Has a cat.');
     assert.deepEqual(made.toasts, [['The save didn’t finish, and some memories may have been added. Look at the Memory page before you try again. Hatchling couldn’t change your memory.', true]]);
     assert.deepEqual([made.reads, made.dialog.closed], [['opened'], false]);
+});
+/** A note of 124 bytes, as the owner's may be, and no other like it. */
+const note = at => `Note ${String(at).padStart(4, '0')} ${'about the garden '.repeat(7)}`.slice(0, 123).trimEnd().padEnd(124, '.');
+const notes = (count, from = 0) => Array.from({ length: count }, (_, at) => note(at + from));
+/** An answer too long for one frame, as the app has it. */
+const TOO_LONG = { kind: 'failed', message: 'Hatchling’s answer was too long to send here.', tooLong: true };
+test('more memories than the MEMORY file has room for aren’t sent, and it says how many fit (#1602)', async () => {
+    const made = opened({ answers: [would(320), TOO_LONG] });
+    await made.give(notes(320).join('\n'));
+    const [[said, isError]] = made.toasts;
+    const [, fit, all, last] = /^Nothing was added: your MEMORY file has room for the first (\d+) of the (\d+) new memories, down to “(.*)…”\. Take out what comes after, or forget something you don’t need first\.$/u.exec(said) ?? [];
+    assert.deepEqual([made.saves, made.confirms, made.toasts.length, isError, made.dialog.closed], [[], [], 1, true, false], said);
+    assert.equal(made.named('body').value, notes(320).join('\n'), 'what was typed stays');
+    assert.equal(all, '320');
+    assert.ok(note(Number(fit) - 1).startsWith(last), `${fit}: ${last}`);
+    // As many as it said are taken, and one more isn't.
+    const whole = opened({ answers: [would(Number(fit)), saved(Number(fit))] });
+    await whole.give(notes(Number(fit)).join('\n'));
+    assert.deepEqual([whole.saves.length, whole.toasts], [2, [[`Added ${fit} memories.`, false]]]);
+    const more = opened();
+    await more.give(notes(Number(fit) + 1).join('\n'));
+    assert.deepEqual([more.saves.length, more.toasts.length], [0, 1]);
+});
+/** The MEMORY file as the broker writes it once the memories `given` are added to KEPT, each with its reference. */
+const keptWith = given => `${KEPT}${given.map((words, at) => `- ${words} <!-- m:user/kept-${String(at).padStart(64, '0')} -->\n`).join('')}`;
+/** How many of the `given` it says there's room for. */
+async function roomSaid(given) {
+    const made = opened();
+    await made.give(given.join('\n'));
+    return Number(/has room for the first (\d+) of/u.exec(made.toasts[0][0])[1]);
+}
+test('once as many are in as fit, a memory can still be edited (#1602)', async () => {
+    const fit = await roomSaid(notes(320));
+    const file = keptWith(notes(fit));
+    const [, first] = documentBullets(file);
+    assert.equal(first.words, note(0));
+    // As a memory's edit is saved on the Memory page (note.ts).
+    const edited = withBullet(withoutBullet(file, first.id), 'About you', note(0).replace('garden', 'kitchen'), first.id);
+    assert.ok(Buffer.byteLength(edited) <= 48 * 1024, `${fit}: ${Buffer.byteLength(edited)}`);
+    assert.ok(Buffer.byteLength(keptWith(notes(fit + 1))) > 48 * 1024 - 32, 'and hardly fewer than could be');
+});
+test('a file full of quotes still comes back in one frame (#1602)', async () => {
+    // Of several lengths, so that it isn't one that happens to leave room for what's around the file.
+    for (let length = 95; length < 105; length++) {
+        const given = Array.from({ length: 300 }, (_, at) => `${at} ${'"'.repeat(length)}`);
+        const fit = await roomSaid(given);
+        const answer = JSON.stringify({ type: 'action_result', request_id: 'live-memory-1234567', result: { result: 'memory', outcome: { result: 'saved', kept: fit, changed: 0, forgotten: 0, text: keptWith(given.slice(0, fit)), version: 'f'.repeat(64) } } });
+        assert.ok(Buffer.byteLength(answer) <= 64 * 1024, `${length}: ${fit}, ${Buffer.byteLength(answer)}`);
+        assert.ok(Buffer.byteLength(answer) > 63 * 1024, 'and hardly fewer than could be');
+    }
+});
+test('a MEMORY file has 500 memories at most, those kept already among them (#1602)', async () => {
+    const lines = Array.from({ length: 600 }, (_, at) => `Tea ${at}.`);
+    const made = opened();
+    await made.give(lines.join('\n'));
+    assert.deepEqual([made.saves, made.toasts], [[], [['Nothing was added: your MEMORY file has room for the first 499 of the 600 new memories, down to “Tea 498.”. Take out what comes after, or forget something you don’t need first.', true]]]);
+    const whole = opened({ answers: [would(499), saved(499)] });
+    await whole.give(lines.slice(0, 499).join('\n'));
+    assert.deepEqual(whole.toasts, [['Added 499 memories.', false]]);
+});
+test('the room is what’s left beside what’s kept, in bytes, and what’s kept already takes none (#1602)', async () => {
+    // The file's own size is the end of it, which is 48 KiB, with what Hatchling writes after each.
+    const long = at => `${at} `.padEnd(4, ' ') + 'é'.repeat(498);
+    const [all, room, each] = [Array.from({ length: 60 }, (_, at) => long(at)), 48 * 1024 - Buffer.byteLength(`${KEPT}\n## About you\n\n`), 1003 + 86];
+    const made = opened();
+    await made.give(['- Lives in York.', ...all].join('\n'));
+    assert.match(made.toasts[0][0], new RegExp(`has room for the first ${Math.floor(room / each)} of the 60 new memories, down to “${Math.floor(room / each) - 1} `, 'u'));
+    // Quotes and line ends take twice their size on the way.
+    const quotes = opened();
+    await quotes.give(Array.from({ length: 45 }, (_, at) => `${at} ${'"'.repeat(990)}`).join('\n'));
+    const fit = Number(/the first (\d+) of the 45/u.exec(quotes.toasts[0][0])[1]);
+    assert.ok(fit > 30 && fit < 33, String(fit));
+    const full = { kind: 'read', version: 'v1', text: `# Memory\n\n## About you\n\n- ${'x'.repeat(48 * 1024 - 40)}\n` };
+    const none = opened({ document: full });
+    await none.give('- Likes tea.\n- Has a cat.');
+    assert.deepEqual([none.saves, none.toasts], [[], [['Nothing was added: your MEMORY file has no room for “Likes tea.”. Forget something you don’t need first.', true]]]);
+});
+test('a save whose answer was too long may have added some, and what’s kept is read again (#1602)', async () => {
+    const made = opened({ answers: [would(2), TOO_LONG] });
+    await made.give('Has a cat.\nLikes tea.');
+    assert.deepEqual([made.toasts, made.dialog.closed, made.reads], [[[`The save didn’t finish, and some memories may have been added. Look at the Memory page before you try again. ${TOO_LONG.message}`, true]], false, ['opened']]);
+    // Asked what it would do, it did nothing.
+    const asked = opened({ answers: [TOO_LONG] });
+    await asked.give('Has a cat.');
+    assert.deepEqual([asked.saves.length, asked.toasts], [1, [['Nothing was added: Hatchling’s answer was too long to send here. Your memory may have changed meanwhile. Try again.', true]]]);
 });

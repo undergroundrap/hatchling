@@ -547,7 +547,7 @@ mod tests {
     }
 
     /// Every store there is, for the tests that go through them all.
-    const ALL_STORES: [Store; 13] = [
+    const ALL_STORES: [Store; 15] = [
         Store::SECRETS,
         Store::SCHEDULES,
         Store::ARTIFACTS,
@@ -561,6 +561,8 @@ mod tests {
         Store::SKILLS,
         Store::MEMORY,
         Store::GOALS,
+        Store::TRACE,
+        Store::NOTES,
     ];
 
     /// A handoff names each store by its label, which names that store

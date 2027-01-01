@@ -101,7 +101,7 @@ impl Level {
     const fn takes(self) -> &'static str {
         match self {
             Self::Conversation => {
-                "This clears the main chat and every side chat, and what a separate chat remembers. Shared memory, goals, schedules and your keys stay."
+                "This clears the main chat and every side chat, what a separate chat remembers, and the notes of where your schedules' runs got to. Shared memory, goals, schedules and your keys stay."
             }
             Self::Agent => {
                 "This clears the main chat and every side chat, memory, goals, schedules, what the agent made, the list of addresses it opened and any file that waits for your yes, and turns off the skills you turned on. Your API keys, sign-ins, security keys and backup codes stay, and so do your usage limits and what's been counted toward them."
@@ -203,12 +203,18 @@ fn logs(config: &Config) -> Result<Vec<Place>, Error> {
 
 /// The `places` a backup holds: all of them but the runs' traces, which
 /// are for looking into a run, not for restoring, and at up to 8 MiB a run
-/// would swell every backup (WO-060). A restore clears the traces, as it
-/// clears every place, and puts none back.
+/// would swell every backup (WO-060), and the schedules' notes of where a run
+/// got to, which are of days that are over by then. A restore clears both, as
+/// it clears every place, and puts none back.
 fn backed_up(places: Vec<Place>) -> Vec<Place> {
+    use hatchling_vault::Store;
     places
         .into_iter()
-        .filter(|place| place.name != hatchling_vault::Store::TRACE.label())
+        .filter(|place| {
+            ![Store::TRACE, Store::NOTES]
+                .iter()
+                .any(|store| place.name == store.label())
+        })
         .collect()
 }
 
@@ -261,8 +267,9 @@ fn assemble(
 /// Which level clears the sealed store `label`.
 fn part_of(label: &str) -> Part {
     match label {
-        // Runs' traces hold what the conversation held (WO-060).
-        "conversation" | "trace" => Part::Conversation,
+        // Runs' traces hold what the conversation held (WO-060), and a
+        // schedule's note is an answer that was given in it.
+        "conversation" | "trace" | "notes" => Part::Conversation,
         "secrets" | "sites" | "profiles" | "credentials" => Part::Keys,
         _ => Part::Mind,
     }
@@ -1945,25 +1952,27 @@ pub(crate) mod tests {
     }
 
     /// WO-060: a backup made of a broker's state holds its conversation,
-    /// and leaves its runs' traces out.
+    /// and leaves its runs' traces and its schedules' notes out. A restore clears
+    /// both, and puts none back.
     #[test]
-    fn a_backup_made_holds_the_conversation_and_not_the_traces() {
+    fn a_backup_made_holds_the_conversation_and_not_the_traces_or_notes() {
         let scratch = Scratch::new("made");
         let mut config = crate::api_auth::tests::owner_config(None);
         config.vault.root = scratch.0.join("vault");
         config.scheduler.conversation = scratch.0.join("conversation");
         config.scheduler.trace = scratch.0.join("schedules.trace");
+        config.scheduler.notes = scratch.0.join("schedules.notes");
         scratch.write("vault/secret", b"sealed");
         scratch.write("conversation/chat", b"hello");
         scratch.write("schedules.trace/run", b"a trace");
+        scratch.write("schedules.notes/note", b"a note");
         let keys = (MasterKey::generate().unwrap(), b"ring".to_vec());
         let file = scratch.0.join("made.backup");
         assert_eq!(make_backup(&config, &keys, Some(&file)).unwrap(), file);
         let all = places(&config).unwrap();
-        assert!(
-            all.iter().any(|place| place.name == "trace"),
-            "the trace store is a place"
-        );
+        for store in ["trace", "notes"] {
+            assert!(all.iter().any(|place| place.name == store), "{store}");
+        }
         let by_name: BTreeMap<&str, &Place> = all
             .iter()
             .map(|place| (place.name.as_str(), place))
@@ -1979,6 +1988,41 @@ pub(crate) mod tests {
             b"hello"
         );
         assert!(!staging.join("trace").exists(), "the traces were left out");
+        assert!(!staging.join("notes").exists(), "the notes were left out");
+        // What came since goes with what was there as it was made.
+        scratch.write("schedules.notes/later", b"a note");
+        let mut opened = fs::File::open(&file).unwrap();
+        archive_keyring(&mut opened).unwrap();
+        let mut reader = ArchiveReader::new(opened, &keys.0, b"ring").unwrap();
+        let _ = put_back(&config, &all, &staging, (&mut reader, &keys.0), || Ok(())).unwrap();
+        assert_eq!(scratch.read("conversation/chat").unwrap(), b"hello");
+        for gone in [
+            "schedules.trace/run",
+            "schedules.notes/note",
+            "schedules.notes/later",
+        ] {
+            assert!(scratch.read(gone).is_none(), "{gone} is still there");
+        }
+    }
+
+    /// Each reset clears the notes of where schedules' runs got to, and the one
+    /// of the conversation leaves the schedules, and says what it takes.
+    #[test]
+    fn each_reset_clears_the_schedules_notes() {
+        for level in [Level::Conversation, Level::Agent, Level::Everything] {
+            let scratch = Scratch::new("reset-notes");
+            let mut config = crate::api_auth::tests::owner_config(None);
+            config.vault.root = scratch.0.join("vault");
+            config.scheduler.root = scratch.0.join("schedules");
+            config.scheduler.notes = scratch.0.join("schedules.notes");
+            scratch.write("schedules/schedule", b"kept");
+            scratch.write("schedules.notes/note", b"a note");
+            clear_for(&config, level).unwrap();
+            assert!(scratch.read("schedules.notes/note").is_none(), "{level:?}");
+            let stays = level == Level::Conversation;
+            assert_eq!(scratch.read("schedules/schedule").is_some(), stays);
+            assert_eq!(level.takes().contains("your schedules' runs got to"), stays);
+        }
     }
 
     /// WO-060: a backup holds every place but the runs' traces, which a

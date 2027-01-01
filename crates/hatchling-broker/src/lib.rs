@@ -232,6 +232,7 @@ pub mod prompt_parts;
 mod refusal_words;
 pub mod review_queue;
 pub mod run_launcher;
+pub mod run_note;
 pub mod run_record;
 pub mod run_trace;
 pub mod run_trail;

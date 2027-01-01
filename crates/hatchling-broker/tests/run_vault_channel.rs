@@ -120,11 +120,16 @@ fn specs_asked_for(control: &UnixStream, count: usize) -> Vec<serde_json::Value>
                 serde_json::from_slice(&hatchling_core::framing::read_frame(&connection).unwrap())
                     .unwrap();
             assert_eq!(asked.get("request"), Some(&serde_json::json!("helper")));
-            let spec = asked
-                .get("spec")
-                .and_then(serde_json::Value::as_str)
+            let size = asked
+                .get("size")
+                .and_then(serde_json::Value::as_u64)
                 .unwrap();
-            serde_json::from_str(spec).unwrap()
+            let size = usize::try_from(size).unwrap();
+            let mut spec = Vec::new();
+            while spec.len() < size {
+                spec.extend(hatchling_core::framing::read_frame(&connection).unwrap());
+            }
+            serde_json::from_slice(&spec).unwrap()
         })
         .collect()
 }

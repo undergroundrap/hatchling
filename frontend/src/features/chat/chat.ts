@@ -18,6 +18,7 @@ import { callButton } from './call.js';
 import { askedElsewhere, chatTurn, isSideChat, missedRun, missedWords, onlyInMain, runIn, unknownChat, waitingWords, waitsFor } from './side-chats.js';
 import { addFiles, fewEnough, fileTray, givenFileCard, offersFiles, pickFiles, wordlessNote } from './file-in.js';
 import { takeDrops } from './file-drop.js';
+import { sayTooLong, tooLong } from './too-long.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import { messageWords } from './code-block.js';
 import type { AppContext } from '../../app/context.js';
@@ -292,6 +293,11 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const attachments = [...ctx.ui.attachmentNames];
         if ((!text && attachments.length === 0 && !hasGiven()) || ctx.delivery.blockedReason(chatId) || ctx.ui.preparingChats.has(chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chatId && item.phase === 'reading'))
             return;
+        const long = tooLong(ctx, text);
+        if (long !== null) {
+            ctx.toast(long, true);
+            return;
+        }
         // Files to give go first, and the message once they're in: it stays here till then.
         if (ctx.tray?.send(chatId, text)) {
             ctx.render();
@@ -370,14 +376,21 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
             void ctx.run({ type: 'turn.interrupt' });
     });
     const wordless = h('p', { class: 'file-tray-note', id: 'file-tray-wordless' }, wordlessNote(ctx.tray?.count(ctx.ui.chatId) ?? 1));
+    // The box is described by it always: while the message fits, it has no words.
+    const longWords = h('span', {});
+    const longNote = h('div', { class: 'composer-hint', id: 'message-too-long' }, icon('warning', 14), longWords);
     const updateComposer = (): void => {
+        const long = tooLong(ctx, input.value);
+        longNote.hidden = long === null;
+        longWords.textContent = long ?? '';
+        sayTooLong(ctx, long);
         const hasContent = input.value.trim().length > 0 || ctx.ui.attachmentNames.length > 0 || hasGiven();
         // A message waiting for the agent to finish is beside Stop, which has it go.
         sendButton.hidden = !hasContent || (working && isGoing);
         stopButton.hidden = !working || (hasContent && !isGoing);
         wordless.hidden = isGoing || input.value.trim().length > 0 || (ctx.tray?.staged(ctx.ui.chatId).length ?? 0) === 0;
-        sendButton.disabled = !hasContent || isGoing || !!ctx.delivery.blockedReason(ctx.ui.chatId) || ctx.ui.preparingChats.has(ctx.ui.chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === ctx.ui.chatId && item.phase === 'reading');
-        sendButton.title = ctx.delivery.blockedReason(ctx.ui.chatId) || (ctx.delivery.connection.kind !== 'ready' ? 'Queue message until the connection returns' : 'Send message');
+        sendButton.disabled = !hasContent || long !== null || isGoing || !!ctx.delivery.blockedReason(ctx.ui.chatId) || ctx.ui.preparingChats.has(ctx.ui.chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === ctx.ui.chatId && item.phase === 'reading');
+        sendButton.title = ctx.delivery.blockedReason(ctx.ui.chatId) || (long !== null ? 'Too long to send' : ctx.delivery.connection.kind !== 'ready' ? 'Queue message until the connection returns' : 'Send message');
         microphone.hidden = false;
     };
     // A real install takes a file in the chats that take one, and a call in the main chat.
@@ -442,7 +455,8 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         area.append(h('div', { class: 'composer-hint', id: 'sent-back', role: 'status' }, icon('warning', 14), h('span', {}, back)));
         input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), 'sent-back'].filter(Boolean).join(' '));
     }
-    area.append(form);
+    input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), longNote.id].filter(Boolean).join(' '));
+    area.append(longNote, form);
     // The chat in view's own last answer (WO-056), never another chat's.
     const context = ctx.usage?.context(ctx.ui.chatId) ?? null;
     const bar = contextBar(ctx, context);

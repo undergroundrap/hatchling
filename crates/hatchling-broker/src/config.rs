@@ -257,6 +257,11 @@ pub struct SchedulerConfig {
     /// in a run's session too; empty with `HATCHLING_TRACE=off`, or with
     /// scheduling off, and nothing is kept.
     pub trace: PathBuf,
+    /// Where the broker keeps how far each schedule's run got when a limit
+    /// stopped it ([`crate::run_note`], a sealed store): the store root's
+    /// sibling `<root>.notes`. Empty with scheduling off, and in a run's own
+    /// session: no run reaches it.
+    pub notes: PathBuf,
     /// The other model servers the operator set up, that the owner may
     /// switch to from the app ([`crate::model_choice`]): the second in the
     /// service's settings (`HATCHLING_SCHEDULER_MODEL_OTHER_*`), then each
@@ -369,6 +374,7 @@ impl SchedulerConfig {
             library: PathBuf::new(),
             usage: PathBuf::new(),
             trace: PathBuf::new(),
+            notes: PathBuf::new(),
             other_models: Vec::new(),
             run_tokens: None,
             cached_share: hatchling_core::CachedShare::FULL,
@@ -1182,10 +1188,12 @@ impl Config {
 }
 
 /// Refuses a setting that names a path where runs' traces are kept, beside
-/// the scheduler's store: with tracing off, all that's there is removed.
+/// the scheduler's store, or the notes of where runs got to: with tracing off
+/// all that's with the traces is removed, and with each reset what's with
+/// either.
 ///
 /// Every setting is looked at, whatever reads it, and each path of one that
-/// lists several, named or not. The scheduler's own is what places the traces.
+/// lists several, named or not. The scheduler's own is what places them.
 fn refuse_among_traces(
     get: &impl Fn(&str) -> Option<String>,
     scheduler: &SchedulerConfig,
@@ -1193,8 +1201,20 @@ fn refuse_among_traces(
     if !scheduler.enabled() {
         return Ok(());
     }
-    let traces = scheduler.root.with_extension("trace");
-    let real = resolved(&traces);
+    let kept = [
+        (
+            "trace",
+            "what runs' models were sent, and empties when tracing is off",
+        ),
+        (
+            "notes",
+            "where schedules' runs got to, and empties with each reset",
+        ),
+    ]
+    .map(|(name, what)| {
+        let dir = scheduler.root.with_extension(name);
+        (resolved(&dir), dir, what)
+    });
     for setting in env::ENVIRONMENT {
         let key = setting.name;
         if key == env::HATCHLING_SCHEDULER_DIR.name {
@@ -1206,13 +1226,16 @@ fn refuse_among_traces(
             named => Path::new(named.split_once('=').map_or("", |(_, path)| path.trim())),
         });
         for path in paths.filter(|path| path.is_absolute()) {
-            if path.starts_with(&traces) || resolved(path).starts_with(&real) {
+            let among = kept
+                .iter()
+                .find(|(real, dir, _)| path.starts_with(dir) || resolved(path).starts_with(real));
+            if let Some((_, dir, what)) = among {
                 return Err(Error::InvalidConfig {
                     key,
                     reason: format!(
-                        "{} is in {}, which Hatchling keeps beside HATCHLING_SCHEDULER_DIR for what runs' models were sent, and empties when tracing is off: set {key} to a path outside it",
+                        "{} is in {}, which Hatchling keeps beside HATCHLING_SCHEDULER_DIR for {what}: set {key} to a path outside it",
                         path.display(),
-                        traces.display()
+                        dir.display()
                     ),
                 });
             }
@@ -1672,8 +1695,17 @@ fn parse_scheduler(
     let runs = root.with_extension("runs");
     let usage = root.with_extension("usage");
     let trace = root.with_extension("trace");
+    let notes = root.with_extension("notes");
     let owner = owner_dir_of(&root);
-    for dir in [&root, &runs, &usage, &trace, &owner] {
+    // Those beside it are emptied now and then: with its own name among
+    // them, every schedule would go as well.
+    if [&runs, &usage, &trace, &notes, &owner].contains(&&root) {
+        return Err(invalid(format!(
+            "scheduler dir {} has the name of a directory Hatchling keeps beside it, and would be emptied as that one: give it another name, such as schedules",
+            root.display()
+        )));
+    }
+    for dir in [&root, &runs, &usage, &trace, &notes, &owner] {
         if dir.starts_with(vault_root) || vault_root.starts_with(dir) {
             return Err(invalid(format!(
                 "scheduler dir {} overlaps the vault root {}: a run could reach it",
@@ -1710,6 +1742,7 @@ fn parse_scheduler(
         library: PathBuf::new(),
         usage,
         trace,
+        notes,
         other_models: Vec::new(),
         run_tokens: None,
         cached_share: hatchling_core::CachedShare::FULL,
@@ -2725,6 +2758,35 @@ mod tests {
         vars.insert("HATCHLING_REDACTION_DIR", within);
         vars.remove("HATCHLING_SCHEDULER_DIR");
         assert!(Config::parse(lookup(&vars)).is_ok(), "nothing is traced");
+    }
+
+    /// Where schedules' runs got to is kept beside the scheduler's store, and
+    /// nowhere with scheduling off. No setting turns it off, and none may name a
+    /// path in it, which each reset empties.
+    #[test]
+    fn the_notes_store_sits_beside_the_schedulers() {
+        let mut vars = valid_vars();
+        let notes = |vars: &HashMap<&str, &str>| {
+            Config::parse(lookup(vars)).map(|config| config.scheduler.notes)
+        };
+        assert_eq!(notes(&vars).unwrap(), PathBuf::new());
+        vars.insert("HATCHLING_SCHEDULER_DIR", "/srv/hatchling/schedules");
+        vars.insert("HATCHLING_TRACE", "off");
+        let dir = PathBuf::from("/srv/hatchling/schedules.notes");
+        assert_eq!(notes(&vars).unwrap(), dir);
+        vars.insert(
+            "HATCHLING_REDACTION_DIR",
+            "/srv/hatchling/schedules.notes/gate",
+        );
+        let error = notes(&vars).unwrap_err().to_string();
+        assert!(error.contains("HATCHLING_REDACTION_DIR"), "{error}");
+        assert!(error.contains("where schedules' runs got to"), "{error}");
+        vars.remove("HATCHLING_REDACTION_DIR");
+        vars.insert(
+            "HATCHLING_BROKER_SOCKET",
+            "/srv/hatchling/schedules.notes/s",
+        );
+        assert!(notes(&vars).is_err(), "where a cell could reach it");
     }
 
     /// Every setting is looked at, each path of a list, and where a path leads
@@ -4205,12 +4267,23 @@ mod tests {
         let ok = scheduler("/srv/hatchling/schedules").unwrap();
         assert!(ok.enabled());
         assert_eq!(ok.root, PathBuf::from("/srv/hatchling/schedules"));
+        assert!(
+            scheduler("/srv/hatchling/mine.schedules")
+                .unwrap()
+                .enabled()
+        );
         assert!(!SchedulerConfig::disabled().enabled());
         for (dir, why) in [
             ("schedules", "absolute"),
             ("/srv/hatchling/vault", "overlaps"),
             ("/srv/hatchling/vault/schedules", "overlaps"),
             ("/srv/hatchling", "overlaps"),
+            ("/srv/hatchling/mine.notes", "another name"),
+            ("/srv/hatchling/mine.notes/", "another name"),
+            ("/srv/hatchling/mine.trace", "another name"),
+            ("/srv/hatchling/mine.runs", "another name"),
+            ("/srv/hatchling/mine.usage", "another name"),
+            ("/srv/hatchling/mine.owner", "another name"),
         ] {
             let err = scheduler(dir).unwrap_err();
             assert!(

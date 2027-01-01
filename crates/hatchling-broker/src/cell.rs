@@ -3046,10 +3046,14 @@ mod tests {
 }
 
 #[cfg(test)]
-mod run_cell_tests {
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: the spawner's tests start a run like it"
+)]
+pub(crate) mod run_cell_tests {
     use super::*;
 
-    fn run() -> ScheduledRun {
+    pub(crate) fn run() -> ScheduledRun {
         ScheduledRun {
             task: String::from("check the build"),
             missed: true,
