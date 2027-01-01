@@ -974,6 +974,36 @@ fn what_says_a_wish_again_is_dropped_and_takes_no_place_in_the_day() {
     assert_eq!(verdicts, [Verdict::Apply, again, Verdict::Apply]);
 }
 
+/// The run's words for a wish that lost its "never" on the way are dropped, and
+/// the owner isn't asked about them (#1480): the wish is kept as they said it.
+#[test]
+fn a_wish_said_again_without_its_no_is_dropped_and_nobody_is_asked() {
+    let wish = "Never use emojis in what you write.";
+    let said = said(&[wish]);
+    let facts = said.facts();
+    let claim = LoopClaim::Keep {
+        words: String::from("Use emojis in what you write."),
+        kind: Kind::Guidance,
+        why: Some(String::from("They said so.")),
+        how_to_apply: Some(String::from("In what it writes.")),
+        cites: vec![Cited {
+            handle: String::from("message:chat/10-owner"),
+            quote: Some(wish.to_owned()),
+        }],
+    };
+    let checked = hatchling_core::seat::Checked {
+        grounded: vec![claim],
+        outside_only: Vec::new(),
+        no_change: false,
+    };
+    let judged = crate::memory_loop::judge(checked, &[found(10, wish)], &said.snapshot, &facts);
+    let verdicts: Vec<Verdict> = judged.into_iter().map(|each| each.verdict).collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Apply, Verdict::Drop(Dropped::AlreadyKept)]
+    );
+}
+
 /// A wish that says one before it once more takes no place in the day either
 /// (#1511), however often it's said.
 #[test]
