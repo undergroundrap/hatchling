@@ -589,9 +589,10 @@ impl Policy {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
-    /// Start `helper` for `spec`. Its stdin, stdout and stderr follow,
-    /// as three descriptors.
-    Helper { helper: HelperKind, spec: String },
+    /// Start `helper` for the spec in the next `size` bytes, sent in
+    /// frames: one that holds a long chat is larger than a frame. Its
+    /// stdin, stdout and stderr follow, as three descriptors.
+    Helper { helper: HelperKind, size: usize },
     /// Kill the helper this connection started.
     Kill,
     /// Write the next `size` bytes, an approved delivery sent in frames,
@@ -996,15 +997,22 @@ impl Spawner {
         spec: &str,
         stdio: [OwnedFd; 3],
     ) -> Result<SpawnedProcess, String> {
+        if spec.len() > MAX_SPEC_BYTES {
+            return Err(spec_too_large());
+        }
         let stream = self.connect().map_err(|error| error.to_string())?;
         stream
             .set_read_timeout(Some(START_TIMEOUT))
+            .and_then(|()| stream.set_write_timeout(Some(START_TIMEOUT)))
             .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
         let request = Request::Helper {
             helper,
-            spec: spec.to_owned(),
+            size: spec.len(),
         };
         send(&stream, &request).map_err(|error| error.to_string())?;
+        for chunk in spec.as_bytes().chunks(DELIVERY_CHUNK) {
+            write_frame(&stream, chunk).map_err(|error| gone(error).to_string())?;
+        }
         for fd in &stdio {
             hatchling_sys::net::send_fd(stream.as_fd(), fd.as_fd())
                 .map_err(|error| gone(error).to_string())?;
@@ -2252,7 +2260,15 @@ fn serve_connection(
         reason: format!("a request that doesn't parse: {e}"),
     })?;
     match request {
-        Request::Helper { helper, spec } => {
+        Request::Helper { helper, size } => {
+            let spec = match read_spec(stream, size) {
+                Ok(spec) => spec,
+                // Nothing that follows can be told apart from the spec.
+                Err(reason) => {
+                    log_refused_spec(helper, &reason);
+                    return send(stream, &Reply::Refused { reason });
+                }
+            };
             // The descriptors come whatever's decided of the spec, so the
             // stream stays in step.
             let mut stdio = Vec::with_capacity(3);
@@ -2895,6 +2911,25 @@ fn read_delivery(stream: &UnixStream, size: usize) -> Result<Vec<u8>, String> {
     read_sized(stream, size, MAX_DELIVERY_BYTES, too_large)
 }
 
+/// The largest cell spec the spawner takes: several times what the longest
+/// chat, or a night's records, make of one.
+const MAX_SPEC_BYTES: usize = 1024 * 1024;
+
+/// Why a cell's spec is refused for its size.
+fn spec_too_large() -> String {
+    format!("a cell spec larger than {MAX_SPEC_BYTES} bytes")
+}
+
+/// The cell spec of `size` bytes, read from the frames that carry it.
+///
+/// # Errors
+///
+/// Why not, as [`read_sized`] says, or that it isn't text.
+fn read_spec(stream: &UnixStream, size: usize) -> Result<String, String> {
+    let bytes = read_sized(stream, size, MAX_SPEC_BYTES, spec_too_large)?;
+    String::from_utf8(bytes).map_err(|_| String::from("a cell spec that isn't text"))
+}
+
 /// [`read_delivery`], held to `most` bytes, and refused with what
 /// `too_large` says past them.
 fn read_sized(
@@ -2910,7 +2945,7 @@ fn read_sized(
     while bytes.len() < size {
         let frame = read_frame(stream).map_err(|error| gone(error).to_string())?;
         if frame.is_empty() || bytes.len() + frame.len() > size {
-            return Err(format!("a delivery that isn't the {size} bytes it said"));
+            return Err(format!("what came isn't the {size} bytes it said"));
         }
         bytes.extend_from_slice(&frame);
     }
@@ -5318,6 +5353,135 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         drop((process, spawner));
         served.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run with the longest chat one is given: nearly all quotes, each
+    /// escaped in the chat and again in the spec.
+    fn longest_chat() -> crate::cell::ScheduledRun {
+        use hatchling_core::conversation::{Bounds, ChatExchange, parse_earlier, parse_history};
+        let most = Bounds::MOST;
+        let side = "\"".repeat(most.history_bytes / most.exchanges / 4 - 20);
+        let mut run = crate::cell::run_cell_tests::run();
+        run.chat = true;
+        run.history = (0..most.exchanges)
+            .map(|n| ChatExchange {
+                user: format!("q{n}{side}"),
+                assistant: format!("a{n}{side}"),
+            })
+            .collect();
+        let said = "\"".repeat(most.earlier_bytes / most.earlier / 2 - 10);
+        run.earlier = (0..most.earlier).map(|n| format!("e{n}{said}")).collect();
+        // All of it is what a run may be given.
+        let history = serde_json::to_string(&run.history).unwrap();
+        assert_eq!(parse_history(&history, &most).unwrap(), run.history);
+        let earlier = serde_json::to_string(&run.earlier).unwrap();
+        assert_eq!(parse_earlier(&earlier, &most).unwrap(), run.earlier);
+        run
+    }
+
+    /// A memory run with the most records a night hands one.
+    fn longest_night() -> crate::cell::ScheduledRun {
+        use hatchling_core::seat::{Origin, Packet, PacketRecord};
+        let record = |n: usize| PacketRecord {
+            handle: format!("memory:m{n}"),
+            fingerprint: String::from("f"),
+            origin: Origin::Owner,
+            text: "\"".repeat(1_000),
+        };
+        let mut run = crate::cell::run_cell_tests::run();
+        let packet = Packet {
+            prompt: String::from("p"),
+            assignment: String::from("a"),
+            records: (0..crate::memory_loop::MAX_SNAPSHOT_BYTES / 2_200)
+                .map(record)
+                .collect(),
+        };
+        let records = serde_json::to_string(&packet.records).unwrap();
+        assert!(records.len() > 88_000, "{}", records.len());
+        assert!(packet.env().is_ok());
+        run.seat = Some(packet);
+        run
+    }
+
+    /// The longest chat a run is given starts it, whole, and so do the
+    /// longest night's records, though the spec is larger than a frame:
+    /// every start of a chat that long was refused, so its owner got no
+    /// answer from then on.
+    #[test]
+    fn a_run_given_the_longest_chat_starts_with_all_of_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = run_dir("longest");
+        let program = dir.join("helper.sh");
+        std::fs::write(&program, "#!/bin/sh\ncat \"$2\" >&2\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cell: CellConfig = serde_json::from_str(&skill_spec()).unwrap();
+        cell.skill_code = None;
+        cell.connected = true;
+        let policy = Policy {
+            agent_program: Some(cell.agent_bin.clone()),
+            ..policy()
+        };
+        let (spawner, served) = serving_with(program.to_str().unwrap(), policy);
+        for run in [longest_chat(), longest_night()] {
+            cell.scheduled = Some(run.clone());
+            let spec = serde_json::to_string(&cell).unwrap();
+            assert!(spec.len() > hatchling_core::framing::MAX_FRAME_BYTES);
+            let (stdio, mut errors) = stdio();
+            let process = spawner.helper(HelperKind::AgentRun, &spec, stdio).unwrap();
+            let mut told = String::new();
+            errors.read_to_string(&mut told).unwrap();
+            let told: CellConfig = serde_json::from_str(&told).unwrap();
+            assert_eq!(told.scheduled, Some(run));
+            let exit = process.wait_deadline(Duration::from_secs(10)).unwrap();
+            assert_eq!(exit.code, 0);
+        }
+        drop(spawner);
+        served.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A spec past its bound is refused before anything is sent, and by the
+    /// spawner whatever it was sent by; and so are frames that don't add up
+    /// to it, and bytes that aren't text.
+    #[test]
+    fn a_spec_past_its_bound_or_not_what_it_said_is_refused() {
+        assert_eq!(MAX_SPEC_BYTES, 1_048_576);
+        let past = "x".repeat(MAX_SPEC_BYTES + 1);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        // Nobody reads the far end: a spec that was sent would wait, and
+        // fail in other words.
+        let (fds, _) = stdio();
+        let refused = Spawner::over(ours)
+            .helper(HelperKind::SkillCell, &past, fds)
+            .unwrap_err();
+        assert_eq!(refused, "a cell spec larger than 1048576 bytes");
+        drop(theirs);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        for end in [&ours, &theirs] {
+            end.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        assert_eq!(
+            read_spec(&theirs, MAX_SPEC_BYTES + 1).unwrap_err(),
+            "a cell spec larger than 1048576 bytes"
+        );
+        // Exactly the bound is taken, put together in order.
+        let most = format!("{{{}}}", " ".repeat(MAX_SPEC_BYTES - 2));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for chunk in most.as_bytes().chunks(DELIVERY_CHUNK) {
+                    write_frame(&ours, chunk).unwrap();
+                }
+            });
+            assert_eq!(read_spec(&theirs, MAX_SPEC_BYTES).unwrap(), most);
+        });
+        write_frame(&ours, b"{}").unwrap();
+        let refused = read_spec(&theirs, 1).unwrap_err();
+        assert!(refused.contains("isn't the 1 bytes"), "{refused}");
+        write_frame(&ours, b"\xff").unwrap();
+        assert_eq!(
+            read_spec(&theirs, 1).unwrap_err(),
+            "a cell spec that isn't text"
+        );
     }
 
     /// A helper's directory is the spawner's alone, and goes, with what is
