@@ -30,9 +30,10 @@
 //!   of that run, in the agent's role. Anthropic's docs don't say whether
 //!   a conversation may start there, so a line saying what follows goes
 //!   before it.
-//! - **The system prompt and the tools are cached**, and so is the
-//!   conversation as it grows: the request marks them, and the reply's
-//!   usage says what was read from the cache.
+//! - **The system prompt and the tools are cached**, and so are the
+//!   earlier exchanges, for the chat's next message to read, and the
+//!   conversation as it grows: the request marks them, four places at the
+//!   most, and the reply's usage says what was read from the cache.
 //! - **Thinking is adaptive**, at the effort the operator chose, and a
 //!   tool call is never forced: current models refuse a forced one.
 //! - **A model that declines** (`refusal`) is said as that, not as a
@@ -56,6 +57,7 @@ use serde_json::{Map, Value, json};
 
 use crate::endpoint::Endpoint;
 use crate::error::Error;
+use crate::last_answer::last_answer;
 use crate::provider::{
     ATTEMPTS, ProviderConfig, check_context_window, fits_in, loop_error, refused, server_failed,
     spend, when_ready,
@@ -234,6 +236,18 @@ fn text_block(text: &str) -> Vec<Value> {
         Vec::new()
     } else {
         vec![json!({"type": "text", "text": text})]
+    }
+}
+
+/// Marks the last of a turn's `blocks` to be cached through, when it's
+/// text with a word in it: a thinking block can't be marked, nor an empty
+/// one.
+fn mark_text(blocks: &mut [Value]) {
+    if let Some(Value::Object(last)) = blocks.last_mut() {
+        let text = last.get("text").and_then(Value::as_str);
+        if text.is_some_and(|text| !text.trim().is_empty()) {
+            last.insert(String::from("cache_control"), cached());
+        }
     }
 }
 
@@ -481,7 +495,8 @@ impl<T: Transport> MessagesProvider<T> {
         let mut turns = Turns::default();
         let mut history = DefaultHasher::new();
         let mut tool_turn = 0;
-        for message in messages {
+        let answered = last_answer(messages);
+        for (place, message) in messages.iter().enumerate() {
             let kept = made(message).and_then(|made| {
                 said.get(&history.finish())
                     .filter(|said| said.made == made && self.unredacted(&said.content))
@@ -503,10 +518,16 @@ impl<T: Transport> MessagesProvider<T> {
                 | Message::RecalledMemory(text)
                 | Message::Evidence(text)
                 | Message::Note(text) => turns.push("user", text_block(text)),
-                Message::Assistant(text) => turns.push(
-                    "assistant",
-                    kept.map_or_else(|| text_block(text), |said| said.content.clone()),
-                ),
+                Message::Assistant(text) => {
+                    let mut said =
+                        kept.map_or_else(|| text_block(text), |said| said.content.clone());
+                    // The exchanges are the same in the chat's next
+                    // message: cached through the last of them.
+                    if answered == Some(place) {
+                        mark_text(&mut said);
+                    }
+                    turns.push("assistant", said);
+                }
                 Message::ToolUse { calls, results } => {
                     let (call_blocks, result_blocks) =
                         tool_turn_blocks(tool_turn, kept, calls, results)?;

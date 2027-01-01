@@ -1060,6 +1060,135 @@ fn a_request_marks_three_cache_breakpoints() {
     );
 }
 
+/// What a chat's run is sent: two exchanges, what schedules said, the runs'
+/// records, the time and `request`.
+fn chatting(said_by_schedules: &str, now: &str, request: &str) -> Vec<Message> {
+    vec![
+        Message::System(String::from("You are Hatchling.")),
+        Message::User(String::from("What's in the folder?")),
+        Message::Assistant(String::from("Two files.")),
+        Message::User(String::from("Which?")),
+        Message::Assistant(String::from("A list and a letter.")),
+        Message::Assistant(String::from(said_by_schedules)),
+        Message::Assistant(String::from("The record.")),
+        Message::Note(String::from(now)),
+        Message::User(String::from(request)),
+    ]
+}
+
+/// The text of each block of `body`'s conversation that's marked.
+fn marked(body: &Value) -> Vec<String> {
+    let turns = body.get("messages").and_then(Value::as_array).unwrap();
+    turns
+        .iter()
+        .filter_map(|turn| turn.get("content").and_then(Value::as_array))
+        .flatten()
+        .filter(|block| block.get("cache_control").is_some())
+        .map(|block| {
+            let text = block.get("text").and_then(Value::as_str);
+            String::from(text.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The last whole exchange is marked, so a chat's next message reads all
+/// before it from the cache (#1594): what comes after differs in each. The
+/// mark stays there through the run's calls, and makes the fourth, the most
+/// the API takes.
+#[test]
+fn a_chats_earlier_exchanges_are_marked_for_its_next_message() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    let sent = |history: &[Message]| {
+        asking.next_action(history, &[tool("ls")]).unwrap();
+        asking.transport.last()
+    };
+    let first = chatting("It's raining.", "It's 06:31.", "Read the letter.");
+    let body = sent(&first);
+    assert_eq!(marked(&body), ["A list and a letter."]);
+    assert_eq!(body.to_string().matches("cache_control").count(), 4);
+    let mut later = first;
+    later.push(Message::ToolUse {
+        calls: vec![ToolCall {
+            name: String::from("ls"),
+            arguments: json!({}),
+        }],
+        results: vec![ToolOutput::Ok(json!("letter.txt"))],
+    });
+    assert_eq!(marked(&sent(&later)), ["A list and a letter."]);
+    // Nor does an answer that was held move it, or what the owner adds.
+    later.extend([
+        Message::Assistant(String::from("Maybe.")),
+        Message::Note(String::from("Check it.")),
+        Message::User(String::from("And the list.")),
+        Message::Assistant(String::from("Hm.")),
+        Message::Note(String::from("Check that too.")),
+    ]);
+    assert_eq!(marked(&sent(&later)), ["A list and a letter."]);
+    // The next message carries this exchange as well, and marks that. Up to
+    // where this one's mark was, it's the same to the byte.
+    let mut next = chatting("It's dry.", "It's 07:45.", "And the list?");
+    next.splice(
+        5..5,
+        [
+            Message::User(String::from("Read the letter.")),
+            Message::Assistant(String::from("Dear Sam.")),
+        ],
+    );
+    let next = sent(&next);
+    assert_eq!(marked(&next), ["Dear Sam."]);
+    let upto = |body: &Value| {
+        let whole: Vec<String> = ["tools", "system", "messages"]
+            .iter()
+            .map(|part| body.get(part).map(Value::to_string).unwrap())
+            .collect();
+        // The marks aside, which aren't of what's said.
+        let whole = whole
+            .concat()
+            .replace(r#""cache_control":{"type":"ephemeral"},"#, "");
+        let end = whole.find("A list and a letter.\"").unwrap();
+        whole.get(..end).map(String::from).unwrap()
+    };
+    assert_eq!(upto(&body), upto(&next));
+    // An answer with no word in it can't be marked.
+    let mut blank = chatting("It's dry.", "It's 07:45.", "And the list?");
+    *blank.get_mut(4).unwrap() = Message::Assistant(String::from(" "));
+    assert!(marked(&sent(&blank)).is_empty());
+    // With no exchange there's nothing to mark.
+    assert!(marked(&sent(&opening())).is_empty());
+}
+
+/// As the loop itself opens a chat's run: the mark is on the last exchange,
+/// whatever the chat carries besides.
+#[test]
+fn a_chats_run_is_sent_with_its_last_exchange_marked() {
+    let registry = hatchling_loop::tool::ToolRegistry::new();
+    let sent = |before: &[(&str, &str)]| {
+        let asking = provider(Scripted::answering(stream(
+            &[said("Hi.")],
+            "end_turn",
+            &usage(),
+        )));
+        let turns = before
+            .iter()
+            .map(|(user, agent)| (String::from(*user), String::from(*agent)))
+            .collect();
+        hatchling_loop::Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_now(Some("Thursday 26 November 2026, 06:31"))
+            .with_earlier(Some(String::from("Earlier: call me Sam.")))
+            .with_prior_turns(turns)
+            .with_schedules_said(Some("[\"It's raining.\"]"))
+            .with_records(Some("[\"The record.\"]"))
+            .run(&asking, String::from("And now?"))
+            .unwrap();
+        marked(&asking.transport.last())
+    };
+    assert_eq!(sent(&[("One?", "1."), ("Two?", "2.")]), ["2."]);
+}
+
 /// The system prompt is marked, and anything told after it isn't.
 #[test]
 fn only_the_first_of_the_system_prompt_is_marked() {
