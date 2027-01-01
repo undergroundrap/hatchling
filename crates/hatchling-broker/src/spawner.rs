@@ -5456,6 +5456,15 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             .unwrap_err();
         assert_eq!(refused, "a cell spec larger than 1048576 bytes");
         drop(theirs);
+        // One of exactly the bound is sent: with nobody there, that fails.
+        let most = format!("{{{}}}", " ".repeat(MAX_SPEC_BYTES - 2));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        let (fds, _) = stdio();
+        let gone = Spawner::over(ours)
+            .helper(HelperKind::SkillCell, &most, fds)
+            .unwrap_err();
+        assert!(!gone.contains("larger than"), "{gone}");
         let (ours, theirs) = UnixStream::pair().unwrap();
         for end in [&ours, &theirs] {
             end.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -5466,7 +5475,6 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             "a cell spec larger than 1048576 bytes"
         );
         // Exactly the bound is taken, put together in order.
-        let most = format!("{{{}}}", " ".repeat(MAX_SPEC_BYTES - 2));
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for chunk in most.as_bytes().chunks(DELIVERY_CHUNK) {
