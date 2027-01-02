@@ -2563,6 +2563,7 @@ fn run_failure(error: &SkillRunError) -> String {
 }
 
 /// Most a question's file may hold, for the question to be read.
+// only-read: what's told of it is cut to MAX_QUESTION_BYTES.
 const QUESTION_READ_BYTES: u64 = 64 * 1024;
 
 /// What stands for a question in a file that holds more.
