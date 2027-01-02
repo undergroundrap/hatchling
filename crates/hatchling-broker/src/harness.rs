@@ -128,10 +128,11 @@ pub const MAX_WORK_BYTES: u64 = 8 * 1024 * 1024;
 /// Most a harness may write on stdout.
 pub const MAX_HARNESS_OUTPUT_BYTES: usize = 64 * 1024;
 
-/// Most of the harness's question the report carries.
+/// Most of the harness's question the report carries: its start and its end,
+/// half of this each.
 pub const MAX_QUESTION_BYTES: usize = 2048;
 
-/// Most of the harness's final message the report carries.
+/// Most of the harness's final message the report carries: its start.
 pub const MAX_MESSAGE_BYTES: usize = 2048;
 
 /// A run's default bound, spawn included.
@@ -1481,7 +1482,7 @@ impl Harnesses {
         };
         match ran {
             Ok(stdout) => {
-                report.harness_said.message = truncate(&final_message(&stdout), MAX_MESSAGE_BYTES);
+                report.harness_said.message = final_message(&stdout);
             }
             Err(SkillRunError::Exited { code, .. }) => {
                 report.exit_code = Some(code);
@@ -2561,28 +2562,39 @@ fn run_failure(error: &SkillRunError) -> String {
     }
 }
 
-/// How much of the question file is read: the question's own bound, with
-/// room for whitespace before it.
-const QUESTION_READ_BYTES: u64 = 4 * 2048;
+/// Most a question's file may hold, for the question to be read.
+const QUESTION_READ_BYTES: u64 = 64 * 1024;
+
+/// What stands for a question in a file that holds more.
+const TOO_LONG: &str = "[left out: a question of more than 64 KiB]";
 
 /// The harness's question, if it left one.
 fn read_question(scratch: &Path) -> Option<String> {
-    let (bytes, _) = read_regular_prefix(&scratch.join(QUESTION_FILE), QUESTION_READ_BYTES).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let question = text.trim();
-    (!question.is_empty()).then(|| truncate(question, MAX_QUESTION_BYTES))
+    let (bytes, more) =
+        read_regular_prefix(&scratch.join(QUESTION_FILE), QUESTION_READ_BYTES).ok()?;
+    if more {
+        return Some(String::from(TOO_LONG));
+    }
+    let question = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (!question.is_empty()).then_some(question)
 }
 
-/// `text` cut to at most `max` bytes, at a character boundary.
-fn truncate(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    for character in text.chars() {
-        if out.len() + character.len_utf8() > max {
-            break;
-        }
-        out.push(character);
+/// `text`, without the white space after it. Of a longer one, `first` bytes
+/// of its start and `last` of its end, and how many are between.
+fn cut_to(text: &str, first: usize, last: usize) -> String {
+    let text = text.trim_end();
+    let bytes = text.as_bytes();
+    if bytes.len() <= first + last {
+        return text.to_owned();
     }
-    out
+    let start = crate::room_ops::start(bytes, first);
+    let end = crate::room_ops::finish(bytes, last);
+    let between = bytes.len() - start.len() - end.len();
+    let between = format!("[{between} bytes left out]");
+    let [start, end] = [start, end].map(String::from_utf8_lossy);
+    let mut said = vec![&*start, &between, &*end];
+    said.retain(|part| !part.is_empty());
+    said.join("\n")
 }
 
 /// A tree's files: relative path to bytes. Symlinks are listed apart.
@@ -2932,6 +2944,11 @@ impl Report {
         ] {
             names.iter_mut().try_for_each(withheld)?;
         }
+        // Only now, as it's all of them that is checked.
+        let said = &mut self.harness_said;
+        said.message = cut_to(&said.message, MAX_MESSAGE_BYTES, 0);
+        let half = MAX_QUESTION_BYTES / 2;
+        said.question = (said.question.take()).map(|asked| cut_to(&asked, half, half));
         Ok(self)
     }
 
@@ -4341,11 +4358,11 @@ mod tests {
             .set_len(1)
             .unwrap();
         assert!(read_tree(&exact).is_err(), "one byte past the bound");
-        // The question: cut to its bound.
+        // The question: left out.
         std::fs::create_dir(scratch.join("scratch")).unwrap();
         huge(&scratch.join("scratch").join(QUESTION_FILE));
         let question = read_question(&scratch.join("scratch")).unwrap();
-        assert!(question.len() <= MAX_QUESTION_BYTES);
+        assert_eq!(question, TOO_LONG);
     }
 
     #[test]
@@ -5311,7 +5328,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_harness_said_is_its_result_or_its_words_cut_to_size() {
+    fn what_the_harness_said_is_its_result_or_its_words() {
         assert_eq!(
             final_message(br#"{"type":"result","result":"All done."}"#),
             "All done."
@@ -5368,9 +5385,6 @@ mod tests {
             "\n",
         );
         assert_eq!(final_message(opencode.as_bytes()), "last");
-        assert_eq!(truncate("h\u{e9}llo", 3), "h\u{e9}");
-        assert_eq!(truncate("abc", 3), "abc");
-        assert_eq!(truncate("abc", 0), "");
         assert_eq!(
             run_failure(&SkillRunError::TimedOut),
             "the harness ran out of time and was stopped"
@@ -5393,14 +5407,55 @@ mod tests {
         assert_eq!(read_question(&scratch.0), None, "a blank question is none");
         scratch.write("question", b"  Which module?\n");
         assert_eq!(read_question(&scratch.0).as_deref(), Some("Which module?"));
-        scratch.write(
-            "question",
-            "q".repeat(MAX_QUESTION_BYTES.saturating_mul(2)).as_bytes(),
-        );
-        assert_eq!(
-            read_question(&scratch.0).map(|question| question.len()),
-            Some(MAX_QUESTION_BYTES)
-        );
+        for (bytes, whole) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let long = "q".repeat(bytes);
+            scratch.write("question", long.as_bytes());
+            let asked = read_question(&scratch.0).unwrap();
+            assert!(asked == if whole { &long } else { TOO_LONG }, "{bytes}");
+        }
+    }
+
+    /// Of what's too long there's the start, the end, and how much is between.
+    #[test]
+    fn what_the_harness_said_is_cut_to_its_start_and_its_end() {
+        for (text, first, last, want) in [
+            ("abcd", 4, 0, "abcd"),
+            ("abcd", 2, 2, "abcd"),
+            ("abcd \r\n", 2, 2, "abcd"),
+            ("abcd", 3, 0, "abc\n[1 bytes left out]"),
+            ("abcd", 0, 3, "[1 bytes left out]\nbcd"),
+            ("abcde", 2, 2, "ab\n[1 bytes left out]\nde"),
+            (
+                "\u{e9}a\u{e9}a\u{e9}",
+                4,
+                3,
+                "\u{e9}a\n[2 bytes left out]\na\u{e9}",
+            ),
+            (" ", 1, 0, ""),
+        ] {
+            assert_eq!(cut_to(text, first, last), want, "{text:?}");
+        }
+    }
+
+    /// Both are checked whole. Then a message is cut to its start, and a
+    /// question to its start and its end, as it asks in either.
+    #[test]
+    fn what_a_harness_said_is_checked_whole() {
+        let mut report = sample_report();
+        let asks = format!("May I delete the table? {}", "b".repeat(1_000));
+        report.harness_said.message = format!("Done. {}hidden", "m".repeat(MAX_MESSAGE_BYTES));
+        report.harness_said.question = Some(format!("{asks}hidden{asks}"));
+        let said = |secret| {
+            let said = report.clone().screened(&Holding(secret)).unwrap();
+            (
+                said.harness_said.message,
+                said.harness_said.question.unwrap(),
+            )
+        };
+        assert_eq!(said("hidden"), (WITHHELD.to_owned(), WITHHELD.to_owned()));
+        let (message, question) = said("absent");
+        assert!(message.starts_with("Done. m") && message.ends_with("m\n[12 bytes left out]"));
+        assert_eq!(question, format!("{asks}\n[6 bytes left out]\n{asks}"));
     }
 
     #[test]
