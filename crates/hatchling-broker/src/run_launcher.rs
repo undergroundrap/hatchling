@@ -2349,6 +2349,10 @@ fn hand_over_connection(handoff: &UnixStream, connection: Option<UnixStream>) ->
 }
 
 #[cfg(test)]
+#[path = "late_stop_tests.rs"]
+mod late_stop_tests;
+
+#[cfg(test)]
 #[allow(
     clippy::redundant_pub_crate,
     reason = "rustc's `unreachable_pub` asks for the opposite"
@@ -3879,7 +3883,7 @@ pub(crate) mod tests {
     }
 
     /// A fresh, owner-only directory for one helper test.
-    fn helper_dir(tag: &str) -> PathBuf {
+    pub(super) fn helper_dir(tag: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("hatchling-helper-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3891,6 +3895,16 @@ pub(crate) mod tests {
     /// it, but with no session.
     fn helper_run<'scope>(spawner: &Path, dir: &Path, timeout: Duration) -> CellRun<'scope> {
         let (_handoff, helper_end) = UnixStream::pair().unwrap();
+        helper_holding(spawner, dir, timeout, helper_end)
+    }
+
+    /// [`helper_run`], its helper holding `helper_end` for as long as it runs.
+    pub(super) fn helper_holding<'scope>(
+        spawner: &Path,
+        dir: &Path,
+        timeout: Duration,
+        helper_end: UnixStream,
+    ) -> CellRun<'scope> {
         let (child, output, errors) = start_helper(spawner, "{}", dir, helper_end).unwrap();
         CellRun {
             child: Arc::new(child),
@@ -3928,6 +3942,18 @@ pub(crate) mod tests {
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         helper_run(&script, &dir, Duration::from_secs(30))
+    }
+
+    /// A run whose helper goes on till it's killed, in the tree `hit` ends.
+    pub(crate) fn run_that_lingers<'scope>(tag: &str, hit: &HeldHit) -> CellRun<'scope> {
+        let dir = helper_dir(tag);
+        let script = dir.join("lingers");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut run = helper_run(&script, &dir, Duration::from_secs(600));
+        run.hit = hit.clone();
+        hit.hold(&run.child);
+        run
     }
 
     /// A run whose chat never notes what it was given is answered as one of

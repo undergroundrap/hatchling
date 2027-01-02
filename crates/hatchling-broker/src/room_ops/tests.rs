@@ -101,7 +101,15 @@ impl Rooms for Fake {
         })
     }
 
-    fn job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String> {
+    fn job(
+        &self,
+        job: &JobId,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
+        self.callers
+            .borrow_mut()
+            .push(caller.map(std::os::fd::AsRawFd::as_raw_fd));
         self.asked
             .borrow_mut()
             .push(Asked::Job(job.as_str().to_owned(), wait_secs));
@@ -778,9 +786,11 @@ fn a_command_let_go_and_not_known_is_forgotten() {
     assert_eq!(fake.asked().get(before..), Some([].as_slice()));
 }
 
-/// A command is asked for with the connection its session is asked on, so
-/// one still waiting for a place goes when that is hung up on, and a real
-/// session always has one.
+/// A command is asked for, and after, with the connection its session is
+/// asked on, so one still waiting for a place goes when that is hung up on and
+/// one that runs isn't waited for. A real session always has one. Whether one
+/// that wasn't answered started is asked with none: it's asked though the
+/// session was hung up on.
 #[test]
 fn a_command_is_asked_for_with_the_connection_its_session_is_on() {
     use std::os::fd::AsRawFd as _;
@@ -790,7 +800,14 @@ fn a_command_is_asked_for_with_the_connection_its_session_is_on() {
     room.caller = Some(&stream);
     fake.answers_run(Err(String::from("the Room couldn't start that program")));
     let _ = room.handle(&run(&["true"]));
-    assert_eq!(*fake.callers.borrow(), [Some(stream.as_raw_fd())]);
+    let ours = Some(stream.as_raw_fd());
+    assert_eq!(*fake.callers.borrow(), [ours, None]);
+    fake.answers_run(Ok(RoomJobState::Running { ran_ms: 1 }));
+    let _ = room.handle(&run(&["true"]));
+    let job = String::from("jabc-2");
+    let wait_secs = None;
+    let _ = room.handle(&RoomOp::Job { job, wait_secs });
+    assert_eq!(*fake.callers.borrow(), [ours, None, ours, ours]);
 
     let config = crate::api_auth::tests::owner_config(None);
     let made = RoomSession::new(&config, &stream);

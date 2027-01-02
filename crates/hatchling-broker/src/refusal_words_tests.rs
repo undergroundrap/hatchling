@@ -73,6 +73,8 @@ fn told() -> impl Iterator<Item = String> {
         crate::site_blocks::OWNER_BLOCKED,
         crate::site_blocks::UNREADABLE,
         crate::browser_ops::CHANGED_SINCE,
+        crate::web_ops::OVER_UNHEARD,
+        crate::web_ops::OVER_UNDONE,
         THEIRS,
     ]
     .into_iter()

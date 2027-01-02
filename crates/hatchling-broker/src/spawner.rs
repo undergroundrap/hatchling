@@ -1436,11 +1436,22 @@ impl Spawner {
     ///
     /// When there is no job by that name, or the spawner can't be asked.
     pub fn room_job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String> {
+        self.room_job_for(job, wait_secs, None)
+    }
+
+    /// As [`Self::room_job`], for whoever is at the other end of `caller`, as
+    /// [`Self::room_run_for`] is.
+    pub(crate) fn room_job_for(
+        &self,
+        job: &JobId,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
         let request = Request::RoomJob {
             job: job.clone(),
             wait_secs,
         };
-        self.room_job_asked(&request, wait_secs, None)
+        self.room_job_asked(&request, wait_secs, caller)
     }
 
     /// Stops the Room job `job`: every process in its group is killed.
@@ -3337,6 +3348,16 @@ pub(crate) mod tests {
         send(stream, &room_job_reply(none)).unwrap();
     }
 
+    /// Answers on `stream` that `job` is still running.
+    pub(crate) fn still_running(stream: &UnixStream, job: &str) {
+        let job = RoomJob {
+            job: job.parse().unwrap(),
+            state: RoomJobState::Running { ran_ms: 1 },
+        };
+        let started = true;
+        send(stream, &room_job_reply(Ok(RoomJobAnswer { started, job }))).unwrap();
+    }
+
     /// A spawner, over a pair, writing deliveries into `workspace` for
     /// this process's own user, and the broker's end.
     pub(crate) fn delivering_to(workspace: &Path) -> (Spawner, std::thread::JoinHandle<()>) {
@@ -4139,7 +4160,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             let refused = Rooms::run(&spawner, &run("j", &["./relative"]), None).unwrap_err();
             assert_eq!(refused, crate::room_session::UNSAID);
             for asked in [
-                Rooms::job(&spawner, &job("j"), 0),
+                Rooms::job(&spawner, &job("j"), 0, None),
                 Rooms::stop(&spawner, &job("j")),
             ] {
                 assert_eq!(asked.unwrap_err(), crate::room_session::NO_JOB);
@@ -5550,7 +5571,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         let job = crate::room_job::tests::job("a");
         let told = [
             Rooms::run(&gone, &crate::room_job::tests::run("a", &["true"]), None).map(|_| ()),
-            Rooms::job(&gone, &job, 0).map(|_| ()),
+            Rooms::job(&gone, &job, 0, None).map(|_| ()),
             Rooms::stop(&gone, &job).map(|_| ()),
             Rooms::output(&gone, &job, Stream::Stdout, End::Head).map(|_| ()),
             Rooms::page(&gone, "/workspace/a", 1, 10).map(|_| ()),

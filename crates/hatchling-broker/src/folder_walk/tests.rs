@@ -100,7 +100,7 @@ impl Rooms for Tree {
     fn run(&self, _: &RoomRun, _: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
         unreachable!("a folder out runs nothing")
     }
-    fn job(&self, _: &JobId, _: u32) -> Result<RoomJobAnswer, String> {
+    fn job(&self, _: &JobId, _: u32, _: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
         unreachable!("a folder out runs nothing")
     }
     fn stop(&self, _: &JobId) -> Result<RoomJobAnswer, String> {

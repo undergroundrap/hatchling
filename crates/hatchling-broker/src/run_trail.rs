@@ -1070,7 +1070,7 @@ pub fn said_of(response: &SessionResponse) -> Option<String> {
 }
 
 /// How the use `response` answers ended.
-pub(crate) const fn ending_of(response: &SessionResponse) -> Ending {
+pub(crate) fn ending_of(response: &SessionResponse) -> Ending {
     match response {
         SessionResponse::Egress(result) => egress_ending(result),
         SessionResponse::Channel(result) => channel_ending(result),
@@ -1261,9 +1261,10 @@ const fn subagent_ending(result: &SubagentResult) -> Ending {
 }
 
 /// How a use answered with `result` ended.
-const fn web_ending(result: &WebResult) -> Ending {
-    use Ending::{Asked, Done, Refused};
+fn web_ending(result: &WebResult) -> Ending {
+    use Ending::{Asked, Done, Failed, Refused};
     match result {
+        WebResult::Refused { reason } if crate::web_ops::says_over(reason) => Failed,
         WebResult::Waiting { .. } => Asked,
         WebResult::Denied { .. }
         | WebResult::Expired { .. }
@@ -1275,9 +1276,10 @@ const fn web_ending(result: &WebResult) -> Ending {
 }
 
 /// How a use answered with `result` ended.
-const fn browser_ending(result: &BrowserResult) -> Ending {
+fn browser_ending(result: &BrowserResult) -> Ending {
     use Ending::{Asked, Done, Failed, Refused};
     match result {
+        BrowserResult::Refused { reason } if crate::web_ops::says_over(reason) => Failed,
         BrowserResult::Waiting { .. } | BrowserResult::CodeWaiting { .. } => Asked,
         BrowserResult::Denied { .. }
         | BrowserResult::Expired { .. }
@@ -3272,6 +3274,26 @@ mod tests {
                 Failed,
             ),
             (SessionResponse::Web(WebResult::Off), Refused),
+            (
+                SessionResponse::Web(WebResult::Refused {
+                    reason: s(crate::web_ops::OVER_UNHEARD),
+                }),
+                Failed,
+            ),
+            (
+                SessionResponse::Web(WebResult::Refused { reason: s("no") }),
+                Refused,
+            ),
+            (
+                SessionResponse::Browser(BrowserResult::Refused {
+                    reason: s(crate::web_ops::OVER_UNDONE),
+                }),
+                Failed,
+            ),
+            (
+                SessionResponse::Browser(BrowserResult::Refused { reason: s("no") }),
+                Refused,
+            ),
             (SessionResponse::Browser(BrowserResult::Closed), Done),
             (
                 SessionResponse::Browser(BrowserResult::CodeDeclined),

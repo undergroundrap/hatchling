@@ -1444,6 +1444,38 @@ mod tests {
         });
     }
 
+    /// A run that waits for its subagent isn't held up by it once it's stopped:
+    /// the Stop is the subagent's too.
+    #[test]
+    fn a_wait_for_a_subagent_ends_as_the_run_is_stopped() {
+        let base = scratch("stopped");
+        let mut parent = config();
+        parent.scheduler.root = base.join("schedules");
+        let key = MasterKey::generate().unwrap();
+        let hit = HeldHit::default();
+        std::thread::scope(|scope| {
+            let mut subagents =
+                Subagents::new(scope, &parent, &key, None, String::from("run")).in_run(hit.clone());
+            subagents.wait_bound = Duration::from_secs(20);
+            let run = crate::run_launcher::tests::run_that_lingers("child-stopped", &hit);
+            let (child, secrets) = (String::from("run-child"), secrets());
+            let held = Child {
+                run,
+                budget: 2,
+                secrets,
+            };
+            subagents.children.insert(child.clone(), held);
+            let stopper = scope.spawn(|| {
+                assert!(hit.stop());
+                Instant::now()
+            });
+            let told = subagents.handle(&SubagentOp::Wait { child });
+            let took = stopper.join().unwrap().elapsed();
+            assert!(matches!(told, SubagentResult::Report(_)), "{told:?}");
+            assert!(took < Duration::from_secs(10), "waited {took:?}");
+        });
+    }
+
     #[test]
     fn a_spawn_whose_cell_cannot_start_has_still_spent_its_budget() {
         let base = scratch("spent");
