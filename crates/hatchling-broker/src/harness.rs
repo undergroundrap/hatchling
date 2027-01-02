@@ -2564,7 +2564,7 @@ fn run_failure(error: &SkillRunError) -> String {
 
 /// Most a question's file may hold, for the question to be read.
 // only-read: what's told of it is cut to MAX_QUESTION_BYTES.
-const QUESTION_READ_BYTES: u64 = 64 * 1024;
+const QUESTION_READ_BYTES: u64 = 65_536;
 
 /// What stands for a question in a file that holds more.
 const TOO_LONG: &str = "[left out: a question of more than 64 KiB]";
@@ -5408,7 +5408,7 @@ mod tests {
         assert_eq!(read_question(&scratch.0), None, "a blank question is none");
         scratch.write("question", b"  Which module?\n");
         assert_eq!(read_question(&scratch.0).as_deref(), Some("Which module?"));
-        for (bytes, whole) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+        for (bytes, whole) in [(65_536, true), (65_537, false)] {
             let long = "q".repeat(bytes);
             scratch.write("question", long.as_bytes());
             let asked = read_question(&scratch.0).unwrap();
