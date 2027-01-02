@@ -70,6 +70,11 @@ pub const MAX_EXCHANGES: usize = 40;
 /// take at most half. Within it, a snapshot is sized to the model's window
 /// ([`snapshot_bytes`], #807).
 pub const MAX_SNAPSHOT_BYTES: usize = 98_304;
+const _: () = assert!(hatchling_core::carried::fits(
+    MAX_SNAPSHOT_BYTES,
+    1024,
+    hatchling_core::seat::MAX_ENV_STRING_BYTES
+));
 
 /// What a snapshot holds with no window declared: what the chat gives a
 /// run then, the history and earlier bytes of [`Bounds::LEAST`].

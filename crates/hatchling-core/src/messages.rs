@@ -1356,6 +1356,11 @@ pub enum ScheduleRefusal {
 /// base64 makes about 43 KiB, well within a frame with the message
 /// around it.
 pub const EGRESS_PART_BYTES: usize = 32_768;
+const _: () = assert!(crate::carried::fits(
+    crate::carried::base64(EGRESS_PART_BYTES),
+    crate::carried::AROUND,
+    crate::MAX_FRAME_BYTES
+));
 
 /// An egress operation: the agent's post-handshake outbound-network
 /// request vocabulary.
@@ -3621,10 +3626,20 @@ pub const MAX_SKILL_READ_BYTES: usize = 32 * 1024;
 /// Sized so that the worst-case encoded request (every byte a control
 /// character, which JSON escapes as six) still fits one frame.
 pub const MAX_SKILL_INPUT_BYTES: usize = 8 * 1024;
+const _: () = assert!(crate::carried::fits(
+    crate::carried::json(MAX_SKILL_INPUT_BYTES),
+    crate::carried::AROUND,
+    crate::MAX_FRAME_BYTES
+));
 
 /// Largest skill output the protocol carries, in bytes. Sized like
 /// [`MAX_SKILL_INPUT_BYTES`], for the reply.
 pub const MAX_SKILL_OUTPUT_BYTES: usize = 8 * 1024;
+const _: () = assert!(crate::carried::fits(
+    crate::carried::json(MAX_SKILL_OUTPUT_BYTES),
+    crate::carried::AROUND,
+    crate::MAX_FRAME_BYTES
+));
 
 /// A channel operation: the agent's post-handshake messaging vocabulary.
 ///
