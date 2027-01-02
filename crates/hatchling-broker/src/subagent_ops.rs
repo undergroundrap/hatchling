@@ -1471,9 +1471,8 @@ mod tests {
             });
             let answer = subagents.handle(&SubagentOp::Wait { child });
             let took = stopper.join().unwrap().elapsed();
-            let SubagentResult::Report(_) = answer else {
-                panic!("the wait gave no report");
-            };
+            let reported = matches!(answer, SubagentResult::Report(_));
+            assert!(reported, "the wait gave no report");
             assert!(took < Duration::from_secs(10), "waited {took:?}");
         });
     }
