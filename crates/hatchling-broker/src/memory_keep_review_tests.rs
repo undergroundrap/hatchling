@@ -435,8 +435,25 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
         decide(&config, &key, &item, true);
         true
     };
+    let yes = || {
+        let given = recalled(&config, RECALL_TAG);
+        let kept = given.into_iter().find(|kept| kept.id.as_str() == leeds);
+        let record = kept.and_then(|kept| kept.record);
+        record.map(|record| (record.kept_by, record.approval))
+    };
+    // Kept once more with no yes: it isn't theirs by that.
+    let again = Asked::about_owner("They moved to Leeds.");
+    let again = crate::memory_proposal::check(&again, 1_798_000_000).unwrap();
+    let record = hatchling_memory::KeptRecord::automatic(None, None, 1_798_000_000);
+    let kept = super::keep_as(&config, &again, record, 1_798_000_000, None).unwrap();
+    assert_eq!(kept, super::Keeping::Already);
+    assert_eq!(yes(), Some((KeptBy::Automatic, None)));
     assert!(approve(&bath));
+    let first = yes();
     assert!(approve(&york));
+    // It was theirs by then: the yes that made it so stays in its record.
+    assert!(matches!(&first, Some((KeptBy::Owner, Some(_)))));
+    assert_eq!(yes(), first);
     assert!(!approve(&leeds), "a correction to its own words is asked");
     let given = recalled(&config, RECALL_TAG);
     let retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)

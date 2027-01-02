@@ -1787,7 +1787,7 @@ fn keep_alone(
     // What they correct is retired too, once the memory that says them
     // names it (#802, #1146): the outdated one isn't recalled beside it.
     if let Some(kept) = already_kept(&store, &principal, content, now_secs) {
-        if record.kept_by == KeptBy::Owner && kept.kept_automatically() {
+        if record.kept_by == KeptBy::Owner {
             let approved = Renaming::Approved(record.approval.as_deref());
             rename(&store, &principal, &kept.id, approved, now_secs);
         }
