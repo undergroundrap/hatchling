@@ -39,7 +39,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hatchling_core::MemoryResult;
 use hatchling_core::ui::{KEPT_EARLIER_MOST, Kept, KeptOp, KeptResult};
 use hatchling_memory::{
-    KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, SessionId, Tag,
+    KeptBy, KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, SessionId,
+    Tag,
 };
 
 use crate::Config;
@@ -1786,6 +1787,10 @@ fn keep_alone(
     // What they correct is retired too, once the memory that says them
     // names it (#802, #1146): the outdated one isn't recalled beside it.
     if let Some(kept) = already_kept(&store, &principal, content, now_secs) {
+        if record.kept_by == KeptBy::Owner && kept.kept_automatically() {
+            let approved = Renaming::Approved(record.approval.as_deref());
+            rename(&store, &principal, &kept.id, approved, now_secs);
+        }
         let Some(replaced) = proposal
             .supersedes
             .as_ref()
@@ -2207,6 +2212,9 @@ enum Renaming<'a> {
     Names(&'a MemoryId),
     /// Name it no longer.
     NoLonger(&'a MemoryId),
+    /// It was kept automatically, and the owner decided since that it's kept:
+    /// by this approval, or in their own file.
+    Approved(Option<&'a str>),
 }
 
 impl Renaming<'_> {
@@ -2224,6 +2232,11 @@ impl Renaming<'_> {
             Self::Names(id) if names(&record, id) => return None,
             Self::Names(id) if record.supersedes.is_none() => record.supersedes = Some(id.clone()),
             Self::Names(id) => record.merged.push(id.clone()),
+            Self::Approved(_) if record.kept_by == KeptBy::Owner => return None,
+            Self::Approved(approval) => {
+                record.kept_by = KeptBy::Owner;
+                record.approval = approval.map(str::to_owned);
+            }
             Self::NoLonger(id) if !names(&record, id) => return None,
             Self::NoLonger(id) => {
                 record.supersedes = record.supersedes.filter(|named| named != id);
@@ -2235,8 +2248,8 @@ impl Renaming<'_> {
 }
 
 /// Makes the record of the memory `id` name what its words corrected, or no
-/// longer (#802, #1146), read again when it changed meanwhile, as the owner's
-/// confirm is.
+/// longer (#802, #1146), or say that the owner approved it, read again when it
+/// changed meanwhile, as the owner's confirm is.
 fn rename(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
@@ -2249,7 +2262,7 @@ fn rename(
             Ok(Some(item)) => item,
             Ok(None) => return Naming::Not,
             Err(error) => {
-                tracing::warn!(%error, "a memory couldn't be read to name what its words corrected");
+                tracing::warn!(%error, "a memory couldn't be read to change what its record says");
                 return Naming::Failed;
             }
         };
@@ -2270,12 +2283,12 @@ fn rename(
             Ok(Rewrite::Gone) => return Naming::Not,
             Ok(Rewrite::Changed) => {}
             Err(error) => {
-                tracing::warn!(%error, "a memory doesn't name what its words corrected");
+                tracing::warn!(%error, "a memory's record couldn't be changed");
                 return Naming::Failed;
             }
         }
     }
-    tracing::warn!(memory_id = %id, "a memory changed each time it was to name what its words corrected");
+    tracing::warn!(memory_id = %id, "a memory changed each time its record was to be");
     Naming::Not
 }
 
@@ -2300,7 +2313,8 @@ pub enum Keeping {
         /// The memory kept.
         id: MemoryId,
     },
-    /// The owner had approved the same words already: nothing new is kept.
+    /// The same words were kept already: nothing new is kept, and the owner's
+    /// yes makes them theirs when they were kept automatically.
     Already,
     /// It's kept now, in place of the memory it replaces.
     Replaced {

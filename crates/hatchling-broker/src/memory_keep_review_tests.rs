@@ -351,10 +351,18 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
         MemoryResult::Proposed
     );
     let item = listed(&config, &key).into_iter().next().unwrap();
+    let automatic = recalled(&config, RECALL_TAG)
+        .iter()
+        .all(hatchling_memory::MemoryItem::kept_automatically);
+    assert!(automatic, "both from what they said");
     decide(&config, &key, &item, true);
     let given = recalled(&config, RECALL_TAG);
     let retired = recalled(&config, SUPERSEDED_TAG);
     let _ = std::fs::remove_dir_all(&dir);
+    // Their yes makes it theirs: replacing it waits for them from now on.
+    let record = given.first().unwrap().record.clone().unwrap();
+    assert!(given.iter().all(crate::memory_keep::owners_own));
+    assert_eq!(record.approval.as_deref(), Some(item.item_id.as_str()));
     assert_eq!(
         given
             .iter()

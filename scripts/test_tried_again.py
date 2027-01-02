@@ -3,6 +3,7 @@ worked: ci-try.sh for downloads, publish-github-release.sh for the release.
 
     python3 -m unittest discover -s scripts -p 'test_tried_again.py' -v
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,8 @@ case "$1 $2" in
         made() {
             local draft=$1 state=uploaded files= file; shift
             for file in "$@"; do
-                files+="${files:+,}{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"$state\\"}"
+                sum=$(sha256sum < "$file")
+                files+="${files:+,}{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"$state\\",\\"digest\\":\\"sha256:${sum%% *}\\"}"
                 [ "$draft" = false ] || state=starter
             done
             printf '{"id":%s,"tag_name":"v1.2.3","draft":%s,"author":{"login":"github-actions[bot]"},"assets":[%s]}' "$id" "$draft" "$files" > "$STATE/there/$id"
@@ -123,9 +125,11 @@ class ReleaseTests(Scripted):
         return [(one['tag_name'], one['draft'], [file['name'] for file in one['assets'] if file['state'] == 'uploaded'])
                 for one in found]
 
-    def put(self, number, tag, draft, files, state='uploaded', author='somebody'):
-        """A release that was there before."""
-        assets = [{'name': name, 'state': state} for name in files]
+    def put(self, number, tag, draft, files, state='uploaded', author='somebody', says=None):
+        """A release that was there before. Each file says its own name, or what `says` has for it."""
+        says = says or {}
+        assets = [{'name': name, 'state': state, 'digest': 'sha256:' + hashlib.sha256(says.get(name, name).encode()).hexdigest()}
+                  for name in files]
         (self.state / 'there' / str(number)).write_text(
             json.dumps({'id': number, 'tag_name': tag, 'draft': draft, 'author': {'login': author}, 'assets': assets}), encoding='utf-8')
 
@@ -167,6 +171,28 @@ class ReleaseTests(Scripted):
         self.assertEqual(result.returncode, 1)
         self.assertIn('with other files', result.stderr)
         self.assertEqual(self.out(), [('v1.2.3', False, ['SHA256SUMS'])])
+        self.assertEqual(self.calls('gh release create'), [])
+
+    def test_one_out_with_these_files_is_done(self):
+        self.put(13, 'v1.2.3', False, FILES)
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls('gh release create'), [])
+
+    def test_one_out_with_the_same_names_and_another_file_isnt_done(self):
+        self.put(13, 'v1.2.3', False, FILES, says={'hatchling-broker': 'another program'})
+        result = self.publish()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(' of: ' + ' '.join(FILES) + '\n', result.stderr)
+        self.assertEqual(self.calls('gh release create'), [])
+
+    def test_one_of_whose_files_github_tells_no_sum_isnt_done(self):
+        self.put(13, 'v1.2.3', False, FILES)
+        there = self.state / 'there' / '13'
+        told = json.loads(there.read_text(encoding='utf-8'))
+        told['assets'][0]['digest'] = None
+        there.write_text(json.dumps(told), encoding='utf-8')
+        self.assertEqual(self.publish().returncode, 1)
         self.assertEqual(self.calls('gh release create'), [])
 
     def test_one_whose_files_didnt_all_arrive_isnt_whole(self):

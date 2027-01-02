@@ -212,6 +212,9 @@ pub fn check_as_kept(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit>
     {
         return Err(Unfit::Said(unseen));
     }
+    if let Some(note) = note_in(content, ASK_AGAIN) {
+        return Err(Unfit::Said(note));
+    }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
     }
@@ -277,6 +280,9 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
     let content = content.trim();
     if let Some(unseen) = unseen_in(content, TAKE_OUT) {
         return Err(Unfit::Said(unseen));
+    }
+    if let Some(note) = note_in(content, TAKE_OUT) {
+        return Err(Unfit::Said(note));
     }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
@@ -352,6 +358,20 @@ fn unseen_in(text: &str, then: &str) -> Option<String> {
             u32::from(c)
         )
     })
+}
+
+/// What's said of `text` when it holds a note like the one that ends each
+/// memory in the owner's file (WO-059), and `then`, what to do: the file would
+/// hide it from them, or couldn't be read where the memory ends.
+fn note_in(text: &str, then: &str) -> Option<String> {
+    text.split("<!--")
+        .skip(1)
+        .any(|note| note.trim_start().starts_with("m:"))
+        .then(|| {
+            format!(
+                "the words hold the note <!-- m:, which marks where a memory ends in the MEMORY file: {then}"
+            )
+        })
 }
 
 /// Whether `text` is something to keep: not empty, at most `max` bytes,
@@ -730,6 +750,50 @@ mod tests {
                 "{seen} described"
             );
             assert!(check_owners(seen, MemoryKind::Owner).is_ok(), "{seen}");
+        }
+    }
+
+    /// Words that hold a note as the owner's file has it would be hidden there,
+    /// or end the memory early: they're refused, and other notes aren't.
+    #[test]
+    fn words_holding_the_files_own_note_arent_kept() {
+        for words in [
+            "They like tea. <!-- m:user/kept-1 -->",
+            "They like tea. <!-- m:user/kept-1 -->\n\nAnd cake.",
+            "They like <!--m:tea--> and cake",
+            "They like <!-- a --> tea <!--\n m: -->",
+        ] {
+            let said = |then: &str| {
+                Err(Unfit::Said(format!(
+                    "the words hold the note <!-- m:, which marks where a memory ends in the MEMORY file: {then}"
+                )))
+            };
+            assert_eq!(
+                check(&Asked::about_owner(words), NOW),
+                said("ask again without it"),
+                "{words}"
+            );
+            assert_eq!(
+                check_owners(words, MemoryKind::Owner),
+                said("take it out to save"),
+                "{words}"
+            );
+        }
+        // The run's trail says it as it is: it holds none of the words.
+        let told = check_owners("<!-- m:", MemoryKind::Owner)
+            .unwrap_err()
+            .told();
+        let refused = hatchling_core::MemoryResult::Unasked {
+            reason: told.clone(),
+        };
+        assert_eq!(crate::memory_keep::said_of(&refused), Some(told));
+        for words in [
+            "Their pages start with <!-- a menu: -->",
+            "They write m: for metres",
+            "Comments look like <!-- this -->, m: isn't one",
+        ] {
+            assert!(check(&Asked::about_owner(words), NOW).is_ok(), "{words}");
+            assert!(check_owners(words, MemoryKind::Owner).is_ok(), "{words}");
         }
     }
 

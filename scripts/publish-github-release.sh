@@ -10,7 +10,8 @@
 # - a draft the workflow's own account made, left by a failed try with only part
 #   of the files, is deleted;
 # - a draft a person made stops it, whenever it was made;
-# - a release that's out with every file is done, whatever GitHub answered;
+# - a release that's out with every file, each with the SHA-256 it has here, is
+#   done, whatever GitHub answered;
 # - one that's out with other files stops it, for a person to look at.
 # When GitHub can't say what's there, that try doesn't publish.
 set -euo pipefail
@@ -21,10 +22,14 @@ esac
 tag=$1 notes=$2
 shift 2
 : "${GH_REPO:?the repository, as owner/name}"
-wanted=$(for file in "$@"; do basename -- "$file"; done | LC_ALL=C sort)
+wanted=$(for file in "$@"; do
+    sum=$(sha256sum < "$file")
+    printf '%s:sha256:%s\n' "$(basename -- "$file")" "${sum%% *}"
+done | LC_ALL=C sort)
 
 # What GitHub has for the tag, a line each: its id, whether it's out, a draft of
-# the workflow's own or a person's, and the files that came whole. Drafts are only in the list of all releases.
+# the workflow's own or a person's, and the files that came whole, each with the
+# SHA-256 GitHub tells of it. Drafts are only in the list of all releases.
 # Each page is a list of its own, one after another.
 there() {
     gh api --paginate "repos/$GH_REPO/releases?per_page=100" | python3 -I -c '
@@ -35,7 +40,7 @@ while at < len(text):
     at += len(text[at:]) - len(text[at:].lstrip())
     for release in page:
         if release["tag_name"] == sys.argv[1]:
-            whole = sorted(file["name"] for file in release["assets"] if file["state"] == "uploaded")
+            whole = sorted(file["name"] + ":" + (file.get("digest") or "") for file in release["assets"] if file["state"] == "uploaded")
             stands = "out"
             if release["draft"]:
                 stands = "own" if release["author"]["login"] == "github-actions[bot]" else "person"
@@ -59,7 +64,7 @@ settled() {
         elif [ "$(tr ' ' '\n' <<< "$files" | LC_ALL=C sort)" = "$wanted" ]; then
             return 0
         else
-            echo "$tag is out already, with other files than these: $files" >&2
+            echo "$tag is out already, with other files than these, or none GitHub tells the SHA-256 of: $(sed -E 's/:(sha256:[0-9a-f]*)?( |$)/\2/g' <<< "$files")" >&2
             return 3
         fi
     done <<< "$found"
