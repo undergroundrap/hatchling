@@ -1082,6 +1082,7 @@ fn serve_session(
     };
     let mut web = crate::web_ops::WebSession::new(config, &gate_scope, web_tls)
         .in_run(hit.clone())
+        .cut_by(cut)
         .of_cell(run_cell);
     // The session's browser (WO-029): started on its first page, closed
     // when the session ends.

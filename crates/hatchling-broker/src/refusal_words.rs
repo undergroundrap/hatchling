@@ -133,6 +133,8 @@ fn site(told: &str) -> Option<&'static str> {
             crate::browser_ops::CHANGED_SINCE,
             "the page changed while the owner decided",
         ),
+        (crate::web_ops::OVER_UNHEARD, crate::web_ops::OVER_UNHEARD),
+        (crate::web_ops::OVER_UNDONE, crate::web_ops::OVER_UNDONE),
     ]
     .into_iter()
     .find_map(|(fixed, said)| (fixed == told).then_some(said))
