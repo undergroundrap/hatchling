@@ -35,6 +35,9 @@ pub const MAX_URL_BYTES: usize = 2048;
 
 /// The most text a page gives back, in bytes; the rest is cut, and the
 /// page says so ([`Page::truncated`]).
+///
+/// The agent is given what of it one reply has room for
+/// (`hatchling_core::WebResult::page`).
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 /// The default `https` port, left out of an origin's name.

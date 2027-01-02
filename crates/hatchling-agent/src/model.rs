@@ -505,7 +505,8 @@ pub fn scheduled_task(task: &str) -> String {
 /// A run's final answer, and whether its steps ran out as it gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAnswer {
-    /// The answer, as the caller prints it.
+    /// The answer, as the caller prints it: cut, and saying so, when it's
+    /// longer than an answer may be ([`hatchling_core::answer`]).
     pub answer: String,
     /// The limit the run answered at, if one
     /// ([`hatchling_loop::LoopResult::limit`]). Never so for a subagent:
@@ -516,7 +517,7 @@ pub struct RunAnswer {
 impl From<LoopResult> for RunAnswer {
     fn from(result: LoopResult) -> Self {
         Self {
-            answer: result.answer,
+            answer: hatchling_core::answer::given(&result.answer).into_owned(),
             limit: result.limit,
         }
     }
@@ -680,27 +681,37 @@ pub const fn prompt_for(config: &Config) -> hatchling_loop::PromptKind {
 ///
 /// Its parent's broker reads it: an answer, or a spent budget. Any other
 /// failure fails the run as usual, and the broker records the cell's
-/// failure.
+/// failure. The broker reads the envelope whole or not at all, so an answer
+/// too long for it is cut, and says so (#1599).
 ///
 /// # Errors
 ///
 /// The run's own error, for anything but a spent budget.
 pub fn subagent_report(outcome: Result<LoopResult, Error>) -> Result<String, Error> {
+    let done = |answer, steps| hatchling_core::ChildEnvelope::Done {
+        verdict: hatchling_core::ChildVerdict::Ok,
+        answer,
+        steps,
+    };
+    let encoded = |envelope: &hatchling_core::ChildEnvelope| {
+        serde_json::to_string(envelope).map_err(|error| Error::SubagentProtocol {
+            reason: format!("cannot encode the child's report: {error}"),
+        })
+    };
     let envelope = match outcome {
-        Ok(result) => hatchling_core::ChildEnvelope::Done {
-            verdict: hatchling_core::ChildVerdict::Ok,
-            answer: result.answer,
-            steps: result.steps,
-        },
+        Ok(LoopResult { answer, steps, .. }) => {
+            let around = encoded(&done(String::new(), steps))?.len();
+            let room = hatchling_core::answer::MAX_ANSWER_BYTES.saturating_sub(around);
+            let answer = hatchling_core::answer::given_in_json(&answer, room);
+            done(answer.into_owned(), steps)
+        }
         Err(Error::LoopBudgetExhausted { steps }) => hatchling_core::ChildEnvelope::Failed {
             failure: hatchling_core::ChildFailure::BudgetExhausted,
             steps,
         },
         Err(error) => return Err(error),
     };
-    serde_json::to_string(&envelope).map_err(|error| Error::SubagentProtocol {
-        reason: format!("cannot encode the child's report: {error}"),
-    })
+    encoded(&envelope)
 }
 
 #[cfg(test)]
@@ -1096,6 +1107,40 @@ mod tests {
             matches!(&other, Error::LoopFailed(reason) if reason == "x"),
             "{other:?}"
         );
+    }
+
+    /// What's printed of an answer is never more than the broker reads, and
+    /// says that it was cut and how long it was (#1599): a child's too, whose
+    /// envelope is still read.
+    #[test]
+    fn an_answer_too_long_is_printed_as_its_beginning() {
+        let most = hatchling_core::answer::MAX_ANSWER_BYTES;
+        let result = |answer: String| LoopResult {
+            answer,
+            history: Vec::new(),
+            steps: 3,
+            limit: None,
+        };
+        let long = "\"a\"\n".repeat(50 * 1024);
+        let printed = RunAnswer::from(result(long.clone())).answer;
+        assert!(printed.len() <= most && printed.starts_with("\"a\"\n\"a\""));
+        let line = "\n\n[Cut here by Hatchling: this answer was 200 KB long,";
+        assert!(printed.contains(line), "{} bytes", printed.len());
+        let report = subagent_report(Ok(result(long))).unwrap();
+        assert!(report.len() <= most && report.len() > most - 32);
+        let Ok(hatchling_core::ChildEnvelope::Done { answer, steps, .. }) =
+            serde_json::from_str(&report)
+        else {
+            unreachable!("not an answer");
+        };
+        assert!(answer.contains(line), "{} bytes", answer.len());
+        assert_eq!(steps, 3);
+        // What the cut falls in is a secret, maybe: none of it is printed.
+        let text = format!("{}{}", "a ".repeat(8000), "k3y".repeat(300));
+        let printed = RunAnswer::from(result(text.clone())).answer;
+        let report = subagent_report(Ok(result(text))).unwrap();
+        assert!(printed.starts_with("a a ") && !printed.contains("k3"));
+        assert!(report.contains("a a ") && !report.contains("k3"));
     }
 
     /// A run's answer keeps what the loop said of its steps and its room.

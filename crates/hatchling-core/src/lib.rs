@@ -14,6 +14,7 @@
 //! socket — the agent and the broker each add their own behavior.
 
 pub mod action;
+pub mod answer;
 pub mod browser;
 pub mod builders;
 pub mod chat_stream;

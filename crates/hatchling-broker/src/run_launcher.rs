@@ -45,9 +45,10 @@
 //!   cell dies with it (the PDEATHSIG chain), and the run fails. That
 //!   bounds how long a hung run can pin its session. The dispatcher's
 //!   overlap policy already skips fires while a run is still active.
-//! - **Output.** At most [`MAX_RUN_OUTPUT_BYTES`] of UTF-8 output; more
-//!   fails the run rather than being cut into something that looks
-//!   complete.
+//! - **Output.** At most [`MAX_RUN_OUTPUT_BYTES`] of UTF-8 output. The agent
+//!   holds its answer to it, and an answer that's longer all the same is cut
+//!   here, with a line that says so (#1599). What must be read whole, as a
+//!   seat's ending, fails the run instead.
 //! - **Errors.** Up to [`STDERR_KEEP`] bytes of stderr are kept for the
 //!   failure report.
 //! - **Held secrets.** A run whose agent tried to send one out is over
@@ -282,8 +283,8 @@ pub fn cached_share(chat: bool, endpoint: Option<&str>, name: Option<&str>) -> C
         })
 }
 
-/// Most output a run may produce, in bytes.
-pub const MAX_RUN_OUTPUT_BYTES: usize = 16 * 1024;
+/// Most output a run may produce, in bytes, but for the newline it ends with.
+pub const MAX_RUN_OUTPUT_BYTES: usize = hatchling_core::answer::MAX_ANSWER_BYTES;
 
 // A seat's ending, as its cell prints it, is read whole (#804).
 const _: () = assert!(hatchling_core::seat::MAX_ENDED_BYTES <= MAX_RUN_OUTPUT_BYTES);
@@ -672,6 +673,9 @@ pub struct CellRun<'scope> {
     held: Option<hatchling_sys::HeldLock>,
     token: String,
     done: bool,
+    /// Whether what it ends with is read whole or not at all, as a seat's
+    /// ending is: an answer that's too long is given in part.
+    ends_whole: bool,
     /// How it ended, once it failed.
     ending: Option<hatchling_scheduler::Ending>,
     /// Its listing for the operator, until it ends.
@@ -1151,6 +1155,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             remove_run_dir(&run_dir);
             error
         };
+        let ends_whole = run.seat.is_some();
         let cell_id: CellId = token
             .parse()
             .map_err(|err| cleanup(format!("run cell id: {err}")))?;
@@ -1228,6 +1233,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             held: Some(held),
             token,
             done: false,
+            ends_whole,
             ending: None,
             running,
             hit,
@@ -1313,14 +1319,14 @@ impl CellRun<'_> {
         Some(match end {
             RunEnd::Exited {
                 code: 0, output, ..
-            } => captured(output),
+            } => self.said(output),
             // An answer all the same: the agent says its steps ran out
             // as it gave it, and whoever asked can be told so.
             RunEnd::Exited { code, output, .. }
                 if hatchling_core::run_failure::answered_at_a_limit(code) =>
             {
                 self.ending = Some(hatchling_scheduler::Ending::Exited(code));
-                captured(output)
+                self.said(output)
             }
             // Its owner isn't there to be told, and it isn't begun again
             // until the key is taken (#1444). The broker saw the refusal
@@ -1488,6 +1494,16 @@ impl CellRun<'_> {
         }
     }
 
+    /// What the run says with its `output`: its answer, or what's read whole
+    /// or not at all.
+    fn said(&self, output: Vec<u8>) -> Result<String, String> {
+        if self.ends_whole {
+            captured(output)
+        } else {
+            answer_of(output)
+        }
+    }
+
     /// The run's token: its cell id and directory name.
     pub(crate) fn token(&self) -> &str {
         &self.token
@@ -1628,16 +1644,51 @@ impl Drop for CellRun<'_> {
     }
 }
 
+/// What a run printed, as far as it's read: the bound, the newline after it,
+/// and one byte more, which says there was more.
+fn printed(pipe: impl std::io::Read) -> Vec<u8> {
+    let most = u64::try_from(MAX_RUN_OUTPUT_BYTES + 2).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    let _ = pipe.take(most).read_to_end(&mut bytes);
+    bytes
+}
+
+/// Whether `output` is over the bound, the newline it ends with not counted.
+fn is_over(output: &[u8]) -> bool {
+    let said = output.strip_suffix(b"\n").unwrap_or(output);
+    said.len() > MAX_RUN_OUTPUT_BYTES
+}
+
 /// A run's output: UTF-8, within the bound, trimmed.
 pub(crate) fn captured(output: Vec<u8>) -> Result<String, String> {
-    if output.len() > MAX_RUN_OUTPUT_BYTES {
+    if is_over(&output) {
         return Err(format!(
             "the run's output exceeds {MAX_RUN_OUTPUT_BYTES} bytes"
         ));
     }
     String::from_utf8(output)
         .map(|text| text.trim().to_owned())
-        .map_err(|_| String::from("the run's output is not UTF-8"))
+        .map_err(|_| String::from(NOT_UTF8))
+}
+
+/// Why output that isn't text is refused.
+const NOT_UTF8: &str = "the run's output is not UTF-8";
+
+/// A run's answer: its output, and over the bound its beginning with a line
+/// that says it was longer (#1599). Only as much was read as shows that, so
+/// its last character may be cut through.
+fn answer_of(mut output: Vec<u8>) -> Result<String, String> {
+    if !is_over(&output) {
+        return captured(output);
+    }
+    if let Err(error) = std::str::from_utf8(&output) {
+        if error.error_len().is_none() {
+            output.truncate(error.valid_up_to());
+        }
+    }
+    String::from_utf8(output)
+        .map(|read| hatchling_core::answer::longer_than_read(&read))
+        .map_err(|_| String::from(NOT_UTF8))
 }
 
 /// The skills a run reaches in a process that published none (a test's).
@@ -2051,13 +2102,8 @@ fn start_helper(
     let stdout = started.stdout;
     let stderr = Some(started.stderr);
     let (sender, output) = mpsc::channel();
-    let limit = u64::try_from(MAX_RUN_OUTPUT_BYTES).map_or(u64::MAX, |cap| cap + 1);
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = stdout {
-            let _ = pipe.take(limit).read_to_end(&mut bytes);
-        }
-        let _ = sender.send(bytes);
+        let _ = sender.send(stdout.map_or_else(Vec::new, printed));
     });
     let errors = std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -3902,6 +3948,95 @@ pub(crate) mod tests {
         assert_eq!(DEFAULT_RUN_TIMEOUT, Duration::from_secs(600));
     }
 
+    /// A run that prints without end fills no more than shows it did.
+    #[test]
+    fn output_is_read_no_further_than_shows_it_is_too_long() {
+        let endless = std::io::repeat(b'x').take(1024 * 1024);
+        assert_eq!(printed(endless).len(), 16 * 1024 + 2);
+        assert_eq!(printed(&b"done\n"[..]), b"done\n");
+    }
+
+    /// The newline a run ends with isn't counted, and one more after it is.
+    #[test]
+    fn output_at_its_bound_may_end_with_a_newline() {
+        let mut output = vec![b'x'; MAX_RUN_OUTPUT_BYTES];
+        output.push(b'\n');
+        let whole = "x".repeat(MAX_RUN_OUTPUT_BYTES);
+        // Without the 16 KB of it in what a failure prints.
+        assert!(captured(output.clone()).is_ok_and(|said| said == whole));
+        assert!(answer_of(output.clone()).is_ok_and(|said| said == whole));
+        output.push(b'\n');
+        assert!(captured(output.clone()).is_err());
+        assert!(answer_of(output).unwrap().contains("longer than 16 KB"));
+    }
+
+    /// An answer that wasn't all read is given as far as it was, also when
+    /// the last of it is half a character. What isn't text is refused.
+    #[test]
+    fn an_answer_over_the_bound_is_given_as_far_as_it_was_read() {
+        for before in 0..4 {
+            let text = format!("{}{}", "a".repeat(before), "\u{1f980}".repeat(5000));
+            let read = text.as_bytes().get(..MAX_RUN_OUTPUT_BYTES + 2).unwrap();
+            let given = answer_of(read.to_vec()).unwrap();
+            let (kept, line) = given.split_once("\n\n").unwrap();
+            assert!(text.starts_with(kept), "{before}");
+            assert!(kept.len() > MAX_RUN_OUTPUT_BYTES - 200, "{before}");
+            assert!(line.starts_with("[Cut here by Hatchling: "), "{line}");
+            assert!(given.len() <= MAX_RUN_OUTPUT_BYTES, "{before}");
+        }
+        // What the cut falls in is a secret, maybe: none of it is given.
+        let text = format!("{}{}", "a ".repeat(8000), "k3y".repeat(300));
+        let read = text.as_bytes().get(..MAX_RUN_OUTPUT_BYTES + 2).unwrap();
+        let given = answer_of(read.to_vec()).unwrap();
+        assert!(given.starts_with("a a ") && !given.contains("k3"));
+        let mut odd = vec![b'x'; MAX_RUN_OUTPUT_BYTES + 2];
+        odd.insert(5, 0xff);
+        assert!(answer_of(odd).unwrap_err().contains("UTF-8"));
+        assert_eq!(answer_of(b" done\n".to_vec()).as_deref(), Ok("done"));
+    }
+
+    /// A run that answers with more than the bound is answered all the same
+    /// (#1599), also when a limit had it answer. A seat's ending that long is
+    /// refused: it's read whole.
+    #[test]
+    fn a_run_says_the_beginning_of_what_was_too_long_and_a_seat_nothing() {
+        let wait = |mut run: CellRun<'_>| loop {
+            if let Some(said) = run.poll() {
+                break said;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let words = "xx ".repeat(MAX_RUN_OUTPUT_BYTES);
+        let exact = words.get(..MAX_RUN_OUTPUT_BYTES).unwrap();
+        let spent = i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_STEPS);
+        for ends_whole in [false, true] {
+            let run = |said: &str| {
+                let mut run = run_that_says("says-long", said);
+                run.ends_whole = ends_whole;
+                run
+            };
+            assert!(wait(run(exact)).is_ok_and(|said| said == exact));
+            let mut at_a_limit = run("");
+            at_a_limit.unheld = Some(RunEnd::Exited {
+                code: spent,
+                output: words.bytes().take(MAX_RUN_OUTPUT_BYTES + 2).collect(),
+                errors: Vec::new(),
+            });
+            for said in [
+                wait(run(&format!("{exact}x"))),
+                wait(run(&format!("{exact}\nmore"))),
+                wait(at_a_limit),
+            ] {
+                if ends_whole {
+                    assert!(said.unwrap_err().contains("exceeds"));
+                } else {
+                    let said = said.unwrap();
+                    assert!(said.starts_with("xx xx") && said.contains("longer than 16 KB"));
+                }
+            }
+        }
+    }
+
     /// A fresh, owner-only directory for one helper test.
     fn helper_dir(tag: &str) -> PathBuf {
         let dir =
@@ -3930,6 +4065,7 @@ pub(crate) mod tests {
             held: None,
             token: String::from("helper-test"),
             done: false,
+            ends_whole: false,
             ending: None,
             running: None,
             hit: HeldHit::default(),
@@ -4129,7 +4265,7 @@ pub(crate) mod tests {
     }
 
     /// A run put back as often as it may be is started as on its last try,
-    /// and any other isn't (#1444).
+    /// and any other isn't (#1444). Only a seat's has its ending read whole.
     #[test]
     fn a_run_on_its_last_try_is_known_as_one() {
         let dir = helper_dir("last-try");
@@ -4159,9 +4295,22 @@ pub(crate) mod tests {
                 };
                 assert_eq!(started.hit.is_last_try(), last);
                 assert!(started.pausable.is_some(), "as any nobody waits for");
+                assert!(!started.ends_whole, "its answer may be cut");
                 started.child.wait_deadline(Duration::from_secs(5)).unwrap();
                 let _ = started.teardown();
             }
+            let packet = hatchling_core::seat::Packet {
+                prompt: String::new(),
+                assignment: String::new(),
+                records: Vec::new(),
+            };
+            let model = (crate::model_choice::server(&config.scheduler), None);
+            let mut seat = launcher
+                .launch_seat("memory", packet, false, HeldHit::default(), model)
+                .unwrap();
+            assert!(seat.ends_whole);
+            seat.child.wait_deadline(Duration::from_secs(5)).unwrap();
+            let _ = seat.teardown();
         });
         std::fs::remove_dir(dir).unwrap();
     }
