@@ -463,6 +463,24 @@ fn the_memory_pages_forget_reaches_them() {
     assert_eq!(owner.kept().len(), 1);
 }
 
+/// When a note of where a schedule's run got to may still say it, the owner is
+/// told that, and not that a message couldn't be read.
+#[test]
+fn the_memory_pages_forget_tells_of_a_note_that_may_stay() {
+    let mut owner = Owner::new("mf-page-note");
+    let notes = owner.config.scheduler.root.with_extension("notes");
+    std::fs::write(&notes, b"in the way").unwrap();
+    owner.config.scheduler.notes = notes;
+    let id = remembers(&owner, PARKING);
+    let op = KeptOp::Forget {
+        id: format!("user/{id}"),
+    };
+    let forgot = crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
+    assert!(forgot == KeptResult::FORGOTTEN, "a message is said to stay");
+    let told = owner.told().pop().unwrap();
+    assert!(told.ends_with(crate::said::MAY_NOTE), "{told}");
+}
+
 /// What a chat kept separate remembers, forgotten from its own page, takes
 /// their messages with it as any other does (WO-082), in every chat. One whose
 /// words can't be read goes, and the owner is told that a message that says

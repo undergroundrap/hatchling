@@ -133,6 +133,11 @@ pub(crate) fn release_followup(run: &str) {
         .remove(run);
 }
 
+/// Whether the owner may change `schedule` ([`change_schedule`]).
+pub(crate) fn owner_may_change(schedule: &Schedule) -> bool {
+    hatchling_scheduler::change::may_change(schedule, &change::PAGES)
+}
+
 /// The channels whose messages the broker authenticates for the peer.
 ///
 /// That is the local channel, when the broker has an ingress for it (its
@@ -1590,6 +1595,7 @@ pub fn handle_schedule_op(
         ScheduleOp::Cancel { id } => {
             match SealedScheduleStore::new(&config.scheduler.root, key).cancel_as(id, caller) {
                 Ok((Cancel::Done, ended)) => {
+                    crate::run_note::schedule_changed(config, key, id);
                     crate::schedule_runs::note_removed(config, id, &ended);
                     ScheduleResult::Cancelled
                 }
@@ -2592,6 +2598,7 @@ impl HubDelivery<'_> {
         let hub = self
             .hub
             .ok_or_else(|| String::from("the local channel has no ingress"))?;
+        let run = origin.run.clone();
         let mut held = None;
         let delivered = hub.deliver_held(
             &Message {
@@ -2607,6 +2614,16 @@ impl HubDelivery<'_> {
                 held
             },
         );
+        // Whether the gate let it through says whether its schedule's note may
+        // hold it. What failed says nothing of that: it's tried once more, then
+        // parked for the owner, and a parked answer leaves no note.
+        match &delivered {
+            Ok(()) => crate::run_note::judged(run.as_deref(), text, true),
+            Err(hatchling_channel::Error::Redacted { .. }) => {
+                crate::run_note::judged(run.as_deref(), text, false);
+            }
+            Err(_) => {}
+        }
         match delivered {
             // The gate's notice reached the person in its place:
             // that is a delivery, and the dispatcher must not retry or park
@@ -2723,10 +2740,12 @@ pub fn dispatch_in<L: Launcher>(
         Vec::new()
     };
     dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
-    with_services(config, key, chats, launcher, &events, now, |services| {
+    let done = with_services(config, key, chats, launcher, &events, now, |services| {
         dispatcher.tick(now, services)
-    })
-    .inspect(|report| tried(config, report, now))
+    });
+    // Last, once what the runs said is delivered: no answer waits for a note.
+    crate::run_note::settle(config, key, done.as_ref().ok());
+    done.inspect(|report| tried(config, report, now))
 }
 
 /// Notes the run that was begun to find out whether the model can be called
@@ -2761,10 +2780,11 @@ pub fn gather_in<L: Launcher>(
         return Ok(TickReport::default());
     }
     dispatcher.runs_call(&crate::model_hold::runs_call(&config.scheduler));
-    with_services(config, key, chats, launcher, &[], now, |services| {
+    let done = with_services(config, key, chats, launcher, &[], now, |services| {
         dispatcher.gather(now, services)
-    })
-    .inspect(|report| tried(config, report, now))
+    });
+    crate::run_note::settle(config, key, done.as_ref().ok());
+    done.inspect(|report| tried(config, report, now))
 }
 
 /// [`gather_in`], with no side chats beside the chat of `hub`.

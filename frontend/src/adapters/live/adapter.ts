@@ -42,7 +42,7 @@ import type { HappeningsPort } from '../../session/happenings.js';
 import type { MemoryDetailsPort } from '../../session/memory.js';
 import { LiveChatSession } from './session.js';
 import { ScheduleEdits } from './schedule-edit.js';
-import { LiveSchedules } from './schedules.js';
+import { LiveSchedules, letsGoOfNotes } from './schedules.js';
 import { LiveUsage } from './usage.js';
 import { LiveSetup } from './setup.js';
 import { LiveModel } from './model.js';
@@ -197,6 +197,10 @@ export class LiveAdapter implements ProtocolAdapter {
         this.keptLists = { listed: list => keptLists[list].listed(), retry: list => keptLists[list].refresh().then(() => keptLists[list].listed() !== 'failed') };
         this.#schedules = new LiveSchedules(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.attention = this.#schedules;
+        this.#client.onAnswered((action, result) => {
+            if (letsGoOfNotes(action, result))
+                void this.#schedules.notesGone();
+        });
         this.scheduleEdits = new ScheduleEdits(this.#client, this.#schedules, () => `live-command-${++this.#serial}`);
         this.signIns = new LiveSignIns(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.codes = { give: (sessionId, code) => this.#surfaces.giveCode(sessionId, code) };

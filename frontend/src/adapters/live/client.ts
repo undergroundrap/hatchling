@@ -183,6 +183,8 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
+    /** Told of each action Hatchling answered, before who asked is. */
+    #answered: (action: UiAction, result: Answer) => void = () => undefined;
     /** What the events' times say of Hatchling's own clock. */
     readonly #clock = new HatchlingClock();
     /** Whether what the broker kept is all in, on this connection. */
@@ -212,6 +214,10 @@ export class LiveClient {
     /** `told` hears what the broker says of this connection's call. */
     onCall(told: (frame: CallFrame) => void): void {
         this.#calls = told;
+    }
+    /** `told` hears of each action Hatchling answered, and with what, before who asked does. */
+    onAnswered(told: (action: UiAction, result: Answer) => void): void {
+        this.#answered = told;
     }
     connection(): ConnectionState {
         return this.#connection;
@@ -407,6 +413,10 @@ export class LiveClient {
             return settled;
         }
         const reply = new Promise<Reply>(resolve => { this.#settlers.set(requestId, resolve); });
+        void reply.then(came => {
+            if (came.kind === 'answered')
+                this.#answered(asked, came.result);
+        });
         this.#replies.set(requestId, reply);
         this.#transport.send(frame);
         return reply;

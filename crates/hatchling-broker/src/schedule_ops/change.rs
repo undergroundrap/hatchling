@@ -17,7 +17,7 @@ use super::{STORE, SealedScheduleStore, entry_name, held_grants, write_json};
 use crate::{Config, Error};
 
 /// The owner's own pages: what goes to one is written for it.
-const PAGES: [&str; 2] = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
+pub(super) const PAGES: [&str; 2] = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
 
 /// Changes the schedule `id` from `was`, the plan the owner's app showed, to
 /// `to`, at `now`.
@@ -41,7 +41,7 @@ pub fn change_schedule(
     let held = held_grants(config);
     // No pause begins or ends in between, so whether a run that's due
     // counts as missed is never settled by the wrong times.
-    crate::pause_ops::while_it_holds(&config.scheduler, key, |paused| {
+    let changed = crate::pause_ops::while_it_holds(&config.scheduler, key, |paused| {
         let now = Now {
             held: &held,
             pages: &PAGES,
@@ -52,7 +52,14 @@ pub fn change_schedule(
             tracing::error!(schedule = %id, %error, "schedule store failed on a change");
             ScheduleChange::Failed
         })
-    })
+    });
+    // Where a run of what it was got to says nothing of what it is now. Saved
+    // as it was, it's the same schedule. A pause doesn't wait for this: it
+    // would for the notes' disk.
+    if was != to && matches!(changed, ScheduleChange::Changed { .. }) {
+        crate::run_note::schedule_changed(config, key, id);
+    }
+    changed
 }
 
 impl SealedScheduleStore<'_> {

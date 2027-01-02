@@ -64,7 +64,10 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
     } else {
         crate::said::forget_with(config, key, says, &[], &crate::said_finds::Finds::All)
     };
-    let told = crate::said::told_of(went.asks);
+    let mut told = crate::said::told_of(went.asks);
+    if went.noted {
+        told.push_str(crate::said::MAY_NOTE);
+    }
     if !told.is_empty() {
         crate::approval_board::board(config)
             .tell_owner(&format!("You had something forgotten.{told}"));

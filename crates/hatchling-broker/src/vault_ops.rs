@@ -54,8 +54,8 @@ pub fn validate_sealed_vault(vault_config: &VaultConfig, key: &MasterKey) -> Res
 ///
 /// The secrets always; the schedules when scheduling is on; the
 /// artifacts, the spaces, the web's stores, the conversation, the
-/// Library, the skills' enablements, the runs' traces, memory and goals when each is on (a store
-/// that is off has no root); the raw text of redaction records when there is
+/// Library, the skills' enablements, the runs' traces, the schedules' notes,
+/// memory and goals when each is on (a store that is off has no root); the raw text of redaction records when there is
 /// an output gate (`redaction`).
 ///
 /// Every store listed must open: a start and a rekey stop at one whose key
@@ -80,6 +80,7 @@ pub fn sealed_stores(
         (Store::LIBRARY, &config.scheduler.library),
         (Store::SKILLS, &config.skills.enablements),
         (Store::TRACE, &config.scheduler.trace),
+        (Store::NOTES, &config.scheduler.notes),
     ] {
         if !root.as_os_str().is_empty() {
             stores.push((store, root.clone()));
@@ -233,6 +234,11 @@ pub(crate) fn rekey_vault_claimed(
 /// each with [`hatchling_vault::rekey`] (resumable: a file already under
 /// `new_key` is skipped). Returns each store's report.
 ///
+/// The notes of where schedules' runs got to may be thrown away
+/// ([`crate::run_note`]): with their store's key lost, they're emptied,
+/// unopened, rather than holding up the rest. Only once another store's key
+/// opened, so never for a master key that isn't this vault's.
+///
 /// # Errors
 ///
 /// Returns [`Error::Vault`] if a store cannot be re-sealed.
@@ -241,15 +247,23 @@ pub fn reseal_stores(
     old_key: &MasterKey,
     new_key: &MasterKey,
 ) -> Result<Vec<(&'static str, RekeyReport)>, Error> {
-    stores
-        .iter()
-        .filter(|(_, root)| root.is_dir())
-        .map(|(store, root)| {
-            hatchling_vault::rekey(root, old_key, new_key, *store)
-                .map(|report| (store.label(), report))
-                .map_err(|source| Error::Vault { source })
-        })
-        .collect()
+    let mut reports = Vec::new();
+    let mut opened = false;
+    for (store, root) in stores.iter().filter(|(_, root)| root.is_dir()) {
+        let rekey = || hatchling_vault::rekey(root, old_key, new_key, *store);
+        let report = match rekey() {
+            Err(error) if opened && *store == Store::NOTES && crate::run_note::lost_key(&error) => {
+                crate::run_note::empty_unopened(root, &error)
+                    .map_err(|source| hatchling_vault::Error::Io { source })
+                    .and_then(|()| rekey())
+            }
+            done => done,
+        };
+        let report = report.map_err(|source| Error::Vault { source })?;
+        opened |= root.join(hatchling_vault::STORE_KEY_FILE).is_file();
+        reports.push((store.label(), report));
+    }
+    Ok(reports)
 }
 
 /// Which way `rekey-vault` rotates: inside the keyring, which takes no
@@ -529,6 +543,11 @@ mod tests {
         assert!(kept.iter().all(|(store, _)| *store != Store::TRACE));
         config.scheduler.trace = traces.clone();
         assert!(sealed_stores(&config, None).contains(&(Store::TRACE, traces)));
+        // Nor are the notes of where schedules' runs got to, in a run's session.
+        let notes = dir.0.join("schedules.notes");
+        assert!(kept.iter().all(|(store, _)| *store != Store::NOTES));
+        config.scheduler.notes = notes.clone();
+        assert!(sealed_stores(&config, None).contains(&(Store::NOTES, notes)));
         // Scheduling off and no output gate: those two aren't kept.
         config.scheduler = crate::SchedulerConfig::disabled();
         let labels: Vec<_> = sealed_stores(&config, None)
@@ -981,6 +1000,54 @@ mod tests {
                 .and_then(|vault| vault.fetch(&name))
                 .is_ok()
         );
+    }
+
+    /// A rekey goes on without the key of the notes' store, which it empties,
+    /// unopened. Not for another store's, nor for a master key that opens none:
+    /// then nothing is thrown away.
+    #[test]
+    fn a_rekey_empties_the_notes_whose_key_is_lost() {
+        use crate::run_note::tests::KeyLost;
+        let name: SecretName = "record".parse().unwrap();
+        let [old, new, another] = [(); 3].map(|()| MasterKey::generate().unwrap());
+        for lost in KeyLost::ALL {
+            for (at, from, emptied) in [
+                (Store::NOTES, &old, true),
+                (Store::SPACES, &old, false),
+                (Store::NOTES, &another, false),
+            ] {
+                let dir = crate::api_auth::tests::scratch("vault-ops-notes-key");
+                let stores = [Store::SCHEDULES, Store::SPACES, Store::NOTES]
+                    .map(|store| (store, dir.0.join(store.label())));
+                for (store, root) in &stores {
+                    let held = Secret::new(b"x".to_vec()).unwrap();
+                    let vault = SealedVault::open_in(root, &old, *store).unwrap();
+                    vault.store(&name, &held).unwrap();
+                }
+                let damaged = dir.0.join(at.label());
+                lost.befalls(&damaged, at);
+                let case = format!("{lost:?}, {}", at.label());
+                let moved = reseal_stores(&stores, from, &new);
+                assert_eq!(moved.is_ok(), emptied, "{case}");
+                assert_eq!(!damaged.join("record").exists(), emptied, "{case}");
+                if emptied {
+                    let reports = moved.unwrap().len();
+                    assert_eq!(reports, stores.len(), "{case}");
+                    let opened = SealedVault::open_in(&damaged, &new, at);
+                    assert!(opened.is_ok(), "{case}");
+                }
+            }
+            // By themselves: nothing says then that the key is this vault's.
+            let dir = crate::api_auth::tests::scratch("vault-ops-notes-alone");
+            let root = dir.0.join("notes");
+            SealedVault::open_in(&root, &old, Store::NOTES)
+                .unwrap()
+                .store(&name, &Secret::new(b"x".to_vec()).unwrap())
+                .unwrap();
+            lost.befalls(&root, Store::NOTES);
+            let moved = reseal_stores(&[(Store::NOTES, root.clone())], &old, &new);
+            assert!(moved.is_err() && root.join("record").exists(), "{lost:?}");
+        }
     }
 
     /// A rekey to a key file moves the room disk's key slot once the stores

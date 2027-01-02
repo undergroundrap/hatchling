@@ -47,7 +47,7 @@ pub fn change(
     to: &SchedulePlan,
     now: Now<'_>,
 ) -> Result<Option<(Schedule, bool)>, ScheduleChange> {
-    if !changeable(stored, now.pages) {
+    if !may_change(stored, now.pages) {
         return Err(ScheduleChange::NotChangeable);
     }
     // Before the rest, so a change whose answer was lost is safe to ask
@@ -103,8 +103,9 @@ pub fn change(
 
 /// Whether `schedule` is one the owner may change: one they made, by hand
 /// or by approving it, whose task they're shown. A feed's, a space's and
-/// one on a page of theirs are written for where they are.
-fn changeable(schedule: &Schedule, pages: &[&str]) -> bool {
+/// one on one of their `pages` are written for where they are.
+#[must_use]
+pub fn may_change(schedule: &Schedule, pages: &[&str]) -> bool {
     schedule.creator == Creator::Owner
         && schedule.task_shown
         && schedule.feed.is_none()

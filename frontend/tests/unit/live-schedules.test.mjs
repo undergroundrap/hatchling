@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
+import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, letsGoOfNotes, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
 import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
 import { dueWords } from '../../dist/app/features/schedule/next-run.js';
 const ZONE = 'America/New_York';
@@ -39,7 +39,14 @@ class FakeClient {
     /** What it says of the runs going on, in turn and then the last again: asked for beside everything else, and counted apart. */
     runs = [{ kind: 'unsent', detail: 'not now' }];
     runReads = 0;
+    /** What it says of where runs got to, in turn and then the last again: asked for after the lists, and counted apart. */
+    notes = [{ kind: 'unsent', detail: 'not now' }];
+    noteReads = [];
     request(id, action) {
+        if (action.action === 'list_schedule_notes') {
+            this.noteReads.push(action.after);
+            return Promise.resolve(this.notes.length > 1 ? this.notes.shift() : this.notes[0]);
+        }
         if (action.action === 'list_schedule_runs') {
             this.runReads++;
             return Promise.resolve(this.runs.length > 1 ? this.runs.shift() : this.runs[0]);
@@ -231,7 +238,11 @@ test('asked for again, it’s whole only when each of the lists was given', asyn
 test('a read overtaken by a later one says nothing, failed or whole', async () => {
     const { client, schedules, changes } = surface();
     const settle = [];
-    client.request = () => new Promise(resolve => { settle.push(resolve); });
+    // Where runs got to is asked for beside the lists, and isn't among these.
+    client.request = (id, { action }) => new Promise(resolve => {
+        if (action !== 'list_schedule_notes')
+            settle.push(resolve);
+    });
     for (const late of [{ kind: 'unsent', detail: 'offline' }, listed([])]) {
         settle.length = 0;
         const [first, second] = [schedules.refresh(), schedules.refresh()];
@@ -818,6 +829,111 @@ test('a run that was stopped, or was over, isn’t shown as working when the lis
         assert.equal(client.runReads, 2);
         assert.equal(schedules.running('sch-1')?.run, left, result);
         assert.equal(schedules.running('sch-2').run, 'run-2', 'the other goes on');
+    }
+});
+const noted = (notes, next = null, unread = false) => ({ kind: 'answered', result: { result: 'schedule_notes', notes, next, unread } });
+const wrote = (schedule_id, more = {}) => ({ schedule_id, text: `Done: page 1 of ${schedule_id}.`, at: 1790000000, cut: false, ...more });
+test('where each run got to is read a page at a time once the lists are, and each card has its own', async () => {
+    const { client, schedules, changes } = surface([listed([summary('sch-1'), summary('sch-2'), summary('sch-3')]), kept([]), heldHooks()]);
+    client.notes = [noted([wrote('sch-1')], 'sch-1'), noted([wrote('sch-2', { text: '**Left** <b>page</b> 2', cut: true })])];
+    client.open();
+    await flush();
+    await flush();
+    assert.deepEqual(client.noteReads, [null, 'sch-1']);
+    assert.equal(schedules.note('sch-1').text, 'Done: page 1 of sch-1.');
+    assert.equal(schedules.note('sch-1').isCut, false);
+    assert.match(schedules.note('sch-1').at, /\d/u);
+    assert.deepEqual([schedules.note('sch-2').text, schedules.note('sch-2').isCut], ['**Left** <b>page</b> 2', true], 'it’s given as it was written');
+    assert.equal(schedules.note('sch-3'), undefined);
+    assert.equal(schedules.notesUnread(), false);
+    const before = changes();
+    client.notes = [{ kind: 'unknown', detail: 'No answer came.' }, { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, noted([])];
+    for (const _ of ['no answer', 'refused']) {
+        await schedules.readNotes();
+        assert.equal(schedules.note('sch-1').text, 'Done: page 1 of sch-1.', 'no answer is taken for none');
+    }
+    assert.equal(changes(), before);
+    await schedules.readNotes();
+    assert.equal(schedules.note('sch-1'), undefined);
+    assert.equal(changes(), before + 1);
+});
+test('when Hatchling can’t read where runs got to, none is shown, and that’s said', async () => {
+    const { client, schedules } = surface([]);
+    client.notes = [noted([wrote('sch-1')]), noted([], null, true), noted([wrote('sch-1')])];
+    await schedules.readNotes();
+    await schedules.readNotes();
+    assert.deepEqual([schedules.note('sch-1'), schedules.notesUnread()], [undefined, true]);
+    await schedules.readNotes();
+    assert.deepEqual([schedules.note('sch-1').text, schedules.notesUnread()], ['Done: page 1 of sch-1.', false]);
+});
+test('what Hatchling let go of isn’t shown while it’s read anew, and an answer from before says nothing', async () => {
+    const { client, schedules, changes } = surface([]);
+    client.notes = [noted([wrote('sch-1')])];
+    await schedules.readNotes();
+    const before = changes();
+    let late;
+    client.notes = [new Promise(resolve => { late = resolve; }), noted([wrote('sch-2')])];
+    const first = schedules.readNotes();
+    const gone = schedules.notesGone();
+    assert.equal(schedules.note('sch-1'), undefined, 'it’s shown meanwhile');
+    assert.equal(changes(), before + 1);
+    late(noted([wrote('sch-1')]));
+    await Promise.all([first, gone]);
+    assert.deepEqual([schedules.note('sch-1'), schedules.note('sch-2')?.text], [undefined, 'Done: page 1 of sch-2.']);
+});
+test('what was deleted and another model let go of where runs got to, and nothing else does', () => {
+    const model = { result: 'model', model: {} }, said = { result: 'said', outcome: {} }, fresh = { result: 'new_conversation' };
+    for (const [action, result, goes] of [
+        [{ action: 'set_model', name: 'b' }, model, true],
+        [{ action: 'switch_model_server', server: 'second' }, model, true],
+        [{ action: 'set_model', name: 'b' }, { result: 'refused', reason: 'unavailable' }, false],
+        [{ action: 'set_model_reasoning', reasoning: 'low' }, model, false],
+        [{ action: 'manage_review', op: { op: 'tidy', item_id: 'a', forget: [0] } }, { result: 'review', outcome: { result: 'not_found' } }, false],
+        [{ action: 'manage_memory', op: { op: 'list' } }, { result: 'memory', outcome: { result: 'off' } }, false],
+        [{ action: 'manage_said', op: { op: 'forget_all' } }, said, true],
+        [{ action: 'manage_said', op: { op: 'keep', on: false } }, said, true],
+        [{ action: 'manage_said', op: { op: 'keep', on: true } }, said, false],
+        [{ action: 'manage_said', op: { op: 'forget_all' } }, { result: 'refused', reason: 'unavailable' }, false],
+        [{ action: 'new_conversation', forget: true }, fresh, true],
+        [{ action: 'new_conversation', forget: false }, fresh, false],
+    ])
+        assert.equal(letsGoOfNotes(action, result), goes, JSON.stringify(action));
+});
+test('an answer a later one overtook says nothing of where a run got to', async () => {
+    const { client, schedules } = surface([]);
+    let late;
+    client.notes = [new Promise(resolve => { late = resolve; }), noted([])];
+    const first = schedules.readNotes();
+    await schedules.readNotes();
+    late(noted([wrote('sch-1')]));
+    await first;
+    assert.equal(schedules.note('sch-1'), undefined, 'a cleared one is back');
+});
+test('a clear names the schedule, and every answer is a sentence', async () => {
+    const said = result => ({ kind: 'answered', result });
+    const refused = reason => said({ result: 'refused', reason });
+    const of = { schedule_id: 'sch-1' };
+    for (const [answer, ok, message, reads] of [
+        [said({ result: 'schedule_note_cleared', ...of }), true, /^Cleared\.$/u, 1],
+        [said({ result: 'schedule_note_not_cleared', ...of }), false, /couldn’t clear the note/u, 1],
+        [said({ result: 'paused' }), false, /isn’t confirmed/u, 1],
+        [refused('not_granted'), false, /Only you can clear/u, 0],
+        [refused('unavailable'), false, /still there/u, 0],
+        [refused('bad_request'), false, /nothing was cleared/u, 0],
+        [refused('not_connected'), false, /still there/u, 0],
+        [{ kind: 'unknown', detail: 'No answer came.' }, false, /^No answer came\.$/u, 0],
+    ]) {
+        const { client, schedules } = surface([answer]);
+        client.notes = [noted([wrote('sch-1'), wrote('sch-2')]), { kind: 'unknown', detail: 'No answer came.' }];
+        await schedules.readNotes();
+        const result = await schedules.clearNote('sch-1');
+        assert.equal(result.ok, ok, String(message));
+        assert.match(result.message, message);
+        assert.deepEqual(client.sent, [{ action: 'clear_schedule_note', schedule_id: 'sch-1' }]);
+        assert.equal(client.noteReads.length, 1 + reads, String(message));
+        // Gone once Hatchling says so, though the list can’t be read after it.
+        assert.equal(schedules.note('sch-1') === undefined, ok, String(message));
+        assert.equal(schedules.note('sch-2').text, 'Done: page 1 of sch-2.');
     }
 });
 test('a stop names the schedule’s run, and every answer is a sentence (#1584)', async () => {
