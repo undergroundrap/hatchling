@@ -29,7 +29,9 @@ export function formatMarkdown(value: string, start: number, end: number, format
 }
 interface Draft {
     value: string;
+    /** The document it was made from, and that document's version: the two go together, and stay so however often it's closed and opened (#1606). */
     original: string;
+    version: string | undefined;
     editing: boolean;
     start: number;
     end: number;
@@ -37,13 +39,22 @@ interface Draft {
 const drafts = new WeakMap<AppContext, Map<string, Draft>>();
 /** Called only after a confirmed workspace reset. Never carry deleted drafts into new fixtures. */
 export function clearDocumentDrafts(ctx: AppContext): void { drafts.delete(ctx); }
+/** An edit that isn't saved, as it goes on: its text, and the document and version it's made from now. */
+export interface GoesOn {
+    readonly content: string;
+    readonly original: string;
+    readonly version: string;
+}
 export interface MarkdownDocument {
     key: string;
     compactToolbar?: boolean;
     label?: string;
     content(): string;
+    /** The version of `content`, for one that's saved by it. */
+    version?(): string;
     about?: string;
-    save(content: string, original: string): Promise<boolean>;
+    /** Saves `content`, made from the document `original` of `version`: whether it was, or what the edit goes on as when it wasn't. */
+    save(content: string, original: string, version?: string): Promise<boolean | GoesOn>;
     /** Only read: no Edit, no formatting (WO-059 slice 1). */
     readOnly?: boolean;
     /** What the read view shows of the source, when it isn't all of it (WO-059: a bullet's hidden reference). */
@@ -66,12 +77,12 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         cache = new Map();
         drafts.set(ctx, cache);
     }
-    let savedDraft = cache.get(document.key);
-    if (!savedDraft || savedDraft.value === savedDraft.original) {
-        savedDraft = { value: document.content(), original: document.content(), editing: false, start: 0, end: 0 };
-        cache.set(document.key, savedDraft);
-    }
-    const draft = savedDraft;
+    const kept = cache;
+    const fresh = (): Draft => ({ value: document.content(), original: document.content(), version: document.version?.(), editing: false, start: 0, end: 0 });
+    const savedDraft = kept.get(document.key);
+    let draft = savedDraft && savedDraft.value !== savedDraft.original ? savedDraft : fresh();
+    const goesOnAs = (next: Draft): void => { draft = next; kept.set(document.key, draft); };
+    goesOnAs(draft);
     const root = h('div', { class: 'document-workspace' });
     const toolbar = h('div', { class: 'document-format-toolbar', role: 'toolbar', 'aria-label': 'Document formatting' });
     let input: HTMLTextAreaElement | null = null;
@@ -81,6 +92,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
             draft.value = input.value;
             draft.start = input.selectionStart;
             draft.end = input.selectionEnd;
+            kept.set(document.key, draft);
         }
     };
     const draw = (): void => {
@@ -119,21 +131,29 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         if (!document.readOnly)
             toolbar.append(tools);
         if (draft.editing) {
-            toolbar.append(button('Cancel edits', () => { draft.value = document.content(); draft.original = draft.value; draft.editing = false; draw(); }, { variant: 'ghost' }), button(saving ? 'Saving…' : 'Save document', () => {
+            toolbar.append(button('Cancel edits', () => {
+                // A save on its way can't be called back: what it answers would bring the edit back.
+                if (saving)
+                    return;
+                goesOnAs(fresh());
+                draw();
+            }, { variant: 'ghost', disabled: saving }), button(saving ? 'Saving…' : 'Save document', () => {
                 if (saving)
                     return;
                 remember();
                 saving = true;
                 const value = draft.value;
                 draw();
-                void document.save(value, draft.original).then((ok) => {
+                void document.save(value, draft.original, draft.version).then((went) => {
                     saving = false;
-                    if (ok) {
-                        const saved = document.reread ? document.content() : value;
-                        draft.original = saved;
-                        draft.value = saved;
-                        draft.editing = false;
-                    }
+                    // Another draft, never this one changed: opened again meanwhile, the document still shows the old text, which mustn't be taken for made from the new version. Cancelled or changed there, that's what is kept.
+                    const isKept = kept.get(document.key)?.value === value;
+                    if (went === true)
+                        draft = document.reread ? fresh() : { ...draft, original: value, value, editing: false };
+                    else if (went !== false)
+                        draft = { ...draft, value: went.content, original: went.original, version: went.version };
+                    if (isKept)
+                        kept.set(document.key, draft);
                     draw();
                 }).catch(() => { saving = false; ctx.toast('The document could not be saved. Your draft is still here.', true); draw(); });
             }, { variant: 'primary', disabled: saving }));
