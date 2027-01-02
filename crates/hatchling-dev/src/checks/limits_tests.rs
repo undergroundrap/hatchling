@@ -144,6 +144,7 @@ fn a_limit_is_tied_by_what_stands_there() {
         "// only-read: so\n\nconst MAX_BYTES: usize = 4;",
         "// only-read: so\nconst MAX_ITEMS: usize = 4;\nconst MAX_BYTES: usize = 4;",
         "const MAX_BYTES: usize = 4;\nconst _: () = check(MAX_BYTES);",
+        "const MAX_BYTES: usize = 4;\nconst _: () = debug_assert!(MAX_BYTES < 9);",
         "const MAX_BYTES: usize = 4;\nconst _: () = assert!(true, \"{}\", MAX_BYTES);",
         "const MAX_BYTES: usize = 4;\nconst _: () = assert!(OTHER_BYTES < 9);",
         "const MAX_BYTES: usize = 4;\nconst _: () = assert!(crate::b::MAX_BYTES < 9);",
