@@ -407,6 +407,23 @@ impl Classifier for Rules<'_> {
     }
 }
 
+/// Whether the gate's built-in rules that are on withhold `text`: for who
+/// shows only a part of it, and so asks of all of it first.
+///
+/// # Errors
+///
+/// Why that can't be told.
+pub(crate) fn withholds(
+    config: &Config,
+    key: &dyn OpensStores,
+    text: &str,
+) -> Result<bool, String> {
+    let gate = RedactionConfig::from_env(config).map_err(|error| error.to_string())?;
+    let (scope, turn) = (SCHEDULER_SCOPE, 0);
+    let rules = Rules::new(config, key, gate.builtins, Vec::new());
+    Ok(gate.enabled && rules.classify(&Request { text, scope, turn })? != Verdict::Allow)
+}
+
 /// Whether `text` carries one of `secrets`, read as written and with its
 /// `%` escapes undone, as a site reads a link ([`held_check::as_read`],
 /// #705):
@@ -470,30 +487,35 @@ fn normalized_secret(secret: &str) -> Zeroizing<String> {
 
 /// The first PEM private-key block in `text`: from its `-----BEGIN...
 /// PRIVATE KEY...-----` line to the end of its `-----END` line, or to the
-/// end of the text when it is cut short.
+/// end of the text when it is cut short. Of one without its start, all before
+/// its `-----END` line is the block.
 pub(crate) fn private_key_block(text: &str) -> Option<&str> {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
     const DASHES: &str = "-----";
+    let ends_at = |from: usize| {
+        let after = from + text.get(from..)?.find(END)? + END.len();
+        let label = text.get(after..)?;
+        let label = label.get(..label.find(DASHES)?)?;
+        Some((after + label.len() + DASHES.len(), label))
+    };
+    let of_a_key = |label: &str| label.contains("PRIVATE KEY") && !label.contains('\n');
     // Bounded by the text's own BEGIN markers: each is looked at once.
-    text.match_indices(BEGIN).find_map(|(start, _)| {
+    let whole = text.match_indices(BEGIN).find_map(|(start, _)| {
         let label_start = start + BEGIN.len();
         let rest = text.get(label_start..)?;
         let label = rest.get(..rest.find(DASHES)?)?;
-        if !label.contains("PRIVATE KEY") || label.contains('\n') {
+        if !of_a_key(label) {
             return None;
         }
-        let label_end = label_start + label.len();
-        let end = text
-            .get(label_end..)?
-            .find(END)
-            .and_then(|at| {
-                let after = label_end + at + END.len();
-                let close = text.get(after..)?.find(DASHES)?;
-                Some(after + close + DASHES.len())
-            })
-            .unwrap_or(text.len());
+        let end = ends_at(label_start + label.len()).map_or(text.len(), |(end, _)| end);
         text.get(start..end)
+    });
+    whole.or_else(|| {
+        text.match_indices(END)
+            .filter_map(|(at, _)| ends_at(at))
+            .find(|(_, label)| of_a_key(label))
+            .and_then(|(end, _)| text.get(..end))
     })
 }
 
@@ -1214,6 +1236,25 @@ mod tests {
             "no header end"
         );
         assert_eq!(private_key_block("no key at all"), None);
+    }
+
+    /// A block cut at its start is all there is before its end, whatever else
+    /// has an end before it.
+    #[test]
+    fn a_private_key_block_cut_at_its_start_is_found() {
+        let end = "-----END RSA PRIVATE KEY-----";
+        for before in ["", "MIIE\n", "MIIB\n-----END CERTIFICATE-----\nMIIE\n"] {
+            let block = format!("{before}{end}");
+            let text = format!("{block}\nand more");
+            assert_eq!(private_key_block(&text), Some(block.as_str()), "{before:?}");
+        }
+        for none in [
+            "MIIB\n-----END CERTIFICATE-----",
+            "-----END RSA PRIVATE KEY",
+            "-----END \nPRIVATE KEY-----",
+        ] {
+            assert_eq!(private_key_block(none), None, "{none:?}");
+        }
     }
 
     #[test]

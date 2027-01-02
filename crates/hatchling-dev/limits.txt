@@ -40,7 +40,6 @@ crates/hatchling-broker/src/harness.rs MAX_SLICE_BYTES = 1024 * 1024
 crates/hatchling-broker/src/harness.rs MAX_TASK_BYTES = 4096
 crates/hatchling-broker/src/harness.rs MAX_TOOL_BYTES = 256 * 1024 * 1024
 crates/hatchling-broker/src/harness.rs MAX_WORK_BYTES = 8 * 1024 * 1024
-crates/hatchling-broker/src/harness.rs QUESTION_READ_BYTES = 4 * 2048
 crates/hatchling-broker/src/harness_manifest.rs MAX_MANIFEST_BYTES = 64 * 1024
 crates/hatchling-broker/src/harness_manifest.rs MAX_NAME_BYTES = 32
 crates/hatchling-broker/src/harness_manifest.rs MAX_VALUE_BYTES = 16 * 1024

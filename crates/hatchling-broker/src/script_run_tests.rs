@@ -1896,21 +1896,236 @@ fn what_a_script_printed_stays_in_its_block() {
 /// left out between them.
 #[test]
 fn a_long_output_is_cut_in_the_middle() {
-    static LONG: &[u8] = &[b'a'; 8_193];
     static MOST: &[u8] = &[b'a'; 8_192];
-    static HUGE: &[u8] = &[b'a'; 300_000];
     let world = World::new("long");
     let whole = world.told(Out::Ends(Ended::Exited(0), MOST, b""));
     assert!(!whole.contains("left out"), "8 KiB was cut");
     assert!(whole.contains(&"a".repeat(8_192)), "8 KiB isn't whole");
-    for (bytes, cut) in [(LONG, 1), (HUGE, 291_808)] {
-        let said = world.told(Out::Ends(Ended::Exited(0), bytes, b""));
+    for (bytes, cut) in [(8_193, 1), (300_000, 291_808)] {
+        let said = world.told(Out::Ends(Ended::Exited(0), words(bytes).leak(), b""));
         assert!(
             said.contains(&format!("\n[{cut} bytes left out]\n")),
             "{cut}"
         );
         assert!(said.len() < 8_192 + 200, "{cut}");
     }
+    // Less of it beside an error, which has 2 KiB of its own.
+    for (bytes, is_cut) in [(6_144, false), (6_145, true)] {
+        let said = world.told(Out::Ends(Ended::Exited(1), words(bytes).leak(), b"no"));
+        assert_eq!(said.contains("\n[1 bytes left out]\n"), is_cut, "{bytes}");
+    }
+}
+
+/// `bytes` bytes of short words, ending with a space when that's even.
+fn words(bytes: usize) -> Vec<u8> {
+    b"a ".iter().copied().cycle().take(bytes).collect()
+}
+
+/// What's in the block of `said`, which has one.
+fn block(said: &str) -> &str {
+    let (_, block) = said.split_once("```text\n").unwrap();
+    block.split_once("\n```").unwrap().0
+}
+
+/// What's posted of a long output starts and ends between words, and the
+/// count of what's left out is of all that isn't there.
+#[test]
+fn a_long_output_is_cut_between_words() {
+    let here = World::new("between-words");
+    let word = "word-word-word";
+    // Where the start ends, and the end starts: in the word, just past it, just
+    // before it, and in a run of letters beside one that isn't ASCII.
+    let starts = [
+        (6_140, word, 6_140),
+        (6_130, word, 6_144),
+        (6_132, word, 6_132),
+        (6_144, word, 6_144),
+        (6_141, "\u{e9}word", 6_143),
+        (6_140, "word\u{e9}", 6_140),
+    ];
+    for (before, word, shown) in starts {
+        let out = [&words(before)[..], word.as_bytes(), b" ", &words(4_000)].concat();
+        told_as_cut(&here, out, (shown, 2_048));
+    }
+    let ends = [
+        (2_044, word, 2_044),
+        (2_034, word, 2_048),
+        (2_036, word, 2_036),
+        (2_048, word, 2_048),
+        (2_045, "word\u{e9}", 2_047),
+        (2_044, "\u{e9}word", 2_044),
+    ];
+    for (after, word, shown) in ends {
+        let after: Vec<u8> = words(after + 1).split_off(1);
+        let out = [&words(7_000)[..], word.as_bytes(), &after].concat();
+        told_as_cut(&here, out, (6_144, shown));
+    }
+}
+
+/// A list and a block of code are cut at the end of a line, wherever the cuts
+/// come, and an error as they are.
+#[test]
+fn what_a_script_wrote_is_cut_at_the_ends_of_lines() {
+    for line in ["- two eggs, one cup of milk", "    let eggs = bake(2);"] {
+        for pad in 0..=line.len() {
+            let lines = format!("{line}\n").repeat(400);
+            let wrote = format!("{}\n```\n{lines}```\n", "p".repeat(pad)).leak();
+            // Each on its own: three failures in a row stop a script.
+            let world = World::new("lines");
+            let said = world.told(Out::Ends(Ended::Exited(0), wrote.as_bytes(), b""));
+            let (start, rest) = said.split_once("\n[").unwrap();
+            let (left_out, end) = rest.split_once(" bytes left out]\n").unwrap();
+            assert_eq!(start.lines().last(), Some(line), "{pad}");
+            assert_eq!(end.lines().next(), Some(line), "{pad}");
+            let (_, start) = start.split_once("text\n").unwrap();
+            let end = end.split_once("\n```\n").unwrap().0.len() + "\n```\n".len();
+            // And the ends of the two lines beside the cuts.
+            let all = start.len() + left_out.parse::<usize>().unwrap() + end;
+            assert!((all..=all + 2).contains(&wrote.len()), "{pad}: {all}");
+            let said = world.told(Out::Ends(Ended::Exited(1), b"", wrote.as_bytes()));
+            let (_, end) = said.split_once(" bytes left out]\n").unwrap();
+            assert_eq!(end.lines().next(), Some(line), "{pad}");
+        }
+    }
+}
+
+/// `out` is posted as its first bytes and its last, as many as `shown` says,
+/// and how many are between.
+fn told_as_cut(world: &World, out: Vec<u8>, shown: (usize, usize)) {
+    let text = String::from_utf8(out.clone()).unwrap();
+    let said = world.told(Out::Ends(Ended::Exited(0), out.leak(), b""));
+    let (start, end) = (text.get(..shown.0), text.get(text.len() - shown.1..));
+    let left_out = text.len() - shown.0 - shown.1;
+    let told = format!(
+        "{}\n[{left_out} bytes left out]\n{}",
+        start.unwrap().trim_end(),
+        end.unwrap().trim_end()
+    );
+    assert!(block(&said) == told, "{shown:?} of {}", text.len());
+}
+
+/// Of an output or an error that's one word, too long to post, there's only
+/// how long it was.
+#[test]
+fn one_word_too_long_to_post_is_left_out() {
+    let world = World::new("one-word");
+    for bytes in [8_193, 20_000, 300_000] {
+        let long = vec![b'k'; bytes].leak();
+        let said = world.told(Out::Ends(Ended::Exited(0), long, b""));
+        assert!(
+            block(&said) == format!("[{bytes} bytes left out]"),
+            "{bytes}"
+        );
+        let said = world.told(Out::Ends(Ended::Exited(1), b"", long));
+        assert!(
+            block(&said) == format!("[{bytes} bytes left out]"),
+            "{bytes}"
+        );
+    }
+}
+
+/// The end of a long error that's told starts between words, also where it
+/// reaches back into the piece that was kept of its start. One of 2 KiB is
+/// whole.
+#[test]
+fn a_long_error_is_cut_between_words() {
+    let told = |error: Vec<u8>| {
+        // Each on its own: three failures in a row stop a script.
+        let said = World::new("error-words").told(Out::Ends(Ended::Exited(1), b"", error.leak()));
+        block(&said).to_owned()
+    };
+    assert!(told(vec![b'k'; 2_048]) == "k".repeat(2_048), "2 KiB is cut");
+    for before in [3_000, PIECE_BYTES - 1_000, PIECE_BYTES, 300_000] {
+        for (after, shown) in [(2_044, 2_044), (2_034, 2_048), (2_048, 2_048)] {
+            let end: Vec<u8> = words(after + 1).split_off(1);
+            let error = [&words(before)[..], b"word-word-word", &end].concat();
+            let text = String::from_utf8(error.clone()).unwrap();
+            let left_out = text.len() - shown;
+            let end = text.get(left_out..).unwrap().trim_end();
+            let want = format!("[{left_out} bytes left out]\n{end}");
+            assert!(told(error) == want, "{before}, {after}");
+        }
+    }
+}
+
+/// Where a piece of an output can't be had, its start is told, and how much
+/// isn't there.
+#[test]
+fn an_output_without_its_last_piece_is_told_by_its_start() {
+    let world = World::new("no-tail");
+    let computer = Computer::with(&[]);
+    let job = crate::room_job::tests::job("s-1");
+    computer.ended(&job, Ended::Exited(0), None, (&words(PIECE_BYTES), b""));
+    let more = Captured {
+        tail: 100,
+        ..kept(&words(PIECE_BYTES))
+    };
+    let turn = world.turn(Some(&computer), false);
+    let said = turn.printed(&computer, &job, (Stream::Stdout, &more), (4, 2_048));
+    let left_out = PIECE_BYTES + 100 - 4;
+    assert!(
+        said == format!("a a\n[{left_out} bytes left out]"),
+        "{} bytes",
+        said.len()
+    );
+}
+
+/// Lines that end as Windows has them are cut as others are.
+#[test]
+fn an_output_with_windows_line_ends_has_no_strange_letters() {
+    for pad in 0..9 {
+        let wrote = format!("{}\n{}", "p".repeat(pad), "one two\r\n".repeat(2_000));
+        let world = World::new("windows-lines");
+        let said = world.told(Out::Ends(Ended::Exited(0), wrote.leak().as_bytes(), b""));
+        assert!(
+            said.contains("one two\n[") && !said.contains('\u{fffd}'),
+            "{pad}"
+        );
+    }
+}
+
+/// Of a long output or error that the output gate withholds, no part is
+/// posted.
+#[test]
+fn a_long_output_with_a_private_key_is_withheld() {
+    let (before, after) = (words(9_000), words(9_000));
+    let block = b"\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+    let wrote: &[u8] = [&before[..], block, &after].concat().leak();
+    for out in [
+        Out::Ends(Ended::Exited(0), wrote, b""),
+        Out::Ends(Ended::Exited(1), b"", wrote),
+    ] {
+        assert_eq!(block_of(out), WITHHELD);
+    }
+}
+
+/// A long output is looked at as it's shown: letters that aren't drawn don't
+/// part a stored value.
+#[test]
+fn a_long_output_is_looked_at_as_it_is_shown() {
+    let mut world = World::new("as-shown");
+    let name: hatchling_vault::SecretName = "app-token".parse().unwrap();
+    let value = hatchling_vault::Secret::new(b"nightjar-7f3a91c2".to_vec()).unwrap();
+    let vault = hatchling_vault::SealedVault::open(&world.config.vault.root, &world.key);
+    vault.unwrap().store(&name, &value).unwrap();
+    world
+        .config
+        .channel_accounts
+        .push(crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("app-token"),
+            secret: name,
+        });
+    for written in ["nightjar-7f3a91c2", "night\u{3164}jar-7f\u{3164}3a91c2"] {
+        let out = [&words(6_130)[..], written.as_bytes(), b" ", &words(4_000)].concat();
+        let said = world.told(Out::Ends(Ended::Exited(0), out.leak(), b""));
+        assert_eq!(block(&said), WITHHELD, "{written:?}");
+    }
+}
+
+/// What's in the block that's posted of `out`.
+fn block_of(out: Out) -> String {
+    block(&World::new("block").told(out)).to_owned()
 }
 
 /// Of a long error its end is told, which says what went wrong.

@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use hatchling_artifact::request::sha256_hex;
 use hatchling_channel::LocalHub;
+use hatchling_core::answer::whole_lines;
 use hatchling_core::room::{Captured, Ended, JobId};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::{ScriptEnd, ScriptRan};
@@ -403,6 +404,9 @@ impl Came {
     }
 }
 
+/// What's posted for an output the output gate withholds.
+const WITHHELD: &str =
+    "[withheld: it holds a secret or a private key, or couldn't be checked for one]";
 /// The approved copy is missing, or isn't what the owner approved.
 const NOT_THE_COPY: &str = "The copy you approved is missing or was changed, so nothing was run. Remove it in Schedules, and ask for the script again.";
 /// The approved copy can't be read.
@@ -671,23 +675,70 @@ impl Turn<'_> {
         let (most, error) = if end == ScriptEnd::Done {
             (POSTED, String::new())
         } else {
-            let piece = if stderr.tail > 0 {
-                End::Tail
-            } else {
-                End::Head
-            };
-            let said = had(rooms, job, Stream::Stderr, piece, stderr.total());
-            let said = crate::room_ops::finish(&said, POSTED_ERROR);
-            (POSTED.saturating_sub(POSTED_ERROR), plain_text(said))
+            // Its end alone: that says what went wrong.
+            let most = (0, POSTED_ERROR);
+            let said = self.printed(rooms, job, (Stream::Stderr, stderr), most);
+            (POSTED - POSTED_ERROR, said)
         };
         Came {
             end,
             ran_ms,
             printed: stdout.total(),
-            output: printed(rooms, job, stdout, most),
+            output: self.printed(
+                rooms,
+                job,
+                (Stream::Stdout, stdout),
+                (most - POSTED_END, POSTED_END),
+            ),
             error,
             why: "",
         }
+    }
+
+    /// What `job` wrote to `stream`, `kept`, as much as is posted: when it's
+    /// more than `most` of its start and of its end together, those, in whole
+    /// lines where it can be, with how much is between. Nothing of one the
+    /// output gate withholds.
+    fn printed(
+        &self,
+        rooms: &dyn Alone,
+        job: &JobId,
+        (stream, kept): (Stream, &Captured),
+        most: (usize, usize),
+    ) -> String {
+        let head = had(rooms, job, stream, End::Head, kept.total());
+        let tail = had(rooms, job, stream, End::Tail, u64::from(kept.tail));
+        let all = [head.as_slice(), &tail].concat();
+        let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let whole = length(&all) == kept.total();
+        if whole && all.len() <= most.0 + most.1 {
+            return plain_text(&all);
+        }
+        // As it would be shown.
+        let text = plain_text(&all);
+        let withholds = crate::output_gate::withholds(self.config, self.key, &text);
+        if withholds != Ok(false) {
+            tracing::warn!(error = ?withholds.err(), "what a script wrote is withheld");
+            return String::from(WITHHELD);
+        }
+        let rest = match kept.dropped {
+            0 if whole => all,
+            // A piece couldn't be had, so where the rest of it ends isn't known.
+            0 => Vec::new(),
+            _ => tail,
+        };
+        let first = whole_lines(&head, 0..crate::room_ops::start(&head, most.0).len());
+        let first = first.strip_suffix(b"\r").unwrap_or(first);
+        let last = rest.len() - crate::room_ops::finish(&rest, most.1).len();
+        let last = whole_lines(&rest, last..rest.len());
+        let left_out = kept
+            .total()
+            .saturating_sub(length(first).saturating_add(length(last)));
+        let between = format!("[{left_out} bytes left out]");
+        let last = plain_text(last).trim_start_matches('\n').to_owned();
+        let mut said = vec![plain_text(first), between, last];
+        said.retain(|part| !part.is_empty());
+        said.join("\n")
     }
 
     /// What has become of the file the script was taken from, after a run
@@ -842,30 +893,6 @@ fn had(rooms: &dyn Alone, job: &JobId, stream: Stream, end: End, total: u64) -> 
         tracing::warn!(%error, "what a script wrote couldn't be had");
         Vec::new()
     })
-}
-
-/// What `job` printed, `kept`, as much as is posted: `most` bytes, the start
-/// and the end of it with how much is between when it printed more.
-fn printed(rooms: &dyn Alone, job: &JobId, kept: &Captured, most: usize) -> String {
-    let head = had(rooms, job, Stream::Stdout, End::Head, kept.total());
-    let tail = had(rooms, job, Stream::Stdout, End::Tail, u64::from(kept.tail));
-    if kept.dropped == 0 && head.len().saturating_add(tail.len()) <= most {
-        return plain_text(&[head, tail].concat());
-    }
-    let rest = if kept.dropped == 0 {
-        [head.as_slice(), &tail].concat()
-    } else {
-        tail
-    };
-    let first = crate::room_ops::start(&head, most.saturating_sub(POSTED_END));
-    let last = crate::room_ops::finish(&rest, POSTED_END);
-    let shown = u64::try_from(first.len().saturating_add(last.len())).unwrap_or(u64::MAX);
-    let left_out = kept.total().saturating_sub(shown);
-    format!(
-        "{}\n[{left_out} bytes left out]\n{}",
-        plain_text(first),
-        plain_text(last)
-    )
 }
 
 /// `bytes` as text the owner sees as it is: what's no text, isn't drawn or

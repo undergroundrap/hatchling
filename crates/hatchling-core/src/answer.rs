@@ -11,6 +11,7 @@
 //! of one would pass for none.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::conversation::in_json;
 
@@ -25,6 +26,11 @@ pub const MAX_ANSWER_BYTES: usize = 16 * 1024;
 /// The room for the end of a code block that a cut answer closes, in bytes:
 /// its marks, and the start of their line, two bytes as JSON writes it.
 const FENCE: usize = 16;
+
+/// The most bytes left out of a piece of a text for it to end, or start, with
+/// a whole line. A paragraph can be one long line, and the shortest piece
+/// cut like this is 2 KiB: no more than half of it goes for that.
+const MOST_OF_A_LINE: usize = 1024;
 
 /// `answer`, as it's given: whole up to [`MAX_ANSWER_BYTES`], else its
 /// beginning and how long it was.
@@ -65,7 +71,9 @@ fn beginning(answer: &str, long: &str, most: usize, size: fn(char) -> usize) -> 
     let line = format!("\n\n{cut} Only its beginning is above.]");
     let said = line.chars().map(size).fold(0, usize::saturating_add);
     let room = most.saturating_sub(said).saturating_sub(FENCE);
-    let kept = whole_words(answer, up_to(answer, room, size)).trim_end();
+    let end = up_to(answer, room, size).len();
+    let end = whole_lines(answer.as_bytes(), 0..end).len();
+    let kept = answer.get(..end).unwrap_or_default().trim_end();
     if kept.is_empty() {
         return format!("{cut}]");
     }
@@ -74,15 +82,38 @@ fn beginning(answer: &str, long: &str, most: usize, size: fn(char) -> usize) -> 
     format!("{kept}{close}{fence}{line}")
 }
 
-/// `kept`, the beginning of `text`, without the word it was cut in, however
-/// long that is. A letter that isn't ASCII ends a word, as Chinese is written
-/// without spaces.
-fn whole_words<'a>(text: &str, kept: &'a str) -> &'a str {
-    let next = text.get(kept.len()..).and_then(|rest| rest.chars().next());
-    if next.is_none_or(char::is_whitespace) {
-        return kept;
-    }
-    kept.trim_end_matches(|letter: char| letter.is_ascii() && !letter.is_whitespace())
+/// The `piece` of `text`, without the line it starts or ends in a part of.
+///
+/// Where that would leave out more than [`MOST_OF_A_LINE`], or the piece is of
+/// one line, only the ASCII characters next to the cut go, back to a space or
+/// to a character that isn't ASCII. So of a word like “Schlüssel” a part may
+/// stay. What's left of UTF-8 text is that too.
+#[must_use]
+pub fn whole_lines(text: &[u8], piece: Range<usize>) -> &[u8] {
+    let before = piece.start.checked_sub(1).and_then(|at| text.get(at));
+    let after = text.get(piece.end);
+    let kept = text.get(piece).unwrap_or_default();
+    let first = part_of_line(before, kept.iter());
+    let kept = kept.get(first..).unwrap_or_default();
+    let last = part_of_line(after, kept.iter().rev());
+    kept.get(..kept.len() - last).unwrap_or_default()
+}
+
+/// How many bytes of `kept`, read from a cut on, are left out at it. `beside`
+/// is what's on its other side: where there's nothing, it's no cut.
+fn part_of_line<'a>(beside: Option<&u8>, mut kept: impl Iterator<Item = &'a u8> + Clone) -> usize {
+    let in_a_run = |byte: &u8| byte.is_ascii() && !char::from(*byte).is_whitespace();
+    let Some(beside) = beside.filter(|byte| **byte != b'\n') else {
+        return 0;
+    };
+    let run = kept.clone().take_while(|byte| in_a_run(byte)).count();
+    let run = if beside.is_ascii() && !in_a_run(beside) {
+        0
+    } else {
+        run
+    };
+    let line = kept.position(|byte| *byte == b'\n');
+    line.filter(|line| *line <= MOST_OF_A_LINE).unwrap_or(run)
 }
 
 /// The beginning of `text` that takes at most `room` bytes, each letter as
@@ -229,6 +260,70 @@ mod tests {
         }
     }
 
+    /// A piece is left without the line it was cut in at either end, or without
+    /// the word, where that line doesn't end in it. Uncut, it's as it is.
+    #[test]
+    fn a_piece_is_left_with_whole_lines_or_words() {
+        for (before, kept, after, want) in [
+            ("x", "ab cd ef", "y", " cd "),
+            (" ", "ab cd ef", " ", "ab cd ef"),
+            ("x", " ab ", "y", " ab "),
+            // The last byte of the one before it would be a space by itself.
+            ("\u{e0}", "ab cd ef", "\u{e9}", " cd "),
+            ("x", "a\u{e9}b", "y", "\u{e9}"),
+            ("x", "a\u{b}b\tc", "y", "\u{b}b\t"),
+            ("\u{6587}", "\u{6587}", "\u{6587}", "\u{6587}"),
+            ("x", "word", "y", ""),
+            ("x", "", "y", ""),
+            ("x", "a b\nc d\ne f", "y", "\nc d\n"),
+            (" ", "a b\nc d\ne f", " ", "\nc d\n"),
+            ("\n", "a b\nc d", "\n", "a b\nc d"),
+            ("x", "\nc d\n", "y", "\nc d\n"),
+            ("x", "a b\nc d", "y", "\n"),
+            ("", "ab cd ef", "", "ab cd ef"),
+            ("", "ab cd ef", "y", "ab cd "),
+            ("x", "ab cd ef", "", " cd ef"),
+        ] {
+            let text = format!("{before}{kept}{after}");
+            let piece = before.len()..before.len() + kept.len();
+            let left = whole_lines(text.as_bytes(), piece);
+            assert_eq!(left, want.as_bytes(), "{text:?}");
+        }
+    }
+
+    /// As much of a line as [`MOST_OF_A_LINE`] is left out. Of one with more
+    /// of it in the piece, the word.
+    #[test]
+    fn a_long_line_is_cut_between_words() {
+        for (long, left) in [(MOST_OF_A_LINE, 0), (MOST_OF_A_LINE + 1, MOST_OF_A_LINE)] {
+            let line: String = "b".repeat(long % 2) + &" a".repeat(long / 2);
+            let text = format!("all\n{line}aa");
+            let kept = whole_lines(text.as_bytes(), 0..4 + long);
+            assert_eq!(kept.len(), 4 + left, "{long} at the end");
+            let line: String = "a ".repeat(long / 2) + &"b".repeat(long % 2);
+            let text = format!("aa{line}\nall");
+            let kept = whole_lines(text.as_bytes(), 2..text.len());
+            assert_eq!(kept.len(), 4 + left, "{long} at the start");
+        }
+    }
+
+    /// Of a list or a block of code, the last line that's given is a whole
+    /// one, wherever the cut comes.
+    #[test]
+    fn a_list_or_code_is_cut_at_the_end_of_a_line() {
+        let item = "- two eggs, one cup of milk";
+        let code = "let eggs = bake(2, milk);";
+        for (start, line, close) in [("Buy:\n\n", item, ""), ("```rust\n", code, "\n```")] {
+            for pad in 0..=item.len() {
+                let lines = format!("{line}\n").repeat(1000);
+                let cut = given(&format!("{}\n{start}{lines}", "p".repeat(pad))).into_owned();
+                let (kept, _) = cut.split_once(&format!("{close}\n\n[Cut here")).unwrap();
+                assert_eq!(kept.lines().last(), Some(line), "{pad}");
+                assert!(cut.len() > MAX_ANSWER_BYTES - 50, "{pad}: {}", cut.len());
+            }
+        }
+    }
+
     /// A code block the cut falls in is closed, so the line isn't in it.
     #[test]
     fn a_code_block_the_cut_falls_in_is_closed() {
@@ -261,9 +356,9 @@ mod tests {
     fn the_longest_fence_thats_closed_fits_as_json() {
         for (marks, closed) in [(FENCE - 2, true), (FENCE - 1, false)] {
             let fence = "`".repeat(marks);
-            let answer = format!("{fence}\n{}", "a ".repeat(1000));
+            let answer = format!("{fence}\n{}", "a\n".repeat(1000));
             let mut full = false;
-            for most in [1000, 1001] {
+            for most in 1000..1003 {
                 let cut = given_in_json(&answer, most);
                 let sent: usize = cut.chars().map(in_json).sum();
                 assert!(sent <= most, "{marks} marks: {sent} of {most}");
