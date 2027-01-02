@@ -11,6 +11,7 @@ pub mod coverage;
 pub mod dep_direction;
 pub mod drift;
 pub mod driver;
+pub mod limits;
 pub mod mutant_cache;
 pub mod mutants;
 pub mod pins;
@@ -135,6 +136,7 @@ mod tests {
             ("space_surface", space_surface::run(&root).unwrap()),
             ("workflows", workflows::run(&root).unwrap()),
             ("retries", retries::run(&root).unwrap()),
+            ("limits", limits::run(&root).unwrap()),
             ("ports", ports::run(&root).unwrap()),
             ("security_page", security_page::run(&root, false).unwrap()),
         ] {

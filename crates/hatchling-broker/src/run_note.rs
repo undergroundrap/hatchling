@@ -59,6 +59,11 @@ const MAX_NOTES: usize = 64;
 /// How many bytes of notes one answer to the app holds, as they're sent: well
 /// within a frame, with one note more, each byte of it escaped.
 const PAGE_BYTES: usize = 32 * 1024;
+const _: () = assert!(hatchling_core::carried::fits(
+    PAGE_BYTES + hatchling_core::carried::json(MAX_BYTES),
+    1024,
+    hatchling_core::MAX_FRAME_BYTES
+));
 
 /// Held around each change of the store, from its read to its write. The
 /// schedules' own lock may be taken with it held, and never the other way

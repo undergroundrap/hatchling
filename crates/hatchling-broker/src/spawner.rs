@@ -2894,6 +2894,7 @@ pub(crate) const MAX_DELIVERY_BYTES: usize = 24 * 1024 * 1024;
 
 /// How much of a delivery each frame carries: well inside a frame.
 const DELIVERY_CHUNK: usize = 32 * 1024;
+const _: () = assert!(DELIVERY_CHUNK <= hatchling_core::MAX_FRAME_BYTES);
 
 /// Why a delivery is refused for its size.
 fn too_large() -> String {

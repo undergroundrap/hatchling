@@ -65,12 +65,16 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::MAX_FRAME_BYTES;
+use crate::carried::{AROUND, base64, fits, json};
+
 /// The longest a job's name may be, in bytes.
 pub const JOB_ID_MAX_LEN: usize = 64;
 
 /// How much of the start of a stream, and of its end, is kept in memory
 /// and handed back with a job's result.
 pub const PIECE_BYTES: usize = 16 * 1024;
+const _: () = assert!(fits(base64(PIECE_BYTES), AROUND, MAX_FRAME_BYTES));
 
 /// How much of a stream is written to its file in the session directory.
 pub const SPILL_BYTES: u64 = 8 * 1024 * 1024;
@@ -92,6 +96,12 @@ pub const RUNNING_MAX: usize = 4;
 
 /// The most of a file one page hands back, in bytes.
 pub const PAGE_BYTES: usize = 8 * 1024;
+// As the agent is sent it: text, where the supervisor sends base64.
+const _: () = assert!(fits(
+    json(PAGE_BYTES) + json(PATH_BYTES),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// The most lines one page may be asked for.
 pub const PAGE_LINES: u32 = 2000;
@@ -105,6 +115,12 @@ pub const PATH_BYTES: usize = 1024;
 
 /// The most of what a search found one answer hands back, in bytes.
 pub const FOUND_BYTES: usize = 8 * 1024;
+// As the agent is sent it, like a page.
+const _: () = assert!(fits(
+    json(FOUND_BYTES) + json(PATH_BYTES),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// The most of one matching line that is handed back, in bytes: a longer
 /// line is cut there, and says so.
@@ -119,13 +135,31 @@ pub const PATTERN_BYTES: usize = 1024;
 
 /// The longest a search's file-name glob may be, in bytes.
 pub const GLOB_BYTES: usize = 256;
+const _: () = assert!(fits(
+    json(PATTERN_BYTES) + json(PATH_BYTES) + json(GLOB_BYTES),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// The most a file may be written with at once, in bytes.
 pub const WRITE_BYTES: usize = 32 * 1024;
+// As the supervisor is asked. The agent's own request, as text, is measured
+// as it's sent.
+const _: () = assert!(fits(
+    base64(WRITE_BYTES) + json(PATH_BYTES),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// The longest text an edit may replace, and the longest it may put in
 /// that text's place, in bytes.
 pub const EDIT_BYTES: usize = 8 * 1024;
+// Both texts, as a write is sent.
+const _: () = assert!(fits(
+    2 * base64(EDIT_BYTES) + json(PATH_BYTES),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// The longest a file may be for an edit to be made in it, before the
 /// edit and after it, in bytes.
@@ -137,6 +171,7 @@ pub const EDIT_PLACES: usize = 8;
 
 /// The most of a file one take hands back, in bytes.
 pub const TAKE_BYTES: usize = 32 * 1024;
+const _: () = assert!(fits(base64(TAKE_BYTES), AROUND, MAX_FRAME_BYTES));
 
 /// The longest a file may be to be taken out of the Room, in bytes.
 pub const TAKE_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -150,6 +185,12 @@ pub const LIST_FOLDER_NAMES: u32 = 1024;
 /// The longest a name in a folder may be, in bytes: the kernel's own
 /// bound.
 pub const NAME_BYTES: usize = 255;
+// A page of names, each with its kind and two numbers beside it.
+const _: () = assert!(fits(
+    LIST_PAGE * (base64(NAME_BYTES) + 128),
+    AROUND,
+    MAX_FRAME_BYTES
+));
 
 /// Where a job starts when its caller names no directory.
 pub const WORKSPACE: &str = "/workspace";

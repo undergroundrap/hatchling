@@ -122,6 +122,7 @@ pub(crate) const ANSWER_TIMEOUT: Duration =
 
 /// The most bytes of a body one frame carries: a body moves as many.
 const PART_BYTES: usize = 60 * 1024;
+const _: () = assert!(PART_BYTES <= hatchling_core::MAX_FRAME_BYTES);
 
 /// The longest a harness run's relay serves: past any run's timeout and
 /// its grace.

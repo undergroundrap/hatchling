@@ -1,26 +1,23 @@
-//! Secret payload codec: arbitrary bytes inside framed JSON.
+//! Arbitrary bytes inside framed JSON, and how large a secret may be.
 //!
-//! The wire protocol is framed JSON, but secrets are arbitrary bytes.
-//! This module is the single place that converts between the two:
-//! base64, one pinned engine ([`base64::engine::general_purpose::STANDARD`]).
-//! The agent encodes before sending; the broker decodes after receiving.
-//! Neither end hand-rolls the conversion.
+//! The wire protocol is framed JSON, and what goes out over the network and
+//! comes back is arbitrary bytes. This module is the single place that
+//! converts between the two: base64, one pinned engine
+//! ([`base64::engine::general_purpose::STANDARD`]). Neither end hand-rolls
+//! the conversion.
 //!
-//! [`MAX_SECRET_BYTES`] is the largest secret either end will carry. It
-//! is sized so the base64 expansion of a maximum secret still fits
-//! comfortably inside one [`MAX_FRAME_BYTES`](crate::MAX_FRAME_BYTES)
-//! frame with room for the JSON envelope: 32 KiB of secret becomes
-//! ~43 KiB of base64, well under the 64 KiB frame cap.
+//! [`MAX_SECRET_BYTES`] is the largest secret there is. The vault's keeper
+//! sends one as a frame of its own, as it is.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::Error;
 
-/// Maximum size of one secret, in bytes. A secret must fit in a single
-/// protocol frame; this bound keeps the base64 expansion inside
+/// Maximum size of one secret, in bytes: it's sent as one frame of at most
 /// [`MAX_FRAME_BYTES`](crate::MAX_FRAME_BYTES).
 pub const MAX_SECRET_BYTES: usize = 32 * 1024;
+const _: () = assert!(MAX_SECRET_BYTES <= crate::MAX_FRAME_BYTES);
 
 /// Encodes secret bytes for a protocol payload.
 #[must_use]
