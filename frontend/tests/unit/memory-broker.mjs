@@ -38,9 +38,11 @@ export function parse(text) {
         if (open === null)
             return;
         const said = trim(open.lines.join('\n'));
-        const [whole, id] = /<!-- m:(user\/[\w-]+) -->$/u.exec(said) ?? ['', null];
+        const at = said.endsWith(' -->') ? said.lastIndexOf('<!-- m:') : -1;
+        const named = at < 0 ? '' : said.slice(at + '<!-- m:'.length, -' -->'.length);
+        const id = /^user\/[\w-]+$/u.test(named) ? named : null;
         if (said !== '')
-            bullets.push({ number: bullets.length + 1, kind: open.kind, words: trim(said.slice(0, said.length - whole.length)), id });
+            bullets.push({ number: bullets.length + 1, kind: open.kind, words: id === null ? said : trim(said.slice(0, at)), id });
         open = null;
     };
     for (const line of text.split('\n')) {

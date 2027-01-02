@@ -807,7 +807,10 @@ test('a file over what a save may have says so at its top, and by how much, unti
     assert.ok(top().startsWith('About this file.') && top().includes('You can change it here at any time: edit, add, move or remove memories, and Save says what will change first.'), top());
 });
 test('forgotten elsewhere, a memory whose reference was deleted here doesn’t come back: its bullet goes too, and that’s said (#1606)', async () => {
-    const bare = value => value.replace(/(York\.) <!-- \S+ -->/u, '$1');
+    const bare = value => {
+        const [before, rest] = value.split('York. <!-- ');
+        return `${before}York.${rest.slice(rest.indexOf(' -->') + ' -->'.length)}`;
+    };
     const made = await editing([YORK, CAT], value => `${bare(value)}- ${NUTS}\n`);
     assert.match(areaOf(made).value, /York\.\n/u);
     made.broker.forget(YORK.id);
