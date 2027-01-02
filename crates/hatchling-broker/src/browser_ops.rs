@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_core::browser::{
     BrowserCommand, BrowserFailure, BrowserReply, Cookie, Key, MAX_COOKIE_PAGE_BYTES, PageAction,
@@ -1742,6 +1742,11 @@ fn answer(
                     }
                 }
             }
+            // Looking at the page again, and the check of what's typed, can
+            // take a while.
+            if web.is_over() {
+                return refused(crate::web_ops::OVER_UNDONE);
+            }
             let result = browser.command(&BrowserCommand::Act {
                 element: *element,
                 action: action.clone(),
@@ -1765,12 +1770,27 @@ fn answer(
         } => sign_in(
             config,
             keys,
+            web,
             browser,
             *username,
             *password,
             label.as_deref(),
         ),
-        BrowserOp::Code { element } => code(config, keys, browser, *element),
+        BrowserOp::Code { element } => code(config, keys, web, browser, *element),
+    }
+}
+
+/// The code the browser `session` asked for, waited on up to `wait`
+/// ([`BrowserBoard::code_turn`]), or until the run of `web` is over.
+fn code_given(board: &BrowserBoard, session: &str, wait: Duration, web: &WebSession) -> CodeTurn {
+    let until = Instant::now() + wait;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let turn = board.code_turn(session, left.min(crate::web_ops::POLL));
+        let waits = matches!(turn, CodeTurn::Waiting { .. });
+        if !waits || left.is_zero() || web.is_over() {
+            return turn;
+        }
     }
 }
 
@@ -1782,6 +1802,7 @@ fn answer(
 fn code(
     config: &Config,
     keys: &dyn OpensStores,
+    web: &WebSession,
     browser: &mut BrowserSession,
     element: u32,
 ) -> BrowserResult {
@@ -1796,7 +1817,7 @@ fn code(
     ) else {
         return refused("the owner can't be asked for a code here");
     };
-    let mut turn = board.code_turn(&session, browser.code_wait);
+    let mut turn = code_given(&board, &session, browser.code_wait, web);
     if turn == CodeTurn::None {
         let read = browser.command(&BrowserCommand::Snapshot);
         if !shows_a_page(&read) {
@@ -1822,7 +1843,7 @@ fn code(
             board.drop_codes(url.origin().host());
             return why;
         }
-        turn = board.code_turn(&session, browser.code_wait);
+        turn = code_given(&board, &session, browser.code_wait, web);
         if turn == CodeTurn::None {
             // Dropped as it waited: by a block of the site, if it's blocked.
             if let Some(why) = blocked(config, keys, &url) {
@@ -1837,6 +1858,9 @@ fn code(
             origin,
             code,
         } => {
+            if web.is_over() {
+                return refused(crate::web_ops::OVER_UNDONE);
+            }
             let filled = browser.command(&BrowserCommand::Fill {
                 element,
                 field: SignInField::Code,
@@ -1864,6 +1888,7 @@ fn code(
 fn sign_in(
     config: &Config,
     keys: &dyn OpensStores,
+    web: &WebSession,
     browser: &mut BrowserSession,
     username: Option<u32>,
     password: u32,
@@ -1916,6 +1941,11 @@ fn sign_in(
     let Some(chosen) = chosen else {
         return refused(&format!("say which sign-in, by its label: {labels}"));
     };
+    // Before the keeper sends it to the browser's cell, and before it's typed:
+    // looking at the page, and the keeper, can each take a while.
+    if web.is_over() {
+        return refused(crate::web_ops::OVER_UNDONE);
+    }
     let nonce = match fills.fill_sign_in(&chosen.id, &cell, &origin) {
         Ok(nonce) => nonce,
         Err(error) => {
@@ -1926,6 +1956,9 @@ fn sign_in(
             );
         }
     };
+    if web.is_over() {
+        return refused(crate::web_ops::OVER_UNDONE);
+    }
     tracing::info!(credential = %chosen.id, label = ?chosen.label, %origin, "a sign-in is filled");
     browser.command(&BrowserCommand::SignIn {
         nonce,
@@ -2077,6 +2110,10 @@ fn open(
         browser.once.insert(destination.clone());
     }
     browser.visit = Some(destination.clone());
+    // Before one is started, and once it has: that can take a minute.
+    if web.is_over() {
+        return refused(crate::web_ops::OVER_UNDONE);
+    }
     if !browser.is_open() {
         // One closed under the owner's input is shown failed first.
         browser.end(BrowserState::Failed);
@@ -2105,6 +2142,9 @@ fn open(
     }
     if let (Some(board), Some(shown)) = (browser.board.as_ref(), browser.shown.as_ref()) {
         board.visiting(&shown.id, &destination);
+    }
+    if web.is_over() {
+        return refused(crate::web_ops::OVER_UNDONE);
     }
     browser.command(&BrowserCommand::Open {
         url: url.to_string(),
@@ -2483,6 +2523,10 @@ fn owner_approves(
         Ok(id) => id,
         Err(answer) => return Some(*answer),
     };
+    // Stop comes first: a yes its run didn't use goes as the session ends.
+    if web.is_over() {
+        return Some(refused(crate::web_ops::OVER_UNDONE));
+    }
     let Some((_, claim)) = board.approvals().claim(&id) else {
         return Some(refused(crate::web_ops::APPROVAL_GONE));
     };
@@ -2519,7 +2563,7 @@ fn ask_signed(
             },
         })
     })?;
-    crate::web_ops::decided(board, &requested.id, &site, web.wait())
+    crate::web_ops::decided(board, &requested.id, &site, web.wait(), &|| web.is_over())
         .map_err(|answer| Box::new(from_web(answer)))?;
     Ok(requested.id)
 }
@@ -2547,8 +2591,6 @@ fn refused(reason: &str) -> BrowserResult {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use hatchling_core::ApprovalRefusal;
     use hatchling_core::browser::PageSnapshot;
     use hatchling_core::ui::Decision;
@@ -2636,6 +2678,8 @@ mod tests {
         look_fails: Arc<AtomicBool>,
         /// Done as the next browser starts: what happens meanwhile.
         on_start: Meanwhile,
+        /// Done as its page is next looked at.
+        on_look: Meanwhile,
         /// Done as it takes the owner's next input.
         on_input: Meanwhile,
     }
@@ -2673,6 +2717,9 @@ mod tests {
     impl Browser for Fake {
         fn command(&mut self, command: &BrowserCommand) -> Result<BrowserReply, String> {
             self.log.lock().unwrap().commands.push(command.clone());
+            if *command == BrowserCommand::Snapshot {
+                meanwhile(&self.on_look);
+            }
             if self.broken.load(Ordering::SeqCst) {
                 return Err(String::from("broken"));
             }
@@ -2825,6 +2872,8 @@ mod tests {
         kept: BTreeMap<String, (String, crate::browser_credentials::SignIn)>,
         vault: Vault,
         asked: Mutex<Vec<(String, String, String)>>,
+        /// Done as it's next asked to fill.
+        on_fill: Meanwhile,
     }
 
     impl Fills for Keeping {
@@ -2833,6 +2882,7 @@ mod tests {
             asked.push((id.to_owned(), cell.to_owned(), origin.to_owned()));
             let nonce = format!("fill-{}", asked.len());
             drop(asked);
+            meanwhile(&self.on_fill);
             let (kept_for, sign_in) = self.kept.get(id).ok_or("no such sign-in")?;
             if kept_for != origin {
                 return Err(String::from("the sign-in isn't kept for the page's site"));
@@ -2869,6 +2919,7 @@ mod tests {
             kept,
             vault: Arc::clone(&fake.vault),
             asked: Mutex::default(),
+            on_fill: Meanwhile::default(),
         }));
         browser.fills = Some(keeping);
         keeping
@@ -4361,6 +4412,7 @@ mod tests {
             kept: BTreeMap::new(),
             vault: Arc::clone(&fake.vault),
             asked: Mutex::default(),
+            on_fill: Meanwhile::default(),
         }));
         browser.fills = Some(refusing);
         showing(&fake, "https://a.example/login", "Sign in");
@@ -4778,7 +4830,7 @@ mod tests {
             &open("https://a.example/"),
         );
         assert!(matches!(
-            code(&config, &keys, &mut alone, 3),
+            code(&config, &keys, &web, &mut alone, 3),
             BrowserResult::Refused { .. }
         ));
     }
@@ -6534,7 +6586,10 @@ mod tests {
             .map(|shown| shown.id.clone())
             .unwrap();
         browser.board.as_ref().unwrap().drop_codes("a.example");
-        assert_eq!(code(&config, &keys, &mut browser, 3), blocked_answer());
+        assert_eq!(
+            code(&config, &keys, &web, &mut browser, 3),
+            blocked_answer()
+        );
         let turn = |browser: &BrowserSession| {
             browser
                 .board
@@ -6614,6 +6669,310 @@ mod tests {
         let (sessions, answer) = ask_keyed(&config, &keys, sessions, &ask);
         closed_for(&sessions, &answer, "blocked https://a.example");
         assert_eq!(states().len(), 2, "no other is asked for");
+    }
+
+    /// What `asks` comes to, in a run that ends as its owner is asked: once
+    /// `is_asked`. However it ends, it isn't waited for past that.
+    fn asked_as_its_run_ends(
+        (config, keys): (&Config, &Arc<MasterKey>),
+        (web, browser): (WebSession, BrowserSession),
+        asks: &BrowserOp,
+        stopped: bool,
+        is_asked: impl Fn() -> bool + Send + 'static,
+    ) -> BrowserResult {
+        let (web, ends) = crate::web_ops::tests::run_ends(web, stopped);
+        let ender = std::thread::spawn(move || {
+            let started = Instant::now();
+            while !is_asked() {
+                assert!(started.elapsed() < Duration::from_secs(10), "never asked");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            ends();
+            Instant::now()
+        });
+        let (_, answer) = ask_keyed(config, keys, (web, browser), asks);
+        let took = ender.join().unwrap().elapsed();
+        assert!(took < Duration::from_secs(10), "waited {took:?}");
+        answer
+    }
+
+    /// What `fake` was told to do on a page or to open.
+    fn done_by(fake: &Fake) -> Vec<BrowserCommand> {
+        let log = fake.log.lock().unwrap();
+        let does = |command: &&BrowserCommand| {
+            matches!(
+                command,
+                BrowserCommand::Act { .. }
+                    | BrowserCommand::Open { .. }
+                    | BrowserCommand::Fill { .. }
+                    | BrowserCommand::SignIn { .. }
+            )
+        };
+        log.commands.iter().filter(does).cloned().collect()
+    }
+
+    fn undone() -> BrowserResult {
+        refused(crate::web_ops::OVER_UNDONE)
+    }
+
+    /// Stop comes first: what the owner allowed on a page isn't done once the
+    /// run is over, whether that was before the yes was used or as the page was
+    /// looked at again. An unused yes is taken back as the session ends.
+    #[test]
+    fn an_act_allowed_isnt_done_once_the_run_is_over() {
+        for (stopped, as_it_looks) in [(true, false), (false, false), (true, true), (false, true)] {
+            let name = format!("act-over-{stopped}-{as_it_looks}");
+            let (config, scratch, keys, _) = profiled(&name, &["mail.example:443"], Vec::new());
+            let config = with_vault(config, &scratch);
+            let fake = Fake::default();
+            let compose = "https://mail.example/compose";
+            page_with(
+                &fake,
+                compose,
+                &[(3, "button", "Send"), (4, "link", "Inbox")],
+            );
+            let (web, mut browser) = session_under(&config, "t", &fake);
+            let board = crate::approval_board::board(&config);
+            let (web, ends) = crate::web_ops::tests::run_ends(web, stopped);
+            let mut web = web.on_board(Arc::clone(&board));
+            as_owner_allows(&config, &keys, &mut web, &mut browser, &open(compose));
+            let before = done_by(&fake).len();
+            let click = |element| BrowserOp::Act {
+                element,
+                action: PageAction::Click,
+            };
+            let waits = handle_browser_op(&config, &keys, &mut web, &mut browser, &click(3));
+            let BrowserResult::Waiting { request, .. } = waits else {
+                unreachable!("not asked: {waits:?}");
+            };
+            let asked = board.approvals().get(&request).unwrap();
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            board
+                .decide(
+                    &request,
+                    asked.revision,
+                    &asked.digest,
+                    Decision::Approve,
+                    now,
+                )
+                .unwrap();
+            if as_it_looks {
+                *fake.on_look.lock().unwrap() = Some(Box::new(ends));
+            } else {
+                ends();
+            }
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &click(3));
+            assert_eq!(answer, undone());
+            let state = || board.approvals().get(&request).map(|asked| asked.state);
+            let left = if as_it_looks {
+                [State::Succeeded; 2]
+            } else {
+                [State::Approved, State::Withdrawn]
+            };
+            assert_eq!(state(), left.first().copied());
+            // Nor is what needs no yes.
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &click(4));
+            assert_eq!(answer, undone());
+            assert_eq!(done_by(&fake).len(), before, "done");
+            drop(web);
+            assert_eq!(state(), left.last().copied(), "as the session ends");
+        }
+    }
+
+    /// A code the owner gave isn't typed once the run is over.
+    #[test]
+    fn a_code_given_isnt_typed_once_the_run_is_over() {
+        use hatchling_core::ui::UiEventBody;
+        for stopped in [true, false] {
+            let (config, _scratch, keys, _) = with_sign_ins(&format!("code-over-{stopped}"), &[]);
+            let fake = Fake::default();
+            let board = Arc::new(BrowserBoard::default());
+            let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+            board.attach(Arc::clone(&bus));
+            let (web, browser) = session_under(&config, "t", &fake);
+            let (mut web, ends) = crate::web_ops::tests::run_ends(web, stopped);
+            let mut browser = browser.with_board(Arc::clone(&board));
+            browser.code_wait = Duration::ZERO;
+            let goes = open("https://a.example/");
+            as_owner_allows(&config, &keys, &mut web, &mut browser, &goes);
+            showing(&fake, "https://a.example/verify", "Enter the code");
+            let asks = BrowserOp::Code { element: 3 };
+            let waits = handle_browser_op(&config, &keys, &mut web, &mut browser, &asks);
+            assert!(
+                matches!(waits, BrowserResult::CodeWaiting { .. }),
+                "{waits:?}"
+            );
+            let request = bus
+                .after(None)
+                .into_iter()
+                .find_map(|event| {
+                    if let UiEventBody::BrowserCode { request_id, .. } = event.body {
+                        Some(request_id)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let shown = browser.shown.as_ref().unwrap().id.clone();
+            let code = Concealed::new(String::from("123456"));
+            board.give_code(&shown, &request, &code).unwrap();
+            ends();
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &asks);
+            assert_eq!(answer, undone());
+            assert!(fills(&fake).is_empty(), "typed");
+        }
+    }
+
+    /// A sign-in the owner keeps isn't typed once the run is over, and isn't
+    /// sent to the browser if that was before the keeper was asked for it.
+    #[test]
+    fn a_sign_in_isnt_filled_once_the_run_is_over() {
+        for (stopped, as_it_looks) in [(true, true), (false, true), (true, false), (false, false)] {
+            let name = format!("sign-in-over-{stopped}-{as_it_looks}");
+            let (config, _scratch, keys, _) = with_sign_ins(&name, &["Work"]);
+            let fake = Fake::default();
+            let (web, mut browser) = session_under(&config, "t", &fake);
+            let (mut web, ends) = crate::web_ops::tests::run_ends(web, stopped);
+            let keeper = keeping(&fake, &mut browser, &config, &keys);
+            let goes = open("https://a.example/login");
+            as_owner_allows(&config, &keys, &mut web, &mut browser, &goes);
+            showing(&fake, "https://a.example/login", "Sign in");
+            let before = done_by(&fake).len();
+            let during = if as_it_looks {
+                &fake.on_look
+            } else {
+                &keeper.on_fill
+            };
+            *during.lock().unwrap() = Some(Box::new(ends));
+            let asks = sign_in_op(Some(1), None);
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &asks);
+            assert_eq!(answer, undone());
+            assert!(during.lock().unwrap().is_none(), "it ended meanwhile");
+            assert_eq!(done_by(&fake).len(), before, "typed");
+            assert!(fills(&fake).is_empty(), "filled");
+            let sent = keeper.asked.lock().unwrap().len();
+            assert_eq!(sent, usize::from(!as_it_looks), "sent to the browser");
+        }
+    }
+
+    /// No browser is started once the run is over, and one that was being
+    /// started then opens no page.
+    #[test]
+    fn no_browser_is_started_or_opens_a_page_once_the_run_is_over() {
+        for (stopped, as_it_starts) in [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let (config, keys) = (
+                web_config(&format!("start-over-{stopped}-{as_it_starts}")),
+                MasterKey::generate().unwrap(),
+            );
+            let fake = Fake::default();
+            let (web, mut browser) = session_under(&config, "t", &fake);
+            let (web, ends) = crate::web_ops::tests::run_ends(web, stopped);
+            // The owner allowed it before, for the session.
+            let mut web = web.holding("https://a.example/");
+            if as_it_starts {
+                *fake.on_start.lock().unwrap() = Some(Box::new(ends));
+            } else {
+                ends();
+            }
+            let goes = open("https://a.example/");
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &goes);
+            assert_eq!(answer, undone());
+            let started = fake.log.lock().unwrap().started.len();
+            assert_eq!(started, usize::from(as_it_starts));
+            assert!(done_by(&fake).is_empty(), "opened");
+        }
+    }
+
+    /// A code is waited for all its time and no longer, in a run that goes
+    /// on. One that's given is heard, though the run is over too.
+    #[test]
+    fn a_code_is_waited_for_till_its_time() {
+        let fake = Fake::default();
+        let in_a_run = || crate::web_ops::tests::run_ends(session("t", &fake).0, true);
+        let board = BrowserBoard::default();
+        board.attach(Arc::new(crate::api_stream::Bus::starting_at(1)));
+        let _stopped = board.begin("browser-t", Sites::default(), Driven::default());
+        let ask = || board.ask_code("browser-t", 3, "https://a.example").unwrap();
+        ask();
+        let (web, ends) = in_a_run();
+        let (told, by_then) = std::sync::mpsc::channel::<()>();
+        // One that its time doesn't end fails below, and doesn't hang.
+        let ender = std::thread::spawn(move || {
+            let waits = by_then.recv_timeout(Duration::from_secs(10));
+            if waits == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                ends();
+            }
+        });
+        let wait = crate::web_ops::POLL * 2;
+        let started = Instant::now();
+        let turn = code_given(&board, "browser-t", wait, &web);
+        let took = started.elapsed();
+        drop(told);
+        ender.join().unwrap();
+        assert!(matches!(turn, CodeTurn::Waiting { .. }), "{turn:?}");
+        assert!(took >= wait, "only {took:?}");
+        assert!(took < Duration::from_secs(10), "waited {took:?}");
+        for is_over in [false, true] {
+            let (web, ends) = in_a_run();
+            if is_over {
+                ends();
+            }
+            let code = Concealed::new(String::from("123456"));
+            board.give_code("browser-t", &ask(), &code).unwrap();
+            let turn = code_given(&board, "browser-t", wait, &web);
+            assert!(matches!(turn, CodeTurn::Given { .. }), "{turn:?}");
+        }
+    }
+
+    /// An ask to browse signed in, and one for a code, aren't waited on once
+    /// the run that asked is over.
+    #[test]
+    fn nothing_asked_of_the_owner_is_waited_on_past_its_run() {
+        use hatchling_core::ui::UiEventBody;
+        let long = Duration::from_secs(15);
+        for stopped in [true, false] {
+            let (config, _scratch, keys, _) = with_sign_ins(&format!("past-{stopped}"), &[]);
+            let keys = Arc::new(keys);
+            let cards = watch_cards(&config);
+            let fake = Fake::default();
+            let fetcher: crate::web_ops::Fetcher =
+                Arc::new(|_| Err(hatchling_egress::web::FetchError::Failed));
+            let web = WebSession::with("t", long, Duration::from_secs(5), fetcher);
+            let (_, browser) = session_under(&config, "t", &fake);
+            let goes = open("https://a.example/");
+            let asked = move || {
+                let told = cards.after(None);
+                told.iter()
+                    .any(|event| matches!(event.body, UiEventBody::Confirmation(_)))
+            };
+            let answer =
+                asked_as_its_run_ends((&config, &keys), (web, browser), &goes, stopped, asked);
+            assert!(
+                matches!(answer, BrowserResult::Waiting { .. }),
+                "{answer:?}"
+            );
+            let board = crate::browser_board::board(&config);
+            let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+            board.attach(Arc::clone(&bus));
+            let (mut web, browser) = session_under(&config, "code", &fake);
+            let mut browser = browser.with_board(board);
+            browser.code_wait = long;
+            as_owner_allows(&config, keys.as_ref(), &mut web, &mut browser, &goes);
+            showing(&fake, "https://a.example/verify", "Enter the code");
+            let asked = move || {
+                let told = bus.after(None);
+                told.iter()
+                    .any(|event| matches!(event.body, UiEventBody::BrowserCode { .. }))
+            };
+            let code = BrowserOp::Code { element: 3 };
+            let answer =
+                asked_as_its_run_ends((&config, &keys), (web, browser), &code, stopped, asked);
+            assert!(
+                matches!(answer, BrowserResult::CodeWaiting { .. }),
+                "{answer:?}"
+            );
+        }
     }
 
     /// While the owner drives, a block of a site the browser was ever allowed
@@ -8365,7 +8724,9 @@ mod tests {
             ),
             refused("the text holds a secret the broker keeps: it isn't typed")
         );
-        // Other text is typed, or would be: there's no page yet.
+        // That ended its run. In another, other text is typed, or would be:
+        // there's no page yet.
+        let (mut web, mut browser) = session("t2", &fake);
         assert_eq!(
             handle_browser_op(&config, &keys, &mut web, &mut browser, &typing("hello")),
             BrowserResult::Failed {
