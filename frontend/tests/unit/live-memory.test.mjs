@@ -463,9 +463,11 @@ test('a long list is read by the page, and shown only once every page is read (#
     await live.refresh();
     assert.equal(live.listed(), 'failed');
     assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
-    // An empty page is the last, whatever it says comes after it.
+    // Nor does an empty one that says another comes after it: the broker's has a memory at least (#1602).
     await live.refresh();
-    assert.deepEqual(ids(), []);
+    assert.equal(live.listed(), 'failed');
+    assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
+    assert.equal(client.sent.length, 6);
 });
 test('a list being read when another is asked for is left to the later one (#863)', async () => {
     const { client, live } = surface([memory({ result: 'listed', kept: [kept('user/old', 'Old')], next: '3/user/old' }), listed(kept('user/new', 'New'))]);
