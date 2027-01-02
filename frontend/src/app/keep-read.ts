@@ -9,8 +9,8 @@ import { whenBackInView } from './back-in-view.js';
 /**
  * Pages Hatchling changes without the app being told, read as the owner opens
  * one, however they got there: a click, a link, back or forward, or a reload.
- * Notifications; the Ideas page; and the Memory page's waiting changes, its
- * mode, what the memory loop did (WO-058) and what they've said (WO-081).
+ * Notifications; the Ideas page; on the Schedule page, where runs got to, as
+ * that goes by itself; and the Memory page's waiting changes, its mode, what the memory loop did (WO-058) and what they've said (WO-081).
  * `how` is `address` when the
  * browser went there, as back and forward do.
  */
@@ -24,6 +24,8 @@ export function readOnOpen(app: AppContext, route: Route, how: 'press' | 'addres
     leftNotifications();
     if (route === 'ideas')
         app.ideas?.opened();
+    if (route === 'schedule')
+        void app.attention?.readNotes?.();
     if (route === 'memory') {
         app.review?.opened();
         void app.memoryDetails?.opened();

@@ -1,0 +1,1 @@
+- **A long chat goes on being answered** ([#1598](https://github.com/undergroundrap/hatchling/issues/1598)). Once a chat held enough text, the run that should answer it couldn't start, and every further message got "Something went wrong". A run now starts with all of the chat it's given. The same held for the nightly memory run when it had much to read.

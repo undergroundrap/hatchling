@@ -125,6 +125,22 @@ export type MemoryDocumentView = {
     /** Which memories it was made from. */
     readonly version: string;
 };
+/**
+ * The MEMORY file made from the list, for one too long to come as one document
+ * (#1602). Only to read: a memory corrected between two pages of the list may
+ * be missing from it, and a save forgets what its text lacks. So it has no
+ * version, without which nothing can be saved, and `kind` is none a save is
+ * made from.
+ */
+export type MemoryReading = {
+    readonly kind: 'failed' | 'off';
+} | {
+    readonly kind: 'read_only';
+    /** As the document is written: each bullet ends with its memory's reference. */
+    readonly text: string;
+    /** How many of what's kept it leaves out because they can't be read. */
+    readonly unreadable: number;
+};
 /** What a save of the MEMORY file came to (WO-059 slice 2). */
 export type MemorySave = {
     /** Unconfirmed: what it would do. Nothing changed. */
@@ -158,6 +174,8 @@ export type MemorySave = {
     readonly message: string;
     /** Hatchling answered, that it couldn't: nothing is still on its way. */
     readonly answered?: true;
+    /** It answered, and the answer was too long to send: a confirmed save may have been made, whole or in part. */
+    readonly tooLong?: true;
 };
 /** What a save would do, in the page's words: "Keep 1, change 2, forget 1". */
 export function saveSaid(save: {
@@ -209,6 +227,41 @@ export interface DocumentBullet {
     readonly id: string | null;
     readonly words: string;
 }
+/** How a bullet's first line starts. One of nothing else has its words on the lines after it. */
+const BULLET = /^(?:[-*•] |[-*]$)/u;
+/**
+ * The document `text` in parts, each bullet one of them, which its lines
+ * joined make again. An empty line doesn't end a bullet that goes on after it,
+ * unless its reference has been read, as the broker has it (`blank` in
+ * memory_document.rs). One that's indented is a memory's own, whatever it says.
+ */
+function partsOf(text: string): readonly string[] {
+    const parts: string[][] = [[]];
+    let open = false;
+    let empty: string[] = [];
+    for (const line of text.split('\n')) {
+        const last = parts.at(-1) ?? [];
+        const isEmpty = trimmed(line) === '';
+        if (open && isEmpty && (line.startsWith('  ') || !last.some(said => said.includes('<!-- m:')))) {
+            empty.push(line);
+            continue;
+        }
+        if (open && !isEmpty && line.startsWith('  '))
+            last.push(...empty, line);
+        else {
+            const starts = BULLET.test(line);
+            if (open)
+                parts.push(empty);
+            if (starts)
+                parts.push([line]);
+            else
+                parts.at(-1)?.push(line);
+            open = starts;
+        }
+        empty = [];
+    }
+    return [...parts, empty].filter(lines => lines.length > 0).map(lines => lines.join('\n'));
+}
 /**
  * The document's bullets, in order. A bullet's lines after its first are
  * indented two spaces, which aren't its words, and its reference is the last
@@ -216,40 +269,84 @@ export interface DocumentBullet {
  * nothing.
  */
 export function documentBullets(text: string): readonly DocumentBullet[] {
-    const bullets: string[] = [];
-    let open = false;
-    for (const line of text.split('\n')) {
-        if (/^[-*•] /u.test(line)) {
-            bullets.push(line.slice(2));
-            open = true;
-        }
-        else if (open && line.startsWith('  '))
-            bullets.push(`${bullets.pop() ?? ''}\n${line.slice(2)}`);
-        else
-            open = false;
-    }
-    return bullets.map((bullet) => {
+    return partsOf(text).filter(part => BULLET.test(part.split('\n', 1).join(''))).map((part) => {
+        const bullet = trimmed(part.slice(1).split('\n').map((line, at) => at === 0 ? line : line.startsWith('  ') ? line.slice(2) : '').join('\n'));
         const reference = /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet);
         return { id: reference?.[1] ?? null, words: trimmed(bullet.slice(0, reference?.index)) };
     });
 }
 /** The document `text` without the bullet of the memory `id`: every other line as it was. */
 export function withoutBullet(text: string, id: string): string {
-    const parts: string[][] = [[]];
-    let open = false;
-    for (const line of text.split('\n')) {
-        const starts = /^[-*•] /u.test(line);
-        const goesOn: boolean = open && line.startsWith('  ');
-        if (starts || (open && !goesOn))
-            parts.push([]);
-        open = starts || goesOn;
-        parts.at(-1)?.push(line);
-    }
-    return parts.map(lines => lines.join('\n')).filter(part => !documentBullets(part).some(bullet => bullet.id === id)).join('\n');
+    return partsOf(text).filter(part => !documentBullets(part).some(bullet => bullet.id === id)).join('\n');
+}
+/** A bullet of `words`, as the document writes it: the memory `id`'s, or a new one's when null. */
+function bulletOf(words: string, id: string | null): string {
+    return `- ${words.replaceAll('\n', '\n  ')}${id === null ? '' : ` <!-- m:${id} -->`}`;
 }
 /** The document `text` with a bullet of `words` added at its end, under the heading `kind`: the memory `id`'s, or a new one's when null. */
 export function withBullet(text: string, kind: string, words: string, id: string | null): string {
-    return `${text.trimEnd()}\n\n## ${kind}\n\n- ${words.replaceAll('\n', '\n  ')}${id === null ? '' : ` <!-- m:${id} -->`}\n`;
+    return `${text.trimEnd()}\n\n## ${kind}\n\n${bulletOf(words, id)}\n`;
+}
+/** A bullet with the heading it's under, and all it says as one. */
+interface Filed extends DocumentBullet {
+    readonly heading: string;
+    readonly said: string;
+}
+/** The document `text` in parts, as `partsOf`, and the bullet each one is, null for what's between them. */
+function filed(text: string): readonly {
+    readonly part: string;
+    readonly bullet: Filed | null;
+}[] {
+    let heading = '';
+    return partsOf(text).map((part) => {
+        const [bullet] = documentBullets(part);
+        if (bullet !== undefined)
+            return { part, bullet: { ...bullet, heading, said: JSON.stringify([bullet.id, heading, bullet.words]) } };
+        heading = trimmed(part.split('\n').findLast(line => line.startsWith('## '))?.slice(3) ?? heading);
+        return { part, bullet: null };
+    });
+}
+const bulletsOf = (parts: ReturnType<typeof filed>): readonly Filed[] => parts.flatMap(({ bullet }) => bullet ?? []);
+/** An edit of the document, brought up to the document as it is now. */
+export interface BroughtUp {
+    readonly text: string;
+    /** The bullets that came in, each new or changed since, under their headings; and those taken out, which aren't in the document any more. */
+    readonly came: string;
+    readonly gone: string;
+    /** The edit's own bullets of such a memory that the owner had changed or moved, which stay in it. */
+    readonly stays: string;
+}
+/**
+ * The owner's `edit` of the document `before`, made one of the document `now`
+ * (#1606): a save forgets what its text lacks, so what came in since is put at
+ * its end, for them to see. A bullet they left as it was goes when it isn't so
+ * any more, with its reference or without: kept as new, it would be back. What
+ * they wrote, moved or took out stays as they have it.
+ */
+export function broughtUp(edit: string, before: string, now: string): BroughtUp {
+    const [was, is] = [bulletsOf(filed(before)), bulletsOf(filed(now))];
+    const isIn = (all: readonly Filed[], { said }: Filed): boolean => all.some(each => each.said === said);
+    const names = (all: readonly Filed[], id: string | null): boolean => all.some(each => each.id === id);
+    const isSame = (one: DocumentBullet, other: DocumentBullet): boolean => sameWordsKey(one.words) === sameWordsKey(other.words);
+    const went = was.filter(bullet => !isIn(is, bullet));
+    // A bullet whose reference was deleted is still that memory's while it says the same, unless another one says it.
+    const isOf = (own: Filed, bullet: Filed): boolean => own.id === bullet.id || (own.id === null && isSame(own, bullet) && !is.some(each => each.id !== bullet.id && isSame(each, own)));
+    const isLeft = (own: Filed, bullet: Filed): boolean => isOf(own, bullet) && own.heading === bullet.heading && own.words === bullet.words;
+    const all = filed(edit);
+    const gone = went.filter(bullet => bulletsOf(all).some(own => isLeft(own, bullet)));
+    let mine = all.filter(({ bullet }) => bullet === null || !gone.some(each => isLeft(bullet, each)));
+    const came = is.filter((bullet) => {
+        if (isIn(was, bullet) || (names(was, bullet.id) && (!names(gone, bullet.id) || names(bulletsOf(mine), bullet.id))))
+            return false;
+        // The owner's own words, kept by a save that was made in part or whose answer was lost: that bullet is this memory's.
+        const isTheirs = (own: Filed | null): own is Filed => own !== null && !names(is, own.id) && isSame(own, bullet);
+        const isAdded = !bulletsOf(mine).some(isTheirs);
+        mine = mine.map(each => isTheirs(each.bullet) ? { part: bulletOf(each.bullet.words, bullet.id), bullet: { ...each.bullet, id: bullet.id } } : each);
+        return isAdded;
+    });
+    const stays = bulletsOf(mine).filter(own => !names(is, own.id) && went.some(bullet => !names(is, bullet.id) && isOf(own, bullet)));
+    const added = (to: string, bullets: readonly Filed[]): string => bullets.reduce((text, { heading, words, id }, at) => bullets[at - 1]?.heading === heading ? `${text}${bulletOf(words, id)}\n` : withBullet(text, heading, words, id), to);
+    return { text: added(mine.map(({ part }) => part).join('\n'), came), came: added('', came), gone: added('', gone.filter(({ id }) => !names(is, id))), stays: added('', stays) };
 }
 /** The memory each bullet of the document is, in order, by its id: null for one that names none. */
 export function bulletIds(text: string): readonly (string | null)[] {
@@ -367,6 +464,8 @@ export interface MemoryDetailsPort {
     memoryDocument(): MemoryDocumentView;
     /** Read the owner's memory as one document, now: what it is once read, or why not. */
     readDocument(): Promise<MemoryDocumentView>;
+    /** Read all of the owner's memory from the list, now, to show as the file it can't come as: every page of it, or why not. */
+    readAll(): Promise<MemoryReading>;
     /** The day the newest memory was kept, in the page's words: none when nothing is, or it isn't read. */
     newest(): string | null;
     /** Save the owner's edit of the MEMORY file, made from `version`: unconfirmed, what it would do. Only their own click asks. */

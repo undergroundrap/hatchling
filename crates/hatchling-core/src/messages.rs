@@ -3173,6 +3173,31 @@ pub enum WebResult {
     Off,
 }
 
+impl WebResult {
+    /// The page read from `url`, its `text` cut to what its reply has room
+    /// for, measured as it's sent: escaped, beside the rest of the reply.
+    #[must_use]
+    pub fn page(url: String, status: u16, mut text: String, truncated: bool) -> Self {
+        let around = SessionResponse::Web(Self::Page {
+            url: url.clone(),
+            status,
+            text: String::new(),
+            truncated,
+        });
+        let around = serde_json::to_vec(&around).map_or(usize::MAX, |around| around.len());
+        let room = crate::framing::MAX_FRAME_BYTES.saturating_sub(around);
+        let kept = crate::answer::up_to(&text, room, crate::conversation::in_json).len();
+        let cut = kept < text.len();
+        text.truncate(kept);
+        Self::Page {
+            url,
+            status,
+            text,
+            truncated: truncated || cut,
+        }
+    }
+}
+
 /// A browser operation (WO-029): the agent driving a real browser, in a
 /// cell of its own, through the broker.
 ///
@@ -5808,6 +5833,30 @@ mod room_tests {
         );
         assert_eq!((ROOM_WAIT_SECS, ROOM_WAIT_MAX_SECS), (10, 60));
         assert_eq!((ROOM_HEAD_BYTES, ROOM_TAIL_BYTES), (1024, 3072));
+    }
+
+    /// A page whose reply fills a frame exactly is whole, and one letter more
+    /// is cut, and says so (#1600). One cut before still says so.
+    #[test]
+    fn a_page_is_cut_only_past_what_its_reply_has_room_for() {
+        let page =
+            |text: &str, cut| WebResult::page(String::from("https://a/"), 200, text.into(), cut);
+        let around = serde_json::to_vec(&SessionResponse::Web(page("", false))).unwrap();
+        let fits = "x".repeat(crate::MAX_FRAME_BYTES - around.len());
+        let given = |text: &str, truncated| WebResult::Page {
+            url: String::from("https://a/"),
+            status: 200,
+            text: text.to_owned(),
+            truncated,
+        };
+        assert_eq!(page(&fits, false), given(&fits, false));
+        assert!(crate::fits_one_frame(&SessionResponse::Web(page(
+            &fits, false
+        ))));
+        assert_eq!(page(&format!("{fits}y"), false), given(&fits, true));
+        assert_eq!(page("short", true), given("short", true));
+        let quotes = page(&"\"".repeat(crate::MAX_FRAME_BYTES), false);
+        assert!(crate::fits_one_frame(&SessionResponse::Web(quotes)));
     }
 
     /// A page that was read, and why one wasn't, are written as they are.

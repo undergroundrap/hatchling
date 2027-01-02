@@ -1,0 +1,1 @@
+- **A long web page can be read** ([#1600](https://github.com/undergroundrap/hatchling/issues/1600)). A page with more than about 60 KB of text couldn't be read at all, and the agent wasn't told why. Now the agent gets as much of its beginning as fits, and is told that it was cut. It can't read the rest yet.

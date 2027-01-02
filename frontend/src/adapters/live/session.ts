@@ -4,6 +4,7 @@
 // what the broker said: accepted with the message's id, refused with a
 // reason, or unknown when no answer came. A timeout is never a rejection.
 import type { ChatSessionPort, ChatSessionSnapshot, DeliveryOutcome, SendRequest } from '../../session/chat-session.js';
+import { MOST_MESSAGE, overBy } from '../../session/limits.js';
 import type { ChatBook } from './chat.js';
 import { wireChat } from './chat-id.js';
 import type { LiveClient, Refusal } from './client.js';
@@ -81,8 +82,13 @@ export class LiveChatSession implements ChatSessionPort {
                 return { state: 'rejected', detail: 'This file is no longer available to send.' };
             action = { action: 'attach_artifact', chat_id: wireChat(command.chatId), artifact_id: command.artifactId, revision };
         }
-        else
+        else {
+            // The message box says so before it's sent: this is for what comes another way.
+            const by = overBy(command.text, MOST_MESSAGE);
+            if (by !== null)
+                return { state: 'rejected', detail: `This message is too long, by about ${by}, so it was not sent. Edit it to shorten it.` };
             action = { action: 'send_message', chat_id: wireChat(command.chatId), text: command.text, ...(request.shares ? { memory: request.shares } : {}) };
+        }
         const reply = await this.#client.request(request.id, action);
         if (reply.kind === 'unsent' && reply.isShared === true)
             return { state: 'rejected', detail: WRITTEN_APART, isBack: true };
@@ -105,6 +111,9 @@ export class LiveChatSession implements ChatSessionPort {
             case 'schedule_runs':
             case 'schedule_run_stopped':
             case 'schedule_run_over':
+            case 'schedule_notes':
+            case 'schedule_note_cleared':
+            case 'schedule_note_not_cleared':
             case 'setup':
             case 'paused':
             case 'resumed':

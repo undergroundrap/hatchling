@@ -463,9 +463,11 @@ test('a long list is read by the page, and shown only once every page is read (#
     await live.refresh();
     assert.equal(live.listed(), 'failed');
     assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
-    // An empty page is the last, whatever it says comes after it.
+    // Nor does an empty one that says another comes after it: the broker's has a memory at least (#1602).
     await live.refresh();
-    assert.deepEqual(ids(), []);
+    assert.equal(live.listed(), 'failed');
+    assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
+    assert.equal(client.sent.length, 6);
 });
 test('a list being read when another is asked for is left to the later one (#863)', async () => {
     const { client, live } = surface([memory({ result: 'listed', kept: [kept('user/old', 'Old')], next: '3/user/old' }), listed(kept('user/new', 'New'))]);
@@ -622,6 +624,11 @@ test('how much is kept, and what was forgotten, are read for a page that shows t
     await live.measure();
     assert.deepEqual(asked(5), ['usage', 'recently_forgotten']);
     assert.deepEqual([live.usage().kind, live.forgotten().kind], ['read', 'read']);
+});
+test('an edit of the MEMORY file whose answer was too long is told apart: it may have been saved (#1602)', async () => {
+    const { live } = surface([{ kind: 'unknown', detail: 'Too long.', tooLong: true }, { kind: 'unknown', detail: 'Lost.' }]);
+    assert.deepEqual(await live.saveDocument('t', 'v1', true), { kind: 'failed', message: 'Too long.', tooLong: true });
+    assert.deepEqual(await live.saveDocument('t', 'v1', true), { kind: 'failed', message: 'Lost.' });
 });
 test('how much is kept is measured again once the app changes a memory, where a page has shown it, and on connecting again (#526)', async () => {
     const done = result => memory({ result });

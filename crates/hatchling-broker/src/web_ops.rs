@@ -1043,12 +1043,8 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
         }
         match answer {
             Ok(Fetched::Page(page)) => {
-                return WebResult::Page {
-                    url: page.url.to_string(),
-                    status: page.status,
-                    text: page.text,
-                    truncated: page.truncated,
-                };
+                let url = page.url.to_string();
+                return WebResult::page(url, page.status, page.text, page.truncated);
             }
             Ok(Fetched::Redirect { to, .. }) if to.origin() == url.origin() => url = to,
             Ok(Fetched::Redirect { to, .. }) => {
@@ -1516,6 +1512,35 @@ pub(crate) mod tests {
         let (_, answer) = ask(&config, web, &fetch("https://a.example/two"));
         assert!(waiting(&answer, "https://a.example"), "{answer:?}");
         assert_eq!(*asked.lock().unwrap(), ["https://a.example/one"]);
+    }
+
+    /// A page longer than its reply is cut to what the reply has room for, as
+    /// it's sent, and says so (#1600): also when every character is escaped.
+    /// One that fits is given whole.
+    #[test]
+    fn a_page_too_long_for_its_reply_is_cut_to_fit_it() {
+        let sent = |answer: &WebResult| {
+            let reply = hatchling_core::SessionResponse::Web(answer.clone());
+            serde_json::to_vec(&reply).unwrap().len()
+        };
+        for letter in ["a", "\"", "\u{1}", "\u{1f980}"] {
+            let config = web_config("long");
+            let long = letter.repeat(200 * 1024 / letter.len());
+            let (fetcher, _) = scripted(vec![page("https://a.example/", &long)]);
+            let op = fetch("https://a.example/");
+            let (web, _) = ask(&config, unattended("t", &fetcher), &op);
+            owner_decides(&config, "t", "https://a.example", Decision::Approve);
+            let (_, answer) = ask(&config, web, &op);
+            let WebResult::Page {
+                text, truncated, ..
+            } = &answer
+            else {
+                unreachable!("no page: {answer:?}");
+            };
+            assert!(long.starts_with(text.as_str()) && *truncated, "{letter:?}");
+            let most = hatchling_core::MAX_FRAME_BYTES;
+            assert!((most - 8..=most).contains(&sent(&answer)), "{letter:?}");
+        }
     }
 
     /// Once is the page the owner was shown. Another page on the site, asked

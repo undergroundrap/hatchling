@@ -41,11 +41,11 @@ pub fn note(run_tools: Option<&BTreeSet<ToolGroup>>) -> String {
     if on(ToolGroup::Room) {
         lines.insert(
             3,
-            String::from(if on(ToolGroup::Files) {
-                "- `give_file` gives the owner a file you made in /workspace, at most 8 MiB, for them to download from Hatchling's Library, and `give_folder` a folder, at most 512 files and 32 MiB. One that holds a secret Hatchling keeps is withheld, and giving is then off for the conversation."
+            if on(ToolGroup::Files) {
+                format!("- `give_file` gives the owner a file you made in /workspace, at most 8 MiB, for them to download from Hatchling's Library, and `give_folder` a folder, at most 512 files and 32 MiB. One that holds a secret Hatchling keeps is withheld, and giving is then off for the conversation. An answer over {} KB is cut at that length: give something longer as a file.", hatchling_core::answer::MAX_ANSWER_BYTES / 1024)
             } else {
-                "- You can't give the owner a file to download on this install: say what you made and show its text instead."
-            }),
+                String::from("- You can't give the owner a file to download on this install: say what you made and show its text instead.")
+            },
         );
     }
     if !on(ToolGroup::Room) {
@@ -168,6 +168,9 @@ mod tests {
         assert!(files.contains("`give_folder` a folder"), "{files}");
         assert!(files.contains("512 files and 32 MiB"), "{files}");
         assert!(files.contains("withheld"), "{files}");
+        let bound = "An answer over 16 KB is cut at that length: give something longer as a file.";
+        assert!(files.contains(bound), "{files}");
+        assert!(!room.contains("KB is cut"), "{room}");
         assert!(!files.contains("can't give the owner a file"), "{files}");
         // Without its computer there is nothing to give.
         assert!(!alone.contains("give_file"), "{alone}");

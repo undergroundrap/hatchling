@@ -49,6 +49,25 @@ BROKER = """(() => {
 })()"""
 
 
+# Beside that, one schedule, with how far a run of it got until that's cleared.
+NOTES = """;(() => {
+    const cleared = window.__cleared = [];
+    const own = window.WebSocket.prototype.send;
+    window.WebSocket.prototype.send = function (text) {
+        const { type, request_id, action } = JSON.parse(text);
+        const schedule = { list: { result: 'listed', schedules: [{ id: 'sch-1', kind: 'task', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, channel: 'local', task: 'Read the pages', grants: [], next_due: 1798106400 }] }, 'list-parked': { result: 'parked', parked: [] }, 'list-held-hooks': { result: 'held-hooks', hooks: [] } };
+        const text_ = 'Done: page 1. <img src=x onerror="window.__ran = 1"> [Left](https://a.example)';
+        const result = action?.action === 'manage_schedule' ? { result: 'schedule', outcome: schedule[action.op.op] }
+            : action?.action === 'list_schedule_notes' ? { result: 'schedule_notes', notes: cleared.length ? [] : [{ schedule_id: 'sch-1', text: text_, at: 1798020000, cut: false }], next: null, unread: false }
+            : action?.action === 'clear_schedule_note' ? (cleared.push(action.schedule_id), { result: 'schedule_note_cleared', schedule_id: action.schedule_id })
+            : null;
+        if (type !== 'action' || result === null)
+            return own.call(this, text);
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'action_result', request_id, result }) })));
+    };
+})()"""
+
+
 # A finger's click is an event of its own, after the release, and Chromium gives it to what's in its place by then. What
 # a browser may do between the two, it does here each time: what's due at once is run as the finger's let go, and the
 # rest waits. The finger is what brings the owner back to this window, so what's set up is read again: Hatchling was
@@ -133,6 +152,35 @@ class PressTests(unittest.TestCase):
         self.page.clock.pause_at(self.page.evaluate('() => new Date(Date.now() + 60000).toISOString()'))
         self.page.clock.run_for(1000)
         self.page.evaluate("() => { document.querySelector('.memory-page').dataset.was = 'here'; }")
+
+    def test_where_a_schedules_run_got_to_is_text_and_goes_with_clear_note(self):
+        """The agent wrote it, so nothing in it does anything. Cleared, it's gone, and the keyboard is at its card."""
+        self.context = self.browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        self.page.goto(f'{self.site}/empty')
+        welcome = self.page.evaluate(WELCOME)
+        self.page.add_init_script(BROKER.replace('WELCOME_HERE', json.dumps(welcome)) + NOTES)
+        self.page.goto(f'{self.site}/index.html#hatchling-ui={TOKEN}')
+        expect(self.page.locator('.give-file-button')).to_be_visible()
+        self.page.evaluate("location.hash = '#schedule'")
+        card = self.page.locator('#schedule-card-sch-1')
+        expect(card).to_contain_text('A run stopped before it was finished. This is how far it got, in the agent’s words.')
+        note = card.locator('.job-note-text')
+        expect(note).to_have_text('Done: page 1. <img src=x onerror="window.__ran = 1"> [Left](https://a.example)')
+        self.assertEqual(note.evaluate('node => [...node.querySelectorAll("*")].map(one => one.tagName).join()'), 'BDI')
+        self.assertFalse(self.page.evaluate('document.documentElement.scrollWidth > innerWidth'), 'the page goes past its side')
+        clear = card.get_by_role('button', name='Clear note of Read the pages', exact=True)
+        clear.focus()
+        # A press counts once the button has stood there for half a second.
+        self.page.wait_for_timeout(600)
+        self.page.keyboard.press('Enter')
+        expect(note).to_have_count(0)
+        expect(card).to_contain_text('Read the pages')
+        expect(card).to_be_focused()
+        self.assertEqual(self.page.evaluate('window.__cleared'), ['sch-1'])
+        self.assertIsNone(self.page.evaluate('window.__ran ?? null'))
 
     def control(self, which):
         return self.page.get_by_role('switch', name='Keep what you tell it automatically') if which == 'switch' else self.page.get_by_role('button', name='Add a note')

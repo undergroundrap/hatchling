@@ -26,14 +26,14 @@ function app(route = 'chat') {
     return {
         did, tell: () => { isNews = true; },
         ui: { route, saidFind: 'wrench' }, whatYouSaid: { ...opens('what they said'), left: () => { did.push('left'); } }, delivery: { connection: { kind: 'ready' } }, render: () => { did.push('drawn'); },
-        attention: opens('attention'), review: opens('review'), ideas: opens('ideas'), feed: opens('feed'), inbox: opens('inbox'),
+        attention: { ...opens('attention'), readNotes: later('where runs got to') }, review: opens('review'), ideas: opens('ideas'), feed: opens('feed'), inbox: opens('inbox'),
         agentFiles: { refresh: later('files') }, memoryDetails: { ...opens('memory page'), retry: later('memory') },
         happenings: { ...opens('happenings'), shownElsewhere: () => isNews },
     };
 }
 const ALL = ['attention', 'review', 'ideas', 'feed', 'files', 'memory'];
 test('a page that opens has what Hatchling changes there without a word read again', async () => {
-    for (const [route, reads] of [['notifications', ['left', 'happenings', ...ALL]], ['ideas', ['left', 'ideas']], ['memory', ['review', 'memory page', 'what they said']], ['chat', ['left']], ['schedule', ['left']]]) {
+    for (const [route, reads] of [['notifications', ['left', 'happenings', ...ALL]], ['ideas', ['left', 'ideas']], ['memory', ['review', 'memory page', 'what they said']], ['chat', ['left']], ['schedule', ['left', 'where runs got to']]]) {
         const ctx = app(route);
         readOnOpen(ctx, route, 'press');
         assert.deepEqual(ctx.did, reads, route);

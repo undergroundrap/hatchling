@@ -940,6 +940,16 @@
           "type": "string"
         },
         {
+          "const": "list_schedule_notes",
+          "description": "[`UiAction::ListScheduleNotes`] (v53).",
+          "type": "string"
+        },
+        {
+          "const": "clear_schedule_note",
+          "description": "[`UiAction::ClearScheduleNote`] (v53).",
+          "type": "string"
+        },
+        {
           "const": "manage_grants",
           "description": "[`UiAction::ManageGrants`]. Activity kept before v9 named it\n`manage_sites`.",
           "type": "string"
@@ -11478,6 +11488,36 @@
         }
       ]
     },
+    "ScheduleNote": {
+      "additionalProperties": false,
+      "description": "Where a schedule's run got to when a limit stopped it (v53).\n\nThe run's own words, which may repeat what it read anywhere: shown as\nplain text, and given to no run.",
+      "properties": {
+        "at": {
+          "description": "When that run ended, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cut": {
+          "description": "Whether the answer was longer, and only its beginning is here.",
+          "type": "boolean"
+        },
+        "schedule_id": {
+          "description": "The schedule.",
+          "type": "string"
+        },
+        "text": {
+          "description": "What the run answered: at most 4 KiB, its beginning.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "text",
+        "at",
+        "cut"
+      ],
+      "type": "object"
+    },
     "ScheduleNotice": {
       "description": "A schedule's state change. Its time is its event's `ts`.",
       "oneOf": [
@@ -18657,6 +18697,45 @@
           "type": "object"
         },
         {
+          "description": "Where the schedules' runs got to that a limit stopped (v53): the\nowner's alone. No session has it. A page of them, the newest first.",
+          "properties": {
+            "action": {
+              "const": "list_schedule_notes",
+              "type": "string"
+            },
+            "after": {
+              "default": null,
+              "description": "The schedule whose note was the last of the page before, for those\nafter it: none for the first page.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Clear the note of one schedule (v53): the owner's alone, and no session\nhas it. A run that began before leaves none after it.",
+          "properties": {
+            "action": {
+              "const": "clear_schedule_note",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "schedule_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Invoke a skill.",
           "properties": {
             "action": {
@@ -19916,6 +19995,75 @@
             "result",
             "schedule_id",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to a [`UiAction::ListScheduleNotes`] (v53).",
+          "properties": {
+            "next": {
+              "description": "The schedule to ask for those after, when there are more.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notes": {
+              "description": "The notes, the newest first: of a schedule that's still there as it\nwas, and of the model that's in use.",
+              "items": {
+                "$ref": "#/$defs/ScheduleNote"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "schedule_notes",
+              "type": "string"
+            },
+            "unread": {
+              "description": "Whether they can't be read, and why is in the broker's log: there\nmay be some then.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "result",
+            "notes",
+            "unread"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The schedule keeps no note now (v53), whether there was one or not.",
+          "properties": {
+            "result": {
+              "const": "schedule_note_cleared",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "schedule_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The note couldn't be cleared (v53): it may still be there, and the\nbroker's log says why.",
+          "properties": {
+            "result": {
+              "const": "schedule_note_not_cleared",
+              "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "schedule_id"
           ],
           "type": "object"
         },
@@ -22717,7 +22865,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 47,
-    "ui_schema_version": 52
+    "ui_schema_version": 53
   },
   "x-roots": {
     "ActivityEvent": {

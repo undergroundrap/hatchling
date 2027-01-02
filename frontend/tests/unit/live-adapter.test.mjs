@@ -72,7 +72,7 @@ const replay = (transport, frames = SAMPLE_EVENTS) => {
 const answer = (transport, request_id, result) => transport.deliver({ type: 'action_result', request_id, result });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 // The actions the app sent besides what it reads each time it connects: allowed and signed-in sites, schedules, goals, side chats, and usage.
-const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['list_schedule_runs', 'read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
+const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['list_schedule_runs', 'list_schedule_notes', 'read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_waiting', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
 const thread = adapter => adapter.getSnapshot().threads[0];
 const lane = (adapter, id) => thread(adapter).lanes.find(item => item.id === id);
 const confirmation = (seq, revision, summary = 'Post the sample summary?') => sampleEvent(seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'confirm-1', revision, chat_id: 'main', summary, expires_at: null, digest: `digest-${revision}`, fields: [{ label: 'Operation', value: summary, source: 'broker' }, { label: 'Text', value: 'Sample text.', source: 'agent' }] });
@@ -726,6 +726,81 @@ test('what goes on now is read as a run starts and as it\'s over, however that w
     await say([]);
     assert.deepEqual(await stopping, { ok: true, message: 'Stopped.' });
     assert.equal(adapter.attention.running('sch-1'), undefined);
+});
+test('where a run got to is read once the lists are, as they are on connecting and when a run is over, and the owner\'s Clear names the schedule', async () => {
+    const { transport, adapter } = connected();
+    const asked = action => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === action);
+    const lists = async () => {
+        for (const [op, outcome] of [['list', { result: 'listed', schedules: [] }], ['list-parked', { result: 'parked', parked: [] }], ['list-held-hooks', { result: 'held-hooks', hooks: [] }]]) {
+            answer(transport, asked('manage_schedule').filter(frame => frame.action.op.op === op).at(-1).request_id, { result: 'schedule', outcome });
+            await flush();
+        }
+    };
+    const notes = async (...kept) => {
+        answer(transport, asked('list_schedule_notes').at(-1).request_id, { result: 'schedule_notes', notes: kept, next: null, unread: false });
+        await flush();
+    };
+    const note = { schedule_id: 'sch-1', text: 'Done: page 1. Left: page 2.', at: 1790000000, cut: false };
+    assert.equal(asked('list_schedule_notes').length, 0);
+    await lists();
+    await notes();
+    assert.equal(adapter.attention.note('sch-1'), undefined);
+    transport.deliver(sampleEvent(1, 1, { kind: 'schedule', outcome: 'completed', schedule_id: 'sch-1' }));
+    await flush();
+    await lists();
+    assert.equal(asked('list_schedule_notes').length, 2);
+    await notes(note);
+    assert.equal(adapter.attention.note('sch-1').text, note.text);
+    const clearing = adapter.attention.clearNote('sch-1');
+    const clear = transport.last();
+    assert.deepEqual(clear.action, { action: 'clear_schedule_note', schedule_id: 'sch-1' });
+    answer(transport, clear.request_id, { result: 'schedule_note_cleared', schedule_id: 'sch-1' });
+    await flush();
+    await notes();
+    assert.deepEqual(await clearing, { ok: true, message: 'Cleared.' });
+    assert.equal(adapter.attention.note('sch-1'), undefined);
+});
+test('where runs got to is let go of, and read anew, after each thing that has Hatchling let go of it', async () => {
+    const { transport, adapter } = connected();
+    const notes = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'list_schedule_notes');
+    const note = { schedule_id: 'sch-1', text: 'Done: page 1. Left: page 2.', at: 1790000000, cut: false };
+    const keep = async () => {
+        answer(transport, notes().at(-1).request_id, { result: 'schedule_notes', notes: [note], next: null, unread: false });
+        await flush();
+        assert.equal(adapter.attention.note('sch-1').text, note.text);
+    };
+    const does = async (action, result, goes) => {
+        const before = notes().length;
+        const from = transport.sent.length;
+        void action();
+        await flush();
+        const [asked] = transport.sent.slice(from);
+        answer(transport, asked.request_id, result);
+        await flush();
+        const what = JSON.stringify(asked.action);
+        assert.equal(adapter.attention.note('sch-1') === undefined, goes, what);
+        assert.equal(notes().length - before, goes ? 1 : 0, what);
+        if (goes)
+            await keep();
+    };
+    void adapter.attention.readNotes();
+    await flush();
+    await keep();
+    const said = outcome => ({ result: 'said', outcome });
+    const memory = outcome => ({ result: 'memory', outcome });
+    const counts = { kept: 0, changed: 0, forgotten: 1 };
+    const isRefused = { result: 'refused', reason: 'unavailable' };
+    await does(() => adapter.whatYouSaid.forgetAll(), isRefused, false);
+    await does(() => adapter.whatYouSaid.forgetAll(), said({ result: 'forgotten' }), true);
+    await does(() => adapter.whatYouSaid.keep(false), said({ result: 'kept', on: false }), true);
+    await does(() => adapter.whatYouSaid.keep(true), said({ result: 'kept', on: true }), false);
+    await does(() => adapter.conversations.start('main'), { result: 'conversation_started', chat_id: 'local' }, false);
+    await does(() => adapter.conversations.start('main', undefined, true), { result: 'conversation_started', chat_id: 'local' }, true);
+    await does(() => adapter.memoryDetails.saveDocument('a', '1', false), memory({ result: 'would_save', ...counts }), false);
+    await does(() => adapter.memoryDetails.saveDocument('a', '1', true), memory({ result: 'saved', ...counts, text: 'a', version: '2' }), true);
+    await does(() => adapter.memoryDetails.forget('user/a'), memory({ result: 'forgotten' }), true);
+    await does(() => adapter.review.decide('item-1', true), { result: 'review', outcome: { result: 'not_found' } }, true);
+    await does(() => adapter.review.decide('item-1', false), { result: 'review', outcome: { result: 'not_found' } }, false);
 });
 test('a schedule\'s run that the owner stopped is a thread of its own, once (#1584)', () => {
     const { transport, adapter } = connected();
@@ -3069,6 +3144,82 @@ test('sending: the typed send_message action under the UI\'s request id, with ho
     transport.open();
     transport.deliver(SAMPLE_WELCOME);
     assert.equal(heard, 1, 'a stopped listener hears nothing more');
+});
+/** The transport over the host: it reads at most one frame, and closes on a longer one (websocket.rs, read_frame). */
+const hosted = () => {
+    const { transport, adapter } = connected();
+    const bytes = [];
+    transport.send = text => {
+        bytes.push(Buffer.byteLength(text));
+        transport.sent.push(JSON.parse(text));
+        if (bytes.at(-1) > 64 * 1024)
+            transport.drop('The connection to Hatchling ended.');
+    };
+    return { transport, adapter, bytes, state: () => adapter.chatSession.getSnapshot().connection.kind };
+};
+test('a message longer than one may be isn’t sent, and says by how much (#1602)', async () => {
+    const cases = [
+        ['x'.repeat(16 * 1024 + 1), '1 character'],
+        ['x'.repeat(16 * 1024 + 1240), '1,240 characters'],
+        // Three bytes each: 16,386 of them, in 5,462 characters.
+        ['語'.repeat(5462), '1 character'],
+        [`${'x'.repeat(16 * 1024 - 3)}🌱`, '1 character'],
+        // Over what the host reads at once, which would end the connection.
+        ['x'.repeat(70000), '53,616 characters'],
+    ];
+    for (const [index, [text, by]] of cases.entries()) {
+        const { transport, adapter, state } = hosted();
+        void adapter.chatSession.send({ id: `long-${index}`, command: { type: 'chat.send', chatId: 'main', text } }).then(outcome => { cases[index].push(outcome); });
+        await flush();
+        assert.deepEqual([sentActions(transport).length, state()], [0, 'ready'], by);
+        assert.deepEqual(cases[index][2], { state: 'rejected', detail: `This message is too long, by about ${by}, so it was not sent. Edit it to shorten it.` });
+    }
+    const { transport, adapter } = hosted();
+    void adapter.chatSession.send({ id: 'whole', command: { type: 'chat.send', chatId: 'main', text: `${'語'.repeat(5461)}x` } });
+    await flush();
+    assert.equal(transport.last().action.action, 'send_message', 'as long as one may be is sent');
+});
+test('nothing over one frame is sent: the connection stands, and it’s said that nothing was sent (#1602)', async () => {
+    const { transport, adapter, bytes, state } = hosted();
+    const create = detail => adapter.goals.create('Learn to sail', detail, 'personal');
+    void create('');
+    await flush();
+    // What a goal's frame has around its words: its request's id may be one longer by then.
+    const room = 64 * 1024 - bytes.at(-1) - 1;
+    const sent = bytes.length;
+    const said = [];
+    for (const detail of ['x'.repeat(room + 2), '"'.repeat(room / 2 + 2), 'é'.repeat(room / 2 + 2), '\u0001'.repeat(room / 6 + 2)])
+        void create(detail).then(({ ok, message }) => { said.push([ok, message]); });
+    await flush();
+    assert.deepEqual([bytes.length, state()], [sent, 'ready']);
+    assert.deepEqual(said, Array.from({ length: 4 }, () => [false, 'This is too long to send to Hatchling at once, so nothing was sent. Make it shorter and try again.']));
+    void create('x'.repeat(room - 8));
+    await flush();
+    assert.ok(bytes.at(-1) <= 64 * 1024 && bytes.at(-1) > 64 * 1024 - 12, String(bytes.at(-1)));
+    assert.equal(state(), 'ready');
+});
+test('a frame as long as the host reads is sent, and one byte more isn’t (#1602)', async () => {
+    const sent = [];
+    let handlers;
+    const client = new LiveClient({ connect: given => { handlers = given; }, send: text => { sent.push(text); }, close() { }, wait: () => () => undefined }, 'test-ui', () => undefined);
+    client.connect();
+    handlers.opened();
+    handlers.received(JSON.stringify(SAMPLE_WELCOME));
+    const save = text => ({ action: 'manage_memory', op: { op: 'save_document', text, version: 'v1', confirm: false } });
+    const around = Buffer.byteLength(encodeRequest({ type: 'action', request_id: 'r1', action: save('') }));
+    const asked = sent.length;
+    void client.request('r1', save('x'.repeat(64 * 1024 - around)));
+    assert.deepEqual([sent.length, Buffer.byteLength(sent.at(-1))], [asked + 1, 64 * 1024]);
+    const more = client.request('r2', save('x'.repeat(64 * 1024 - around + 1)));
+    assert.equal(sent.length, asked + 1);
+    assert.equal((await Promise.race([more, flush()]))?.kind, 'unsent');
+    // One that waits for a choice of a model is refused at once, and not once that's settled.
+    const settled = client.hold();
+    const held = client.request('r3', { action: 'send_message', chat_id: 'local', text: 'x'.repeat(64 * 1024) });
+    assert.equal((await Promise.race([held, flush()]))?.kind, 'unsent');
+    settled(true);
+    await flush();
+    assert.equal(sent.length, asked + 1);
 });
 test('Stop: the typed stop_run action on the local chat, with honest outcomes (WO-051)', async () => {
     const { transport, adapter } = connected();

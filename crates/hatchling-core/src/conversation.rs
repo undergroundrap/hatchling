@@ -152,13 +152,16 @@ impl ChatExchange {
 /// The size of `text` in a JSON string, quotes aside: what `serde_json`
 /// writes for it.
 pub(crate) fn escaped(text: &str) -> usize {
-    text.chars()
-        .map(|c| match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => c.len_utf8(),
-        })
-        .fold(0, usize::saturating_add)
+    text.chars().map(in_json).fold(0, usize::saturating_add)
+}
+
+/// The size of `letter` in a JSON string, as `serde_json` writes it.
+pub(crate) const fn in_json(letter: char) -> usize {
+    match letter {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => letter.len_utf8(),
+    }
 }
 
 /// The newest of `exchanges` (oldest first) that fit `bounds`.

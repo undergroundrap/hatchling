@@ -370,6 +370,8 @@ Variant names are `snake_case` for the `Ui*` types and `ScheduleChange`, and keb
 | `UiAction::ReadScheduleScript` | `{"action":"read_schedule_script","id":"sch-1"}` |
 | `UiAction::ListScheduleRuns` | `{"action":"list_schedule_runs"}` |
 | `UiAction::StopScheduleRun` | `{"action":"stop_schedule_run","schedule_id":"sch-1","run":"run-1"}` |
+| `UiAction::ListScheduleNotes` | `{"action":"list_schedule_notes","after":null}` |
+| `UiAction::ClearScheduleNote` | `{"action":"clear_schedule_note","schedule_id":"sch-1"}` |
 | `ScheduleOp::Create` | `{"op":"create","when":{"every":"cron","expr":"0 9 * * 1-5","tz":"Europe/Berlin"},"task":"Summarize my open goals.","grants":[{"grant":"goals","action":"query-goals"},{"grant":"channel-send","channel":"local"}],"channel":"local"}` |
 | `ScheduleOp::List` | `{"op":"list","after":"sch-1"}` |
 | `ScheduleOp::Cancel` | `{"op":"cancel","id":"sch-1"}` |
@@ -386,6 +388,9 @@ Variant names are `snake_case` for the `Ui*` types and `ScheduleChange`, and keb
 | `UiActionResult::ScheduleRuns` | `{"result":"schedule_runs","running":[{"schedule_id":"sch-1","run":"run-1","since":1791622800}],"stopped":[{"schedule_id":"sch-2","due":1791619200}]}` |
 | `UiActionResult::ScheduleRunStopped` | `{"result":"schedule_run_stopped","schedule_id":"sch-1","run":"run-1"}` |
 | `UiActionResult::ScheduleRunOver` | `{"result":"schedule_run_over","schedule_id":"sch-1","run":"run-1"}` |
+| `UiActionResult::ScheduleNotes` | `{"result":"schedule_notes","notes":[{"schedule_id":"sch-1","text":"Done: pages 1 to 12. Left: 13 to 40.","at":1791622800,"cut":false}],"next":null,"unread":false}` |
+| `UiActionResult::ScheduleNoteCleared` | `{"result":"schedule_note_cleared","schedule_id":"sch-1"}` |
+| `UiActionResult::ScheduleNoteNotCleared` | `{"result":"schedule_note_not_cleared","schedule_id":"sch-1"}` |
 | `UiActionResult::Refused` | `{"result":"refused","reason":"not_granted"}` |
 <!-- serde-tags:end -->
 
@@ -437,6 +442,12 @@ The API's caller grants (`HATCHLING_API_GRANTS`) are written as labels: `kind:fi
   - **Live:** the stream's `schedule` event says `fired` as a run starts. As one is over it says `completed` or `failed`, or else `ended` (v52): it was stopped, it waits to run again, or its answer waits while Hatchling is paused. Ask for the list again at each.
   - **Cancelling a schedule** ends a run of it that's going on, an agent's or a script's, and nothing of that run is delivered. What that run asked to do later is held for the owner at once, as at a Stop, so a cancel can leave something that waits for them. Activity has a `run_stopped` event with `removed`. An agent's run that was over already, by itself, isn't stopped: the answer is delivered, or parked, as any.
   - Should Hatchling itself stop in the second or so between the stop and the run's end being kept, the next start holds that schedule as a fire of unknown outcome.
+- **Where a schedule's run got to** (v53): the owner's alone, like `stop_run`. A cell's session has no request for either of these, and no run is given what they answer.
+  - **`list_schedule_notes`** answers `schedule_notes`, the newest first, a page at a time: with a `next`, ask again with it as `after`. Each of `notes` has its `schedule_id`, the `text` the agent wrote, `at`, when that run ended, in Unix seconds, and `cut`, whether the answer was longer than the 4 KiB that are kept of its beginning. Show `text` as text: an agent wrote it, and may have read a page that told it what to write. With `unread`, they can't be read, and the broker's log says why.
+  - **What's in it:** the answer of a run that ended as its steps, its room, its time or its tokens ran out, when the output gate let it through as it's written. Only a schedule that repeats, that an agent runs, that the owner can change and that wasn't asked for in a side chat keeps one.
+  - **When it goes:** with an answer no limit stopped, a run stopped for a secret or whose answer the gate took something out of, a change or the removal of the schedule, another model, or 7 days after the first of its runs in a row. Forgetting a memory lets go of those that have its words. Deleting every message, turning off keeping them, and a `new_conversation` of the main chat with `forget` let go of all of them. A run that ends with no answer, or an empty one, leaves the one there is, and counts as one of the eight runs a row has. The ninth starts another row with its own answer, and with none it drops the note.
+  - **`clear_schedule_note`** lets go of the one of a schedule that's there, and is answered `schedule_note_cleared`, also when it had none. A run that began before that leaves none. `schedule_note_not_cleared` says that nothing was cleared: there's no such schedule, or the note may still be there.
+  - Ask for the list again when a `schedule` event says a run is over. No event is sent when a note goes for another model, for something the owner forgot or deleted, or for its age: ask again after such an action too, and when the owner opens what shows it. None is sent for a clear either, so another client shows a cleared note until it asks.
 - **A script on a schedule** (v50, [WO-079](workorders/workorder-079-scripts-on-a-schedule.md)): a schedule the owner approved from a chat can run one Python file by itself, with no agent and no model.
   - **Its card** is a confirmation like any other. Its field with `"code":true` is the script, whole: show every line of it, and don't fold or cut it. Lay it out strictly left to right whatever its letters (in CSS, `direction: ltr; unicode-bidi: bidi-override`), and mark each letter that may be taken for a plain one: the broker names only the first lines that have any. A client that doesn't know `code` shows it as the text it is.
   - **In a listing** it carries `script`: the `path` it was taken from, the approved copy's `sha256` and `bytes`, `limit_secs`, `last` (how its last run went, once it had one), and `failures` in a row, left out when 0. `"stopped":true` says it isn't due again until `retry`: three failed in a row, or, with fewer `failures`, it came back from a backup. What it printed is in the chat alone.

@@ -457,7 +457,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     assert.deepEqual([composer().send.hidden, composer().hint], [true, null]);
     ctx.tray.add('main', [new File(['x'], 'a.txt')]);
     const before = composer();
-    assert.deepEqual([before.send.hidden, before.send.disabled, before.stop.hidden, before.hint.hidden, before.input.getAttribute('aria-describedby')], [false, false, true, false, 'file-tray-wordless'], 'files go without words, and the page says what that means');
+    assert.deepEqual([before.send.hidden, before.send.disabled, before.stop.hidden, before.hint.hidden, before.input.getAttribute('aria-describedby')], [false, false, true, false, 'file-tray-wordless message-too-long'], 'files go without words, and the page says what that means');
     ctx.ui.draft = 'Read it';
     assert.equal(composer().hint.hidden, true);
     for (const run of composer().form.listeners.get('submit'))
@@ -465,7 +465,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     await settle();
     const after = composer();
     assert.deepEqual([sent, ctx.tray.stage('main'), after.input.readOnly, after.give.disabled, after.send.disabled, after.stop.hidden], [[], 'connection', true, true, true, false], 'the message didn’t go before its file');
-    assert.equal(after.input.getAttribute('aria-describedby'), 'file-tray-note');
+    assert.equal(after.input.getAttribute('aria-describedby'), 'file-tray-note message-too-long');
     ctx.tray.hold();
     assert.deepEqual([composer().input.readOnly, composer().give.disabled === true, ctx.ui.draft], [false, false, 'Read it']);
     ctx.tray.remove(ctx.tray.staged('main')[0].id);
@@ -743,6 +743,90 @@ test('the caret stays by the letters it\'s at, and what\'s selected, as words co
     finally {
         document.getElementById = find;
     }
+});
+/** The chat drawn with the draft in its box: its box, what's said over it, Send, and what was heard, sent, or said in passing. */
+async function composing(draft, change = () => { }) {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    ctx.sideChats = adapter.sideChats;
+    ctx.ui.draft = draft;
+    const heard = [];
+    ctx.hear = words => { heard.push(words); };
+    change(ctx);
+    const drawn = () => {
+        const all = elements(PAGES.chat(ctx));
+        const by = id => all.find(element => element.getAttribute('id') === id);
+        const fire = async (element, name, event = {}) => {
+            for (const run of element.listeners.get(name))
+                run({ preventDefault() { }, ...event });
+            await settle();
+        };
+        const input = by('message-input');
+        return {
+            input, note: by('message-too-long'), button: all.find(element => element.getAttribute('aria-label') === 'Send message'),
+            type: async (words) => { input.value = words; await fire(input, 'input'); },
+            enter: () => fire(input, 'keydown', { key: 'Enter', shiftKey: false, isComposing: false }),
+            submit: () => fire(all.find(element => element.getAttribute('aria-label') === 'Message composer'), 'submit'),
+        };
+    };
+    return { ctx, heard, drawn, sent: () => ctx.delivery.entries(ctx.ui.chatId).length };
+}
+const WITH_FILE = 'Shorten it, send it in parts, or put it in a text file and add that with +.';
+test('a message too long to send says by how much over its box, and stays there, whichever way it’s sent (#1602)', async () => {
+    const long = 'x'.repeat(16 * 1024 + 1240);
+    const { ctx, drawn, sent } = await composing(`  ${long}\n`);
+    const page = drawn();
+    await page.submit();
+    await page.enter();
+    assert.deepEqual([sent(), ctx.ui.draft], [0, `  ${long}\n`], 'nothing was sent, and nothing is lost');
+    const words = `Too long to send, by about 1,240 characters. ${WITH_FILE}`;
+    assert.deepEqual([page.note.hidden, page.note.textContent, page.button.disabled, page.button.title], [false, words, true, 'Too long to send']);
+    assert.ok(page.input.getAttribute('aria-describedby').split(' ').includes('message-too-long'));
+    assert.deepEqual(ctx.toasts, [words, words], 'pressed all the same, it’s said again');
+});
+test('what’s said of a message too long goes by what’s in the box, and who hears the page is told once (#1602)', async () => {
+    const { heard, drawn, sent } = await composing('Hello');
+    const page = drawn();
+    assert.deepEqual([page.note.hidden, page.note.textContent, page.button.disabled], [true, '', false], 'nothing is said of one that fits');
+    await page.type('x'.repeat(16 * 1024));
+    assert.deepEqual([page.note.hidden, page.button.disabled, page.button.title, heard], [true, false, 'Send message', []], 'as long as one may be');
+    const over = [];
+    for (const more of [1, 2, 300]) {
+        await page.type('x'.repeat(16 * 1024 + more));
+        over.push(page.note.textContent);
+    }
+    assert.deepEqual(over, ['1 character', '2 characters', '300 characters'].map(by => `Too long to send, by about ${by}. ${WITH_FILE}`));
+    assert.deepEqual(heard, [over[0]], 'not at each key');
+    // Drawn anew, as whenever anything is heard: nothing more is said.
+    drawn();
+    assert.equal(heard.length, 1);
+    await page.type('Hello');
+    assert.deepEqual([page.note.hidden, page.note.textContent, heard.slice(1)], [true, '', ['Your message is no longer too long.']]);
+    await page.type('語'.repeat(5462));
+    assert.equal(page.note.textContent, `Too long to send, by about 1 character. ${WITH_FILE}`);
+    await page.type('');
+    assert.deepEqual(heard.slice(2), [page.note.textContent === '' ? `Too long to send, by about 1 character. ${WITH_FILE}` : '?', ''], 'of an empty box nothing is');
+    await page.type('Hello');
+    await page.submit();
+    assert.equal(sent(), 1, 'and it’s sent');
+});
+test('a side chat takes no files, so none is offered for a message too long (#1602)', async () => {
+    const { ctx, heard, drawn } = await composing('x'.repeat(16 * 1024 + 5), ctx => {
+        const main = ctx.state.chats.find(chat => chat.id === 'main');
+        const state = { ...ctx.state, chats: [main, { ...main, id: 'chat-1', title: 'Garden' }] };
+        Object.defineProperty(ctx, 'state', { get: () => state });
+        ctx.ui.chatId = 'chat-1';
+    });
+    const page = drawn();
+    assert.equal(page.note.textContent, 'Too long to send, by about 5 characters. Shorten it, or send it in parts.');
+    assert.deepEqual(heard, [page.note.textContent]);
+    // Another chat opened, whose own draft is short: this one's doesn't fit any better for it.
+    [ctx.ui.chatId, ctx.ui.draft] = ['main', 'Hello'];
+    drawn();
+    assert.equal(heard.length, 1);
+    [ctx.ui.chatId, ctx.ui.draft] = ['chat-1', 'x'.repeat(16 * 1024 + 5)];
+    drawn();
+    assert.deepEqual(heard, [page.note.textContent, page.note.textContent], 'back in it, it is said again');
 });
 test('only the demo and Hatchling’s own fixed texts ask for links', () => {
     // Another caller that asks has to be looked at, and added here and to the list in the threat note.

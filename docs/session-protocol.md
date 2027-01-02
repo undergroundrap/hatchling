@@ -185,7 +185,8 @@ A page read through the broker, from a site the owner allows (WO-028).
   operator chose (at most 400 characters); the broker holds the key.
 - **`WebResult`:**
   - `Page { url, status, text, truncated }`: the page as text, the site's
-    words;
+    words, cut to what one frame has room for as it's sent, and
+    `truncated` when any of it was cut;
   - `Results { results }`: a search's results, at most 10, each a
     `WebHit { title, url, snippet }`, the provider's words;
   - `Redirect { to }`: a redirect to another site, not followed;
@@ -195,8 +196,8 @@ A page read through the broker, from a site the owner allows (WO-028).
     decide in time;
   - `Unasked { reason }`: the site couldn't be put to the owner
     (`ApprovalRefusal`);
-  - `Refused { reason }`: the URL, the operator's refusal of the site, or
-    the read itself;
+  - `Refused { reason }`: the URL, the operator's refusal of the site,
+    the read itself, or an answer too large for one frame;
   - `Off`: the operator hasn't turned this on (pages, or search).
 
 ## v15 — Browser

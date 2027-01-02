@@ -47,6 +47,8 @@ export const STARTS: Readonly<Record<UiAction['action'], 'starts' | 'sound' | 'n
     read_schedule_script: 'no',
     list_schedule_runs: 'no',
     stop_schedule_run: 'no',
+    list_schedule_notes: 'no',
+    clear_schedule_note: 'no',
     pause: 'no',
     resume: 'no',
     set_away: 'no',

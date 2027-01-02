@@ -6,15 +6,15 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, RunningNow, ScheduledScript, ScheduleListView, ScriptText } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, RunningNow, RunNote, ScheduledScript, ScheduleListView, ScriptText } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import { siteShown } from '../../session/site.js';
-import type { LiveClient, Refusal } from './client.js';
+import type { Answer, LiveClient, Refusal } from './client.js';
 import { Reading } from './reading.js';
 import { endWords, failuresWords, NOT_SHOWN, STOPS_AFTER } from './scripts.js';
 import { count } from './text.js';
-import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleRun, ScheduleSpec, ScheduleSummary, StoppedRun } from './protocol/generated.js';
+import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleNote, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleRun, ScheduleSpec, ScheduleSummary, StoppedRun, UiAction } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
 const GONE = 'This schedule was already gone.';
@@ -24,6 +24,13 @@ const NOT_STOPPED: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling couldn’t tell which run that was, so nothing was stopped.',
     unavailable: 'Hatchling can’t stop it right now, so the run goes on.',
     not_granted: 'Only you can stop a schedule’s run, from your own app.',
+};
+/** Why the note of where a schedule's run got to wasn't cleared. */
+const NOT_CLEARED: Readonly<Record<Refusal, string>> = {
+    not_connected: 'Hatchling isn’t connected, so the note is still there.',
+    bad_request: 'Hatchling couldn’t tell which note that was, so nothing was cleared.',
+    unavailable: 'Hatchling can’t clear it right now, so the note is still there.',
+    not_granted: 'Only you can clear a schedule’s note, from your own app.',
 };
 /** A keep-running mark the broker didn't find: gone, or not one whose task the owner wrote. */
 const NOT_MARKABLE = 'Only a schedule whose task you wrote can keep running while you’re away, and this one isn’t, or is gone.';
@@ -331,6 +338,24 @@ function parkedDetail(parked: ParkedSummary): {
 const LISTS = { all: SCHEDULES_LIST, kept: 'the results kept for you', hooks: 'what starts on an event' };
 /** Whether the schedules' names can be told: not read yet since the app connected, all read, some not, or there's no scheduler. */
 export type ScheduleNames = ScheduleListView | 'off';
+/**
+ * Whether Hatchling, having answered `action` with `result`, let go of some of
+ * where schedules' runs got to, or may have: what was deleted may be in them,
+ * or they're another model's.
+ */
+export function letsGoOfNotes(action: UiAction, result: Answer): boolean {
+    if (result.result === 'refused')
+        return false;
+    if (action.action === 'manage_said')
+        return action.op.op === 'forget_all' || (action.op.op === 'keep' && !action.op.on);
+    if (action.action === 'new_conversation')
+        return action.forget === true;
+    if (action.action === 'manage_memory')
+        return action.op.op === 'forget' || (action.op.op === 'save_document' && !(result.result === 'memory' && result.outcome.result === 'would_save'));
+    if (action.action === 'manage_review')
+        return action.op.op === 'decide' && action.op.approve;
+    return action.action === 'set_model' || action.action === 'switch_model_server';
+}
 export class LiveSchedules implements AttentionPort {
     readonly #client: LiveClient;
     readonly #changed: () => void;
@@ -344,6 +369,13 @@ export class LiveSchedules implements AttentionPort {
     } = { running: [], stopped: [] };
     /** Reads of them begun: the last one says what's so. */
     #runReads = 0;
+    /** Where schedules' runs got to, as last read, and whether the broker said it can't read that. */
+    #notes: {
+        readonly kept: readonly ScheduleNote[];
+        readonly isUnread: boolean;
+    } = { kept: [], isUnread: false };
+    /** Reads of them begun: the last one says what's so. */
+    #noteReads = 0;
     #summaries: readonly ScheduleSummary[] = [];
     #parked: readonly ParkedSummary[] = [];
     #hooks: readonly HeldHook[] = [];
@@ -402,6 +434,55 @@ export class LiveSchedules implements AttentionPort {
         if (result.result === 'schedule_run_stopped')
             return { ok: true, message: 'Stopped.' };
         return result.result === 'schedule_run_over' ? { ok: true, message: 'That run was already over.' } : { ok: false, message: 'Hatchling answered with something else, so the stop isn’t confirmed.' };
+    }
+    /** Ask the broker for every page of where schedules' runs got to. One it doesn't answer leaves what it last said. */
+    async readNotes(): Promise<void> {
+        const read = ++this.#noteReads;
+        const kept: ScheduleNote[] = [];
+        let after: string | null = null;
+        do {
+            const reply = await this.#client.request(this.#nextId(), { action: 'list_schedule_notes', after });
+            if (read !== this.#noteReads || reply.kind !== 'answered' || reply.result.result !== 'schedule_notes')
+                return;
+            if (reply.result.unread) {
+                this.#notes = { kept: [], isUnread: true };
+                this.#changed();
+                return;
+            }
+            kept.push(...reply.result.notes);
+            after = reply.result.next ?? null;
+        } while (after !== null);
+        this.#notes = { kept, isUnread: false };
+        this.#changed();
+    }
+    /** Hatchling may have let go of some of them: none is shown till they're read anew. */
+    async notesGone(): Promise<void> {
+        this.#notes = { kept: [], isUnread: false };
+        this.#changed();
+        await this.readNotes();
+    }
+    note(id: string): RunNote | undefined {
+        const note = this.#notes.kept.find(({ schedule_id }) => schedule_id === id);
+        return note && { text: note.text, at: localTime(note.at), isCut: note.cut };
+    }
+    notesUnread(): boolean {
+        return this.#notes.isUnread;
+    }
+    async clearNote(id: string): Promise<CommandResult> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'clear_schedule_note', schedule_id: id });
+        if (reply.kind !== 'answered')
+            return { ok: false, message: reply.detail };
+        const { result } = reply;
+        if (result.result === 'refused')
+            return { ok: false, message: NOT_CLEARED[result.reason] };
+        const isCleared = result.result === 'schedule_note_cleared';
+        // It's gone, whether or not the list can be read again.
+        if (isCleared)
+            this.#notes = { ...this.#notes, kept: this.#notes.kept.filter(({ schedule_id }) => schedule_id !== id) };
+        await this.readNotes();
+        if (isCleared)
+            return { ok: true, message: 'Cleared.' };
+        return { ok: false, message: result.result === 'schedule_note_not_cleared' ? 'Hatchling couldn’t clear the note. Its schedule may be gone: open this page again to see. If it’s still there, `hatchling-broker doctor`, run as root, checks the install.' : 'Hatchling answered with something else, so the clear isn’t confirmed.' };
     }
     listed(): ScheduleListView {
         return this.#listed;
@@ -518,6 +599,8 @@ export class LiveSchedules implements AttentionPort {
         this.#missing = missing;
         this.#view = missing.length ? 'failed' : 'read';
         this.#changed();
+        // What changed a schedule, or a run that's over, may have changed these too.
+        void this.readNotes();
     }
     view(): AttentionView {
         return this.#view;

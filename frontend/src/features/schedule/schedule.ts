@@ -7,7 +7,7 @@ import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, text
 import type { ScheduleEditing } from '../../session/schedule-edit.js';
 import { attentionSection, attentionUnread, healthPill, isUnreadSaid, schedulerOff } from '../context/schedules.js';
 import { onlyWhenMeant } from '../../components/settled.js';
-import { programLines, revealedRun } from '../approvals/fields.js';
+import { programLines, revealedRun, revealedValue } from '../approvals/fields.js';
 import { nextRunNote } from './next-run.js';
 import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
@@ -81,6 +81,36 @@ export function runningNote(ctx: AppContext, job: DeepReadonly<ScheduledJob>): H
     onlyWhenMeant(actions, `stop ${job.id} ${run}`);
     return h('div', { class: 'split-row job-running' }, h('p', { class: 'text-small' }, `Started ${since}`), actions);
 }
+/** The schedules whose Clear note is on its way: a second press does nothing. */
+const clearing = new Set<string>();
+/** How far a run of `job` that stopped before it was finished got, in the agent's words, with the way to clear it: none when nothing is kept of it. */
+export function runNote(ctx: AppContext, job: DeepReadonly<ScheduledJob>): HTMLElement | null {
+    const port = ctx.attention, note = port?.note?.(job.id);
+    if (port?.clearNote === undefined || note === undefined)
+        return null;
+    const clearNote = port.clearNote.bind(port);
+    const clear = button('Clear note', () => {
+        if (clearing.has(job.id))
+            return;
+        clearing.add(job.id);
+        ctx.render();
+        void clearNote(job.id).then(result => { ctx.toast(result.message, !result.ok); }).finally(() => {
+            clearing.delete(job.id);
+            ctx.render();
+        });
+    }, { id: `schedule-clear-note-${job.id}` });
+    clear.setAttribute('aria-label', `Clear note of ${job.title}`);
+    // It goes with the note: the keyboard goes on to the card's words.
+    clear.setAttribute('data-focus-next', `schedule-card-${job.id} main`);
+    // Not off, so that it keeps the keyboard.
+    if (clearing.has(job.id))
+        clear.setAttribute('aria-disabled', 'true');
+    const actions = h('div', { class: 'action-row' }, clear);
+    // Another may have come just as something else is pressed.
+    onlyWhenMeant(actions, `clear note ${job.id} ${note.at}`);
+    const label = `schedule-note-${job.id}`;
+    return h('section', { class: 'job-note', 'aria-labelledby': label }, h('p', { class: 'text-small', id: label }, 'A run stopped before it was finished. This is how far it got, in the agent’s words.'), h('div', { class: 'job-note-text', role: 'group', tabindex: 0, 'aria-label': `Note of ${job.title}`, 'data-scroll': label }, revealedValue(note.text)), h('div', { class: 'split-row' }, h('p', { class: 'text-small muted' }, `Written ${note.at}.${note.isCut ? ' It was longer: only its beginning is kept.' : ''}`), actions));
+}
 /** What a schedule that runs a script says of it, with the way to read it back: none for one an agent does (WO-079). `where` tells the same schedule's two apart. */
 export function scriptNote(ctx: AppContext, id: string, where: 'page' | 'detail' = 'page'): HTMLElement | null {
     const port = ctx.attention;
@@ -116,8 +146,10 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
         page.append(unread);
     for (const job of jobs) {
         const running = runningNote(ctx, job);
-        page.append(h('article', { class: 'job-card', id: `schedule-card-${job.id}`, tabindex: -1, 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), running === null ? healthPill(job) : pill('Working now', 'success'), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'It won’t run again, and a run that’s going on now stops. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }], `schedule-menu-${job.id}`)), running, h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), scriptNote(ctx, job.id), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun, nextRunNote(ctx, job.id))))));
+        page.append(h('article', { class: 'job-card', id: `schedule-card-${job.id}`, tabindex: -1, 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), running === null ? healthPill(job) : pill('Working now', 'success'), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'It won’t run again, and a run that’s going on now stops. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }], `schedule-menu-${job.id}`)), running, h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), scriptNote(ctx, job.id), keepsRunningNote(ctx, job.id), runNote(ctx, job), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun, nextRunNote(ctx, job.id))))));
     }
+    if (jobs.length > 0 && off === null && port?.notesUnread?.() === true)
+        page.append(h('p', { class: 'text-small muted', role: 'status' }, 'Where earlier runs got to can’t be read right now.'));
     // Beside something that needs the owner, it isn't said that there's none.
     const isNone = listed === 'read' && !jobs.length && !attention;
     if (isNone && ctx.ui.scheduleFilter !== 'all')

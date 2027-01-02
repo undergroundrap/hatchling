@@ -246,7 +246,12 @@ pub use surfaces::{
 /// `stop_schedule_run` stops one, answered `schedule_run_stopped` or
 /// `schedule_run_over`; the `schedule` event's outcome `ended`; and the
 /// activity event `run_stopped`.
-pub const UI_SCHEMA_VERSION: u16 = 52;
+///
+/// 53: where a schedule's run got to when a limit stopped it, for the owner to
+/// see and clear: `list_schedule_notes`, answered `schedule_notes`, and
+/// `clear_schedule_note`, answered `schedule_note_cleared` or
+/// `schedule_note_not_cleared`.
+pub const UI_SCHEMA_VERSION: u16 = 53;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -3397,6 +3402,24 @@ pub struct StoppedRun {
     pub due: i64,
 }
 
+/// Where a schedule's run got to when a limit stopped it (v53).
+///
+/// The run's own words, which may repeat what it read anywhere: shown as
+/// plain text, and given to no run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleNote {
+    /// The schedule.
+    pub schedule_id: String,
+    /// What the run answered: at most 4 KiB, its beginning.
+    pub text: String,
+    /// When that run ended, in Unix seconds.
+    pub at: i64,
+    /// Whether the answer was longer, and only its beginning is here.
+    pub cut: bool,
+}
+
 /// The script a schedule runs, as the owner's to read back (v50, WO-079).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3583,6 +3606,20 @@ pub enum UiAction {
         schedule_id: String,
         /// The run.
         run: String,
+    },
+    /// Where the schedules' runs got to that a limit stopped (v53): the
+    /// owner's alone. No session has it. A page of them, the newest first.
+    ListScheduleNotes {
+        /// The schedule whose note was the last of the page before, for those
+        /// after it: none for the first page.
+        #[serde(default)]
+        after: Option<String>,
+    },
+    /// Clear the note of one schedule (v53): the owner's alone, and no session
+    /// has it. A run that began before leaves none after it.
+    ClearScheduleNote {
+        /// The schedule.
+        schedule_id: String,
     },
     /// Invoke a skill.
     InvokeSkill {
@@ -4012,6 +4049,28 @@ pub enum UiActionResult {
         schedule_id: String,
         /// The run.
         run: String,
+    },
+    /// The answer to a [`UiAction::ListScheduleNotes`] (v53).
+    ScheduleNotes {
+        /// The notes, the newest first: of a schedule that's still there as it
+        /// was, and of the model that's in use.
+        notes: Vec<ScheduleNote>,
+        /// The schedule to ask for those after, when there are more.
+        next: Option<String>,
+        /// Whether they can't be read, and why is in the broker's log: there
+        /// may be some then.
+        unread: bool,
+    },
+    /// The schedule keeps no note now (v53), whether there was one or not.
+    ScheduleNoteCleared {
+        /// The schedule.
+        schedule_id: String,
+    },
+    /// The note couldn't be cleared (v53): it may still be there, and the
+    /// broker's log says why.
+    ScheduleNoteNotCleared {
+        /// The schedule.
+        schedule_id: String,
     },
     /// The answer to a [`UiAction::ReadScheduleScript`] (v50).
     ScheduleScript {
@@ -4594,7 +4653,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 52);
+        assert_eq!(UI_SCHEMA_VERSION, 53);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -4950,7 +5009,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 52);
+        assert_eq!(UI_SCHEMA_VERSION, 53);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -7772,6 +7831,72 @@ mod tests {
                 serde_json::from_value::<crate::messages::SessionRequest>(asked).is_err(),
                 "a session can ask for a script's text"
             );
+        }
+    }
+
+    /// v53: the owner sees where a schedule's run got to, and clears it. No
+    /// session can ask for either.
+    #[test]
+    fn a_schedules_note_is_listed_and_cleared_on_the_wire() {
+        pinned(
+            &UiAction::ListScheduleNotes { after: None },
+            &json!({"action": "list_schedule_notes", "after": null}),
+        );
+        pinned(
+            &UiAction::ListScheduleNotes {
+                after: Some(s("sch-1")),
+            },
+            &json!({"action": "list_schedule_notes", "after": "sch-1"}),
+        );
+        pinned(
+            &UiAction::ClearScheduleNote {
+                schedule_id: s("sch-1"),
+            },
+            &json!({"action": "clear_schedule_note", "schedule_id": "sch-1"}),
+        );
+        pinned(
+            &UiActionResult::ScheduleNotes {
+                notes: vec![ScheduleNote {
+                    schedule_id: s("sch-1"),
+                    text: s("Done: page 1."),
+                    at: 1_790_000_000,
+                    cut: true,
+                }],
+                next: Some(s("sch-1")),
+                unread: false,
+            },
+            &json!({
+                "result": "schedule_notes",
+                "notes": [{
+                    "schedule_id": "sch-1",
+                    "text": "Done: page 1.",
+                    "at": 1_790_000_000,
+                    "cut": true,
+                }],
+                "next": "sch-1",
+                "unread": false,
+            }),
+        );
+        pinned(
+            &UiActionResult::ScheduleNoteCleared {
+                schedule_id: s("sch-1"),
+            },
+            &json!({"result": "schedule_note_cleared", "schedule_id": "sch-1"}),
+        );
+        pinned(
+            &UiActionResult::ScheduleNoteNotCleared {
+                schedule_id: s("sch-1"),
+            },
+            &json!({"result": "schedule_note_not_cleared", "schedule_id": "sch-1"}),
+        );
+        for op in ["list_schedule_notes", "clear_schedule_note"] {
+            for kind in ["schedule", "run", "action"] {
+                let asked = json!({"kind": kind, "op": op, "schedule_id": "sch-1"});
+                assert!(
+                    serde_json::from_value::<crate::messages::SessionRequest>(asked).is_err(),
+                    "a session can ask for {op}"
+                );
+            }
         }
     }
 
