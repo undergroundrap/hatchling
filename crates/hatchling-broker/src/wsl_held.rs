@@ -6,7 +6,8 @@
 //! process of WSL's own that passes on what it reads and writes, `Relay(<its
 //! id>)`: a terminal's shell, or the idle process a shortcut holds. That one
 //! outlives its window where the window left jobs behind, takes them over, and
-//! holds nothing open any more: so it counts while what it names is there.
+//! holds nothing open any more: so it counts while what it names is there. WSL
+//! runs them as root, so another account's process of such a name isn't one.
 
 use std::path::Path;
 use std::time::Duration;
@@ -93,7 +94,8 @@ impl Process {
     }
 }
 
-/// The processes `proc` lists. One that ends meanwhile is left out.
+/// The processes `proc` lists. One that ends meanwhile is left out, and so is
+/// one named as WSL's relay that root didn't start.
 fn processes(proc: &Path) -> Vec<Process> {
     std::fs::read_dir(proc)
         .into_iter()
@@ -106,9 +108,20 @@ fn processes(proc: &Path) -> Vec<Process> {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit())
         })
-        .filter_map(|entry| std::fs::read(entry.path().join("stat")).ok())
-        .filter_map(|line| process(&String::from_utf8_lossy(&line)))
+        .filter_map(|entry| {
+            let read = |name| std::fs::read(entry.path().join(name)).ok();
+            let found = process(&String::from_utf8_lossy(&read("stat")?))?;
+            let relay = found.started().is_some();
+            (!relay || roots(&String::from_utf8_lossy(&read("status")?))).then_some(found)
+        })
         .collect()
+}
+
+/// Whether root started the process that `status` is of. Who owns its folder in
+/// `/proc` doesn't say so: any process can have that be root.
+fn roots(status: &str) -> bool {
+    let started_by = status.lines().find_map(|line| line.strip_prefix("Uid:"));
+    started_by.and_then(|all| all.split_whitespace().next()) == Some("0")
 }
 
 /// The process a `stat` line is of: its id, its name in brackets, its state
@@ -229,6 +242,41 @@ mod tests {
         for broken in ["", "x (a) S 1 2", "7 (a) S x 2", "7 (a) S", "7 a S 1"] {
             assert_eq!(read(broken), None, "{broken}");
         }
+    }
+
+    /// A program of another account can take a relay's name: it's left out of
+    /// the list, and so is one that doesn't say whose it is.
+    #[test]
+    fn only_roots_own_relay_counts() {
+        let scratch = crate::suggestions::tests::scratch("wsl-held");
+        let put = |id: u32, name: &str, status: Option<&str>| {
+            let dir = scratch.join(id.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("stat"), format!("{id} ({name}) S 2 2 2")).unwrap();
+            if let Some(status) = status {
+                std::fs::write(dir.join("status"), status).unwrap();
+            }
+        };
+        put(
+            31,
+            "Relay(32)",
+            Some("Name:\tRelay(32)\nUid:\t0\t0\t0\t0\n"),
+        );
+        put(
+            41,
+            "Relay(42)",
+            Some("Name:\tRelay(42)\nUid:\t1000\t0\t0\t0\n"),
+        );
+        put(51, "Relay(52)", Some("Name:\tRelay(52)\n"));
+        put(61, "Relay(62)", None);
+        put(71, "bash", None);
+        let mut listed: Vec<u32> = processes(&scratch)
+            .iter()
+            .map(|process| process.id)
+            .collect();
+        listed.sort_unstable();
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(listed, [31, 71]);
     }
 
     #[test]

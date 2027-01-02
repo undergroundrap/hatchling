@@ -631,9 +631,10 @@ fn a_key_no_cell_has_had_never_leaves_in_a_web_fetch() -> Result<(), String> {
     Ok(())
 }
 
-/// A key in a search never reaches the search provider, a clean one does,
-/// and the same words short of the key are clean. A short key counts only
-/// as the whole search.
+/// A key in a search never reaches the search provider, and nothing its run
+/// asks for after that does. In a run that had none, a clean one does, and the
+/// same words short of the key are clean. A short key counts only as the whole
+/// search.
 #[test]
 fn a_key_no_cell_has_had_never_leaves_in_a_search() -> Result<(), String> {
     let install = install()?;
@@ -645,8 +646,8 @@ fn a_key_no_cell_has_had_never_leaves_in_a_search() -> Result<(), String> {
         }
         Ok(Vec::new())
     });
-    let (web, _) = counting("search");
-    let mut web = web.searching(searcher);
+    let session = || counting("search").0.searching(Arc::clone(&searcher));
+    let mut web = session();
     let search = |web: &mut WebSession, query: &str| {
         let op = WebOp::Search {
             query: query.to_owned(),
@@ -658,15 +659,21 @@ fn a_key_no_cell_has_had_never_leaves_in_a_search() -> Result<(), String> {
     };
     assert_eq!(search(&mut web, &format!("what is {API_KEY}")), holds);
     assert_eq!(search(&mut web, SHORT_KEY), holds);
+    let clean = format!("what is {SHORT_KEY}");
+    assert!(matches!(
+        search(&mut web, &clean),
+        WebResult::Refused { .. }
+    ));
     assert_eq!(
-        search(&mut web, &format!("what is {SHORT_KEY}")),
+        search(&mut session(), &clean),
         WebResult::Results {
             results: Vec::new()
         }
     );
     assert_eq!(
         *asked.lock().map_err(|e| e.to_string())?,
-        [format!("what is {SHORT_KEY}")]
+        [clean],
+        "asked once, by the run that had no key in a search"
     );
     Ok(())
 }
@@ -702,8 +709,8 @@ fn a_check_the_keeper_refuses_sends_nothing() -> Result<(), String> {
 }
 
 /// A key no cell has had, or a sign-in's password, is never typed into a
-/// page, and each try is on the keeper's record. Other text goes on, to a
-/// browser that has no page.
+/// page, and each try is on the keeper's record. In a run that tried none,
+/// other text goes on, to a browser that has no page.
 #[test]
 fn a_key_no_cell_has_had_is_never_typed() -> Result<(), String> {
     let install = install()?;
@@ -726,6 +733,15 @@ fn a_key_no_cell_has_had_is_never_typed() -> Result<(), String> {
         assert_eq!(act(&typing(&text)), refused, "{text}");
         install.last_check_found(CheckFor::Typed, true)?;
     }
+    assert!(matches!(
+        act(&typing("hello")),
+        BrowserResult::Refused { .. }
+    ));
+    let (mut web, _) = counting("typing");
+    let mut browser = browsing(&install.config);
+    let mut act = |op: &BrowserOp| {
+        handle_browser_op(&install.config, &install.keys, &mut web, &mut browser, op)
+    };
     let before = install.checks()?.len();
     for clean in ["hello", USERNAME, "pw-123", "sk-egress-no-cell-has-had"] {
         assert_eq!(

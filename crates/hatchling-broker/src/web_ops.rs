@@ -83,8 +83,22 @@ pub(crate) const APPROVAL_GONE: &str = "the owner's yes for this was used by ano
 /// the browser alike.
 pub(crate) const OPERATOR_REFUSES: &str = "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused";
 
-/// How often a waiting session looks at the owner's decision.
-const POLL: Duration = Duration::from_millis(200);
+/// What's said of a page or a search whose run was over before its answer:
+/// nobody refused it.
+pub(crate) const OVER_UNHEARD: &str = "the run ended before it came";
+
+/// What's said of what a run was allowed, or went to do, and was over before
+/// it was done: nobody refused it, and nothing was done.
+pub(crate) const OVER_UNDONE: &str = "the run ended before this was done";
+
+/// Whether `told` says that the run was over, not that anything was refused.
+pub(crate) fn says_over(told: &str) -> bool {
+    told == OVER_UNHEARD || told == OVER_UNDONE
+}
+
+/// How often a waiting session looks at the owner's decision, and at whether
+/// its run is over.
+pub(crate) const POLL: Duration = Duration::from_millis(200);
 
 /// The vault secret holding the search provider's key. The egress
 /// authority reads it for search; no cell can ask for it, and the vault
@@ -178,6 +192,8 @@ pub struct WebSession {
     board: Option<Arc<Board>>,
     /// What ends its run when what it sends holds a secret.
     hit: HeldHit,
+    /// What its run's end cuts, however it ends, when it's a run's.
+    cut: Option<hatchling_egress::Cut>,
     /// Its cell, when the broker knows it: what its checks are on the
     /// record as.
     cell: Option<CellId>,
@@ -287,6 +303,7 @@ impl WebSession {
             found: VecDeque::new(),
             board: Some(board(config)),
             hit: HeldHit::default(),
+            cut: None,
             cell: None,
             before: Before::Unknown,
             given: false,
@@ -310,6 +327,7 @@ impl WebSession {
             found: VecDeque::new(),
             board: None,
             hit: HeldHit::default(),
+            cut: None,
             cell: None,
             before: Before::Unknown,
             given: false,
@@ -329,6 +347,20 @@ impl WebSession {
     pub fn in_run(mut self, hit: HeldHit) -> Self {
         self.hit = hit;
         self
+    }
+
+    /// This session, in the run whose end cuts `cut`.
+    #[must_use]
+    pub(crate) fn cut_by(mut self, cut: Option<&hatchling_egress::Cut>) -> Self {
+        self.cut = cut.cloned();
+        self
+    }
+
+    /// Whether its run is over, stopped or ended in any other way: nobody hears
+    /// what it waits for.
+    pub(crate) fn is_over(&self) -> bool {
+        let cut = self.cut.as_ref();
+        self.hit.over() || cut.is_some_and(hatchling_egress::Cut::is_cut)
     }
 
     /// What its run had read from outside before the call it serves next
@@ -462,7 +494,9 @@ fn search(config: &Config, keys: &dyn OpensStores, web: &mut WebSession, query: 
     } else {
         tracing::info!(task = %web.task, chars, "web search");
     }
-    let found = bounded_search(&searcher, query, web.deadline);
+    let Some(found) = bounded_search(&searcher, query, web.deadline, &|| web.is_over()) else {
+        return refused(String::from(OVER_UNHEARD));
+    };
     let verdict = if found.is_ok() {
         EgressVerdict::Allowed
     } else {
@@ -486,25 +520,26 @@ fn search(config: &Config, keys: &dyn OpensStores, web: &mut WebSession, query: 
     WebResult::Results { results }
 }
 
-/// Runs `searcher` for `query`, giving up after `deadline`: a search
-/// still running then finishes alone, its answer unread.
+/// Runs `searcher` for `query`, giving up after `deadline`, or once the run
+/// that wants it is `over`: a search still running then finishes alone, its
+/// answer unread. `None` when that's over already: none is made.
 fn bounded_search(
     searcher: &Searcher,
     query: &str,
     deadline: Duration,
-) -> Result<Vec<Hit>, String> {
+    over: &dyn Fn() -> bool,
+) -> Option<Result<Vec<Hit>, String>> {
+    if over() {
+        return None;
+    }
     let (sender, receiver) = mpsc::channel();
     let searcher = Arc::clone(searcher);
     let query = query.to_owned();
     std::thread::spawn(move || {
         let _ = sender.send(searcher(&query));
     });
-    receiver.recv_timeout(deadline).unwrap_or_else(|_| {
-        Err(format!(
-            "the search took longer than {} seconds",
-            FETCH_DEADLINE.as_secs()
-        ))
-    })
+    let answer = heard(&receiver, Instant::now() + deadline, over);
+    Some(answer.unwrap_or_else(|| Err(unheard("the search", over))))
 }
 
 /// Why `text`, which would leave the machine (a page's address, or a
@@ -838,6 +873,10 @@ pub(crate) fn allow(
         return Err(why);
     }
     let id = id?;
+    // Stop comes first: a yes its run didn't use goes as the session ends.
+    if web.is_over() {
+        return Err(refused(String::from(OVER_UNDONE)));
+    }
     let decision = board
         .approvals()
         .get(&id)
@@ -929,17 +968,20 @@ fn ask_owner(
             reason: refused_as(&refusal),
         },
     })?;
-    decided(&board, &requested.id, site, web.wait)?;
+    decided(&board, &requested.id, site, web.wait, &|| web.is_over())?;
     Ok(requested.id)
 }
 
 /// Waits up to `wait` for the owner to approve request `id` for `site`:
-/// `Ok` once approved, or what the agent is told.
+/// `Ok` once approved, or what the agent is told. Once the run is `over`, it
+/// waits no longer: a request they haven't answered by then is as one at the
+/// end of the wait.
 pub(crate) fn decided(
     board: &Board,
     id: &str,
     site: &str,
     wait: Duration,
+    over: &dyn Fn() -> bool,
 ) -> Result<(), WebResult> {
     let until = Instant::now() + wait;
     loop {
@@ -948,7 +990,7 @@ pub(crate) fn decided(
             Some(State::Approved) => return Ok(()),
             Some(State::Pending) => {
                 let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                if left.is_zero() || over() {
                     return Err(WebResult::Waiting {
                         site: site.to_owned(),
                         request: id.to_owned(),
@@ -989,7 +1031,9 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
     };
     let until = Instant::now() + web.deadline;
     for _ in 0..=MAX_REDIRECTS {
-        let answer = bounded(&fetcher, &url, until);
+        let Some(answer) = bounded(&fetcher, &url, until, &|| web.is_over()) else {
+            return refused(String::from(OVER_UNHEARD));
+        };
         let verdict = answer
             .as_ref()
             .map_or_else(|(verdict, _)| *verdict, |_| EgressVerdict::Allowed);
@@ -1014,9 +1058,37 @@ fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebU
     ))
 }
 
-/// Reads `url` with `fetcher`, giving up at `until`. A read given up on
-/// goes on, on its own thread, until the proxy's own bounds end it; its
-/// page is dropped.
+/// Why `what` was waited for and not heard: its run is `over`, or it took too
+/// long.
+fn unheard(what: &str, over: &dyn Fn() -> bool) -> String {
+    if over() {
+        return String::from(OVER_UNHEARD);
+    }
+    format!(
+        "{what} took longer than {} seconds",
+        FETCH_DEADLINE.as_secs()
+    )
+}
+
+/// What `answers` gives by `until`, looking every [`POLL`] at whether the run
+/// that waits for it is `over`: nothing more is waited for then.
+fn heard<T>(answers: &mpsc::Receiver<T>, until: Instant, over: &dyn Fn() -> bool) -> Option<T> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match answers.recv_timeout(left.min(POLL)) {
+            Ok(answer) => return Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() && !over() => {}
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                return None;
+            }
+        }
+    }
+}
+
+/// Reads `url` with `fetcher`, giving up at `until`, or once the run that
+/// wants it is `over`. A read given up on goes on, on its own thread, to the
+/// bounds of its connection ([`hatchling_egress::https`]); its page is
+/// dropped. `None` when the run is over already: nothing is asked of the site.
 ///
 /// # Errors
 ///
@@ -1026,22 +1098,19 @@ fn bounded(
     fetcher: &Fetcher,
     url: &WebUrl,
     until: Instant,
-) -> Result<Fetched, (EgressVerdict, String)> {
+    over: &dyn Fn() -> bool,
+) -> Option<Result<Fetched, (EgressVerdict, String)>> {
+    if over() {
+        return None;
+    }
     let (sender, receiver) = mpsc::channel();
     let fetcher = Arc::clone(fetcher);
     let page = url.clone();
     std::thread::spawn(move || {
         let _ = sender.send(fetcher(&page));
     });
-    let left = until.saturating_duration_since(Instant::now());
-    receiver.recv_timeout(left).map_or_else(
-        |_| {
-            let why = format!(
-                "the site took longer than {} seconds",
-                FETCH_DEADLINE.as_secs()
-            );
-            Err((EgressVerdict::Failed, why))
-        },
+    let answer = heard(&receiver, until, over).map_or_else(
+        || Err((EgressVerdict::Failed, unheard("the site", over))),
         |answer| {
             answer.map_err(|error| {
                 // Escaped: it can hold what a site said. What the agent is
@@ -1056,7 +1125,8 @@ fn bounded(
                 (verdict, error.to_string())
             })
         },
-    )
+    );
+    Some(answer)
 }
 
 /// A refusal, in the broker's words.
@@ -1665,14 +1735,18 @@ pub(crate) mod tests {
             .unwrap();
         let wait = Duration::from_millis(400);
         let started = Instant::now();
+        // Its run goes on, for longer than any wait here: one that only this
+        // ended fails below.
+        let over = || started.elapsed() > Duration::from_secs(10);
         assert_eq!(
-            decided(&board, &open.id, site, wait),
+            decided(&board, &open.id, site, wait, &over),
             Err(WebResult::Waiting {
                 site: site.to_owned(),
                 request: open.id.clone(),
             })
         );
         assert!(started.elapsed() >= wait, "not before its time");
+        assert!(started.elapsed() < Duration::from_secs(10), "at its time");
         let started = Instant::now();
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1682,7 +1756,7 @@ pub(crate) mod tests {
                     .unwrap();
             });
             assert_eq!(
-                decided(&board, &open.id, site, Duration::from_secs(10)),
+                decided(&board, &open.id, site, Duration::from_secs(10), &|| false),
                 Ok(())
             );
         });
@@ -1702,7 +1776,7 @@ pub(crate) mod tests {
             .decide(&no.id, 1, &no.digest, Decision::Deny, 1)
             .unwrap();
         assert_eq!(
-            decided(&board, &no.id, site, Duration::from_secs(5)),
+            decided(&board, &no.id, site, Duration::from_secs(5), &|| false),
             Err(WebResult::Denied {
                 site: site.to_owned()
             })
@@ -1718,7 +1792,7 @@ pub(crate) mod tests {
             10_000,
         );
         assert_eq!(
-            decided(&board, &lapsing.id, site, Duration::from_secs(5)),
+            decided(&board, &lapsing.id, site, Duration::from_secs(5), &|| false),
             Err(WebResult::Expired {
                 site: site.to_owned()
             })
@@ -1733,7 +1807,13 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(
-            decided(&board, "approval-none", site, Duration::from_secs(5)),
+            decided(
+                &board,
+                "approval-none",
+                site,
+                Duration::from_secs(5),
+                &|| false
+            ),
             closed()
         );
         let board = crate::approval_board::board(&web_config("approved"));
@@ -1743,10 +1823,83 @@ pub(crate) mod tests {
         board
             .decide(&yes.id, 1, &yes.digest, Decision::Approve, 1)
             .unwrap();
-        assert_eq!(decided(&board, &yes.id, site, Duration::ZERO), Ok(()));
+        assert_eq!(
+            decided(&board, &yes.id, site, Duration::ZERO, &|| false),
+            Ok(())
+        );
         let (_, claim) = board.approvals().claim(&yes.id).unwrap();
         claim.succeeded();
-        assert_eq!(decided(&board, &yes.id, site, Duration::ZERO), closed());
+        assert_eq!(
+            decided(&board, &yes.id, site, Duration::ZERO, &|| false),
+            closed()
+        );
+    }
+
+    /// A wait ends once the run that asked is over, though the owner hasn't
+    /// answered: as at its time, and never as a yes or a no. What they said by
+    /// then is what it comes to.
+    #[test]
+    fn a_wait_for_the_owner_ends_with_the_run() {
+        let site = "https://a.example";
+        let long = Duration::from_secs(15);
+        for (said, comes_to) in [
+            (None, None),
+            (Some(Decision::Approve), Some(Ok(()))),
+            (
+                Some(Decision::Deny),
+                Some(Err(WebResult::Denied {
+                    site: site.to_owned(),
+                })),
+            ),
+        ] {
+            let board = board(&web_config(&format!("run-over-{said:?}")));
+            let open = board
+                .propose_site(&asking(site, "https://a.example/"), "t", 0)
+                .unwrap();
+            if let Some(said) = said {
+                board.decide(&open.id, 1, &open.digest, said, 1).unwrap();
+            }
+            let waiting = Err(WebResult::Waiting {
+                site: site.to_owned(),
+                request: open.id.clone(),
+            });
+            let looks = std::cell::Cell::new(0);
+            // Over at the second look: it waits till then.
+            let over = || looks.replace(looks.get() + 1) == 1;
+            let started = Instant::now();
+            let came = decided(&board, &open.id, site, long, &over);
+            assert!(started.elapsed() < Duration::from_secs(10), "waited on");
+            assert_eq!(looks.get(), if said.is_none() { 2 } else { 0 });
+            assert_eq!(came, comes_to.unwrap_or(waiting));
+            let left = board.approvals().get(&open.id).map(|asked| asked.state);
+            assert_eq!(left == Some(State::Pending), said.is_none(), "{left:?}");
+        }
+    }
+
+    /// An answer that's there wins over the run's end, and so does one that
+    /// comes at the end of the wait.
+    #[test]
+    fn an_answer_thats_there_is_heard_though_the_run_is_over() {
+        let (answers, heard_on) = mpsc::channel();
+        answers.send("a page").unwrap();
+        let now = Instant::now();
+        assert_eq!(heard(&heard_on, now + POLL, &|| true), Some("a page"));
+        answers.send("another").unwrap();
+        assert_eq!(heard(&heard_on, now, &|| false), Some("another"));
+        assert_eq!(heard(&heard_on, now, &|| false), None, "its time is up");
+        let long = now + Duration::from_secs(15);
+        let looks = std::cell::Cell::new(0);
+        let goes_on = || {
+            if looks.replace(looks.get() + 1) == 1 {
+                answers.send("a late one").unwrap();
+            }
+            false
+        };
+        assert_eq!(heard(&heard_on, long, &goes_on), Some("a late one"));
+        assert_eq!(heard(&heard_on, long, &|| true), None, "its run is over");
+        drop(answers);
+        assert_eq!(heard(&heard_on, long, &|| false), None, "nobody answers");
+        assert!(now.elapsed() < Duration::from_secs(10), "waited on");
     }
 
     /// A redirect on the site is followed, up to the bound; one to another
@@ -2340,6 +2493,156 @@ pub(crate) mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "waited for it");
     }
 
+    impl WebSession {
+        /// This session, whose unused approvals on `board` go as it ends.
+        pub(crate) fn on_board(mut self, board: Arc<Board>) -> Self {
+            self.board = Some(board);
+            self
+        }
+
+        /// This session, which the owner allowed the site of `url` to.
+        pub(crate) fn holding(mut self, url: &str) -> Self {
+            self.sites.insert(origin(url), 0);
+            self
+        }
+    }
+
+    /// What ends a run, as [`WebSession::is_over`] hears of it: its owner's Stop
+    /// at once, and any other end as its session is ended.
+    pub(crate) fn run_ends(
+        web: WebSession,
+        stopped: bool,
+    ) -> (WebSession, impl FnOnce() + Send + 'static) {
+        let (hit, cut) = (HeldHit::default(), hatchling_egress::Cut::default());
+        let web = web.in_run(hit.clone()).cut_by(Some(&cut));
+        let ends = move || {
+            if stopped {
+                hit.stop();
+            } else {
+                cut.cut();
+            }
+        };
+        (web, ends)
+    }
+
+    /// A page or a search that a run waits for is let go once the run is over,
+    /// however it ended.
+    #[test]
+    fn a_read_or_a_search_isnt_waited_for_past_its_run() {
+        for (searches, stopped) in [(false, true), (false, false), (true, true), (true, false)] {
+            let name = format!("past-its-run-{searches}-{stopped}");
+            let (config, _scratch, master) = search_config(&name, None);
+            let (asked, waits) = mpsc::channel();
+            // Never answered: what it's sent on goes as the test ends.
+            let (_answers, answered) = mpsc::channel::<()>();
+            let answered = Mutex::new(answered);
+            let never = Arc::new(move || {
+                let _ = asked.send(());
+                let _ = answered.lock().unwrap().recv();
+            });
+            let other = Arc::clone(&never);
+            let fetcher: Fetcher = Arc::new(move |_: &WebUrl| {
+                never();
+                Err(FetchError::Failed)
+            });
+            let searcher: Searcher = Arc::new(move |_: &str| {
+                other();
+                Ok(Vec::new())
+            });
+            let long = Duration::from_secs(15);
+            let web = WebSession::with("t", Duration::ZERO, long, fetcher).searching(searcher);
+            let (mut web, ends) = run_ends(web, stopped);
+            web.sites.insert(origin("https://a.example/"), 0);
+            let ender = std::thread::spawn(move || {
+                waits.recv_timeout(Duration::from_secs(10)).unwrap();
+                ends();
+                Instant::now()
+            });
+            let asks = if searches {
+                search("q")
+            } else {
+                fetch("https://a.example/")
+            };
+            let answer = handle_web_op(&config, &master, &mut web, &asks);
+            let took = ender.join().unwrap().elapsed();
+            assert_eq!(answer, refused(String::from(OVER_UNHEARD)), "{name}");
+            assert!(took < Duration::from_secs(10), "{name}: waited {took:?}");
+        }
+    }
+
+    /// Nothing more is asked for once the run is over: no first page, no
+    /// redirect of one that came, and no search. What wasn't asked for isn't
+    /// on the operator's list.
+    #[test]
+    fn nothing_is_asked_for_once_the_run_is_over() {
+        for stopped in [true, false] {
+            let who = format!("asks-no-more-{stopped}");
+            let (config, _scratch, master) = search_config(&who, None);
+            let (searcher, queries) = scripted_search(vec![hit("https://a.example/", "A")]);
+            let (hops, asked) = scripted(vec![
+                redirect("https://a.example/", "/next"),
+                page("https://a.example/next", "2"),
+            ]);
+            let ending = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
+            let during = Arc::clone(&ending);
+            let fetcher: Fetcher = Arc::new(move |url: &WebUrl| {
+                let ends = during.lock().unwrap().take();
+                if let Some(ends) = ends {
+                    ends();
+                }
+                hops(url)
+            });
+            let (mut web, ends) = run_ends(unattended(&who, &fetcher).searching(searcher), stopped);
+            *ending.lock().unwrap() = Some(Box::new(ends));
+            web.sites.insert(origin("https://a.example/"), 0);
+            // It ends as the first page is read: that came, and its redirect
+            // isn't followed. Then neither is asked for.
+            for asks in [
+                fetch("https://a.example/"),
+                fetch("https://a.example/next"),
+                search("q"),
+            ] {
+                let answer = handle_web_op(&config, &master, &mut web, &asks);
+                assert_eq!(answer, refused(String::from(OVER_UNHEARD)), "{asks:?}");
+            }
+            assert_eq!(*asked.lock().unwrap(), ["https://a.example/"]);
+            assert!(queries.lock().unwrap().is_empty(), "searched");
+            assert_eq!(
+                on_list(&who),
+                all_to("a.example:443", &[EgressVerdict::Allowed])
+            );
+        }
+    }
+
+    /// Stop comes first: a yes to a site that its run didn't use by then isn't
+    /// used, nothing is read, and it's taken back as the session ends.
+    #[test]
+    fn a_yes_to_a_site_isnt_used_once_the_run_is_over() {
+        for stopped in [true, false] {
+            let who = format!("yes-then-over-{stopped}");
+            let (config, _scratch, master) = search_config(&who, None);
+            let (fetcher, asked) = scripted(vec![page("https://a.example/", "1")]);
+            let asks = fetch("https://a.example/");
+            let (web, ends) = run_ends(unattended(&who, &fetcher), stopped);
+            let board = board(&config);
+            let mut web = web.on_board(Arc::clone(&board));
+            let answer = handle_web_op(&config, &master, &mut web, &asks);
+            let WebResult::Waiting { request, .. } = answer else {
+                unreachable!("not asked: {answer:?}");
+            };
+            owner_decides(&config, &who, "https://a.example", Decision::ApproveSession);
+            ends();
+            let answer = handle_web_op(&config, &master, &mut web, &asks);
+            assert_eq!(answer, refused(String::from(OVER_UNDONE)));
+            assert!(asked.lock().unwrap().is_empty(), "read");
+            assert!(web.sites.is_empty(), "held");
+            let state = || board.approvals().get(&request).map(|asked| asked.state);
+            assert_eq!(state(), Some(State::Approved), "not used");
+            drop(web);
+            assert_eq!(state(), Some(State::Withdrawn), "taken back");
+        }
+    }
+
     /// The owner asked for a site a search led to is told which result,
     /// and the search, as the agent's words.
     #[test]
@@ -2416,19 +2719,22 @@ pub(crate) mod tests {
     #[test]
     fn bounded_search_answers_or_gives_up() {
         let (searcher, asked) = scripted_search(vec![hit("https://a.example/", "A")]);
-        let found = bounded_search(&searcher, "q", Duration::from_secs(5));
-        assert_eq!(found, Ok(vec![hit("https://a.example/", "A")]));
+        let found = bounded_search(&searcher, "q", Duration::from_secs(5), &|| false);
+        assert_eq!(found, Some(Ok(vec![hit("https://a.example/", "A")])));
         assert_eq!(*asked.lock().unwrap(), ["q"]);
         let failing: Searcher = Arc::new(|_: &str| Err(String::from("a provider's error")));
         assert_eq!(
-            bounded_search(&failing, "q", Duration::from_secs(5)),
-            Err(String::from("a provider's error"))
+            bounded_search(&failing, "q", Duration::from_secs(5), &|| false),
+            Some(Err(String::from("a provider's error")))
         );
         let slow: Searcher = Arc::new(|_: &str| {
             std::thread::sleep(Duration::from_secs(3));
             Ok(Vec::new())
         });
-        assert!(bounded_search(&slow, "q", Duration::from_millis(50)).is_err());
+        assert_eq!(
+            bounded_search(&slow, "q", Duration::from_millis(50), &|| false),
+            Some(Err(String::from("the search took longer than 60 seconds")))
+        );
     }
 
     /// Always: the owner's yes is kept when they choose it (#542), every

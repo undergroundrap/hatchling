@@ -109,6 +109,10 @@ A new crate is a decision about crates.io as well as code. Say which it is in th
 ## Key invariants
 
 - The `hatchling-dev` crate is never a dependency of shipped code.
+- A size limit is tied to what carries it: a constant with `BYTES` or `CHARS`
+  in its name is asserted right there to fit (`hatchling_core::carried`), is
+  defined from the limit that does, or says why it needn't. `hatchling-dev audit` asks for it,
+  and for an older one in `crates/hatchling-dev/limits.txt` once it changes.
 - Protocol types are generated from Rust via schemars — never hand-edit
   `frontend/protocol/schema.json` or the generated TypeScript.
 - The app's security page is generated from `docs/your-security.md`: after

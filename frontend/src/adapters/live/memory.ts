@@ -3,13 +3,16 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { ChatMemoryView, ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
+import type { ChatMemoryView, ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemoryReading, MemorySave, MemoryUsageView } from '../../session/memory.js';
 import { MEMORY_KINDS, NONE_READABLE } from '../../session/memory.js';
 import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
 import { siteShown } from '../../session/site.js';
 import type { LiveClient, Reply } from './client.js';
+import { fileOf } from './memory-file.js';
 import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopLeft, LoopReport, MemoryUsage, SaidKept, UiEvent } from './protocol/generated.js';
+/** The most pages a list is read for, each of them about 48 KB or its last: more than anyone's memory is, so one that goes on is a fault. */
+const MOST_PAGES = 1000;
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 /** What the broker says became of the owner's messages as a memory was forgotten (WO-081). */
 interface Went {
@@ -563,6 +566,24 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#changed();
         return this.#document;
     }
+    /**
+     * All of it, from the list (#1602). What's kept or corrected meanwhile comes
+     * first in the list, before the pages still to come: when its first page is
+     * another by the end, all of it is read once more, and when it is again,
+     * it isn't read. One restored meanwhile has its old place, on a page that
+     * may have been read: that isn't seen here.
+     */
+    async readAll(): Promise<MemoryReading> {
+        for (let reading = 0; reading < 2; reading++) {
+            const { outcome, all, unreadable } = await this.#pages(() => true);
+            if (outcome?.result !== 'listed')
+                return { kind: outcome?.result === 'off' ? 'off' : 'failed' };
+            const now = await this.#ask({ op: 'list' });
+            if (now?.result !== 'listed' || JSON.stringify(now.kept) === JSON.stringify(all.slice(0, now.kept.length)))
+                return { kind: 'read_only', text: fileOf(all), unreadable };
+        }
+        return { kind: 'failed' };
+    }
     newest(): string | null {
         return this.#newest;
     }
@@ -689,7 +710,7 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
         this.#changed();
     }
-    /** Every page of what's kept, and the last answer: a list only when every page was read (#863). Of the side chat `chatId`, or of what all chats share. Given up once it `isWanted` no more. */
+    /** Every page of what's kept, and the last answer: a list only when every page was read (#863). None when the list doesn't come to an end. Of the side chat `chatId`, or of what all chats share. Given up once it `isWanted` no more. */
     async #pages(isWanted: () => boolean, chatId?: string): Promise<{
         readonly outcome: KeptResult | undefined;
         readonly all: readonly Kept[];
@@ -701,12 +722,15 @@ export class LiveMemory implements MemoryDetailsPort {
         let unreadable = 0;
         const of = chatId === undefined ? {} : { chat_id: chatId };
         let outcome = await this.#ask({ op: 'list', ...of });
-        while (outcome?.result === 'listed') {
+        for (let page = 1; outcome?.result === 'listed'; page++) {
             all.push(...outcome.kept);
             inChats.push(...outcome.in_chats ?? []);
             unreadable += outcome.unread ?? 0;
-            if (!isWanted() || outcome.next === undefined || outcome.next === null || outcome.kept.length === 0)
+            if (!isWanted() || outcome.next === undefined || outcome.next === null)
                 break;
+            // A page that names a next one has a memory at least.
+            if (outcome.kept.length === 0 || page === MOST_PAGES)
+                return { outcome: undefined, all, inChats, unreadable };
             outcome = await this.#ask({ op: 'list', after: outcome.next, ...of });
         }
         return { outcome, all, inChats, unreadable };

@@ -54,6 +54,11 @@ pub const MAX_RECORD_BYTES: usize = 16_384;
 
 /// The longest a seat's prompt or assignment is.
 pub const MAX_BRIEF_BYTES: usize = 32_768;
+const _: () = assert!(crate::carried::fits(
+    MAX_BRIEF_BYTES,
+    crate::carried::AROUND,
+    MAX_ENV_STRING_BYTES
+));
 
 /// The most a seat's ending is once its cell prints it, its newline
 /// included (#804): within a run's output bound, which the broker holds

@@ -47,8 +47,13 @@ pub(crate) const NO_ROOM: &str = "there is no computer on this install";
 pub(crate) trait Rooms {
     /// As [`crate::spawner::Spawner::room_run_for`].
     fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String>;
-    /// As [`crate::spawner::Spawner::room_job`].
-    fn job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String>;
+    /// As [`crate::spawner::Spawner::room_job_for`].
+    fn job(
+        &self,
+        job: &JobId,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String>;
     /// As [`crate::spawner::Spawner::room_stop`].
     fn stop(&self, job: &JobId) -> Result<RoomJobAnswer, String>;
     /// As [`crate::spawner::Spawner::room_output`].
@@ -72,8 +77,14 @@ impl Rooms for crate::spawner::Spawner {
         self.room_run_for(run, caller).map_err(for_the_agent)
     }
 
-    fn job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String> {
-        self.room_job(job, wait_secs).map_err(for_the_agent)
+    fn job(
+        &self,
+        job: &JobId,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
+        self.room_job_for(job, wait_secs, caller)
+            .map_err(for_the_agent)
     }
 
     fn stop(&self, job: &JobId) -> Result<RoomJobAnswer, String> {
@@ -162,7 +173,8 @@ pub(crate) struct RoomSession<'r> {
     /// What runs its commands, where there is something to.
     rooms: Option<&'r dyn Rooms>,
     /// The session's own connection: once it is hung up on, a command it
-    /// asked for and that has no place in the Room yet is let go.
+    /// asked for and that has no place in the Room yet is let go, and one it
+    /// asks after isn't waited for.
     caller: Option<&'r UnixStream>,
     /// What every name this session gives a command starts with.
     stem: String,
@@ -301,7 +313,7 @@ impl<'r> RoomSession<'r> {
                 let Some(job) = self.own(job) else {
                     return self.not_own(job);
                 };
-                match rooms.job(&job, wait(*wait_secs)) {
+                match rooms.job(&job, wait(*wait_secs), self.caller) {
                     Ok(answer) => self.told(rooms, answer.job),
                     Err(reason) => RoomResult::Failed {
                         reason,
@@ -426,7 +438,7 @@ impl<'r> RoomSession<'r> {
     /// ask in. So the name is forgotten: kept, each would be one more stop
     /// to ask for as this session ends.
     fn unanswered(&mut self, rooms: &dyn Rooms, job: &JobId, reason: String) -> RoomResult {
-        match rooms.job(job, 0) {
+        match rooms.job(job, 0, None) {
             Ok(answer) => self.told(rooms, answer.job),
             Err(none) if none == NO_JOB => {
                 self.ran.remove(job);

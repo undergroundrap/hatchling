@@ -9,6 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::MAX_FRAME_BYTES;
+use crate::carried::{AROUND, fits, json};
+
 /// The most characters of a page's text a snapshot carries.
 pub const MAX_TEXT_CHARS: usize = 12 * 1024;
 
@@ -24,6 +27,7 @@ pub const MAX_SITE_CHARS: usize = 267;
 
 /// The most characters the agent may type in one action.
 pub const MAX_TYPED_CHARS: usize = 4096;
+const _: () = assert!(fits(json(MAX_TYPED_CHARS), AROUND, MAX_FRAME_BYTES));
 
 /// The most characters of a one-time code the owner gives (WO-030).
 pub const MAX_CODE_CHARS: usize = 64;
@@ -36,6 +40,8 @@ pub const VIEWPORT: (u32, u32) = (1280, 800);
 /// the event that carries it on to the owner's app, which a frame too big
 /// for would end.
 pub const MAX_FRAME_JPEG_BASE64: usize = 60 * 1024;
+// The app's event has about 1,000 bytes around it at its worst.
+const _: () = assert!(fits(MAX_FRAME_JPEG_BASE64, 2 * AROUND, MAX_FRAME_BYTES));
 
 /// The most cookies a jar holds: a jar with more is refused whole, read or
 /// restored (WO-030).
@@ -52,6 +58,13 @@ pub const MAX_COOKIE_ATTRIBUTE_BYTES: usize = 1024;
 /// The most bytes of JSON a page of cookies holds, read or restored: one
 /// frame's worth, less room for the message around it.
 pub const MAX_COOKIE_PAGE_BYTES: usize = 48 * 1024;
+const _: () = assert!(fits(MAX_COOKIE_PAGE_BYTES, AROUND, MAX_FRAME_BYTES));
+// One cookie at its longest fits a page.
+const _: () = assert!(fits(
+    json(MAX_COOKIE_BYTES + 2 * MAX_COOKIE_ATTRIBUTE_BYTES),
+    AROUND,
+    MAX_COOKIE_PAGE_BYTES
+));
 
 /// A command to the browser cell.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

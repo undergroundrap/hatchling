@@ -463,8 +463,9 @@ impl Rooms for Bumping<'_> {
         &self,
         job: &hatchling_core::room::JobId,
         wait: u32,
+        caller: Option<&std::os::unix::net::UnixStream>,
     ) -> Result<crate::room_job::RoomJobAnswer, String> {
-        self.tree.job(job, wait)
+        self.tree.job(job, wait, caller)
     }
     fn stop(
         &self,

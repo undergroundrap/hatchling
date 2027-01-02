@@ -102,7 +102,7 @@ impl Scan<'_> {
 }
 
 /// Whether `attributes` make what they're on a test's alone.
-fn tests_only(attributes: &[syn::Attribute]) -> bool {
+pub(super) fn tests_only(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("test")
             || (attribute.path().is_ident("cfg")
