@@ -72,6 +72,21 @@ fn a_limit_tied_to_nothing_is_found_where_it_stands() {
 }
 
 #[test]
+fn a_limit_in_a_module_is_found_too() {
+    let text = "mod sent {\n    const MAX_BYTES: usize = 4;\n}";
+    let found = found_in("in-a-module", text);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+#[test]
+fn a_list_that_cant_be_read_is_an_error() {
+    let tree = Tree::new("unreadable-list", &[("one/src/a.rs", "fn one() {}")]);
+    assert!(run(&tree.0).unwrap().is_empty(), "no list is an empty one");
+    std::fs::create_dir_all(tree.0.join(LIST)).unwrap();
+    assert!(matches!(run(&tree.0), Err(crate::Error::Io(_))));
+}
+
+#[test]
 fn what_is_no_size_limit_or_a_tests_own_is_let_by() {
     for text in [
         "const MAX_ITEMS: usize = 4;",
