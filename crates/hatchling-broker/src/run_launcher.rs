@@ -1644,6 +1644,15 @@ impl Drop for CellRun<'_> {
     }
 }
 
+/// What a run printed, as far as it's read: the bound, the newline after it,
+/// and one byte more, which says there was more.
+fn printed(pipe: impl std::io::Read) -> Vec<u8> {
+    let most = u64::try_from(MAX_RUN_OUTPUT_BYTES + 2).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    let _ = pipe.take(most).read_to_end(&mut bytes);
+    bytes
+}
+
 /// Whether `output` is over the bound, the newline it ends with not counted.
 fn is_over(output: &[u8]) -> bool {
     let said = output.strip_suffix(b"\n").unwrap_or(output);
@@ -2093,14 +2102,8 @@ fn start_helper(
     let stdout = started.stdout;
     let stderr = Some(started.stderr);
     let (sender, output) = mpsc::channel();
-    // Its newline, and one byte more, which says there was more.
-    let limit = u64::try_from(MAX_RUN_OUTPUT_BYTES).map_or(u64::MAX, |cap| cap + 2);
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = stdout {
-            let _ = pipe.take(limit).read_to_end(&mut bytes);
-        }
-        let _ = sender.send(bytes);
+        let _ = sender.send(stdout.map_or_else(Vec::new, printed));
     });
     let errors = std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -3943,6 +3946,14 @@ pub(crate) mod tests {
         assert!(captured(vec![0xff, 0xfe]).unwrap_err().contains("UTF-8"));
         assert_eq!((MAX_RUN_OUTPUT_BYTES, STDERR_KEEP), (16 * 1024, 4 * 1024));
         assert_eq!(DEFAULT_RUN_TIMEOUT, Duration::from_secs(600));
+    }
+
+    /// A run that prints without end fills no more than shows it did.
+    #[test]
+    fn output_is_read_no_further_than_shows_it_is_too_long() {
+        let endless = std::io::repeat(b'x').take(1024 * 1024);
+        assert_eq!(printed(endless).len(), 16 * 1024 + 2);
+        assert_eq!(printed(&b"done\n"[..]), b"done\n");
     }
 
     /// The newline a run ends with isn't counted, and one more after it is.
